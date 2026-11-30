@@ -6,7 +6,7 @@ Thank you for considering a contribution. RemoteAssist is a visible, user-author
 
 The project is currently `0.15.1-alpha` and project-authored code is licensed under Apache-2.0. By submitting a contribution intended for inclusion in this project, you agree that it is provided under Apache-2.0, including its contributor terms. Do not submit work you do not have the right to license. No separate CLA is currently required.
 
-The staged roadmap and acceptance boundaries are in [`PLANS.md`](PLANS.md). G0 was accepted on 2026-11-28 and G1 is in progress. Do not treat local builds as evidence of public-network or independent two-PC acceptance.
+The staged roadmap and acceptance boundaries are in [`PLANS.md`](PLANS.md). Historical G0 acceptance was recorded on 2026-11-28. A current-source refresh dated 2026-11-30 is awaiting owner acceptance before staged work resumes. Prior G1 work remains on its separate branch. Do not treat local builds as evidence of public-network or independent two-PC acceptance.
 
 ## Before opening an issue or pull request
 
