@@ -173,7 +173,7 @@ The initial parallel test attempt failed because the host exhausted its page fil
 ## Technical debt and release risks
 
 1. **P1 — No project license selected at audit date.** Resolved by the 2026-11-30 Apache-2.0 follow-up for project-authored code.
-2. **P1 — No public vulnerability reporting route.** Security issues need a documented private intake process before broad distribution.
+2. **P1 — No private vulnerability reporting route at audit date.** Resolved on 2026-11-30 by enabling GitHub private vulnerability reporting and adding the submission route to the policy.
 3. **P1 — Unverified independent installation and real remote-control flow.** Current project evidence does not establish repeatable two-PC installation, stream stability, or input reliability.
 4. **P1 — Public HTTPS/TURN infrastructure unverified.** Self-hosting scripts and docs are implemented, but operational success is unknown.
 5. **P2 — Third-party license/SBOM delivery is incomplete.** Lockfile license metadata has a reproducible inventory and CI drift check, but package-level Linux SBOM conclusions, release-time SBOM refresh, and binary notice bundling remain incomplete. The Cargo target map identifies one MPL-2.0 Windows runtime crate and four Android runtime crate/version paths and records their MPL notice. No produced release artifact has been verified to include the required dependency notices/source material.
