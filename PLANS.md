@@ -23,6 +23,11 @@ Complete and review each stage before starting the next one. Each stage needs a 
 | G4 | Security, long-duration stability, recovery, platform capability matrices and maintenance | NOT STARTED | Security/stability evidence for each supported platform |
 | G5 | Public project docs, CI/release automation, signed-or-clearly-unsigned artifacts, contributor workflow and community support process | NOT STARTED as a formal stage. Public docs and CI groundwork predate the stage gate. | Enter after G4 acceptance. Then complete an independent new-user installation, deployment and contribution walkthrough |
 
+## Source-review debt queued for its stage
+
+- **G2 — Signaling database load.** Active direct-session WebSocket messages revalidate the session through `LiveDevicePair`, which reads the user and device list from the identity store. The connection state loop repeats the check every second. Measure query rate, latency, and connection-pool impact under concurrent sessions before optimizing or making scale claims. See `server/internal/httpapi/server.go` and `server/internal/identity/service.go`.
+- **G4 — Refresh-token rotation failure path.** Refresh currently consumes the old token before issuing and storing its replacement. If replacement storage fails, the old token is already consumed and the user must sign in again. Add failure-injection coverage and review the desired recovery behavior before security and stability acceptance. See `server/internal/identity/service.go`.
+
 ## Existing implementation that informs the stages
 
 The current source already contains a React/TypeScript client, a Tauri 2 desktop shell, Windows Rust capture/input code, a Go signaling service, PostgreSQL migrations, WebRTC transport, Coturn integration, and a Docker Compose deployment. This is implementation evidence, not acceptance of G1–G5.
