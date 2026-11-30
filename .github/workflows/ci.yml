@@ -12,8 +12,8 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
@@ -28,35 +28,97 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
-          go-version-file: server/go.mod
+          go-version: '1.26.11'
           cache: true
       - run: go test -race ./...
       - run: go vet ./...
+      - run: go mod verify
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  component-inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.26.11'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-27
+      - run: npm run licenses:check
+
+  rust-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-27
+      - run: cargo install cargo-audit --version 0.23.0 --locked --jobs 2
+      - run: cargo audit --file src-tauri/Cargo.lock
 
   desktop-windows:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run build
       - run: rustup update stable --no-self-update
+      - run: rustup component add rustfmt --toolchain stable
+      - run: cargo +stable fmt --all -- --check
+        working-directory: src-tauri
       - run: cargo +stable check --locked
         working-directory: src-tauri
       - run: cargo +stable test --locked
         working-directory: src-tauri
 
+  windows-installer:
+    runs-on: windows-latest
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: rustup update stable --no-self-update
+      - run: .\scripts\package-windows.ps1 -SignalingUrl "https://configure-your-server.invalid"
+        shell: pwsh
+      - name: Create installer checksum
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem .\src-tauri\target\release\bundle\nsis\*_x64-setup.exe | Select-Object -First 1
+          if (!$installer) { throw "Windows installer was not produced." }
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content -LiteralPath .\SHA256SUMS.txt -Encoding ascii
+          if ((Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne "NotSigned") { throw "Unexpected installer signature state." }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-Windows-x64-unsigned
+          path: |
+            src-tauri/target/release/bundle/nsis/*_x64-setup.exe
+            SHA256SUMS.txt
+            LICENSE
+            LICENSES.md
+            docs/third-party-components.csv
+            docs/third-party-licenses/MPL-2.0.txt
+          if-no-files-found: error
+          retention-days: 14
+
   compose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml config --quiet
 

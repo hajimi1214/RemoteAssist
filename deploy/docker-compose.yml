@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     environment:
       POSTGRES_DB: "${POSTGRES_DB}"
@@ -41,6 +41,7 @@ services:
       LOGIN_FAIL_LIMIT_PER_MINUTE: "${LOGIN_FAIL_LIMIT_PER_MINUTE:-10}"
       TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.16.0.0/12}"
       APP_ORIGINS: "${APP_ORIGINS:-http://tauri.localhost,https://tauri.localhost,tauri://localhost}"
+      STUN_URLS: "${STUN_URLS:-}"
       TURN_URLS: "${TURN_URLS}"
       TURN_SECRET: "${TURN_SECRET}"
       TURN_CREDENTIAL_TTL: "${TURN_CREDENTIAL_TTL:-10m}"
@@ -57,7 +58,7 @@ services:
       retries: 3
 
   coturn:
-    image: coturn/coturn:4.6.3
+    image: coturn/coturn:4.6.3@sha256:71c3c990283385567f11794ee692e3a47b66fd9b0bb39e42afbe776e331dd888
     restart: unless-stopped
     command:
       - "-n"
@@ -93,7 +94,7 @@ services:
       - "${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}/udp"
 
   caddy:
-    image: caddy:2.8-alpine
+    image: caddy:2.8-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
     restart: unless-stopped
     depends_on:
       signaling:

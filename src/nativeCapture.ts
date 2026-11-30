@@ -4,13 +4,16 @@ import type { CaptureBaseline } from "./captureFrame";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureTimingWindow } from "./captureTiming";
-import type { CaptureTimingSummary } from "./captureTiming";
+import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
+import { createAsyncGpuTimer } from "./gpuTiming";
+import { captureAcquireTimeoutMs, MAX_CAPTURE_FPS } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw new Error("GPU canvas unavailable");
+  const gpuTimer = createAsyncGpuTimer(gl);
   // Partial draws require the previous canvas pixels to survive presentation.
   const partialDraws = gl.getContextAttributes()?.preserveDrawingBuffer === true;
   const shaders: WebGLShader[] = [];
@@ -22,11 +25,38 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   };
   let program: WebGLProgram | null = null, buffer: WebGLBuffer | null = null, texture: WebGLTexture | null = null;
   let stream: MediaStream | undefined, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+  const captureTiming = new CaptureTimingWindow();
+  let timingWindowStarted = performance.now();
+  const runtimeStats: CaptureRuntimeSummary = {
+    windowMs: 1, requests: 0, pixelFrames: 0, fullFrames: 0, deltaFrames: 0,
+    cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0
+  };
+  const resetRuntimeStats = () => {
+    runtimeStats.windowMs = 1;
+    runtimeStats.requests = 0; runtimeStats.pixelFrames = 0;
+    runtimeStats.fullFrames = 0; runtimeStats.deltaFrames = 0;
+    runtimeStats.cursorPackets = 0; runtimeStats.emptyResponses = 0;
+    runtimeStats.failedRequests = 0; runtimeStats.deltaRectangles = 0;
+  };
+  const reportTimings = () => {
+    const now = performance.now();
+    for (const milliseconds of gpuTimer?.collect() ?? []) captureTiming.addGpuImageTime(milliseconds);
+    const timing = captureTiming.snapshot();
+    runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
+    runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
+    runtimeStats.fullFramePercent = runtimeStats.pixelFrames
+      ? Math.round(runtimeStats.fullFrames * 10_000 / runtimeStats.pixelFrames) / 100
+      : 0;
+    onTiming?.({ ...(timing ?? { samples: 0 }), capture: { ...runtimeStats } });
+    timingWindowStarted = now;
+    resetRuntimeStats();
+  };
   const contextLost = () => { if (!stopped) { stop(); onFailure(); } };
   canvas.addEventListener("webglcontextlost", contextLost);
   const stop = () => {
     if (stopped) return;
     stopped = true; clearTimeout(timer); stream?.getTracks().forEach(track => track.stop());
+    gpuTimer?.stop();
     canvas.removeEventListener("webglcontextlost", contextLost);
     gl.deleteTexture(texture); gl.deleteBuffer(buffer); gl.deleteProgram(program); shaders.forEach(value => gl.deleteShader(value));
     gl.getExtension("WEBGL_lose_context")?.loseContext();
@@ -46,14 +76,16 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     const maximumTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     // These capability queries happen once at setup, never in the per-frame GPU path.
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture setup failed");
-    let width = 0, height = 0;
+    let width = 0, height = 0, gpuTimingActive = false;
+    let fps = MAX_CAPTURE_FPS;
     let baseline: CaptureBaseline | null = null;
     let cursor: CaptureCursor = null;
     const exactScissor = partialDraws && (gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ?? 0) >= 16;
     const render = (raw: ArrayBuffer, requestFrame?: () => void) => {
-      if (stopped || raw.byteLength === 0) return false;
+      if (stopped) return false;
+      if (raw.byteLength === 0) { runtimeStats.emptyResponses++; return false; }
       const frame = parseCaptureFrame(raw, baseline, maximumTexture);
-      if (!frame) return false;
+      if (!frame) { runtimeStats.failedRequests++; return false; }
       const nextWidth = frame.width, nextHeight = frame.height;
       const resized = width !== nextWidth || height !== nextHeight;
       if (resized) {
@@ -67,28 +99,50 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       const nextCursor = visibleCaptureCursor(frame.cursorX, frame.cursorY, width, height);
       const fullDraw = resized || frame.kind === "full" || !exactScissor;
       const damage = fullDraw ? [] : captureDamage(frame.rects, cursor, nextCursor, width, height);
-      gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
-      for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, rect.pixels);
-      cursor = nextCursor;
-      baseline = { width, height, sequence: frame.sequence };
-      if (!fullDraw && !damage.length) return false;
-      if (fullDraw) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      else {
-        gl.enable(gl.SCISSOR_TEST);
-        for (const rect of damage) {
-          gl.scissor(...damageScissor(rect, height));
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      const recordFrame = () => {
+        if (frame.kind === "full") { runtimeStats.pixelFrames++; runtimeStats.fullFrames++; }
+        else if (frame.kind === "delta") { runtimeStats.pixelFrames++; runtimeStats.deltaFrames++; runtimeStats.deltaRectangles += frame.rects.length; }
+        else if (frame.kind === "cursor") runtimeStats.cursorPackets++;
+      };
+      const gpuQuery = gpuTimingActive && (fullDraw || damage.length > 0) ? gpuTimer?.begin() : undefined;
+      let gpuQueryEnded = false;
+      const endGpuQuery = () => {
+        if (gpuQueryEnded) return;
+        gpuTimer?.end(gpuQuery);
+        gpuQueryEnded = true;
+      };
+      try {
+        gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
+        for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, rect.pixels);
+        cursor = nextCursor;
+        baseline = { width, height, sequence: frame.sequence };
+        if (!fullDraw && !damage.length) { recordFrame(); return false; }
+        if (fullDraw) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        else {
+          gl.enable(gl.SCISSOR_TEST);
+          for (const rect of damage) {
+            gl.scissor(...damageScissor(rect, height));
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          }
+          gl.disable(gl.SCISSOR_TEST);
         }
-        gl.disable(gl.SCISSOR_TEST);
+        endGpuQuery();
+        // Canvas capture snapshots the current bitmap when requestFrame is called.
+        // Request only after drawing all damage to avoid publishing the prior image.
+        requestFrame?.();
+        recordFrame();
+        return true;
+      } finally {
+        endGpuQuery();
       }
-      // Canvas capture snapshots the current bitmap when requestFrame is called.
-      // Request only after drawing all damage to avoid publishing the prior image.
-      requestFrame?.();
-      return true;
     };
     const firstDeadline = performance.now() + 2500;
     while (!stopped && !width && performance.now() < firstDeadline) {
-      render(await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token }));
+      runtimeStats.requests++;
+      let raw: ArrayBuffer;
+      try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps) }); }
+      catch { runtimeStats.failedRequests++; throw new Error("capture_frame_request_failed"); }
+      render(raw);
     }
     if (stopped || !width) throw new Error("desktop produced no frame");
     stream = canvas.captureStream(0);
@@ -97,9 +151,11 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     // Paint once with the capture track attached, including on an idle desktop.
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     video.requestFrame();
-    let fps = 60, lastPull = performance.now();
-    let timedFrames = 0;
-    const captureTiming = new CaptureTimingWindow();
+    // Startup baseline and decoder negotiation are excluded from steady-state request windows.
+    timingWindowStarted = performance.now();
+    resetRuntimeStats();
+    gpuTimingActive = true;
+    let lastPull = performance.now();
     const schedulePull = () => {
       timer = setTimeout(() => {
         timer = undefined;
@@ -109,21 +165,23 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     const poll = async () => {
       if (stopped) return;
       lastPull = performance.now();
+      let requestFailed = false;
       try {
         const replyStarted = performance.now();
-        const raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token });
+        runtimeStats.requests++;
+        let raw: ArrayBuffer;
+        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps) }); }
+        catch { runtimeStats.failedRequests++; requestFailed = true; throw new Error("capture_frame_request_failed"); }
         const replyMs = performance.now() - replyStarted;
         const renderStarted = performance.now();
         const submitted = render(raw, () => video.requestFrame());
         if (submitted) {
           captureTiming.add(replyMs, performance.now() - renderStarted);
-          timedFrames++;
-          if (timedFrames % 30 === 0) {
-            const summary = captureTiming.snapshot();
-            if (summary) onTiming?.(summary);
-          }
         }
+        if (runtimeStats.requests >= 30) reportTimings();
       } catch {
+        if (!requestFailed) runtimeStats.failedRequests++;
+        reportTimings();
         if (!stopped) { stop(); onFailure(); }
         return;
       }
@@ -131,7 +189,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     };
     schedulePull();
     return { stream, stop, setFrameRate: value => {
-      if (stopped || !Number.isFinite(value) || value < 1 || value > 60 || value === fps) return;
+      if (stopped || !Number.isFinite(value) || value < 1 || value > MAX_CAPTURE_FPS || value === fps) return;
       fps = value;
       if (timer !== undefined) { clearTimeout(timer); schedulePull(); }
     } };

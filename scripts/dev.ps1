@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 # Preserve a native tool's actual exit code even when the caller enabled PowerShell 7 native errors.
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$environmentNames = @("VITE_SIGNALING_URL", "SIGNALING_ADDR", "PUBLIC_BASE_URL", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE")
+$environmentNames = @("VITE_SIGNALING_URL", "SIGNALING_ADDR", "PUBLIC_BASE_URL", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "APP_ORIGINS")
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
   $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
@@ -29,7 +29,10 @@ try {
     # This mode is always a local, memory-backed preview, independent of deployment environment values.
     $env:SIGNALING_ADDR = "127.0.0.1:8080"
     $env:PUBLIC_BASE_URL = "http://localhost:8080"
+    $env:APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
     [Environment]::SetEnvironmentVariable("DATABASE_URL", $null, "Process")
+    [Environment]::SetEnvironmentVariable("TLS_CERT_FILE", $null, "Process")
+    [Environment]::SetEnvironmentVariable("TLS_KEY_FILE", $null, "Process")
     $seedPath = Join-Path $projectRoot ".local\admin-seed.json"
     if (Test-Path -LiteralPath $seedPath -PathType Leaf) {
       $env:LOCAL_ADMIN_SEED_FILE = $seedPath
@@ -44,15 +47,20 @@ try {
   } else {
     $serviceUri = $null
     if (![Uri]::TryCreate($SignalingUrl, [UriKind]::Absolute, [ref]$serviceUri) -or
-        $serviceUri.Scheme -notin @("http", "https") -or $serviceUri.UserInfo -or $serviceUri.Query -or $serviceUri.Fragment) {
-      throw "SignalingUrl must be an HTTP(S) URL without credentials, a query, or a fragment."
+        $serviceUri.Scheme -notin @("http", "https") -or $serviceUri.UserInfo -or $serviceUri.Query -or
+        $serviceUri.Fragment -or $serviceUri.AbsolutePath -ne "/") {
+      throw "SignalingUrl must be an HTTP(S) service root without credentials, paths, queries, or fragments."
+    }
+    if ($Mode -eq "Desktop" -and $serviceUri.Scheme -eq "http" -and
+        (($serviceUri.Host -notin @("localhost", "127.0.0.1")) -or $serviceUri.Port -ne 8080)) {
+      throw "Desktop HTTP development signaling is limited to the local loopback server on port 8080."
     }
     $npmCommand = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!$npmCommand) { throw "npm.cmd was not found. Install Node.js and add it to PATH." }
     $env:VITE_SIGNALING_URL = $SignalingUrl.TrimEnd("/")
     if ($Mode -eq "Desktop") {
       Write-Host "Opening the desktop client. Keep the existing signaling server running in its own terminal."
-      & $npmCommand.Source run tauri -- dev
+      & $npmCommand.Source run tauri:dev
     } else {
       Write-Host "Starting the browser preview at http://127.0.0.1:1420. Keep the existing signaling server running."
       & $npmCommand.Source run dev

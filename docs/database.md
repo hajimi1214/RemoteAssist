@@ -1,6 +1,12 @@
 # Database
 
-PostgreSQL migrations live in `server/migrations` and are embedded for the Go migration command.
+The canonical PostgreSQL migrations live in `server/internal/database/migrations` and are embedded by the Go migration command. Matching SQL files are mirrored in `server/migrations` for deployment inspection. Migration tests verify the mirrored copies stay identical. Migrations execute in sorted filename order in one PostgreSQL transaction under an advisory lock. The runner records applied versions and provides no automatic down-migration.
+
+Run `scripts/test-postgres-maintenance.ps1` to exercise local dump-header and Compose database-target validation without connecting to PostgreSQL.
+
+Migration 003 adds case-insensitive unique indexes for usernames and email addresses after the existing migration 002 adds user roles. It checks for case-folded duplicates before creating the indexes and fails with an actionable error without renaming or deleting accounts if conflicts exist. Normalize or resolve any such legacy accounts before retrying deployment.
+
+Migrations 001–003 were exercised through the Go migration runner against a temporary PostgreSQL 18.2 Windows server bound only to `127.0.0.1`. Clean repeat application, case-insensitive uniqueness, separate legacy duplicate username/email preflight failures, and transactional rollback without partial schema changes were checked. Production and Compose database instances remain unverified.
 
 ## Tables
 
@@ -22,8 +28,10 @@ $env:DATABASE_URL="postgres://remoteassist:replace-with-random-postgres-password
 Docker deployment:
 
 ```powershell
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
 ```
+
+Deployment database names must not contain `=` or start with `postgres://` or `postgresql://`. libpq treats those values as connection strings during PostgreSQL initialization, so the deployment verifier rejects them.
 
 ## Backup
 
@@ -31,8 +39,12 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --en
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
 ```
 
+The script takes the database named by `DATABASE_URL` after validating its Compose host, database, user and password against the PostgreSQL service settings. It writes a plain-SQL dump to a temporary file and replaces the requested output only after `pg_dump` exits successfully and the dump header is verified. The backup contains account and device records and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git.
+
 ## Restore
 
 ```powershell
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
 ```
+
+Stop the signaling service before restoring. The target database must be empty. By default, restore targets the database named by `DATABASE_URL`; supply `-DatabaseName` for a separate recovery target on the Compose PostgreSQL service. Restore uses `ON_ERROR_STOP` and one SQL transaction; a SQL error returns a nonzero result and rolls the transaction back. The script does not drop or recreate a database, so existing tables and rows remain in place if restoration fails. If signaling will use a separately created recovery database, set both `DATABASE_URL` and `POSTGRES_DB` to that database and run the deployment verifier before recreating signaling. Changing `POSTGRES_DB` on an initialized PostgreSQL volume does not create a database; use `createdb` first.

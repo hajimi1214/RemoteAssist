@@ -1,5 +1,36 @@
 # RemoteAssist
 
+![CI](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml/badge.svg?branch=main)
+
+RemoteAssist does not provide or require an author-operated public signaling or TURN service. Use it with a signaling service you operate, a trusted LAN test service, or a community service you have explicitly chosen. The desktop release does not silently select a third-party public server. See the [self-hosted deployment guide](docs/public-server-deployment.md) and [LAN test runbook](docs/lan-two-pc-runbook.md).
+
+Read the [Chinese project overview](README.zh-CN.md), [community guide](docs/community.md), [contribution guide](CONTRIBUTING.md), [support notes](SUPPORT.md), or [security policy](SECURITY.md). Report vulnerabilities through the [private reporting form](https://github.com/hajimi1214/RemoteAssist/security/advisories/new), not public Issues.
+
+Current GitHub publication status and remaining distribution work are summarized in the [publication readiness report](docs/publication-readiness.md).
+
+## Project status
+
+The current development version is `0.15.1-alpha`. RemoteAssist project code is licensed under [Apache-2.0](LICENSE). Third-party components remain under their own licenses. The dependency inventory and distribution notes are in [LICENSES.md](LICENSES.md) and [`docs/third-party-components.csv`](docs/third-party-components.csv). Windows packages are unsigned, and no public binary release has been published yet. Pull-request CI builds an unsigned Windows x64 test installer and checksum as a short-lived workflow artifact. That package includes the current license inventory, uses an example server address, and must be configured before use. It is not a formal release.
+
+## Quick start
+
+1. Open the [Releases page](https://github.com/hajimi1214/RemoteAssist/releases) for downloadable builds. No public installer release is available yet. Pull-request test builds are available only as short-lived CI artifacts. You can also [build the client from source](#build-the-windows-client).
+2. Start an HTTPS signaling service that you operate or have explicitly chosen. Follow the [self-hosted deployment guide](docs/public-server-deployment.md) for Go, PostgreSQL, Coturn and Caddy. The project does not run a public service for clients.
+3. Install RemoteAssist and open **Settings → Connection service**. Enter the HTTPS URL for your signaling service. Both computers must use the same server.
+4. Sign in to the same account on both Windows computers and connect from **My Devices**. To assist another user, the host creates a one-time code and the controller signs in with a separate account to use it.
+
+An HTTPS service is required for normal use. A development server uses loopback HTTP only on the local computer. For two computers on one trusted LAN, follow the certificate-validated [LAN test runbook](docs/lan-two-pc-runbook.md).
+
+## What works today
+
+- **Primary desktop target:** Windows 10/11 x64. Other desktop platforms are not verified.
+- **Connection flows:** same-account Windows devices and host-generated, single-use Remote Assist codes.
+- **Media and input:** primary-display video over WebRTC, with supported mouse and keyboard input. A host stays visible and can pause or stop control.
+- **Networking:** peers attempt direct WebRTC connectivity. TURN can relay traffic when direct connectivity fails. The server does not configure a public STUN provider by default. Same-LAN, public-network and TURN behavior have different verification status.
+- **Self-hosting:** the repository includes a Go signaling server, PostgreSQL persistence, Coturn, Caddy TLS proxy, Docker Compose configuration, migrations and backup/restore procedures.
+
+The product is alpha software. System audio, file transfer, clipboard synchronization and complete multi-monitor support are not implemented. Sustained high-resolution performance, physical input-to-display latency, a new-user installation on another PC, and public TURN operation remain unverified. See the [verification matrix](docs/verification-matrix.md), [known limitations](docs/known-limitations.md) and [architecture](docs/architecture.md).
+
 Version 0.15.1 adds a five-section settings center with search, precise mouse sensitivity input, confirmed preference reset and visible save outcomes. Local storage failures retain usable in-memory preferences for the current run. See the [settings UX design and validation notes](docs/settings-ux-0.15.md).
 
 Version 0.15 adds opt-in relative mouse capture for game camera control, a bounded coalescing path that preserves accumulated mouse deltas, a game-oriented encoder target, and fixed the draw-before-requestFrame ordering for partial desktop updates. Aliyun ECS/Coturn setup and test guidance and the game-streaming references are included. See [game-streaming research and acceptance notes](docs/game-streaming-research.md) and [Aliyun deployment](docs/aliyun-game-deployment.md). The game-profile Sharp ceiling now targets up to 1440p60 / 18 Mbps, with the bitrate cap scaled to the source pixel count and congestion-based downgrade still enabled. These are limits, not verified output. Physical game and real ECS/WAN behavior remain unverified. This version is video-only and the Windows SendInput mouse path is not physical HID/Raw Input, so it is not yet a complete game-streaming replacement.
@@ -32,6 +63,8 @@ Install the frontend dependencies once with `npm ci`. Run the local service and 
 
 `Server` binds only to `127.0.0.1:8080` and uses in-memory accounts and devices. `Desktop` runs Tauri, which starts its own Vite frontend; it connects to the existing signaling service at `http://localhost:8080`. It does not launch another service. Stop a mode with Ctrl+C in its terminal. Commands run in the foreground and return their exit status; the script restores its environment changes and the caller's working directory on exit. The script also works from another directory when invoked by its absolute path.
 
+For a LAN service, use the certificate-validated HTTPS setup in the [two-PC LAN runbook](docs/lan-two-pc-runbook.md). The separate `lan-test` debug installer and `-InsecureHttpTest` server mode send test credentials and tokens without transport encryption and are only for disposable, isolated tests.
+
 For a browser-only UI preview, use `Browser` **instead of** `Desktop` in terminal 2, then open `http://127.0.0.1:1420`:
 
 ```powershell
@@ -60,9 +93,15 @@ The seed bootstrap is accepted only for a numeric loopback listener with in-memo
 
 ## Windows Package
 
+### Build the Windows client
+
+There is no published installer yet. A Windows x64 development build requires Node.js 24, Go 1.26.11 and the stable Rust MSVC toolchain. Point it at an HTTPS signaling service you control:
+
 ```powershell
 .\scripts\package-windows.ps1 -SignalingUrl https://remoteassist.example.com
 ```
+
+The unsigned NSIS installer is written under `src-tauri\target\release\bundle\nsis\`. Verify its SHA-256 before sharing it. Windows may show an unknown-publisher warning because the project does not have a code-signing certificate.
 
 ## Public Server Deployment
 
@@ -70,11 +109,15 @@ The seed bootstrap is accepted only for a numeric loopback listener with in-memo
 Copy-Item deploy/.env.example deploy/.env
 notepad deploy/.env
 ./scripts/verify-deploy-config.ps1
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-build
 ```
 
 Do not hardcode TURN credentials in source. Put deployment secrets only in `deploy/.env` or equivalent server environment variables.
+
+TURN is optional for computers that can establish a direct connection, including typical same-LAN tests. When direct connectivity is blocked, configure your own Coturn service and advertise it through `TURN_URLS`. Keep `TURN_SECRET` private. The server issues short-lived TURN credentials to authenticated clients. Do not treat a successful signaling health check as evidence that a TURN allocation or media path works.
 
 Version 0.4 changes the signaling authentication protocol. Upgrade the server and both clients together; build the Windows package with your actual HTTPS signaling domain. Example-domain packages only validate packaging and cannot connect to your server.
 
@@ -85,3 +128,7 @@ See [research and decisions](docs/research-and-decisions-0.4.md) for the WebRTC 
 ## Safety Boundaries
 
 RemoteAssist does not provide remote shell, script execution, silent install, hidden operation, default autostart, UAC bypass, Defender evasion, credential capture, key logging, or post-session capture.
+
+## License and third-party notices
+
+RemoteAssist-authored project code is available under Apache-2.0. This grant does not replace the separate licenses that apply to third-party libraries, images, build tools or runtime components. Review [LICENSES.md](LICENSES.md) before redistributing binaries or container images. Release artifacts must include any notices and source offers required by their components.
