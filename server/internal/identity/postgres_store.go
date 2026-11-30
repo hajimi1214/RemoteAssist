@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -18,8 +19,12 @@ func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
 }
 
+func (s *PostgresStore) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
+}
+
 func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
-	db, err := sql.Open("postgres", databaseURL)
+	db, err := sql.Open("postgres", withDefaultPostgresConnectTimeout(databaseURL))
 	if err != nil {
 		return nil, err
 	}
@@ -28,6 +33,20 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func withDefaultPostgresConnectTimeout(databaseURL string) string {
+	parsedURL, err := url.Parse(databaseURL)
+	if err != nil || (parsedURL.Scheme != "postgres" && parsedURL.Scheme != "postgresql") {
+		return databaseURL
+	}
+
+	query := parsedURL.Query()
+	if query.Get("connect_timeout") == "" || query.Get("connect_timeout") == "0" {
+		query.Set("connect_timeout", "2")
+		parsedURL.RawQuery = query.Encode()
+	}
+	return parsedURL.String()
 }
 
 func (s *PostgresStore) CreateUser(ctx context.Context, user User) error {

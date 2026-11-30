@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +17,52 @@ import (
 	"time"
 
 	"remoteassist/server/internal/config"
+	"remoteassist/server/internal/identity"
 	"remoteassist/server/internal/session"
 )
+
+func TestHealthzReportsReadyWhenMemoryStoreIsAvailable(t *testing.T) {
+	app := testServer()
+	response := httptest.NewRecorder()
+	app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("health status = %d body=%s", response.Code, response.Body.String())
+	}
+	if response.Body.String() != "{\"status\":\"ok\"}\n" {
+		t.Fatalf("health response = %q", response.Body.String())
+	}
+}
+
+func TestHealthzFailsWhenIdentityStoreIsUnavailable(t *testing.T) {
+	cfg := testConfig()
+	store := identityStoreWithPingError{Store: identity.NewMemoryStore()}
+	identityService, err := identity.NewService(store, identity.ServiceConfig{
+		AccessSecret:  cfg.JWTSecret,
+		RefreshSecret: cfg.RefreshTokenSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewServer(cfg, session.NewStore(session.StoreConfig{CodeTTL: cfg.CodeTTL}), slog.Default(), identityService).Routes()
+	response := httptest.NewRecorder()
+	app.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("health status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusServiceUnavailable)
+	}
+	if response.Body.String() != "{\"status\":\"unavailable\"}\n" {
+		t.Fatalf("health response = %q", response.Body.String())
+	}
+}
+
+type identityStoreWithPingError struct {
+	identity.Store
+}
+
+func (s identityStoreWithPingError) Ping(context.Context) error {
+	return errors.New("database unavailable")
+}
 
 func TestSessionHTTPFlow(t *testing.T) {
 	app := testServer()

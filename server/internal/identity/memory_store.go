@@ -29,6 +29,10 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
+func (s *MemoryStore) Ping(ctx context.Context) error {
+	return ctx.Err()
+}
+
 func (s *MemoryStore) CreateUser(_ context.Context, user User) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -61,6 +61,7 @@ type AuditLog struct {
 }
 
 type Store interface {
+	Ping(ctx context.Context) error
 	CreateUser(ctx context.Context, user User) error
 	GetUserByLogin(ctx context.Context, login string) (User, error)
 	GetUserByID(ctx context.Context, id string) (User, error)

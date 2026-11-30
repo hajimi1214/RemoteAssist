@@ -46,6 +46,11 @@ Restore into an empty database after stopping the signaling service. See the [da
 
 ```powershell
 curl https://remoteassist.example.com/healthz
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps
 ```
+
+The signaling health endpoint pings its configured identity store. It returns HTTP 200 when PostgreSQL is reachable and HTTP 503 when the database cannot be reached. When `DATABASE_URL` omits `connect_timeout`, signaling adds a two-second PostgreSQL connection-establishment timeout so health failures return within the Compose probe window. An explicit nonzero `connect_timeout` in the URL is preserved. Keep an explicit value at or below four seconds to let the Compose probe receive the HTTP response within its wget timeout. In loopback development mode, readiness covers the in-memory store instead. This endpoint does not verify WebRTC media, P2P, or TURN allocation.
+
+Compose polls the signaling health check every 30 seconds. Its `depends_on: service_healthy` condition gates startup only. Docker Compose does not restart an already-running signaling container solely because its health status changes to unhealthy. After PostgreSQL recovers, the endpoint should return healthy again without restarting signaling. Check `docker compose ps` when diagnosing startup or recovery.
 
 Open TCP `80`, `443`, and `3478`, plus UDP `3478` and `49152-49200` on the server firewall and cloud security group.

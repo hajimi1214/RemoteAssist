@@ -90,7 +90,12 @@ This does not reverse database migrations. If the older image cannot use the new
 
 ```powershell
 curl https://remoteassist.example.com/healthz
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps
 ```
+
+Signaling `/healthz` pings the configured identity store. PostgreSQL-backed deployments return HTTP 200 while the database is reachable and HTTP 503 when it is not. If `DATABASE_URL` omits `connect_timeout`, signaling uses two seconds for PostgreSQL connection establishment. This bounds the cancellation connection used by the PostgreSQL driver when a health request times out. A nonzero explicit URL value is preserved. Keep an explicit value at or below four seconds so the Compose probe can receive the response within wget's timeout. The loopback development server uses an in-memory identity store, so its health result does not indicate PostgreSQL readiness. A successful health check does not verify WebRTC media, direct P2P, TURN allocation, or public network reachability.
+
+Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates initial startup and does not restart an already-running signaling process when its database later becomes unhealthy. The endpoint recovers when PostgreSQL becomes reachable again. Active sessions remain in signaling-process memory and can still be interrupted by an actual signaling restart.
 
 ## Logs
 

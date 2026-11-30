@@ -56,6 +56,10 @@ func NewService(store Store, cfg ServiceConfig) (*Service, error) {
 	return &Service{store: store, cfg: cfg}, nil
 }
 
+func (s *Service) Ping(ctx context.Context) error {
+	return s.store.Ping(ctx)
+}
+
 func (s *Service) Register(ctx context.Context, username, email, password string) (AuthResult, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	email = strings.ToLower(strings.TrimSpace(email))
