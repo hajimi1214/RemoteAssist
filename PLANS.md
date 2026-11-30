@@ -6,8 +6,8 @@ RemoteAssist is being developed as an open-source remote desktop platform that p
 
 - Application version: `0.15.1-alpha`
 - GitHub `main` rechecked on 2026-11-30: `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`
-- Task-entry checkout: `codex/publication-final-status` at `54d8e09b5b6217bcf8d5c0f02a60f8b319b06b9f`; clean, with documentation-only changes beyond `main`
-- Current-source G0 refresh branch: `codex/g0-current-source-review`
+- G0 accepted on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`
+- Current G1 branch: `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit and merged with the prior `codex/g1-lan-self-hosting` history
 - G0 refresh report: [`current-source review`](docs/g0-current-source-review-2026-11-30.md). The earlier [`G0 audit`](docs/g0-open-source-audit.md) remains the historical report.
 
 ## Staged roadmap
@@ -16,8 +16,8 @@ Complete and review each stage before starting the next one. Each stage needs a 
 
 | Stage | Scope | Current status | Gate |
 |---|---|---|---|
-| G0 | Source/security review, dependency and license inventory, feature-status matrix, technical debt, open-source release risks | Current-source refresh complete on 2026-11-30 and awaiting owner acceptance for this task. Historical G0 acceptance on 2026-11-28 remains recorded. See the [current-source review](docs/g0-current-source-review-2026-11-30.md). | Accept the refreshed evidence before further staged work |
-| G1 | Trusted LAN use, safe self-hosted signaling/database/TURN deployment, server configuration and recovery, two-Windows LAN acceptance | Prior work remains on `codex/g1-lan-self-hosting`; this G0 refresh did not extend it | Real two-PC LAN media/input, live Compose database recovery, and self-host server acceptance after the current G0 gate |
+| G0 | Source/security review, dependency and license inventory, feature-status matrix, technical debt, open-source release risks | PASS — current-source refresh formally accepted on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b`. See the [current-source review](docs/g0-current-source-review-2026-11-30.md). Historical G0 acceptance on 2026-11-28 remains in the earlier report. | Complete |
+| G1 | Trusted LAN use, safe self-hosted signaling/database/TURN deployment, server configuration and recovery, two-Windows LAN acceptance | IN PROGRESS on `codex/g1-lan-self-hosting-continuation`. Prior G1 implementation and evidence were merged from `codex/g1-lan-self-hosting`; see the [G1 progress report](docs/g1-progress-2026-11-30.md). | Trusted LAN HTTPS and real two-PC video/input; actual Compose database startup, migration, backup/restore; self-host deployment; authorization, disconnect and recovery checks |
 | G2 | End-to-end capture, encode, network, decode, presentation and input latency measurement and optimization | NOT STARTED | Repeatable measured performance on documented physical endpoints and network conditions |
 | G3 | Additional remote-desktop capabilities such as multi-display, audio, clipboard and file transfer | NOT STARTED | Design and acceptance for each feature, with authorization/privacy controls |
 | G4 | Security, long-duration stability, recovery, platform capability matrices and maintenance | NOT STARTED | Security/stability evidence for each supported platform |

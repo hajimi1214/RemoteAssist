@@ -1,14 +1,16 @@
 # Status
 
-## G0 current-source refresh — 2026-11-30
+## G0 accepted; G1 resumed — 2026-11-30
 
-- GitHub `main` was fetched and verified at `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`. The task-entry branch was clean at `54d8e09b5b6217bcf8d5c0f02a60f8b319b06b9f` and differed from `main` only in two documentation files.
-- The refreshed report is [`docs/g0-current-source-review-2026-11-30.md`](docs/g0-current-source-review-2026-11-30.md). It preserves the earlier accepted report as history and corrects the current status of installer CI, license inventory, and remaining release gaps.
+- Owner formally accepted G0 on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`. See [`docs/g0-current-source-review-2026-11-30.md`](docs/g0-current-source-review-2026-11-30.md).
+- G1 resumed on `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit. The complete prior `codex/g1-lan-self-hosting` branch history was merged non-fast-forward from `d8523e92f21990fe1c1624e438128d31c0aef98b`. The old branch remains intact.
+- GitHub branch tips were fetched before branching. At that point the accepted G0 branch was 4 commits ahead and the prior G1 branch was 79 commits ahead from merge base `2e4806f57ecef4bc295a6cdda2e9639a930443a8`.
+- The G0 refresh report records the latest source review and verification. The owner accepted that evidence at the G0 commit above before G1 resumed.
 - `npm run licenses:check` passes with 557 entries. The earlier G1 progress note below recorded 556 at that time.
 - CI now builds an unsigned, placeholder-configured Windows installer, creates a checksum, and uploads license files as sibling files in a 14-day artifact. There is no formal GitHub Release, and the installer payload does not embed those files.
 - Additional deployment debt: the signaling `/healthz` endpoint always returns success and does not test PostgreSQL connectivity, although Compose uses it as the service health check.
 - Current checks pass: frontend tests 128/128, frontend build, npm audit with 0 reported vulnerabilities, component inventory check, Go tests/Vet/module verification, Rust format/tests (25 passed and one visible-desktop smoke ignored), and Docker Compose configuration rendering. The current refresh report records environment limits.
-- The refresh is ready for owner acceptance. No G1 work was started or changed in this refresh. Prior G1 work remains on its own branch.
+- Existing G1.1 LAN HTTPS, G1.2 deployment operations, and M43 explicit ICE/STUN work are retained as implementation/evidence, not treated as completion of the G1 gate. Current work is tracked in [`docs/g1-progress-2026-11-30.md`](docs/g1-progress-2026-11-30.md). Real two-PC media/input and live Compose DB lifecycle checks remain outstanding.
 
 ## Historical G0 acceptance and G1 evidence
 

@@ -97,4 +97,4 @@ The project-level license and private vulnerability-reporting channel are presen
 
 ## G0 disposition
 
-The earlier G0 acceptance on 2026-11-28 remains historical. This current-source refresh is complete against GitHub `main` at `25b13df`, and its documentation changes are ready for owner review. No G1 work was started or modified in this refresh. Further staged work waits for acceptance of this updated G0 evidence.
+The earlier G0 acceptance on 2026-11-28 remains historical. The owner formally accepted this current-source refresh on 2026-11-30 at commit `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`. G1 then resumed on `codex/g1-lan-self-hosting-continuation`, based on the accepted G0 source and merged with the prior G1 branch. No G1 implementation was part of this report's G0 review scope.
