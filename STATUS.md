@@ -1,12 +1,22 @@
 # Status
 
-## G0 accepted; G1 in progress
+## G0 current-source refresh — 2026-11-30
+
+- GitHub `main` was fetched and verified at `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`. The task-entry branch was clean at `54d8e09b5b6217bcf8d5c0f02a60f8b319b06b9f` and differed from `main` only in two documentation files.
+- The refreshed report is [`docs/g0-current-source-review-2026-11-30.md`](docs/g0-current-source-review-2026-11-30.md). It preserves the earlier accepted report as history and corrects the current status of installer CI, license inventory, and remaining release gaps.
+- `npm run licenses:check` passes with 557 entries. The earlier G1 progress note below recorded 556 at that time.
+- CI now builds an unsigned, placeholder-configured Windows installer, creates a checksum, and uploads license files as sibling files in a 14-day artifact. There is no formal GitHub Release, and the installer payload does not embed those files.
+- Additional deployment debt: the signaling `/healthz` endpoint always returns success and does not test PostgreSQL connectivity, although Compose uses it as the service health check.
+- Current checks pass: frontend tests 128/128, frontend build, npm audit with 0 reported vulnerabilities, component inventory check, Go tests/Vet/module verification, Rust format/tests (25 passed and one visible-desktop smoke ignored), and Docker Compose configuration rendering. The current refresh report records environment limits.
+- The refresh is ready for owner acceptance. No G1 work was started or changed in this refresh. Prior G1 work remains on its own branch.
+
+## Historical G0 acceptance and G1 evidence
 
 - G0 accepted by the owner on 2026-11-28. The owner confirmed the bundled application icons were self-generated.
 - On 2026-11-30, following the owner's instruction to make the project open source, added the official Apache-2.0 license for RemoteAssist-authored project code. Third-party dependency licenses remain separate. GitHub reports the repository is already public, and private vulnerability reporting is now enabled. Binary notice packaging remains incomplete.
 - G1 work is on the separate branch `codex/g1-lan-self-hosting`. Initial scope is a documented, certificate-validated HTTPS signaling endpoint for trusted LAN tests, then self-host configuration/operations validation. Real two-Windows media/input, public HTTPS, and TURN acceptance remain pending.
 - G1.1 adds a TLS-enabled standalone LAN signaling mode and certificate setup/runbook. Go TLS tests, Python certificate/ACL tests, 128 frontend tests, production build, `npm audit`, PowerShell syntax, and Docker Compose validation pass. A local Windows Schannel check succeeded with TLS 1.2 and the LAN CRL, rejected the wrong IP SAN and TLS 1.1, then removed the temporary CA trust and stopped the test listeners. See [G1 LAN HTTPS report](docs/g1-lan-https-progress.md).
-- The optional LAN certificate helper's Python runtime and three pinned packages are recorded in the component inventory. The current inventory contains 556 components.
+- The optional LAN certificate helper's Python runtime and three pinned packages are recorded in the component inventory. At the time of that G1 follow-up, the inventory contained 556 components. The current check reports 557.
 - A normal unsigned Windows x64 Release package was built with `https://<lan-host-ip>:8443` configured. Portable EXE SHA-256 is `A42D844CD01AE589D6DB03C1B6BBDF5AC3897F72C98463085217066BBB2D6744` and NSIS SHA-256 is `5BE60678C3D95722B408DDC5C9E817E930C2BF05A4298F8A40D203394676EAF0`.
 - G1.2 hardens PostgreSQL backup/restore wrappers and deployment operations documentation. Compose rendering, live/recovery database checks, libpq connection-string-shaped database name rejection, HTTPS and app-origin/proxy validation, runtime override detection, and mocked Docker backup/restore integration pass. Docker Engine and real Compose PostgreSQL backup/restore remain NOT VERIFIED. See [G1 self-host operations progress](docs/g1-self-host-operations-progress.md).
 
