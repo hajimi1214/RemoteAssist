@@ -2,7 +2,16 @@
 
 RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面项目。项目作者不提供或运营公共信令服务器、TURN 服务器或中继流量服务。用户需要配置自己运营、信任且有权使用的服务端。桌面正式构建不会默认连接作者或未经用户选择的第三方公共服务器。
 
-项目目前仍处于 `0.15.1-alpha`。本仓库尚未选择项目级开源许可证，因此目前不能把源码描述为已经正式采用某一开源许可证。项目所有者确认图标由其本人生成。
+项目目前仍处于 `0.15.1-alpha`。RemoteAssist 自有项目代码采用 Apache License 2.0，见根目录的 [`LICENSE`](LICENSE)。第三方组件继续遵循各自许可证，清单见 [`LICENSES.md`](LICENSES.md) 和 [组件清单](docs/third-party-components.csv)。Windows 安装包未签名，目前还没有公开的二进制 Release。
+
+## 快速开始
+
+1. 先查看 [GitHub Releases](https://github.com/hajimi1214/RemoteAssist/releases)。当前还没有正式公开的安装包。PR 的 CI 会生成一个保留 14 天的未签名 Windows x64 测试安装包和 SHA256 文件，附带组件许可清单，需先配置自己的服务器后才能使用。它不是正式 Release。你也可以按下方步骤从源码构建。
+2. 准备一个你自行部署或明确选择的 HTTPS 信令服务。项目不提供作者运营的公共服务器。跟随[服务端部署指南](docs/public-server-deployment.md)启动信令、PostgreSQL、Coturn 和 Caddy。
+3. 打开 RemoteAssist，在“设置 → 连接服务”填写服务 HTTPS 地址。两台 Windows 设备必须使用同一个服务地址。
+4. 登录同一账号，在“我的设备”选择在线电脑开始连接。协助另一位用户时，由主机生成一次性连接码，控制端使用自己的账号输入连接码。
+
+**注意：** 当前 `main` 尚无正式 Release。通过 GitHub Releases 安装需要等首个安装包发布；也可以按[源码安装](#从源码构建-windows-客户端)自行构建。
 
 ## 当前功能
 
@@ -15,6 +24,8 @@ RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面�
 - Android ARM64 控制端构建路径已存在，但当前版本的真实设备验收仍待完成。
 
 功能状态和验证边界见[验证矩阵](docs/verification-matrix.md)及[已知限制](docs/known-limitations.md)。构建成功或合成浏览器回环不能替代第二台真实电脑、公网部署或 TURN 中继的验收。
+
+Windows 10/11 x64 是当前首要桌面目标。Android ARM64 控制端有构建路径，但尚未完成当前版本的真实设备验证；macOS 和 Linux 桌面尚未验证。系统音频、文件传输、剪贴板同步和完整多显示器支持尚未实现。持续高分辨率性能、物理输入到显示延迟、独立电脑安装、公网 P2P/TURN 仍需进一步验证。详见[架构说明](docs/architecture.md)、[验证矩阵](docs/verification-matrix.md)和[已知限制](docs/known-limitations.md)。
 
 ## 服务端选择与连接
 
@@ -50,6 +61,19 @@ npm run build
 .\scripts\test.ps1
 ```
 
+### 从源码构建 Windows 客户端
+
+需要 Node.js 24、Go 1.26.11 和 Windows 稳定版 Rust 工具链。构建会生成 x64 NSIS 安装程序。你必须指定自己的 HTTPS 信令服务地址；构建产物不会默认连接作者的服务。
+
+```powershell
+npm ci
+.\scripts\package-windows.ps1 -SignalingUrl "https://your-signaling.example.com"
+```
+
+安装包位于 `src-tauri\target\release\bundle\nsis\`。当前安装包未签名，请在分发前核对 SHA-256，并保留所用第三方依赖的许可声明。
+
+服务端可按仓库的 [自建部署指南](docs/public-server-deployment.md) 和 `deploy/` Compose 配置部署。默认不配置公共 STUN 服务。同一局域网连接不要求 TURN，公网或受限网络中继需要管理员自行部署 Coturn 并配置 `TURN_URLS`。
+
 ## 自建部署
 
 将 `deploy/.env.example` 复制为 `deploy/.env`，为域名、数据库密码、Token 签名密钥和 TURN 共享密钥设置唯一强随机值，然后运行部署配置校验和 Compose：
@@ -69,8 +93,14 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-bu
 
 RemoteAssist 不实现远程 Shell、命令或脚本执行、静默安装、隐藏运行、默认开机自启、UAC 绕过、Defender 规避、凭据抓取、键盘记录或会话结束后的采集。请勿在公开 Issue 中发布密码、Token、服务器密钥、屏幕画面或输入内容。
 
-项目的安全报告规则见 [`SECURITY.md`](SECURITY.md)。GitHub 私密漏洞接收尚未启用，公开发布前需要由仓库所有者配置。许可证状态、第三方依赖和未完成的开源准备事项见[G0 审计报告](docs/g0-open-source-audit.md)。
+项目的安全报告规则见 [`SECURITY.md`](SECURITY.md)。请通过[GitHub 私密漏洞报告表](https://github.com/hajimi1214/RemoteAssist/security/advisories/new)提交安全问题，不要在公开 Issue 或 PR 中披露漏洞详情，也不要附上真实屏幕画面、输入内容或凭据。第三方依赖及其许可见[`LICENSES.md`](LICENSES.md)和[G0 审计报告](docs/g0-open-source-audit.md)。
+
+## 许可证与第三方组件
+
+RemoteAssist 自有项目代码按 Apache-2.0 许可。第三方库、基础镜像和运行组件不自动纳入该许可，需按各自许可证使用。发布 Windows 或 Android 二进制前，请先核对 [`LICENSES.md`](LICENSES.md) 中的依赖清单和需要随包提供的许可证/声明。
 
 ## 参与项目
 
-开发环境、测试要求和补丁提交方式见[贡献指南](CONTRIBUTING.md)。提交 Issue 或 PR 前请阅读模板，并在已有测试上标明 `PASS`、`FAIL` 或 `NOT VERIFIED`。
+使用问题和社区讨论见[社区指南](docs/community.md)及 [GitHub Discussions](https://github.com/hajimi1214/RemoteAssist/discussions)。开发环境、测试要求和补丁提交方式见[贡献指南](CONTRIBUTING.md)。提交 Issue 或 PR 前请阅读模板，并在已有测试上标明 `PASS`、`FAIL` 或 `NOT VERIFIED`。
+
+当前 GitHub 发布状态、CI 测试包和正式二进制发布尚需完成的事项见[发布准备说明](docs/publication-readiness.md)。

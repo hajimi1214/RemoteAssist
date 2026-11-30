@@ -10,9 +10,11 @@ The source review covered React/TypeScript, Tauri configuration and capabilities
 
 ## Project state
 
+This section records the state at the 2026-11-28 audit date. Publication follow-up on 2026-11-30 added Apache-2.0 for RemoteAssist-authored code and enabled GitHub private vulnerability reporting. The owner had already confirmed that the bundled icons were self-generated. Third-party binary notices remain a release task.
+
 RemoteAssist already has substantial product implementation. The React/Tauri client, Rust Windows capture and input layer, Go signaling service, PostgreSQL-backed account/device store, WebRTC transport, and Coturn/Caddy deployment composition are present. The client allows the operator to configure a signaling service, uses P2P with TURN candidates as fallback, and contains a private-LAN-only HTTP test build path. The production desktop configuration does not embed an author-operated service address.
 
-The project is not yet ready to describe itself as a generally supported, released open-source platform. It has no project-level license or published release workflow. Contributor, support, conduct, changelog, and security-policy documents now exist, but the private vulnerability intake is not configured. Physical second-PC installation and control, public TLS deployment, and TURN relay operation remain unverified in the project records.
+At the audit date, the project was not ready to describe itself as a generally supported released platform. It had no project-level license or published release workflow. Contributor, support, conduct, changelog and security-policy documents existed, but the private vulnerability intake was not configured. Physical second-PC installation and control, public TLS deployment and TURN relay operation were unverified in the project records.
 
 ## Feature status
 
@@ -56,13 +58,13 @@ Open security and release risks:
 2. The Windows desktop LAN test build allows private-address HTTP with test credentials and uses a package-specific single-origin CSP. The Android LAN test package uses TLS with a host-scoped test CA. These test packages have dedicated build paths, and the regular Android client rejects cleartext traffic.
 3. Deployment secrets remain operator-managed. Actual TLS, firewall, database, TURN, and backup/restore operation has not been verified against public infrastructure.
 4. Local browser/client history is not an authoritative server audit record. Do not market it as one.
-5. `SECURITY.md` now documents that no private vulnerability-reporting channel is configured. The owner must enable GitHub private vulnerability reporting or publish a monitored private contact method before public launch.
+5. At the audit date, `SECURITY.md` documented that no private vulnerability-reporting channel was configured. GitHub private vulnerability reporting was enabled as part of the 2026-11-30 publication follow-up.
 
 No P0/P1 finding was established in this source review. This statement is limited to the reviewed code and tests. It is not a claim that the product has passed penetration testing.
 
 ## License review and recommendation
 
-There is currently no root `LICENSE` or other project-level grant. `LICENSES.md` records only a subset of dependencies and previously pointed readers to `Cargo.lock`, which does not contain license metadata. The resolved third-party component inventory is now in [`third-party-components.csv`](third-party-components.csv).
+At the audit date there was no root `LICENSE` or other project-level grant. The 2026-11-30 follow-up added Apache-2.0 for project-authored code. `LICENSES.md` records third-party components, and the resolved inventory is in [`third-party-components.csv`](third-party-components.csv).
 
 Two permissive options were evaluated:
 
@@ -73,7 +75,7 @@ Two permissive options were evaluated:
 
 The official Apache text describes both copyright and patent grants and redistribution notice conditions. The Open Source Initiative's MIT text requires retaining its copyright and permission notice. See the [Apache License 2.0 text](https://www.apache.org/licenses/LICENSE-2.0.txt) and [MIT License text](https://opensource.org/license/mit).
 
-Recommendation: select Apache-2.0 if the copyright holder confirms they have authority to license all project-owned source code. The audit does not add a `LICENSE` file because the owner has not selected the grant, and a license file would be a legal act. The owner confirmed on 2026-11-28 that they generated the bundled PNG and ICO. Both are 16×16 RGBA solid-color images with all 256 pixels equal to `#146C94`, and no third-party artwork is visible in their pixel data.
+Audit-date recommendation: Apache-2.0 was preferred because it includes an express contributor patent license and clear redistribution terms. On 2026-11-30, the owner instructed that the project be released as open source. The repository now includes the official Apache-2.0 text for project-authored code. Third-party code and notices remain under their own licenses. The owner confirmed on 2026-11-28 that they generated the bundled PNG and ICO. Both are 16×16 RGBA solid-color images with all 256 pixels equal to `#146C94`, and no third-party artwork is visible in their pixel data.
 
 The CI workflow pins each GitHub Action to an immutable commit. The pinned checkout v7.0.1, setup-node v7.1.0, and setup-go v6.2.0 action manifests were checked and declare the Node 24 runtime. This followed discovery that the previously pinned v4 actions still declared Node 20, which GitHub-hosted runners removed on 2026-09-23, as announced in the [GitHub Actions runtime notice](https://github.blog/changelog/2026-09-23-node-20-is-no-longer-available-in-github-actions/). Rust toolchain setup is also pinned to the observed `stable` branch commit. The pins were rechecked against repository contents on 2026-11-28 and should be deliberately refreshed when updating CI dependencies.
 
@@ -84,13 +86,12 @@ Dependency observations:
 - Go: 7 resolved modules. The module cache did not contain top-level license files for these source archives. Upstream license identities and source references are recorded in the component inventory.
 - Containers: the current Compose deployment references PostgreSQL, Coturn, Caddy, and the Go/Alpine build/runtime images. Their OS packages and bundled assets have mixed licenses. The repository does not produce a container SBOM.
 - Android and Windows builds also rely on third-party toolchains/runtime components. Gradle Wrapper distribution hash is pinned. WebView2 Evergreen is an installed Microsoft runtime and is not bundled by this project.
-- No downloaded web fonts or copied third-party remote-desktop implementation were found in the reviewed source. The project icon provenance remains undocumented.
+- No downloaded web fonts or copied third-party remote-desktop implementation were found in the reviewed source. The bundled icon provenance was confirmed by the owner on 2026-11-28.
 
 ## Open-source foundation gaps
 
-Not present in the audited source tree:
+Not present in the audited source tree at the audit date:
 
-- Project license and copyright notices.
 - Automated Windows artifact publishing and checksum manifest.
 - Automated multi-platform container SBOM refresh in CI and full license conclusions for all scanned package records.
 
@@ -116,7 +117,7 @@ Target-filtered Cargo trees confirm the Rust release dependencies differ by plat
 
 The Cargo target inventory contains nine package/version records with MPL-2.0 or multi-license expressions. Each crate archive SHA-256 matches `Cargo.lock`. The MPL notice is copied from Mozilla's official MPL 2.0 text with one trailing whitespace character normalized. The crosswalk records the original and included text hashes and the crate license files/header evidence. It does not select the LGPL option for `r-efi` because neither version is in a currently supported target graph.
 
-The repository now has English and Chinese project homepages, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, bug/feature Issue forms, and a PR template. The security policy explicitly states that no private vulnerability intake is configured. The English README states the no-author-operated-service model, and `PLANS.md` was replaced with the staged G0–G5 roadmap. The owner confirmed that the simple solid-color icons were self-generated. The project license remains unselected and no root license grant was added.
+At the audit date, the repository had English and Chinese project homepages, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, bug/feature Issue forms, and a PR template. The audit recorded that private vulnerability intake and a project license were not configured at that time. Follow-up dated 2026-11-30 added Apache-2.0 and enabled GitHub private vulnerability reporting. The owner confirmed that the simple solid-color icons were self-generated. `PLANS.md` records the staged G0–G5 roadmap.
 
 ## Validation performed for this audit
 
@@ -171,7 +172,7 @@ The initial parallel test attempt failed because the host exhausted its page fil
 
 ## Technical debt and release risks
 
-1. **P1 — No project license selected.** The icon creator is confirmed by the owner. The project cannot be redistributed as open-source until the source-code copyright authority and license grant are confirmed.
+1. **P1 — No project license selected at audit date.** Resolved by the 2026-11-30 Apache-2.0 follow-up for project-authored code.
 2. **P1 — No public vulnerability reporting route.** Security issues need a documented private intake process before broad distribution.
 3. **P1 — Unverified independent installation and real remote-control flow.** Current project evidence does not establish repeatable two-PC installation, stream stability, or input reliability.
 4. **P1 — Public HTTPS/TURN infrastructure unverified.** Self-hosting scripts and docs are implemented, but operational success is unknown.
@@ -183,4 +184,4 @@ The initial parallel test attempt failed because the host exhausted its page fil
 
 ## G0 disposition
 
-The source and workflow review, feature-status classification, dependency inventory, license comparison, technical debt list, and release risk list are recorded. The owner accepted G0 and authorized G1 on 2026-11-28, and confirmed the bundled icon images were self-generated. G0 is **PASS** for the audit and open-source-foundation stage. The project license remains unselected and private vulnerability reporting is not configured, so the repository is not ready for public redistribution. G1 began on the separate `codex/g1-lan-self-hosting` branch without creating a license grant.
+The source and workflow review, feature-status classification, dependency inventory, license comparison, technical debt list, and release risk list are recorded. The owner accepted G0 and authorized G1 on 2026-11-28, and confirmed the bundled icon images were self-generated. G0 is **PASS** for the audit and open-source-foundation stage. The audit-date license gap was resolved on 2026-11-30 by adding Apache-2.0 for project-authored code. Private vulnerability reporting, binary notice packaging, public deployment, TURN and current two-PC acceptance remain incomplete. G1 work continues on the separate `codex/g1-lan-self-hosting` branch.

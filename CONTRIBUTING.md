@@ -4,7 +4,7 @@ Thank you for considering a contribution. RemoteAssist is a visible, user-author
 
 ## Project status
 
-The project is currently `0.15.1-alpha`. The copyright holder has not yet selected a project-level license. Until that decision is made, do not add a license grant, CLA, copyright notice, third-party asset, or copied implementation on behalf of the project. Proposed contributions may be reviewed, but merging and redistribution must follow the repository owner's licensing decision.
+The project is currently `0.15.1-alpha` and project-authored code is licensed under Apache-2.0. By submitting a contribution intended for inclusion in this project, you agree that it is provided under Apache-2.0, including its contributor terms. Do not submit work you do not have the right to license. No separate CLA is currently required.
 
 The staged roadmap and acceptance boundaries are in [`PLANS.md`](PLANS.md). G0 was accepted on 2026-11-28 and G1 is in progress. Do not treat local builds as evidence of public-network or independent two-PC acceptance.
 
@@ -13,7 +13,7 @@ The staged roadmap and acceptance boundaries are in [`PLANS.md`](PLANS.md). G0 w
 - Search existing issues and documentation for the same behavior.
 - Keep one change focused and describe the user-visible or maintenance reason.
 - Never include passwords, API keys, signing material, access or refresh tokens, TURN credentials, private device identifiers, screen contents, or input contents.
-- Do not publicly post details of a security vulnerability. The repository's private vulnerability intake is not fully configured yet. Maintainers must establish it before public launch.
+- Do not publicly post details of a security vulnerability. Use GitHub's [private vulnerability-reporting form](https://github.com/hajimi1214/RemoteAssist/security/advisories/new) and follow [`SECURITY.md`](SECURITY.md).
 
 ## Development setup
 
@@ -69,4 +69,4 @@ Review the resulting license and version diff. Do not add runtime dependencies w
 
 ## Review and merge
 
-Maintainers review scope, test evidence, security boundaries, third-party licensing, and documentation. No CLA or contribution agreement has been established. The project owner must resolve the project license and contribution policy before accepting contributions for public redistribution.
+Maintainers review scope, test evidence, security boundaries, third-party licensing, and documentation. Do not imply that an unverified behavior, feature, or platform is supported.

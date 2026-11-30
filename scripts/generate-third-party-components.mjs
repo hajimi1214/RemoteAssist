@@ -221,6 +221,7 @@ const additionalComponents = [
   ["GitHub Action", "actions/checkout", "v7.0.1 @ 3d3c42e5aac5ba805825da76410c181273ba90b1", "direct", "MIT", "CI source checkout (Node 24 runtime)", ".github/workflows/ci.yml"],
   ["GitHub Action", "actions/setup-node", "v7.1.0 @ 949feb2413d6458794dcd2491c4babbbce0c15c1", "direct", "MIT", "CI Node.js setup (Node 24 runtime)", ".github/workflows/ci.yml"],
   ["GitHub Action", "actions/setup-go", "v6.2.0 @ 7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5", "direct", "MIT", "CI Go setup (Node 24 runtime)", ".github/workflows/ci.yml"],
+  ["GitHub Action", "actions/upload-artifact", "v4.6.2 @ ea165f8d65b6e75b540449e92b4886f43607fa02", "direct", "MIT", "PR Windows installer and checksum artifact", ".github/workflows/ci.yml"],
   ["GitHub Action", "dtolnay/rust-toolchain", "stable @ 39008827e6b4319a349e9a42dfc90579dd25f1ca", "direct", "MIT", "CI Rust toolchain setup", ".github/workflows/ci.yml"],
   ["build distribution", "Gradle Wrapper", "9.6.1-bin", "direct", "Apache-2.0", "Android build distribution, checksum pinned in wrapper properties", "src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties"],
   ["Python development runtime", "CPython", "3.12.x", "optional local LAN certificate helper; not bundled by RemoteAssist", "PSF-2.0", "Python runtime for LAN certificate generation", "https://docs.python.org/3/license.html"],

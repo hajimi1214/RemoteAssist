@@ -1,6 +1,6 @@
 # Third-Party Notices and License Inventory
 
-The project-level license for RemoteAssist source code has not been selected. Until the copyright holder chooses and applies one, this file records third-party components only and does not grant a license to the project itself.
+RemoteAssist-authored project code is licensed under Apache-2.0. See the root [`LICENSE`](LICENSE) file. This project license does not replace, relicense, or supersede any third-party component license. Each third-party component remains under its own recorded terms.
 
 ## Dependency inventory
 
@@ -24,7 +24,7 @@ The optional LAN certificate helper uses the pinned Python packages in [`scripts
 - Cargo package metadata declares SPDX license expressions for all 446 third-party crates. The graph includes MPL-2.0 crates and `r-efi` expressions that offer LGPL-2.1-or-later alongside permissive alternatives. Check the exact selected license obligations and source redistribution duties when defining a binary distribution process.
 - The Go application uses the standard library and seven external modules. Upstream module licenses are identified in the CSV. The cached module archives available in the audit environment did not contain standalone top-level license files for those modules, so preserve upstream attribution/source references in release notices.
 - `LICENSES.md` is not a substitute for the full license text of dependencies. Preserve notices and license texts required by each component when redistributing installers, Android packages, or container images.
-- The bundled PNG and ICO are each a 16×16 RGBA solid-color image, present in Git history since the initial MVP commit `4c4b175` dated 2026-06-07. The project owner confirmed on 2026-11-28 that they generated both images. No third-party artwork is visible in the pixel data. The source-code project license remains unselected.
+- The bundled PNG and ICO are each a 16×16 RGBA solid-color image, present in Git history since the initial MVP commit `4c4b175` dated 2026-06-07. The project owner confirmed on 2026-11-28 that they generated both images. No third-party artwork is visible in the pixel data.
 - No external web font, downloaded image library, copied remote-desktop implementation, proprietary codec SDK, or third-party UI source was found in the reviewed frontend/native source and build manifests. This is a source review, not a forensic scan of every generated Android/Windows build artifact.
 
 ## Build and runtime components

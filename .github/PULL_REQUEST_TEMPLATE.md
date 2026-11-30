@@ -24,4 +24,4 @@ Describe protocol, deployment, migration, platform, or user-documentation impact
 
 ## Licensing
 
-List new dependencies, assets, or copied material and their license/provenance evidence. Do not add license grants or assume a project license has been selected.
+List new dependencies, assets, or copied material and their license/provenance evidence. Project-authored code is licensed under Apache-2.0. Preserve separate third-party notices and source obligations.
