@@ -6,8 +6,9 @@ Status checked 2026-11-30 against the public GitHub repository and the current d
 
 - Repository: [hajimi1214/RemoteAssist](https://github.com/hajimi1214/RemoteAssist)
 - GitHub visibility: public
-- Default branch: `main`, currently at `71b536032127c0be051b0cbe05f57802454ebe3c`
+- Default branch: `main`
 - Publication PR: [#1](https://github.com/hajimi1214/RemoteAssist/pull/1), merged after all seven PR checks passed
+- Download-path PR: [#2](https://github.com/hajimi1214/RemoteAssist/pull/2), merged after all seven PR checks passed
 - Post-merge main CI: all seven checks passed
 - Current application version: `0.15.1-alpha`
 - Project-authored code license: Apache-2.0 in the root [`LICENSE`](../LICENSE)
