@@ -8,6 +8,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Preserved usable in-memory preferences when local persistence fails and reports that limitation in the UI.
 - Host-side direct sessions now expose sender and capture diagnostics for comparing encoder, queue, and capture timing against controller-side receive/presentation measurements.
 - Signaling no longer advertises a public STUN service by default. Server operators can explicitly configure their chosen STUN/STUNS endpoints through `STUN_URLS`.
+- Signaling startup validates TURN URL syntax and REST-secret separation before opening the service.
 - Signaling reports PostgreSQL readiness, and Compose health checks validate Caddy configuration and Coturn's local UDP listener.
 - Changing signaling services waits for Windows stored credentials to clear. A credential-store failure keeps the previous service address active.
 - Added the Apache-2.0 license for RemoteAssist-authored project code and a CI-built unsigned Windows installer/checksum artifact for pull requests.
