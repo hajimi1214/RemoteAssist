@@ -94,8 +94,25 @@ jobs:
           cache: npm
       - run: npm ci
       - run: rustup update stable --no-self-update
-      - run: .\scripts\package-windows.ps1 -SignalingUrl "https://configure-your-server.invalid"
+      - name: Build Windows installer
         shell: pwsh
+        run: |
+          try {
+            .\scripts\package-windows.ps1 -SignalingUrl "https://configure-your-server.invalid"
+            if ($LASTEXITCODE -ne 0) { throw "package-windows.ps1 returned exit code $LASTEXITCODE" }
+          } catch {
+            $line = $_.InvocationInfo.ScriptLineNumber
+            $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
+            $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+            if (![string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+              try {
+                [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "Windows installer build failed at $scriptName line $line. $message`n", [System.Text.UTF8Encoding]::new($false))
+              } catch {
+                Write-Warning "Could not append Windows installer failure context to the GitHub Step Summary."
+              }
+            }
+            throw
+          }
       - name: Create installer checksum
         shell: pwsh
         run: |

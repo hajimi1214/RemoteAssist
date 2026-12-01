@@ -78,6 +78,16 @@ function Assert-LanRejectedBeforeGo([string]$CaseName, [string]$ExpectedMessage,
   Write-Host "PASS LAN validation rejects $CaseName before launching Go"
 }
 
+function Add-GitHubStepSummaryLine([string]$Line) {
+  $summaryPath = [Environment]::GetEnvironmentVariable("GITHUB_STEP_SUMMARY", "Process")
+  if ([string]::IsNullOrWhiteSpace($summaryPath)) { return }
+  try {
+    [System.IO.File]::AppendAllText($summaryPath, "$Line`n", [System.Text.UTF8Encoding]::new($false))
+  } catch {
+    Write-Warning "Could not append LAN fixture failure context to the GitHub Step Summary."
+  }
+}
+
 $mockGoSource = @'
 package main
 
@@ -278,6 +288,12 @@ try {
   Assert-LanRejectedBeforeGo "missing TLS file" "TLS file does not exist" @{
     Address = $privateAddress; Port = $port; TlsCertFile = (Join-Path $temporaryRoot "missing.cert.pem"); TlsKeyFile = $tlsKeyPath
   }
+} catch {
+  $line = $_.InvocationInfo.ScriptLineNumber
+  $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
+  $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+  Add-GitHubStepSummaryLine "LAN environment fixture failed at $scriptName line $line. $message"
+  throw
 } finally {
   $env:PATH = $previousPath
   foreach ($name in @($environmentNames) + @($testControlNames)) {

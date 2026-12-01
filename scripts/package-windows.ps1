@@ -3,6 +3,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Preserve the native tool's exit code for the explicit check below, including under PowerShell 7.3+.
+$PSNativeCommandUseErrorActionPreference = $false
 if ($SignalingUrl) {
   $serviceUri = $null
   if (![Uri]::TryCreate($SignalingUrl, [UriKind]::Absolute, [ref]$serviceUri) -or $serviceUri.Scheme -ne "https" -or $serviceUri.UserInfo -or $serviceUri.Query -or $serviceUri.Fragment -or $serviceUri.AbsolutePath -ne "/") { throw "SignalingUrl must be an HTTPS service origin without credentials, paths or parameters." }
@@ -28,6 +30,19 @@ try {
   }
   Write-Host "Portable Windows EXE: $portable"
   Write-Host "Windows installer: $installer"
+} catch {
+  $line = $_.InvocationInfo.ScriptLineNumber
+  $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
+  $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+  $summaryPath = [Environment]::GetEnvironmentVariable("GITHUB_STEP_SUMMARY", "Process")
+  if (![string]::IsNullOrWhiteSpace($summaryPath)) {
+    try {
+      [System.IO.File]::AppendAllText($summaryPath, "Windows package script failed at $scriptName line $line. $message`n", [System.Text.UTF8Encoding]::new($false))
+    } catch {
+      Write-Warning "Could not append Windows package failure context to the GitHub Step Summary."
+    }
+  }
+  throw
 } finally {
   Pop-Location
   $env:PATH = $previousPath

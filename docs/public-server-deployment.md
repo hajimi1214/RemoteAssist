@@ -95,11 +95,9 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps
 
 Signaling `/healthz` pings the configured identity store. PostgreSQL-backed deployments return HTTP 200 while the database is reachable and HTTP 503 when it is not. If `DATABASE_URL` omits `connect_timeout`, signaling uses two seconds for PostgreSQL connection establishment. This bounds the cancellation connection used by the PostgreSQL driver when a health request times out. A nonzero explicit URL value is preserved. Keep an explicit value at or below four seconds so the Compose probe can receive the response within wget's timeout. The loopback development server uses an in-memory identity store, so its health result does not indicate PostgreSQL readiness. A successful health check does not verify WebRTC media, direct P2P, TURN allocation, or public network reachability.
 
-Coturn's container health check sends an unauthenticated STUN Binding request to its configured local `TURN_RELAY_IP:3478` UDP listener. A healthy result verifies listener responsiveness only. It does not verify TURN REST authentication, relay-port allocation, public firewall/NAT behavior, or media forwarding.
+Coturn's container health check sends an unauthenticated STUN Binding request to its configured local `TURN_RELAY_IP:3478` UDP listener. `docker compose up --wait` waits for this response along with the other configured service health checks. A healthy result verifies listener responsiveness only. It does not verify TURN REST authentication, relay-port allocation, public firewall/NAT behavior, or media forwarding.
 
 Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates initial startup and does not restart an already-running signaling process when its database later becomes unhealthy. The endpoint recovers when PostgreSQL becomes reachable again. Active sessions remain in signaling-process memory and can still be interrupted by an actual signaling restart.
-
-Coturn's healthcheck sends an unauthenticated STUN Binding request to the configured local UDP listener. `docker compose up --wait` waits for this response along with the other service health checks. It does not verify TURN REST credentials or a relayed media allocation.
 
 ## Logs
 
