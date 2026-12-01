@@ -41,6 +41,24 @@ function Assert-ParentEnvironmentRestored {
   }
 }
 
+function Assert-LanRejectedBeforeGo([string]$CaseName, [string]$ExpectedMessage, [System.Collections.IDictionary]$Arguments) {
+  if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
+  $rejected = $false
+  try {
+    & (Join-Path $PSScriptRoot "dev-lan.ps1") @Arguments
+  } catch {
+    if ($_.Exception.Message -like "*$ExpectedMessage*") {
+      $rejected = $true
+    } else {
+      throw "LAN validation case '$CaseName' returned an unexpected error: $($_.Exception.Message)"
+    }
+  }
+  if (!$rejected) { throw "LAN validation case '$CaseName' was not rejected." }
+  if (Test-Path -LiteralPath $capturePath) { throw "LAN validation case '$CaseName' launched the mock Go child." }
+  Assert-ParentEnvironmentRestored
+  Write-Host "PASS LAN validation rejects $CaseName before launching Go"
+}
+
 $mockGoSource = @'
 package main
 
@@ -220,6 +238,38 @@ try {
   }
   Assert-ParentEnvironmentRestored
   Write-Host "PASS LAN mode restores caller environment after child failure"
+
+  $assignedAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddress)
+  $unassignedPrivateAddress = $null
+  foreach ($candidate in @("10.254.253.252", "172.31.254.253", "192.168.254.252")) {
+    if ($candidate -notin $assignedAddresses) { $unassignedPrivateAddress = $candidate; break }
+  }
+  if (!$unassignedPrivateAddress) { throw "Could not select an unassigned RFC1918 IPv4 address for validation coverage." }
+
+  Assert-LanRejectedBeforeGo "non-private address" "Address must be an RFC1918 private LAN IPv4 address" @{
+    Address = "8.8.8.8"; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  Assert-LanRejectedBeforeGo "unassigned private address" "Address is not assigned to this computer" @{
+    Address = $unassignedPrivateAddress; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  Assert-LanRejectedBeforeGo "port below the permitted range" "Port must be between 1024 and 65535" @{
+    Address = $privateAddress; Port = 1023; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  Assert-LanRejectedBeforeGo "port above the permitted range" "Port must be between 1024 and 65535" @{
+    Address = $privateAddress; Port = 65536; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  Assert-LanRejectedBeforeGo "missing TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
+    Address = $privateAddress; Port = $port
+  }
+  Assert-LanRejectedBeforeGo "incomplete TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
+    Address = $privateAddress; Port = $port; TlsCertFile = $tlsCertificatePath
+  }
+  Assert-LanRejectedBeforeGo "HTTP mode with TLS files" "Insecure HTTP test mode cannot be combined with TLS files" @{
+    Address = $privateAddress; Port = $port; InsecureHttpTest = $true; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  Assert-LanRejectedBeforeGo "missing TLS file" "TLS file does not exist" @{
+    Address = $privateAddress; Port = $port; TlsCertFile = (Join-Path $temporaryRoot "missing.cert.pem"); TlsKeyFile = $tlsKeyPath
+  }
 } finally {
   $env:PATH = $previousPath
   foreach ($name in @($environmentNames) + @($testControlNames)) {
