@@ -261,12 +261,21 @@ try {
     if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
     $env:REMOTEASSIST_TEST_GO_EXIT = "37"
     if ($Phase -in @("All", "ChildExitProcess", "ChildExitInvocation")) {
-      & $mockGoPath
-      $directExitCode = $LASTEXITCODE
+      $directExitCode = $null
+      $directInvocationError = $null
+      try {
+        & $mockGoPath
+        $directExitCode = $LASTEXITCODE
+      } catch {
+        $directInvocationError = $_
+        $directExitCode = $_.Exception.ExitCode
+      }
+      if ($directExitCode -ne 37) {
+        $invocationMessage = if ($directInvocationError) { $directInvocationError.Exception.Message } else { "no invocation exception was recorded" }
+        throw "Mock Go executable exit status was '$directExitCode' instead of 37. $invocationMessage"
+      }
+
       if ($Phase -eq "ChildExitProcess") {
-        if ($directExitCode -ne 37) {
-          throw "Mock Go executable returned exit code $directExitCode instead of 37 when launched directly."
-        }
         Write-Host "PASS mock Go executable returned exit code 37"
       }
     }
@@ -276,9 +285,6 @@ try {
         throw "Mock Go executable did not write its snapshot when launched directly."
       }
       Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "37" }
-      if ($directExitCode -ne 37) {
-        throw "Mock Go executable returned exit code $directExitCode instead of 37 when launched directly."
-      }
       Write-Host "PASS mock Go executable wrote its snapshot and returned exit code 37"
     }
 
