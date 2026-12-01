@@ -106,6 +106,7 @@ func main() {
         "SESSION_CODE_TTL", "SESSION_ACTIVE_TTL", "WS_MAX_MESSAGE_BYTES", "RATE_LIMIT_PER_MINUTE",
         "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "TURN_CREDENTIAL_TTL", "TRUSTED_PROXY_CIDRS",
         "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "VITE_SIGNALING_URL",
+        "REMOTEASSIST_TEST_GO_EXIT",
     }
     values := make(map[string]string, len(names))
     for _, name := range names {
@@ -259,20 +260,27 @@ try {
   if ($Phase -in @("All", "ChildExit")) {
     if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
     $env:REMOTEASSIST_TEST_GO_EXIT = "37"
-    $lanFailure = $false
+    $lanExitCode = $null
+    $lanInvocationError = $null
     try {
       & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
-      $lanFailure = $LASTEXITCODE -eq 37
+      $lanExitCode = $LASTEXITCODE
     } catch {
-      $lanFailure = $true
+      $lanInvocationError = $_
     }
-    if (!$lanFailure) { throw "LAN mode did not preserve the mocked child failure status." }
     Assert-ChildValues @{
       TURN_URLS = ""
       TURN_SECRET = ""
       JWT_SECRET = ""
       REFRESH_TOKEN_SECRET = ""
       STUN_URLS = ""
+      REMOTEASSIST_TEST_GO_EXIT = "37"
+    }
+    if ($lanInvocationError) {
+      throw "LAN mode raised while handling the mocked child exit 37: $($lanInvocationError.Exception.Message)"
+    }
+    if ($lanExitCode -ne 37) {
+      throw "LAN mode returned child exit code $lanExitCode instead of 37."
     }
     Assert-ParentEnvironmentRestored
     Write-Host "PASS LAN mode restores caller environment after child failure"
