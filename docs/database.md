@@ -6,7 +6,7 @@ Run `scripts/test-postgres-maintenance.ps1` to exercise local dump-header and Co
 
 Migration 003 adds case-insensitive unique indexes for usernames and email addresses after the existing migration 002 adds user roles. It checks for case-folded duplicates before creating the indexes and fails with an actionable error without renaming or deleting accounts if conflicts exist. Normalize or resolve any such legacy accounts before retrying deployment.
 
-Migrations 001–003 were exercised through the Go migration runner against a temporary PostgreSQL 18.2 Windows server bound only to `127.0.0.1`. Clean repeat application, case-insensitive uniqueness, separate legacy duplicate username/email preflight failures, and transactional rollback without partial schema changes were checked. Production and Compose database instances remain unverified.
+Migrations 001–003 were exercised through the Go migration runner against a temporary PostgreSQL 18.2 Windows server bound only to `127.0.0.1`. Clean repeat application, case-insensitive uniqueness, separate legacy duplicate username/email preflight failures, and transactional rollback without partial schema changes were checked. On 2026-11-30, an isolated Docker Compose PostgreSQL 16.16 instance also applied all three migrations during signaling startup. A backup restored the migration records and a disposable signaling-API account into a separate empty recovery database. This verifies the documented local Compose path on that host. Production deployment and operator-owned infrastructure remain unverified.
 
 ## Tables
 

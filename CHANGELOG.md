@@ -8,6 +8,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Preserved usable in-memory preferences when local persistence fails and reports that limitation in the UI.
 - Host-side direct sessions now expose sender and capture diagnostics for comparing encoder, queue, and capture timing against controller-side receive/presentation measurements.
 - Signaling no longer advertises a public STUN service by default. Server operators can explicitly configure their chosen STUN/STUNS endpoints through `STUN_URLS`.
+- The signaling health endpoint reports PostgreSQL readiness, and the Compose Caddy health check validates the mounted Caddy configuration.
 - Added the Apache-2.0 license for RemoteAssist-authored project code and a CI-built unsigned Windows installer/checksum artifact for pull requests.
 - Physical Windows acceptance, Android device validation, public deployment, TURN relay behavior, and end-to-end latency remain unverified.
 

@@ -1,6 +1,6 @@
 # Status
 
-## G0 accepted; G1 resumed — 2026-11-30
+## G0 accepted; G1 continued — updated 2026-12-01
 
 - Owner formally accepted G0 on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`. See [`docs/g0-current-source-review-2026-11-30.md`](docs/g0-current-source-review-2026-11-30.md).
 - G1 resumed on `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit. The complete prior `codex/g1-lan-self-hosting` branch history was merged non-fast-forward from `d8523e92f21990fe1c1624e438128d31c0aef98b`. The old branch remains intact.
@@ -8,9 +8,10 @@
 - The G0 refresh report records the latest source review and verification. The owner accepted that evidence at the G0 commit above before G1 resumed.
 - Live local Compose PostgreSQL acceptance passed using the isolated `remoteassist-g1-acceptance-20261130` project. All three migrations ran. A plain-SQL backup restored the migrations and disposable API-created account into a separate empty database.
 - The signaling `/healthz` check now pings the identity store with a two-second deadline. PostgreSQL URLs receive a bounded `connect_timeout=2` default unless an operator sets a nonzero value. Live Compose stop returned HTTP 503 in two seconds; five failed probes moved signaling to unhealthy. Restart restored HTTP 200 and healthy status. Compose does not automatically restart an already-running signaling container solely because its health status changes.
-- Current continuation checks pass: npm tests 128/128, TypeScript/Vite build, 557-component inventory check, Go tests/vet/module verification, deployment and PostgreSQL wrapper tests, Rust format and 25 tests (one visible-desktop test ignored), and normal unsigned Windows x64 packaging.
-- A local two-day IP-SAN HTTPS listener on `192.168.0.101:8443` passed Windows Schannel validation after temporary CurrentUser CA trust. The live authenticated ICE-config endpoint returned an empty server list with STUN/TURN unset. Direct-session API authorization and device revocation passed, without physical media/input.
-- The temporary Windows installer and public CA material are staged under ignored `.local` and served only on the LAN test port. On `.100`, port reachability, CA verification, interactive install, video/input, route and measured delays are still pending. Public P2P/TURN remain outside the available environment. See [`docs/g1-progress-2026-11-30.md`](docs/g1-progress-2026-11-30.md).
+- Current continuation checks pass: npm tests 128/128, TypeScript/Vite build, 557-component inventory check, Go tests/vet/module verification and race detector, deployment and PostgreSQL wrapper tests, Rust format and 25 tests (one visible-desktop test ignored), and normal unsigned Windows x64 packaging.
+- A local two-day IP-SAN HTTPS listener on `192.168.0.101:8443` passed Windows Schannel validation after temporary CurrentUser CA trust. The live authenticated ICE-config endpoint returned an empty server list with STUN/TURN unset. Direct-session API authorization and device revocation passed, without physical media/input. The test listener is stopped and the temporary CA has been removed from the current user's root store.
+- The unsigned Windows installer and public CA material remain staged under ignored `.local`; ports 8443 and 8090 are stopped. The user deferred `.100` testing in this turn, so second-PC reachability, installation, video/input, selected route and measured delays remain unverified. Public P2P/TURN remain outside the available environment. See [`docs/g1-progress-2026-11-30.md`](docs/g1-progress-2026-11-30.md).
+- On 2026-12-01, current Go race, deployment verifier, PostgreSQL wrapper fixtures, and mounted Caddyfile validation passed. Compose now checks Caddy configuration with `caddy validate`; this does not prove external HTTPS reachability. Status and database documentation were reconciled with the Compose recovery evidence.
 - Existing G1.1 HTTPS, G1.2 self-host operations, and M43 explicit ICE/STUN changes are retained and reused. Their older reports remain dated evidence, separate from current acceptance.
 
 ## Historical G0 acceptance and prior G1 evidence
@@ -21,13 +22,13 @@
 - G1.1 adds a TLS-enabled standalone LAN signaling mode and certificate setup/runbook. Go TLS tests, Python certificate/ACL tests, 128 frontend tests, production build, `npm audit`, PowerShell syntax, and Docker Compose validation pass. A local Windows Schannel check succeeded with TLS 1.2 and the LAN CRL, rejected the wrong IP SAN and TLS 1.1, then removed the temporary CA trust and stopped the test listeners. See [G1 LAN HTTPS report](docs/g1-lan-https-progress.md).
 - The optional LAN certificate helper's Python runtime and three pinned packages are recorded in the component inventory. At the time of that G1 follow-up, the inventory contained 556 components. The current check reports 557.
 - A normal unsigned Windows x64 Release package was built with `https://<lan-host-ip>:8443` configured. Portable EXE SHA-256 is `A42D844CD01AE589D6DB03C1B6BBDF5AC3897F72C98463085217066BBB2D6744` and NSIS SHA-256 is `5BE60678C3D95722B408DDC5C9E817E930C2BF05A4298F8A40D203394676EAF0`.
-- G1.2 hardens PostgreSQL backup/restore wrappers and deployment operations documentation. Compose rendering, live/recovery database checks, libpq connection-string-shaped database name rejection, HTTPS and app-origin/proxy validation, runtime override detection, and mocked Docker backup/restore integration pass. Docker Engine and real Compose PostgreSQL backup/restore remain NOT VERIFIED. See [G1 self-host operations progress](docs/g1-self-host-operations-progress.md).
+- G1.2 hardens PostgreSQL backup/restore wrappers and deployment operations documentation. Compose rendering, live/recovery database checks, libpq connection-string-shaped database name rejection, HTTPS and app-origin/proxy validation, runtime override detection, and mocked Docker backup/restore integration pass. Current-source live Compose migration, health recovery, backup and isolated restore were verified on 2026-11-30. Public operator deployment remains unverified. See [G1 self-host operations progress](docs/g1-self-host-operations-progress.md) and [G1 continuation report](docs/g1-progress-2026-11-30.md).
 
 ## M43 — two-PC LAN follow-up and explicit ICE configuration
 
 - Removed the implicit `stun.l.google.com:19302` server default. `STUN_URLS` now configures operator-selected STUN/STUNS endpoints, Compose and the deployment verifier carry and validate it, and LAN mode clears inherited values unless `-StunUrls` is explicitly supplied. An authenticated ICE-config response is `[]` when STUN and TURN are absent, allowing same-LAN candidates without contacting a public provider.
 - PASS: Go tests across all server packages, `go vet ./...`, deployment verifier tests including malformed and empty `STUN_URLS`, and a live TLS API registration/ICE-config/logout smoke returning an empty array. The live smoke used a generated one-use account and did not store credentials in files or logs.
-- Confirmed `.100` is a separate Windows PC (`DESKTOP-6JPA9U0`) on the same subnet as `.101`. It answered ICMP in 1 ms and exposed SMB; `.100` did not have the RemoteAssist test ports open when checked. The `.101` HTTPS signaling service now runs current source on 8443, and port 8090 serves only the public CA, manifest, CRL, and installer.
+- Historical check: `.100` is a separate Windows PC (`DESKTOP-6JPA9U0`) on the same subnet as `.101`. It answered ICMP in 1 ms and exposed SMB; `.100` did not have the RemoteAssist test ports open when checked. A later `.101` LAN test served HTTPS signaling on 8443 and public CA/manifest/CRL/installer material on 8090. Those listeners have since been stopped.
 - Rebuilt the current unsigned Windows x64 Release installer with `CARGO_BUILD_JOBS=1`. Build passed in 5m29s after an earlier unconstrained build had failed from virtual-memory pressure. The served installer is 2,432,808 bytes with SHA-256 `6AB8004C827E2F64DDEB1574D9BA6D8C72465861BC58FEF5A4B8E38C689266DA`; downloading it back over HTTP matched the built artifact. CA SHA-256 is `fadd70e86c9d59dff3f3170214e896bf29c3d9d0168fcf9a23420072a52671c1` and expires 2026-11-30 16:39 Asia/Shanghai.
 - NOT VERIFIED: `.100`-initiated TCP reachability to `.101`, certificate installation on `.100`, application login/device registration, selected ICE route, first-frame time, video, input, disconnect, and the cause of first-seconds/page-switch delay. No firewall or certificate trust settings were changed. The new package includes current sender/receiver diagnostics for that reproduction.
 
@@ -99,11 +100,11 @@
 - The separate current LAN debug installer remains configured for `.101:8080`, 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`.
 - `cargo clippy --locked --all-targets -- -D warnings` is not clean due the documented existing lints; no source auto-fixes were applied.
 
-## M39 — awaiting interactive Windows acceptance
+## M39 — historical snapshot of pending interactive Windows acceptance
 
-- Rechecked Windows app discovery and the known `.100` peer. No targetable RemoteAssist desktop window or registered peer device is present; `.100` TCP 8080/8090 remain unreachable from this host. The `.101` health endpoint remains HTTP 200 and its two LAN test services stay available.
+- At that earlier check, no targetable RemoteAssist desktop window or registered peer device was present; `.100` TCP 8080/8090 were unreachable from this host. The `.101` health endpoint returned HTTP 200 and the LAN test services were available at that time. They have since been stopped.
 - The local capture runner cannot open the Windows input desktop (`OpenInputDesktop` returns access denied), and DXGI fallback returns `E_ACCESSDENIED`. A normal user-launched, unlocked desktop is required to distinguish runner isolation from a product capture issue.
-- Remaining acceptance requires the user to start RemoteAssist on the Windows host and install/launch the package on `.100`, then confirm reachability and run the media/input flow. No firewall changes were made.
+- At that stage, the two-PC media/input flow remained outstanding. The user deferred `.100` testing on 2026-11-30; no firewall changes were made.
 
 ## M38 — DXGI initialization denial diagnosed
 
