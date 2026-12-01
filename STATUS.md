@@ -14,6 +14,7 @@
 - On 2026-12-01, current Go race, deployment verifier, PostgreSQL wrapper fixtures, and mounted Caddyfile validation passed. Compose now checks Caddy configuration with `caddy validate`, and the deployment verifier enforces that healthcheck; this does not prove external HTTPS reachability. Status and database documentation were reconciled with the Compose recovery evidence.
 - The deployment verifier now validates each `TURN_URLS` item, permits only the configured plain TURN UDP/TCP port, and requires at least one UDP entry. A Windows CI job runs deployment and PostgreSQL maintenance fixture suites. Local fixture tests and actionlint pass; the remote job has not yet run for this branch.
 - Local Server mode and LAN mode now clear inherited deployment signing, TURN and server-policy settings. LAN mode carries STUN only from its explicit parameter. A mock-child fixture verifies the child configuration and environment restoration, and CI runs it without starting a service.
+- Server switching now requires successful Windows stored-auth removal before changing the saved URL. Session targets clear immediately, and keychain deletion errors prevent reload. Frontend tests pass 130/130; the Rust suite passes 26 tests with one visible-desktop test ignored. The UI ordering and Rust error mapping have unit coverage.
 - Existing G1.1 HTTPS, G1.2 self-host operations, and M43 explicit ICE/STUN changes are retained and reused. Their older reports remain dated evidence, separate from current acceptance.
 
 ## Historical G0 acceptance and prior G1 evidence

@@ -47,6 +47,23 @@ mod tests {
         assert!(!is_private_lan_ipv4(None));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn deleting_missing_credential_is_success_but_other_errors_are_reported() {
+        use windows::core::{Error, HRESULT};
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NOT_FOUND};
+
+        let missing = Error::from_hresult(HRESULT::from_win32(ERROR_NOT_FOUND.0));
+        let denied = Error::from_hresult(HRESULT::from_win32(ERROR_ACCESS_DENIED.0));
+
+        assert_eq!(normalize_credential_delete_result(Ok(())), Ok(()));
+        assert_eq!(normalize_credential_delete_result(Err(missing)), Ok(()));
+        assert_eq!(
+            normalize_credential_delete_result(Err(denied)),
+            Err("credential_store_delete_failed".to_string())
+        );
+    }
+
     fn event(token: &str, ts: u64) -> InputEvent {
         InputEvent {
             event_type: InputType::KeyDown,
@@ -903,15 +920,27 @@ fn write_stored_auth(auth_state: String) -> Result<(), String> {
     Err("secure_credential_store_unavailable".to_string())
 }
 
+#[cfg(windows)]
+fn normalize_credential_delete_result(result: windows::core::Result<()>) -> Result<(), String> {
+    use windows::core::HRESULT;
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
+        Err(_) => Err("credential_store_delete_failed".to_string()),
+    }
+}
+
 #[tauri::command]
 fn delete_stored_auth() -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows::core::w;
         use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-        let _ =
+        let result =
             unsafe { CredDeleteW(w!("com.remoteassist.desktop.auth"), CRED_TYPE_GENERIC, None) };
-        Ok(())
+        return normalize_credential_delete_result(result);
     }
     #[cfg(not(windows))]
     Err("secure_credential_store_unavailable".to_string())
