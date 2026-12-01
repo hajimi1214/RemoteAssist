@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitInvocation", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
+  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitProcess", "ChildExitInvocation", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
   [string]$Phase = "All"
 )
 
@@ -260,11 +260,20 @@ try {
   if ($Phase -eq "All" -or $Phase -like "ChildExit*") {
     if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
     $env:REMOTEASSIST_TEST_GO_EXIT = "37"
-    if ($Phase -in @("All", "ChildExitInvocation")) {
+    if ($Phase -in @("All", "ChildExitProcess", "ChildExitInvocation")) {
       & $mockGoPath
       $directExitCode = $LASTEXITCODE
+      if ($Phase -eq "ChildExitProcess") {
+        if ($directExitCode -ne 37) {
+          throw "Mock Go executable returned exit code $directExitCode instead of 37 when launched directly."
+        }
+        Write-Host "PASS mock Go executable returned exit code 37"
+      }
+    }
+
+    if ($Phase -in @("All", "ChildExitInvocation")) {
       if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
-        throw "Mock Go executable did not write its snapshot when launched directly. Exit code $directExitCode."
+        throw "Mock Go executable did not write its snapshot when launched directly."
       }
       Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "37" }
       if ($directExitCode -ne 37) {

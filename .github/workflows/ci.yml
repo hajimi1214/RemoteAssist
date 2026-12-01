@@ -192,7 +192,10 @@ jobs:
       - name: Test isolated HTTP LAN environment isolation
         run: .\scripts\test-dev-environment.ps1 -Phase HttpLan
         shell: pwsh
-      - name: Test LAN mock child execution snapshot
+      - name: Test LAN mock executable exit code
+        run: .\scripts\test-dev-environment.ps1 -Phase ChildExitProcess
+        shell: pwsh
+      - name: Test LAN mock child environment snapshot
         run: .\scripts\test-dev-environment.ps1 -Phase ChildExitInvocation
         shell: pwsh
       - name: Test LAN child exit code propagation
