@@ -107,6 +107,11 @@ func (s *Server) Routes() http.Handler {
 	return s.securityHeaders(s.cors(s.rateLimit(mux)))
 }
 
+// CloseWebSockets terminates active signaling peers and prevents new peers from registering.
+func (s *Server) CloseWebSockets() {
+	s.peers.closeAll()
+}
+
 func (s *Server) authRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
@@ -549,6 +554,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
+	defer peer.finishWithoutWriter()
 	if _, _, err := s.store.ValidateToken(sessionID, token); err != nil {
 		s.peers.closeSession(sessionID)
 		return
@@ -559,7 +565,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logger.Info("websocket connected", "sessionId", current.ID, "role", role)
-	go s.writePump(peer)
+	peer.startWriter(func() { go s.writePump(peer) })
 	if state, err := s.store.Get(sessionID); err == nil && role == "host" && state.State == session.StateWaitingForHostApproval {
 		notice, _ := json.Marshal(map[string]any{"type": "ping", "sessionId": sessionID, "ts": time.Now().UnixMilli()})
 		s.peers.send(peer, notice)
@@ -644,7 +650,15 @@ func (s *Server) writePump(p *peer) {
 	stateTicker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	defer stateTicker.Stop()
-	defer p.conn.Close()
+	defer func() {
+		select {
+		case <-p.shutdown:
+			_ = p.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server_shutdown"), time.Now().Add(time.Second))
+		default:
+		}
+		_ = p.conn.Close()
+		close(p.writerDone)
+	}()
 	write := func(messageType int, payload []byte) error {
 		if err := p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			return err
@@ -653,6 +667,13 @@ func (s *Server) writePump(p *peer) {
 	}
 	for {
 		select {
+		case <-p.shutdown:
+			return
+		default:
+		}
+		select {
+		case <-p.shutdown:
+			return
 		case payload, ok := <-p.send:
 			if !ok {
 				return
@@ -902,15 +923,32 @@ func isTrustedProxy(ip net.IP, trustedProxies []*net.IPNet) bool {
 }
 
 type peer struct {
-	sessionID string
-	role      string
-	conn      *websocket.Conn
-	send      chan []byte
+	sessionID  string
+	role       string
+	conn       *websocket.Conn
+	send       chan []byte
+	shutdown   chan struct{}
+	writerDone chan struct{}
+	writerOnce sync.Once
+}
+
+func (p *peer) startWriter(start func()) {
+	p.writerOnce.Do(start)
+}
+
+func (p *peer) finishWithoutWriter() {
+	p.writerOnce.Do(func() {
+		if p.conn != nil {
+			_ = p.conn.Close()
+		}
+		close(p.writerDone)
+	})
 }
 
 type peerHub struct {
-	mu    sync.RWMutex
-	peers map[string]map[string]*peer
+	mu     sync.RWMutex
+	peers  map[string]map[string]*peer
+	closed bool
 }
 
 func newPeerHub() *peerHub {
@@ -926,6 +964,15 @@ func (h *peerHub) hasRole(sessionID, role string) bool {
 func (h *peerHub) add(p *peer) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	if p.shutdown == nil {
+		p.shutdown = make(chan struct{})
+	}
+	if p.writerDone == nil {
+		p.writerDone = make(chan struct{})
+	}
 	if h.peers[p.sessionID] == nil {
 		h.peers[p.sessionID] = map[string]*peer{}
 	}
@@ -934,6 +981,38 @@ func (h *peerHub) add(p *peer) bool {
 	}
 	h.peers[p.sessionID][p.role] = p
 	return true
+}
+
+func (h *peerHub) closeAll() {
+	h.mu.Lock()
+	h.closed = true
+	peers := make([]*peer, 0)
+	for sessionID, byRole := range h.peers {
+		delete(h.peers, sessionID)
+		for _, p := range byRole {
+			close(p.shutdown)
+			close(p.send)
+			peers = append(peers, p)
+		}
+	}
+	h.mu.Unlock()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for _, p := range peers {
+		if p.conn == nil || p.writerDone == nil {
+			continue
+		}
+		select {
+		case <-p.writerDone:
+		case <-deadline.C:
+			for _, remaining := range peers {
+				if remaining.conn != nil {
+					_ = remaining.conn.Close()
+				}
+			}
+			return
+		}
+	}
 }
 
 func (h *peerHub) remove(p *peer) bool {

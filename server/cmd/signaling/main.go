@@ -71,6 +71,7 @@ func main() {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	srv.RegisterOnShutdown(app.CloseWebSockets)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -90,9 +91,11 @@ func main() {
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	store.Stop()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
+	app.CloseWebSockets()
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	store.Shutdown()
+	if shutdownErr != nil {
+		logger.Error("graceful shutdown failed", "error", shutdownErr)
 		os.Exit(1)
 	}
 	logger.Info("signaling server stopped")

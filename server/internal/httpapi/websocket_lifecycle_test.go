@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -218,6 +220,77 @@ func TestSessionHTTPActionClosesBothWebSockets(t *testing.T) {
 	}
 }
 
+func TestServerShutdownClosesPeersAndRejectsNewConnections(t *testing.T) {
+	app, store, server := newWebSocketTestServer(t, session.StoreConfig{})
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
+	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+
+	app.CloseWebSockets()
+	app.CloseWebSockets()
+	assertSocketClosedWithCode(t, host, websocket.CloseGoingAway)
+	assertSocketClosedWithCode(t, controller, websocket.CloseGoingAway)
+	if app.peers.hasRole(created.ID, "host") || app.peers.hasRole(created.ID, "controller") {
+		t.Fatal("server shutdown retained a websocket peer")
+	}
+
+	late, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := late.WriteJSON(map[string]string{"type": "authenticate", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	assertSocketClosed(t, late)
+	_ = late.Close()
+	if app.peers.hasRole(created.ID, "host") {
+		t.Fatal("server accepted a websocket peer after shutdown")
+	}
+
+	store.Shutdown()
+	if _, _, err := store.ValidateToken(created.ID, hostToken); err == nil {
+		t.Fatal("server shutdown left the host capability valid")
+	}
+}
+
+func TestHTTPServerShutdownClosesHijackedWebSockets(t *testing.T) {
+	store := session.NewStore(session.StoreConfig{CleanupInterval: time.Hour})
+	app := NewServer(testConfig(), store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := httptest.NewUnstartedServer(app.Routes())
+	server.Config.RegisterOnShutdown(app.CloseWebSockets)
+	server.Start()
+	t.Cleanup(func() {
+		server.Close()
+		store.Stop()
+	})
+
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
+	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := server.Config.Shutdown(ctx); err != nil {
+		t.Fatalf("HTTP server shutdown failed: %v", err)
+	}
+	assertSocketClosedWithCode(t, host, websocket.CloseGoingAway)
+	assertSocketClosedWithCode(t, controller, websocket.CloseGoingAway)
+}
+
 func TestSessionExpiryClosesIdleWebSockets(t *testing.T) {
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC).UnixNano())
@@ -390,4 +463,21 @@ func assertSocketClosed(t *testing.T, conn *websocket.Conn) {
 	if networkError, ok := err.(interface{ Timeout() bool }); ok && networkError.Timeout() {
 		t.Fatal("websocket remained open until the read deadline")
 	}
+}
+
+func assertSocketClosedWithCode(t *testing.T, conn *websocket.Conn, expectedCode int) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for i := 0; i < 32; i++ {
+		_, _, err := conn.ReadMessage()
+		if err == nil {
+			continue
+		}
+		var closeErr *websocket.CloseError
+		if !errors.As(err, &closeErr) || closeErr.Code != expectedCode {
+			t.Fatalf("websocket close error=%v, want close code %d", err, expectedCode)
+		}
+		return
+	}
+	t.Fatal("websocket remained open after server shutdown")
 }

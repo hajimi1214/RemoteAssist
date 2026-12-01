@@ -97,7 +97,7 @@ Signaling `/healthz` pings the configured identity store. PostgreSQL-backed depl
 
 Coturn's container health check sends an unauthenticated STUN Binding request to its configured local `TURN_RELAY_IP:3478` UDP listener. `docker compose up --wait` waits for this response along with the other configured service health checks. A healthy result verifies listener responsiveness only. It does not verify TURN REST authentication, relay-port allocation, public firewall/NAT behavior, or media forwarding.
 
-Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates initial startup and does not restart an already-running signaling process when its database later becomes unhealthy. The endpoint recovers when PostgreSQL becomes reachable again. Active sessions remain in signaling-process memory and can still be interrupted by an actual signaling restart.
+Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates initial startup and does not restart an already-running signaling process when its database later becomes unhealthy. The endpoint recovers when PostgreSQL becomes reachable again. Active sessions are process-local. During graceful shutdown, signaling closes both WebSocket peers with a going-away frame, invalidates the in-memory session tokens and share code, then exits. Clients must create or join a new session after a restart. A forced process termination cannot send the graceful WebSocket close frame.
 
 ## Logs
 

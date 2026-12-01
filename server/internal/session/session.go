@@ -99,6 +99,24 @@ func (s *Store) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
 }
 
+// Shutdown stops cleanup and invalidates every in-memory session capability.
+func (s *Store) Shutdown() {
+	s.Stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for _, current := range s.byID {
+		if !isTerminalState(current.State) {
+			current.State = StateDisconnected
+			current.UpdatedAt = now
+		}
+		s.clearSessionTokensLocked(current)
+		if s.byCode[current.Code] == current.ID {
+			delete(s.byCode, current.Code)
+		}
+	}
+}
+
 func (s *Store) CreateShareSession() (*Session, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

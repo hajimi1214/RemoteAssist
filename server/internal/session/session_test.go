@@ -23,6 +23,53 @@ func TestCapacityReclaimsEndedSessions(t *testing.T) {
 	}
 }
 
+func TestShutdownDisconnectsSessionsAndInvalidatesTokens(t *testing.T) {
+	store := NewStore(StoreConfig{CleanupInterval: time.Hour})
+	defer store.Stop()
+	share, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(share.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := store.CreateDeviceSession("owner", "host-device", "controller-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.AcceptDeviceSession(device.ID, "owner", "host-device", device.HostToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.Shutdown()
+	store.Shutdown()
+
+	for _, id := range []string{share.ID, active.ID} {
+		closed, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("Get(%q) after shutdown: %v", id, err)
+		}
+		if closed.State != StateDisconnected || closed.HostToken != "" || closed.ControllerToken != "" {
+			t.Fatalf("session %q was not disconnected with its tokens cleared: %#v", id, closed)
+		}
+	}
+	for _, capability := range []struct{ id, token string }{
+		{share.ID, hostToken},
+		{share.ID, controllerToken},
+		{active.ID, device.HostToken},
+		{active.ID, device.ControllerToken},
+	} {
+		if _, _, err := store.ValidateToken(capability.id, capability.token); err == nil {
+			t.Fatalf("session %q still accepted a token after shutdown", capability.id)
+		}
+	}
+	if _, _, err := store.Join(share.Code); err != ErrNotFound {
+		t.Fatalf("share code remained available after shutdown: %v", err)
+	}
+}
+
 func TestCreateJoinApproveDisconnect(t *testing.T) {
 	now := time.Date(2026, 6, 7, 0, 0, 0, 0, time.UTC)
 	store := NewStore(StoreConfig{CodeTTL: 5 * time.Minute, Now: func() time.Time { return now }})
