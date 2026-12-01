@@ -23,6 +23,19 @@ compose() {
 		-f "$compose_file" -f "$override_file" "$@"
 }
 
+require_project_ownership() {
+	local stored_owner
+	if [[ -z "${COMPOSE_TEST_OWNER:-}" || ! -f "$ownership_marker" || ! -f "$environment_file" ]]; then
+		printf 'FAIL isolated Compose project ownership was not established\n' >&2
+		exit 1
+	fi
+	stored_owner="$(cat "$ownership_marker")"
+	if [[ "$stored_owner" != "$COMPOSE_TEST_OWNER" ]]; then
+		printf 'FAIL isolated Compose project ownership token does not match\n' >&2
+		exit 1
+	fi
+}
+
 resource_count() {
 	local kind="$1"
 	case "$kind" in
@@ -59,13 +72,23 @@ setup() {
 		exit 1
 	fi
 
+	local owner_token postgres_password jwt_secret refresh_secret turn_secret acceptance_id acceptance_password acceptance_fingerprint
+	owner_token="$(openssl rand -hex 32)"
 	mkdir -m 700 -- "$temporary_root"
-	: >"$ownership_marker"
-	local postgres_password jwt_secret refresh_secret turn_secret
+	printf '%s\n' "$owner_token" >"$ownership_marker"
+	if [[ -n "${GITHUB_ENV:-}" ]]; then
+		printf 'COMPOSE_TEST_PROJECT=%s\nCOMPOSE_TEST_OWNER=%s\n' "$project" "$owner_token" >>"$GITHUB_ENV"
+	else
+		printf 'COMPOSE_TEST_OWNER=%s\n' "$owner_token"
+	fi
+
 	postgres_password="$(openssl rand -hex 32)"
 	jwt_secret="$(openssl rand -hex 32)"
 	refresh_secret="$(openssl rand -hex 32)"
 	turn_secret="$(openssl rand -hex 32)"
+	acceptance_id="$(openssl rand -hex 8)"
+	acceptance_password="$(openssl rand -hex 32)"
+	acceptance_fingerprint="$(openssl rand -hex 16)"
 
 	cat >"$environment_file" <<EOF
 REMOTEASSIST_VERSION=$project
@@ -95,20 +118,17 @@ TURN_MAX_PORT=49153
 TURN_URLS=turn:127.0.0.1:3478?transport=udp
 TURN_SECRET=$turn_secret
 TURN_CREDENTIAL_TTL=10m
+ACCEPTANCE_USERNAME=ci$acceptance_id
+ACCEPTANCE_EMAIL=ci-$acceptance_id@remoteassist.test
+ACCEPTANCE_PASSWORD=$acceptance_password
+ACCEPTANCE_DEVICE_FINGERPRINT=$acceptance_fingerprint
 EOF
-
-	if [[ -n "${GITHUB_ENV:-}" ]]; then
-		printf 'COMPOSE_TEST_PROJECT=%s\n' "$project" >>"$GITHUB_ENV"
-	fi
 
 	printf 'PASS isolated Compose project prepared\n'
 }
 
 start_services() {
-	[[ -f "$ownership_marker" && -f "$environment_file" ]] || {
-		printf 'FAIL isolated Compose project ownership was not established\n' >&2
-		exit 1
-	}
+	require_project_ownership
 
 	if ! compose config --format json | jq -e '
     .networks.default.internal == true and
@@ -133,6 +153,7 @@ start_services() {
 }
 
 verify_service_health() {
+	require_project_ownership
 	for service in postgres signaling coturn; do
 		container_id="$(compose ps --quiet "$service")"
 		if [[ -z "$container_id" ]]; then
@@ -155,6 +176,7 @@ verify_service_health() {
 }
 
 verify_signaling_health() {
+	require_project_ownership
 	if ! compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null; then
 		printf 'FAIL signaling /healthz did not return success\n' >&2
 		exit 1
@@ -165,6 +187,7 @@ verify_signaling_health() {
 
 verify_migrations() {
 	local migrations expected_migrations
+	require_project_ownership
 	migrations="$(compose exec -T postgres psql -U ra_acceptance -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
 	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql'
 	if [[ "$migrations" != "$expected_migrations" ]]; then
@@ -175,7 +198,67 @@ verify_migrations() {
 	printf 'PASS signaling migration records 001–003\n'
 }
 
+verify_persistent_api_data() {
+	local username email password fingerprint registration_payload registration_response access_token
+	local device_payload device_response device_id login_payload login_response login_access_token devices_response
+	require_project_ownership
+
+	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
+	email="$(sed -n 's/^ACCEPTANCE_EMAIL=//p' "$environment_file")"
+	password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
+	fingerprint="$(sed -n 's/^ACCEPTANCE_DEVICE_FINGERPRINT=//p' "$environment_file")"
+	if [[ -z "$username" || -z "$email" || -z "$password" || -z "$fingerprint" ]]; then
+		printf 'FAIL isolated API acceptance credentials were not prepared\n' >&2
+		exit 1
+	fi
+
+	registration_payload="$(jq -cn --arg username "$username" --arg email "$email" --arg password "$password" '{username:$username,email:$email,password:$password}')"
+	if ! registration_response="$(compose exec -T signaling wget -qO- --timeout=10 --post-data="$registration_payload" --header='Content-Type: application/json' http://127.0.0.1:8080/api/v1/auth/register)"; then
+		printf 'FAIL signaling API account registration request failed\n' >&2
+		exit 1
+	fi
+	if ! access_token="$(jq -er '.accessToken | select(type == "string" and length > 0)' <<<"$registration_response")"; then
+		printf 'FAIL signaling API account registration returned no access token\n' >&2
+		exit 1
+	fi
+
+	device_payload="$(jq -cn --arg fingerprint "$fingerprint" '{deviceName:"Compose acceptance device",deviceFingerprint:$fingerprint,osName:"Linux",appVersion:"acceptance"}')"
+	if ! device_response="$(compose exec -T signaling wget -qO- --timeout=10 --post-data="$device_payload" --header='Content-Type: application/json' --header="Authorization: Bearer $access_token" http://127.0.0.1:8080/api/v1/devices/register)"; then
+		printf 'FAIL signaling API device registration request failed\n' >&2
+		exit 1
+	fi
+	if ! device_id="$(jq -er '.device.id | select(type == "string" and length > 0)' <<<"$device_response")"; then
+		printf 'FAIL signaling API device registration returned no device id\n' >&2
+		exit 1
+	fi
+
+	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
+
+	login_payload="$(jq -cn --arg username "$username" --arg password "$password" '{login:$username,password:$password}')"
+	if ! login_response="$(compose exec -T signaling wget -qO- --timeout=10 --post-data="$login_payload" --header='Content-Type: application/json' http://127.0.0.1:8080/api/v1/auth/login)"; then
+		printf 'FAIL signaling API login failed after container recreation\n' >&2
+		exit 1
+	fi
+	if ! login_access_token="$(jq -er '.accessToken | select(type == "string" and length > 0)' <<<"$login_response")"; then
+		printf 'FAIL signaling API login returned no access token after container recreation\n' >&2
+		exit 1
+	fi
+	if ! devices_response="$(compose exec -T signaling wget -qO- --timeout=10 --header="Authorization: Bearer $login_access_token" "http://127.0.0.1:8080/api/v1/devices?currentDeviceId=$device_id")"; then
+		printf 'FAIL signaling API device-list request failed after container recreation\n' >&2
+		exit 1
+	fi
+	if ! jq -e --arg device_id "$device_id" --arg fingerprint "$fingerprint" '
+		.devices | any(.[]; .id == $device_id and .deviceFingerprint == $fingerprint)
+	' <<<"$devices_response" >/dev/null; then
+		printf 'FAIL registered device was not present after signaling container recreation\n' >&2
+		exit 1
+	fi
+
+	printf 'PASS PostgreSQL-backed account and device survive signaling container recreation\n'
+}
+
 verify_database_recovery() {
+	require_project_ownership
 	compose stop postgres >/dev/null
 	if compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
 		printf 'FAIL signaling readiness remained successful after PostgreSQL stopped\n' >&2
@@ -227,9 +310,9 @@ verify_database_recovery() {
 }
 
 cleanup() {
-	local exit_code=0
-	if [[ ! -f "$ownership_marker" ]]; then
-		printf 'SKIP isolated Compose cleanup because this run has no ownership marker\n'
+	local exit_code=0 resources_clear=true
+	if [[ -z "${COMPOSE_TEST_OWNER:-}" || ! -f "$ownership_marker" || "$(cat "$ownership_marker")" != "$COMPOSE_TEST_OWNER" ]]; then
+		printf 'SKIP isolated Compose cleanup because this run does not own the project\n'
 		return 0
 	fi
 
@@ -237,13 +320,19 @@ cleanup() {
 		compose down --volumes --remove-orphans --timeout 15 >/dev/null || exit_code=1
 	fi
 
-	fail_if_resources_remain || exit_code=1
+	if ! fail_if_resources_remain; then
+		exit_code=1
+		resources_clear=false
+	fi
 
 	if [[ -e "$temporary_root" ]]; then
 		local resolved_root
 		resolved_root="$(cd "$temporary_root" && pwd -P)"
 		if [[ "$resolved_root" != "$runner_temp/$project" ]]; then
 			printf 'FAIL temporary cleanup path did not match the generated runner-temp directory\n' >&2
+			exit_code=1
+		elif [[ "$resources_clear" != true ]]; then
+			printf 'FAIL preserving the isolated Compose environment because project resources remain or could not be checked\n' >&2
 			exit_code=1
 		else
 			rm -rf -- "$resolved_root" || exit_code=1
@@ -259,10 +348,11 @@ start) start_services ;;
 verify-health) verify_service_health ;;
 verify-signaling-health) verify_signaling_health ;;
 verify-migrations) verify_migrations ;;
+verify-api-persistence) verify_persistent_api_data ;;
 recovery) verify_database_recovery ;;
 cleanup) cleanup ;;
 *)
-	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|recovery|cleanup}\n' "$0" >&2
+	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-api-persistence|recovery|cleanup}\n' "$0" >&2
 	exit 2
 	;;
 esac

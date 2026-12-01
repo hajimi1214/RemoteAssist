@@ -162,6 +162,8 @@ jobs:
         run: bash scripts/test-compose-runtime.sh verify-signaling-health
       - name: Verify PostgreSQL migration records
         run: bash scripts/test-compose-runtime.sh verify-migrations
+      - name: Verify account and device persist across signaling recreation
+        run: bash scripts/test-compose-runtime.sh verify-api-persistence
       - name: Verify signaling database-loss recovery
         run: bash scripts/test-compose-runtime.sh recovery
       - name: Clean up isolated Compose project
