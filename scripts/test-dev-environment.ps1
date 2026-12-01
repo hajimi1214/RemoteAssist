@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitProcess", "ChildExitInvocation", "ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
+  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitProcess", "ChildExitInvocation", "ChildExitGoResolution", "ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
   [string]$Phase = "All"
 )
 
@@ -290,6 +290,17 @@ try {
       }
       Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "0" }
       Write-Host "PASS mock Go executable wrote its environment snapshot"
+    }
+
+    if ($Phase -eq "All" -or $Phase -in @("ChildExitGoResolution", "ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment")) {
+      $resolvedGo = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if (!$resolvedGo) { throw "LAN wrapper PATH lookup did not find go.exe." }
+      if ($resolvedGo.Source -ine $mockGoPath) {
+        throw "LAN wrapper PATH resolved go.exe to '$($resolvedGo.Source)' instead of the temporary mock executable."
+      }
+      if ($Phase -eq "ChildExitGoResolution") {
+        Write-Host "PASS LAN wrapper PATH resolves go.exe to the temporary mock executable"
+      }
     }
 
     if ($Phase -eq "All" -or $Phase -in @("ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment")) {
