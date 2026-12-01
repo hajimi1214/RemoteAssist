@@ -260,7 +260,7 @@ verify_persistent_api_data() {
 
 verify_backup_restore() {
 	local username password fingerprint device_id recovery_database backup_path replacement_path postgres_password
-	local database_exists restored_records login_payload login_response access_token devices_response
+	local database_exists restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 
 	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
@@ -291,7 +291,8 @@ verify_backup_restore() {
 		printf 'FAIL PostgreSQL backup command failed\n' >&2
 		exit 1
 	fi
-	if [[ ! -s "$backup_path" ]] || ! head -n 5 "$backup_path" | grep -Fxq -- '-- PostgreSQL database dump'; then
+	dump_header="$(head -n 5 "$backup_path")"
+	if [[ ! -s "$backup_path" ]] || ! grep -Fx -- '-- PostgreSQL database dump' <<<"$dump_header" >/dev/null; then
 		printf 'FAIL PostgreSQL backup was empty or not a plain-SQL dump\n' >&2
 		exit 1
 	fi
