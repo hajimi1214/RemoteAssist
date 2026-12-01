@@ -140,7 +140,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml config --quiet
+      - run: docker compose version
+      - name: Run isolated Compose acceptance
+        run: bash scripts/test-compose-runtime.sh
 
   deployment-validation:
     runs-on: windows-latest

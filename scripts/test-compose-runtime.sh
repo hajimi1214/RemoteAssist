@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+runner_temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+runner_temp="$(mkdir -p "$runner_temp" && cd "$runner_temp" && pwd -P)"
+project="remoteassist-ci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${RANDOM}"
+if [[ ! "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+	printf 'FAIL generated Compose project name is invalid\n' >&2
+	exit 1
+fi
+temporary_root="$runner_temp/$project"
+environment_file="$temporary_root/compose.env"
+override_file="$repo_root/deploy/docker-compose.ci.yml"
+compose_file="$repo_root/deploy/docker-compose.yml"
+
+compose() {
+	docker compose --project-name "$project" --env-file "$environment_file" \
+		-f "$compose_file" -f "$override_file" "$@"
+}
+
+resource_count() {
+	local kind="$1"
+	case "$kind" in
+	containers) docker ps -aq --filter "label=com.docker.compose.project=$project" | wc -l ;;
+	networks) docker network ls -q --filter "label=com.docker.compose.project=$project" | wc -l ;;
+	volumes) docker volume ls -q --filter "label=com.docker.compose.project=$project" | wc -l ;;
+	esac
+}
+
+cleanup() {
+	local exit_code=$?
+	trap - EXIT
+
+	if [[ -f "$environment_file" && -f "$override_file" ]]; then
+		compose down --volumes --remove-orphans --timeout 15 >/dev/null || exit_code=1
+	fi
+
+	for kind in containers networks volumes; do
+		local count
+		if ! count="$(resource_count "$kind")"; then
+			printf 'FAIL unable to verify isolated Compose %s cleanup\n' "$kind" >&2
+			exit_code=1
+			count=1
+		fi
+		if [[ "$count" -ne 0 ]]; then
+			printf 'FAIL isolated Compose cleanup left %s project resources\n' "$kind" >&2
+			exit_code=1
+		fi
+	done
+
+	if [[ -e "$temporary_root" ]]; then
+		local resolved_root
+		resolved_root="$(cd "$temporary_root" && pwd -P)"
+		if [[ "$resolved_root" != "$runner_temp/$project" ]]; then
+			printf 'FAIL temporary cleanup path did not match the generated runner-temp directory\n' >&2
+			exit_code=1
+		else
+			rm -rf -- "$resolved_root" || exit_code=1
+		fi
+	fi
+
+	exit "$exit_code"
+}
+
+trap cleanup EXIT
+
+if [[ "$(resource_count containers)" -ne 0 || "$(resource_count networks)" -ne 0 || "$(resource_count volumes)" -ne 0 ]]; then
+	printf 'FAIL generated Compose project name already has Docker resources\n' >&2
+	exit 1
+fi
+
+mkdir -m 700 -- "$temporary_root"
+postgres_password="$(openssl rand -hex 32)"
+jwt_secret="$(openssl rand -hex 32)"
+refresh_secret="$(openssl rand -hex 32)"
+turn_secret="$(openssl rand -hex 32)"
+
+cat >"$environment_file" <<EOF
+REMOTEASSIST_VERSION=$project
+PUBLIC_DOMAIN=remoteassist.test
+PUBLIC_BASE_URL=https://remoteassist.test
+SESSION_CODE_TTL=5m
+SESSION_ACTIVE_TTL=8h
+WS_MAX_MESSAGE_BYTES=65536
+RATE_LIMIT_PER_MINUTE=120
+LOGIN_FAIL_LIMIT_PER_MINUTE=10
+TRUSTED_PROXY_CIDRS=172.16.0.0/12
+APP_ORIGINS=http://tauri.localhost,https://tauri.localhost,tauri://localhost
+STUN_URLS=
+LOG_LEVEL=info
+POSTGRES_DB=ra_acceptance
+POSTGRES_USER=ra_acceptance
+POSTGRES_PASSWORD=$postgres_password
+DATABASE_URL=postgres://ra_acceptance:$postgres_password@postgres:5432/ra_acceptance?sslmode=disable
+JWT_SECRET=$jwt_secret
+REFRESH_TOKEN_SECRET=$refresh_secret
+TURN_REALM=remoteassist.test
+TURN_EXTERNAL_IP=203.0.113.10
+TURN_RELAY_SUBNET=172.30.218.0/28
+TURN_RELAY_IP=172.30.218.2
+TURN_MIN_PORT=49152
+TURN_MAX_PORT=49153
+TURN_URLS=turn:127.0.0.1:3478?transport=udp
+TURN_SECRET=$turn_secret
+TURN_CREDENTIAL_TTL=10m
+EOF
+
+if ! compose config --format json | jq -e '
+  .networks.default.internal == true and
+  .networks.turn.internal == true and
+  ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
+' >/dev/null; then
+	printf 'FAIL test Compose configuration must use internal networks and publish no host ports\n' >&2
+	exit 1
+fi
+
+compose up --detach --build --wait --wait-timeout 240 postgres signaling coturn
+
+for network_name in "${project}_default" "${project}_turn"; do
+	network_internal="$(docker network inspect --format '{{.Internal}}' "$network_name")"
+	if [[ "$network_internal" != true ]]; then
+		printf 'FAIL Compose network %s is not internal\n' "$network_name" >&2
+		exit 1
+	fi
+done
+
+for service in postgres signaling coturn; do
+	container_id="$(compose ps --quiet "$service")"
+	if [[ -z "$container_id" ]]; then
+		printf 'FAIL Compose service %s has no container\n' "$service" >&2
+		exit 1
+	fi
+	status="$(docker inspect --format '{{.State.Health.Status}}' "$container_id")"
+	if [[ "$status" != healthy ]]; then
+		printf 'FAIL Compose service %s health status is %s\n' "$service" "$status" >&2
+		exit 1
+	fi
+	bindings="$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$container_id")"
+	if ! jq -e 'if . == null then true else ([to_entries[].value[]?] | length == 0) end' <<<"$bindings" >/dev/null; then
+		printf 'FAIL Compose service %s published a host port\n' "$service" >&2
+		exit 1
+	fi
+done
+
+if ! compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null; then
+	printf 'FAIL signaling /healthz did not return success\n' >&2
+	exit 1
+fi
+
+migrations="$(compose exec -T postgres psql -U ra_acceptance -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
+expected_migrations=$'001_init.sql\n002_user_roles.sql\n003_case_insensitive_user_identity.sql'
+if [[ "$migrations" != "$expected_migrations" ]]; then
+	printf 'FAIL signaling migrations did not match the expected version set\n' >&2
+	exit 1
+fi
+
+compose stop postgres >/dev/null
+database_failure=false
+if compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+	printf 'FAIL signaling readiness remained successful after PostgreSQL stopped\n' >&2
+	exit 1
+else
+	database_failure=true
+fi
+
+if [[ "$database_failure" != true ]]; then
+	printf 'FAIL signaling readiness did not observe the stopped database\n' >&2
+	exit 1
+fi
+
+for attempt in $(seq 1 20); do
+	signaling_id="$(compose ps --quiet signaling)"
+	signaling_health="$(docker inspect --format '{{.State.Health.Status}}' "$signaling_id")"
+	if [[ "$signaling_health" == unhealthy ]]; then
+		break
+	fi
+	if [[ "$attempt" -eq 20 ]]; then
+		printf 'FAIL signaling container did not become unhealthy after database loss\n' >&2
+		exit 1
+	fi
+	sleep 2
+done
+
+compose start postgres >/dev/null
+compose up --detach --wait --wait-timeout 120 postgres
+
+for attempt in $(seq 1 30); do
+	if compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+		break
+	fi
+	if [[ "$attempt" -eq 30 ]]; then
+		printf 'FAIL signaling readiness did not recover after PostgreSQL restart\n' >&2
+		exit 1
+	fi
+	sleep 2
+done
+
+for attempt in $(seq 1 10); do
+	signaling_id="$(compose ps --quiet signaling)"
+	signaling_health="$(docker inspect --format '{{.State.Health.Status}}' "$signaling_id")"
+	if [[ "$signaling_health" == healthy ]]; then
+		break
+	fi
+	if [[ "$attempt" -eq 10 ]]; then
+		printf 'FAIL signaling container health did not recover after PostgreSQL restart\n' >&2
+		exit 1
+	fi
+	sleep 2
+done
+
+container_count="$(docker ps -aq --filter "label=com.docker.compose.project=$project" | wc -l)"
+if [[ "$container_count" -ne 3 ]]; then
+	printf 'FAIL Compose project started an unexpected number of containers\n' >&2
+	exit 1
+fi
+
+printf 'PASS isolated Compose startup, internal networks, healthchecks, migrations, and database recovery\n'
