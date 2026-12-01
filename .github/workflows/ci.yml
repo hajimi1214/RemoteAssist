@@ -141,8 +141,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker compose version
-      - name: Run isolated Compose acceptance
-        run: bash scripts/test-compose-runtime.sh
+      - name: Validate isolated Compose override
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker compose --project-name remoteassist-ci-config --env-file deploy/.env.example \
+            -f deploy/docker-compose.yml -f deploy/docker-compose.ci.yml config --format json |
+            jq -e '
+              .networks.default.internal == true and
+              .networks.turn.internal == true and
+              ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
+            ' >/dev/null
+      - name: Prepare isolated Compose project
+        run: bash scripts/test-compose-runtime.sh setup
+      - name: Start isolated PostgreSQL, signaling and Coturn
+        run: bash scripts/test-compose-runtime.sh start
+      - name: Verify Compose health checks and database migrations
+        run: bash scripts/test-compose-runtime.sh verify
+      - name: Verify signaling database-loss recovery
+        run: bash scripts/test-compose-runtime.sh recovery
+      - name: Clean up isolated Compose project
+        if: always()
+        run: bash scripts/test-compose-runtime.sh cleanup
 
   deployment-validation:
     runs-on: windows-latest
