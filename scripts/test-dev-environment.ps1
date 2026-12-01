@@ -2,6 +2,8 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $temporaryRoot = Join-Path $env:TEMP ("remoteassist-dev-environment-test-" + [Guid]::NewGuid().ToString("N"))
+$assignedLanAddress = "172.31.254.252"
+$unassignedPrivateAddress = "10.254.253.252"
 $mockGoSourcePath = Join-Path $temporaryRoot "mock-go.go"
 $mockGoPath = Join-Path $temporaryRoot "go.exe"
 $capturePath = Join-Path $temporaryRoot "child-environment.json"
@@ -14,6 +16,7 @@ $environmentNames = @(
   "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "TURN_CREDENTIAL_TTL", "TRUSTED_PROXY_CIDRS",
   "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "VITE_SIGNALING_URL"
 )
+$script:mockLanAddressQueries = [System.Collections.Generic.List[string]]::new()
 $testControlNames = @("REMOTEASSIST_TEST_GO_OUTPUT", "REMOTEASSIST_TEST_GO_EXIT")
 $previousEnvironment = @{}
 $previousPath = $env:PATH
@@ -22,6 +25,22 @@ foreach ($name in @($environmentNames) + @($testControlNames)) {
 }
 $realGo = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$realGo) { throw "Go is required to build the isolated child-process test executable." }
+
+function Get-NetIPAddress {
+  [CmdletBinding()]
+  param(
+    [string]$AddressFamily,
+    [string]$IPAddress
+  )
+
+  if ($AddressFamily -eq "IPv4") { [void]$mockLanAddressQueries.Add($IPAddress) }
+  if ($AddressFamily -eq "IPv4" -and $IPAddress -eq $assignedLanAddress) {
+    return [pscustomobject]@{ AddressFamily = "IPv4"; IPAddress = $assignedLanAddress; AddressState = "Preferred" }
+  }
+}
+if (!(Get-Command Get-NetIPAddress -CommandType Function -ErrorAction SilentlyContinue)) {
+  throw "The LAN test's deterministic Get-NetIPAddress mock is not active."
+}
 
 function Assert-ChildValues([System.Collections.IDictionary]$Expected) {
   if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) { throw "The mock Go child did not write its environment snapshot." }
@@ -107,14 +126,7 @@ try {
     Pop-Location
   }
 
-  $privateAddress = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object {
-      $_.AddressState -eq "Preferred" -and
-      $_.IPAddress -match "^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)" -and
-      $_.IPAddress -ne "192.168.0.100"
-    } |
-    Select-Object -First 1 -ExpandProperty IPAddress
-  if (!$privateAddress) { throw "An assigned RFC1918 IPv4 address is required to exercise the LAN script's address validation." }
+  $privateAddress = $assignedLanAddress
 
   foreach ($name in $environmentNames) {
     [Environment]::SetEnvironmentVariable($name, "inherited-test-value-$name", "Process")
@@ -239,18 +251,14 @@ try {
   Assert-ParentEnvironmentRestored
   Write-Host "PASS LAN mode restores caller environment after child failure"
 
-  $assignedAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty IPAddress)
-  $unassignedPrivateAddress = $null
-  foreach ($candidate in @("10.254.253.252", "172.31.254.253", "192.168.254.252")) {
-    if ($candidate -notin $assignedAddresses) { $unassignedPrivateAddress = $candidate; break }
-  }
-  if (!$unassignedPrivateAddress) { throw "Could not select an unassigned RFC1918 IPv4 address for validation coverage." }
-
   Assert-LanRejectedBeforeGo "non-private address" "Address must be an RFC1918 private LAN IPv4 address" @{
     Address = "8.8.8.8"; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
   }
   Assert-LanRejectedBeforeGo "unassigned private address" "Address is not assigned to this computer" @{
     Address = $unassignedPrivateAddress; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  }
+  if ($unassignedPrivateAddress -notin $mockLanAddressQueries) {
+    throw "The unassigned-address rejection did not invoke the deterministic Get-NetIPAddress mock."
   }
   Assert-LanRejectedBeforeGo "port below the permitted range" "Port must be between 1024 and 65535" @{
     Address = $privateAddress; Port = 1023; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
