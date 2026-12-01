@@ -16,7 +16,7 @@
 - Local Server mode and LAN mode now clear inherited deployment signing, TURN and server-policy settings. LAN mode carries STUN only from its explicit parameter. A mock-child fixture verifies the child configuration and environment restoration, and CI runs it without starting a service.
 - Server switching now requires successful Windows stored-auth removal before changing the saved URL. Session targets clear immediately, and keychain deletion errors prevent reload. Frontend tests pass 130/130; the Rust suite passes 26 tests with one visible-desktop test ignored. The UI ordering and Rust error mapping have unit coverage.
 - Coturn now has a local UDP listener health probe using the pinned image's `turnutils_stunclient`. Isolated no-port-published testing also completed local REST-authenticated allocations and channel binding. Peer packet forwarding, external network behavior and browser ICE relay remain unverified.
-- Go signaling startup validates TURN URL syntax and REST-secret strength/separation before opening the listener. Server tests, race tests, vet, module verification and govulncheck pass.
+- Go signaling startup validates TURN URL syntax and secret separation before opening the listener. TLS TURN cannot advertise UDP transport, and Go/Compose require lowercase transport query syntax. Server tests, race tests, vet, module verification and govulncheck pass.
 - Existing G1.1 HTTPS, G1.2 self-host operations, and M43 explicit ICE/STUN changes are retained and reused. Their older reports remain dated evidence, separate from current acceptance.
 
 ## Historical G0 acceptance and prior G1 evidence

@@ -85,11 +85,15 @@ if ($turnUrls.Count -eq 0 -or @($turnUrls | Where-Object { [string]::IsNullOrWhi
 }
 $hasUdpTurnUrl = $false
 foreach ($turnUrl in $turnUrls) {
-  $turnUrlMatch = [regex]::Match($turnUrl, '^turn:(?<host>[A-Za-z0-9.-]+):3478(?:\?transport=(?<transport>udp|tcp))?$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  $turnUrlMatch = [regex]::Match($turnUrl, '^(?i:turn):(?<host>[A-Za-z0-9.-]+):3478(?:\?(?<query>[^?#]*))?$')
   if (!$turnUrlMatch.Success -or [Uri]::CheckHostName($turnUrlMatch.Groups["host"].Value) -eq [UriHostNameType]::Unknown) {
     throw "Each TURN_URLS entry must use the supported turn:hostname:3478 URL with optional UDP or TCP transport."
   }
-  $transport = if ($turnUrlMatch.Groups["transport"].Success) { $turnUrlMatch.Groups["transport"].Value.ToLowerInvariant() } else { "udp" }
+  $query = $turnUrlMatch.Groups["query"]
+  if ($query.Success -and $query.Value -cnotin @("transport=udp", "transport=tcp")) {
+    throw "TURN_URLS transport query must use the lowercase transport=udp or transport=tcp form."
+  }
+  $transport = if ($query.Success) { $query.Value.Substring("transport=".Length) } else { "udp" }
   if ($transport -eq "udp") { $hasUdpTurnUrl = $true }
 }
 if (!$hasUdpTurnUrl) {

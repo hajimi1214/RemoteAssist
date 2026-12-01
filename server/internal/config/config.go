@@ -77,6 +77,9 @@ func FromEnv() Config {
 }
 
 func (c Config) Validate() error {
+	if c.JWTSecret != "" && c.RefreshTokenSecret != "" && c.JWTSecret == c.RefreshTokenSecret {
+		return errors.New("JWT_SECRET and REFRESH_TOKEN_SECRET must be different")
+	}
 	if len(c.TURNURLs) == 0 {
 		return nil
 	}
@@ -137,6 +140,9 @@ func validateTURNURL(raw string) error {
 	for key, values := range query {
 		if key != "transport" || len(values) != 1 || (values[0] != "udp" && values[0] != "tcp") {
 			return errors.New("TURN_URLS supports only one transport=udp or transport=tcp parameter")
+		}
+		if strings.EqualFold(parsed.Scheme, "turns") && values[0] != "tcp" {
+			return errors.New("turns: URLs require TCP transport")
 		}
 	}
 	return nil

@@ -244,6 +244,7 @@ func TestValidateTURNURLs(t *testing.T) {
 		"turn:relay.example.test:3478?transport=udp",
 		"turn:relay.example.test:3478?transport=tcp",
 		"turns:relay.example.test:5349",
+		"turns:relay.example.test:5349?transport=tcp",
 		"TURN:relay.example.test:3478?transport=udp",
 		"turn:192.0.2.10:3478",
 		"turn:[2001:db8::10]:3478?transport=udp",
@@ -283,6 +284,9 @@ func TestValidateRejectsMalformedTURNURLs(t *testing.T) {
 		"turn:relay.example.test:3478?transport=",
 		"turn:relay.example.test:3478?transport=udp&transport=tcp",
 		"turn:relay.example.test:3478?transport=udp&credential=x",
+		"turns:relay.example.test:5349?transport=udp",
+		"turn:relay.example.test:3478?Transport=udp",
+		"turn:relay.example.test:3478?transport=UDP",
 	}
 	for _, turnURL := range invalidURLs {
 		t.Run(turnURL, func(t *testing.T) {
@@ -325,6 +329,12 @@ func TestValidateTURNURLsRejectsEmptyCSVEntriesAndInvalidSecrets(t *testing.T) {
 		}
 		if err := cfg.Validate(); err == nil {
 			t.Fatal("reused TURN/signing secret was accepted")
+		}
+	})
+	t.Run("reused_jwt_and_refresh_secret_without_turn", func(t *testing.T) {
+		cfg := Config{JWTSecret: "same-signing-secret-at-least-32-characters", RefreshTokenSecret: "same-signing-secret-at-least-32-characters"}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("reused JWT and refresh secrets were accepted")
 		}
 	})
 }

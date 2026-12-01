@@ -80,6 +80,8 @@ try {
     @{ Name = "TLS TURN URL without TLS listener"; Key = "TURN_URLS"; Line = "TURN_URLS=turns:lan-config-test.invalid:5349?transport=tcp"; Message = "Each TURN_URLS entry must use the supported" },
     @{ Name = "unsupported TURN port"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:5349?transport=udp"; Message = "Each TURN_URLS entry must use the supported" },
     @{ Name = "invalid TURN hostname"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:..:3478?transport=udp"; Message = "Each TURN_URLS entry must use the supported" },
+    @{ Name = "uppercase TURN transport value"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=UDP"; Message = "TURN_URLS transport query must use the lowercase" },
+    @{ Name = "uppercase TURN transport key"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?Transport=udp"; Message = "TURN_URLS transport query must use the lowercase" },
     @{ Name = "TCP-only TURN configuration"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=tcp"; Message = "TURN_URLS must advertise at least one UDP listener" },
     @{ Name = "empty TURN URL configuration"; Key = "TURN_URLS"; Line = "TURN_URLS="; Message = "TURN_URLS is empty or still contains a template value" },
     @{ Name = "empty TURN URL list entry"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,"; Message = "TURN_URLS must contain comma-separated TURN URLs without empty entries" },
