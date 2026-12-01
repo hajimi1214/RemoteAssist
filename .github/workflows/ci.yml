@@ -33,6 +33,7 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: true
+          cache-dependency-path: server/go.sum
       - run: go test -race ./...
       - run: go vet ./...
       - run: go mod verify
@@ -121,4 +122,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml config --quiet
+
+  deployment-validation:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.26.11'
+          cache: true
+          cache-dependency-path: server/go.sum
+      - run: docker compose version
+        shell: pwsh
+      - run: .\scripts\test-deploy-config.ps1
+        shell: pwsh
+      - run: .\scripts\test-postgres-maintenance.ps1
+        shell: pwsh
 

@@ -33,7 +33,7 @@ $fixture = @(
   "TURN_RELAY_IP=172.30.218.2",
   "TURN_MIN_PORT=49152",
   "TURN_MAX_PORT=49152",
-  "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp",
+  "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,turn:lan-config-test.invalid:3478?transport=tcp",
   "TURN_SECRET=$turnSecret",
   "TURN_CREDENTIAL_TTL=10m"
 )
@@ -63,6 +63,12 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Separate empty recovery database configuration failed (exit $LASTEXITCODE)." }
   Write-Host "PASS separate recovery database configuration"
 
+  $defaultUdpFixture = @($fixture | Where-Object { $_ -notmatch '^TURN_URLS=' }) + "TURN_URLS=turn:lan-config-test.invalid:3478"
+  [System.IO.File]::WriteAllLines($envFile, $defaultUdpFixture, [System.Text.UTF8Encoding]::new($false))
+  & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+  if ($LASTEXITCODE -ne 0) { throw "A TURN URL using default UDP transport failed validation (exit $LASTEXITCODE)." }
+  Write-Host "PASS TURN URL without transport query defaults to UDP"
+
   [System.IO.File]::WriteAllLines($envFile, $fixture, [System.Text.UTF8Encoding]::new($false))
   foreach ($case in @(
     @{ Name = "PUBLIC_BASE_URL host mismatch"; Key = "PUBLIC_BASE_URL"; Line = "PUBLIC_BASE_URL=https://different-domain.invalid"; Message = "PUBLIC_BASE_URL host must match PUBLIC_DOMAIN" },
@@ -70,6 +76,13 @@ try {
     @{ Name = "malformed application origin"; Key = "APP_ORIGINS"; Line = "APP_ORIGINS=https://lan-config-test.invalid/private/path"; Message = "APP_ORIGINS contains a malformed or unsupported application origin" },
     @{ Name = "wildcard application origin"; Key = "APP_ORIGINS"; Line = "APP_ORIGINS=*"; Message = "APP_ORIGINS must use exact origins" },
     @{ Name = "malformed STUN URL"; Key = "STUN_URLS"; Line = "STUN_URLS=https://stun.example.test"; Message = "STUN_URLS must contain comma-separated stun: or stuns: URLs" },
+    @{ Name = "malformed additional TURN URL"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,turn:bad url:3478?transport=tcp"; Message = "Each TURN_URLS entry must use the supported" },
+    @{ Name = "TLS TURN URL without TLS listener"; Key = "TURN_URLS"; Line = "TURN_URLS=turns:lan-config-test.invalid:5349?transport=tcp"; Message = "Each TURN_URLS entry must use the supported" },
+    @{ Name = "unsupported TURN port"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:5349?transport=udp"; Message = "Each TURN_URLS entry must use the supported" },
+    @{ Name = "invalid TURN hostname"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:..:3478?transport=udp"; Message = "Each TURN_URLS entry must use the supported" },
+    @{ Name = "TCP-only TURN configuration"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=tcp"; Message = "TURN_URLS must advertise at least one UDP listener" },
+    @{ Name = "empty TURN URL configuration"; Key = "TURN_URLS"; Line = "TURN_URLS="; Message = "TURN_URLS is empty or still contains a template value" },
+    @{ Name = "empty TURN URL list entry"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,"; Message = "TURN_URLS must contain comma-separated TURN URLs without empty entries" },
     @{ Name = "invalid trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "unrestricted trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "external database host"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@external-postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL must target the Compose PostgreSQL service" },
