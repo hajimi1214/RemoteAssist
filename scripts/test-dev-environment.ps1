@@ -1,0 +1,237 @@
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$temporaryRoot = Join-Path $env:TEMP ("remoteassist-dev-environment-test-" + [Guid]::NewGuid().ToString("N"))
+$mockGoSourcePath = Join-Path $temporaryRoot "mock-go.go"
+$mockGoPath = Join-Path $temporaryRoot "go.exe"
+$capturePath = Join-Path $temporaryRoot "child-environment.json"
+$tlsCertificatePath = Join-Path $temporaryRoot "lan-test.cert.pem"
+$tlsKeyPath = Join-Path $temporaryRoot "lan-test.key.pem"
+$environmentNames = @(
+  "SIGNALING_ADDR", "PUBLIC_BASE_URL", "APP_ORIGINS", "STUN_URLS", "TURN_URLS", "TURN_SECRET",
+  "JWT_SECRET", "REFRESH_TOKEN_SECRET", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "DEVICE_OFFLINE_AFTER",
+  "SESSION_CODE_TTL", "SESSION_ACTIVE_TTL", "WS_MAX_MESSAGE_BYTES", "RATE_LIMIT_PER_MINUTE",
+  "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "TURN_CREDENTIAL_TTL", "TRUSTED_PROXY_CIDRS",
+  "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "VITE_SIGNALING_URL"
+)
+$testControlNames = @("REMOTEASSIST_TEST_GO_OUTPUT", "REMOTEASSIST_TEST_GO_EXIT")
+$previousEnvironment = @{}
+$previousPath = $env:PATH
+foreach ($name in @($environmentNames) + @($testControlNames)) {
+  $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
+$realGo = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$realGo) { throw "Go is required to build the isolated child-process test executable." }
+
+function Assert-ChildValues([System.Collections.IDictionary]$Expected) {
+  if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) { throw "The mock Go child did not write its environment snapshot." }
+  $actual = Get-Content -LiteralPath $capturePath -Raw | ConvertFrom-Json
+  foreach ($name in $Expected.Keys) {
+    if ([string]$actual.$name -cne [string]$Expected[$name]) {
+      throw "The child process received an unexpected value for $name."
+    }
+  }
+}
+
+function Assert-ParentEnvironmentRestored {
+  foreach ($name in $environmentNames) {
+    if ([Environment]::GetEnvironmentVariable($name, "Process") -cne "inherited-test-value-$name") {
+      throw "The caller's $name environment variable was not restored."
+    }
+  }
+}
+
+$mockGoSource = @'
+package main
+
+import (
+    "encoding/json"
+    "os"
+    "strconv"
+)
+
+func main() {
+    names := []string{
+        "SIGNALING_ADDR", "PUBLIC_BASE_URL", "APP_ORIGINS", "STUN_URLS", "TURN_URLS", "TURN_SECRET",
+        "JWT_SECRET", "REFRESH_TOKEN_SECRET", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "DEVICE_OFFLINE_AFTER",
+        "SESSION_CODE_TTL", "SESSION_ACTIVE_TTL", "WS_MAX_MESSAGE_BYTES", "RATE_LIMIT_PER_MINUTE",
+        "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "TURN_CREDENTIAL_TTL", "TRUSTED_PROXY_CIDRS",
+        "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "VITE_SIGNALING_URL",
+    }
+    values := make(map[string]string, len(names))
+    for _, name := range names {
+        values[name] = os.Getenv(name)
+    }
+    encoded, err := json.Marshal(values)
+    if err != nil {
+        os.Exit(90)
+    }
+    if err := os.WriteFile(os.Getenv("REMOTEASSIST_TEST_GO_OUTPUT"), encoded, 0600); err != nil {
+        os.Exit(91)
+    }
+    exitCode, err := strconv.Atoi(os.Getenv("REMOTEASSIST_TEST_GO_EXIT"))
+    if err == nil && exitCode != 0 {
+        os.Exit(exitCode)
+    }
+}
+'@
+
+try {
+  New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
+  [System.IO.File]::WriteAllText($mockGoSourcePath, $mockGoSource, [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($tlsCertificatePath, "test-only placeholder", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($tlsKeyPath, "test-only placeholder", [System.Text.UTF8Encoding]::new($false))
+  Push-Location -LiteralPath $temporaryRoot
+  try {
+    & $realGo.Source build -trimpath -o $mockGoPath $mockGoSourcePath
+    if ($LASTEXITCODE -ne 0) { throw "The mock Go executable failed to build (exit $LASTEXITCODE)." }
+  } finally {
+    Pop-Location
+  }
+
+  $privateAddress = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object {
+      $_.AddressState -eq "Preferred" -and
+      $_.IPAddress -match "^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)" -and
+      $_.IPAddress -ne "192.168.0.100"
+    } |
+    Select-Object -First 1 -ExpandProperty IPAddress
+  if (!$privateAddress) { throw "An assigned RFC1918 IPv4 address is required to exercise the LAN script's address validation." }
+
+  foreach ($name in $environmentNames) {
+    [Environment]::SetEnvironmentVariable($name, "inherited-test-value-$name", "Process")
+  }
+  $env:REMOTEASSIST_TEST_GO_OUTPUT = $capturePath
+  $env:REMOTEASSIST_TEST_GO_EXIT = "0"
+  $env:PATH = "$temporaryRoot;$previousPath"
+
+  $powerShell = (Get-Process -Id $PID).Path
+  & $powerShell -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "dev.ps1") -Mode Server
+  if ($LASTEXITCODE -ne 0) { throw "Local Server mode returned exit code $LASTEXITCODE." }
+  $localSeedPath = Join-Path $projectRoot ".local\admin-seed.json"
+  $expectedSeedPath = if (Test-Path -LiteralPath $localSeedPath -PathType Leaf) { $localSeedPath } else { "" }
+  Assert-ChildValues @{
+    SIGNALING_ADDR = "127.0.0.1:8080"
+    PUBLIC_BASE_URL = "http://localhost:8080"
+    APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
+    STUN_URLS = ""
+    TURN_URLS = ""
+    TURN_SECRET = ""
+    JWT_SECRET = ""
+    REFRESH_TOKEN_SECRET = ""
+    ACCESS_TOKEN_TTL = ""
+    REFRESH_TOKEN_TTL = ""
+    DEVICE_OFFLINE_AFTER = ""
+    SESSION_CODE_TTL = ""
+    SESSION_ACTIVE_TTL = ""
+    WS_MAX_MESSAGE_BYTES = ""
+    RATE_LIMIT_PER_MINUTE = ""
+    LOGIN_FAIL_LIMIT_PER_MINUTE = ""
+    LOG_LEVEL = ""
+    TURN_CREDENTIAL_TTL = ""
+    TRUSTED_PROXY_CIDRS = ""
+    DATABASE_URL = ""
+    LOCAL_ADMIN_SEED_FILE = $expectedSeedPath
+    TLS_CERT_FILE = ""
+    TLS_KEY_FILE = ""
+  }
+  Assert-ParentEnvironmentRestored
+  Write-Host "PASS local Server mode clears inherited database, TLS, signing-secret and ICE/TURN settings"
+
+  $port = 54081
+  $stunUrl = "stun:lan-environment-test.invalid:3478"
+  & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -StunUrls $stunUrl -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+  if ($LASTEXITCODE -ne 0) { throw "LAN mode returned exit code $LASTEXITCODE." }
+  Assert-ChildValues @{
+    SIGNALING_ADDR = "${privateAddress}:$port"
+    PUBLIC_BASE_URL = "https://${privateAddress}:$port"
+    APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
+    STUN_URLS = $stunUrl
+    TURN_URLS = ""
+    TURN_SECRET = ""
+    JWT_SECRET = ""
+    REFRESH_TOKEN_SECRET = ""
+    ACCESS_TOKEN_TTL = ""
+    REFRESH_TOKEN_TTL = ""
+    DEVICE_OFFLINE_AFTER = ""
+    SESSION_CODE_TTL = ""
+    SESSION_ACTIVE_TTL = ""
+    WS_MAX_MESSAGE_BYTES = ""
+    RATE_LIMIT_PER_MINUTE = ""
+    LOGIN_FAIL_LIMIT_PER_MINUTE = ""
+    LOG_LEVEL = ""
+    TURN_CREDENTIAL_TTL = ""
+    TRUSTED_PROXY_CIDRS = ""
+    DATABASE_URL = ""
+    LOCAL_ADMIN_SEED_FILE = ""
+    TLS_CERT_FILE = (Resolve-Path -LiteralPath $tlsCertificatePath).Path
+    TLS_KEY_FILE = (Resolve-Path -LiteralPath $tlsKeyPath).Path
+  }
+  Assert-ParentEnvironmentRestored
+  Write-Host "PASS LAN mode keeps only explicitly selected STUN and clears inherited TURN and signing secrets"
+
+  Remove-Item -LiteralPath $capturePath -Force
+  $httpPort = $port + 1
+  & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $httpPort -InsecureHttpTest
+  if ($LASTEXITCODE -ne 0) { throw "Isolated HTTP LAN test mode returned exit code $LASTEXITCODE." }
+  Assert-ChildValues @{
+    SIGNALING_ADDR = "${privateAddress}:$httpPort"
+    PUBLIC_BASE_URL = "http://${privateAddress}:$httpPort"
+    STUN_URLS = ""
+    TURN_URLS = ""
+    TURN_SECRET = ""
+    JWT_SECRET = ""
+    REFRESH_TOKEN_SECRET = ""
+    ACCESS_TOKEN_TTL = ""
+    REFRESH_TOKEN_TTL = ""
+    DEVICE_OFFLINE_AFTER = ""
+    SESSION_CODE_TTL = ""
+    SESSION_ACTIVE_TTL = ""
+    WS_MAX_MESSAGE_BYTES = ""
+    RATE_LIMIT_PER_MINUTE = ""
+    LOGIN_FAIL_LIMIT_PER_MINUTE = ""
+    LOG_LEVEL = ""
+    TURN_CREDENTIAL_TTL = ""
+    TRUSTED_PROXY_CIDRS = ""
+    DATABASE_URL = ""
+    LOCAL_ADMIN_SEED_FILE = ""
+    TLS_CERT_FILE = ""
+    TLS_KEY_FILE = ""
+  }
+  Assert-ParentEnvironmentRestored
+  Write-Host "PASS isolated HTTP LAN test mode clears inherited TLS, provider and signing settings"
+
+  Remove-Item -LiteralPath $capturePath -Force
+  $env:REMOTEASSIST_TEST_GO_EXIT = "37"
+  $lanFailure = $false
+  try {
+    & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+    $lanFailure = $LASTEXITCODE -eq 37
+  } catch {
+    $lanFailure = $true
+  }
+  if (!$lanFailure) { throw "LAN mode did not preserve the mocked child failure status." }
+  Assert-ChildValues @{
+    TURN_URLS = ""
+    TURN_SECRET = ""
+    JWT_SECRET = ""
+    REFRESH_TOKEN_SECRET = ""
+    STUN_URLS = ""
+  }
+  Assert-ParentEnvironmentRestored
+  Write-Host "PASS LAN mode restores caller environment after child failure"
+} finally {
+  $env:PATH = $previousPath
+  foreach ($name in @($environmentNames) + @($testControlNames)) {
+    [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+  }
+  if (Test-Path -LiteralPath $temporaryRoot) {
+    $resolvedFixture = (Resolve-Path -LiteralPath $temporaryRoot).Path
+    $resolvedTemp = (Resolve-Path -LiteralPath $env:TEMP).Path
+    $tempPrefix = $resolvedTemp.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if (!$resolvedFixture.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "Temporary test fixture escaped the system temp directory: $resolvedFixture"
+    }
+    Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+  }
+}

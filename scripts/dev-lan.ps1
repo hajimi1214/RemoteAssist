@@ -10,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$go) { throw "Go was not found. Install Go or add go.exe to PATH." }
@@ -33,15 +34,25 @@ foreach ($file in @($TlsCertFile, $TlsKeyFile) | Where-Object { $_ }) {
 $tlsCertPath = if ($TlsCertFile) { (Resolve-Path -LiteralPath $TlsCertFile).Path } else { "" }
 $tlsKeyPath = if ($TlsKeyFile) { (Resolve-Path -LiteralPath $TlsKeyFile).Path } else { "" }
 
-$names = @("SIGNALING_ADDR", "PUBLIC_BASE_URL", "APP_ORIGINS", "STUN_URLS", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE")
+$lanClearedConfig = @(
+  "TURN_URLS", "TURN_SECRET", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL",
+  "DEVICE_OFFLINE_AFTER", "SESSION_CODE_TTL", "SESSION_ACTIVE_TTL", "WS_MAX_MESSAGE_BYTES",
+  "RATE_LIMIT_PER_MINUTE", "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "TURN_CREDENTIAL_TTL",
+  "TRUSTED_PROXY_CIDRS"
+)
+$names = @("SIGNALING_ADDR", "PUBLIC_BASE_URL", "APP_ORIGINS", "STUN_URLS", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE") + $lanClearedConfig
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 try {
+  # LAN mode accepts only its explicit STUN argument and never inherits deployment TURN credentials.
   $env:SIGNALING_ADDR = "${Address}:$Port"
   $scheme = if ($InsecureHttpTest) { "http" } else { "https" }
   $env:PUBLIC_BASE_URL = "${scheme}://${Address}:$Port"
   $env:APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
   $env:STUN_URLS = $StunUrls.Trim()
+  foreach ($name in $lanClearedConfig) {
+    [Environment]::SetEnvironmentVariable($name, $null, "Process")
+  }
   $env:TLS_CERT_FILE = $tlsCertPath
   $env:TLS_KEY_FILE = $tlsKeyPath
   [Environment]::SetEnvironmentVariable("DATABASE_URL", $null, "Process")

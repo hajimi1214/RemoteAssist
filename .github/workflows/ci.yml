@@ -138,4 +138,6 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-postgres-maintenance.ps1
         shell: pwsh
+      - run: .\scripts\test-dev-environment.ps1
+        shell: pwsh
 

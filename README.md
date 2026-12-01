@@ -83,7 +83,7 @@ Restarting this memory-backed service recreates the seeded administrator, but do
 
 Public registration always creates the `user` role and keeps its normal minimum password requirement. Clients cannot request the `admin` role. The current administrator capability is the authenticated, read-only `GET /api/v1/admin/status` endpoint; there is no account-management console. The endpoint checks the stored role and disabled state on each request. Administrator status grants no cross-account device access or extra remote-control privileges.
 
-The seed bootstrap is accepted only for a numeric loopback listener with in-memory storage. It is rejected for PostgreSQL or a public listener and refuses to overwrite or promote an existing conflicting account. The `Server` development mode temporarily clears `DATABASE_URL`; use the deployment procedure below for persistent server operation. Production administrator provisioning and its management workflow are not implemented by this local fixture.
+The seed bootstrap is accepted only for a numeric loopback listener with in-memory storage. It is rejected for PostgreSQL or a public listener and refuses to overwrite or promote an existing conflicting account. The `Server` development mode isolates itself from inherited deployment configuration, clearing database, TLS, signing-key, ICE/TURN and server-policy overrides while it runs, then restoring the caller's environment. It uses the local administrator seed only when the ignored seed file is present. Use the deployment procedure below for persistent server operation. Production administrator provisioning and its management workflow are not implemented by this local fixture.
 
 ## Tests
 

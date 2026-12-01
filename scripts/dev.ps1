@@ -9,7 +9,13 @@ $ErrorActionPreference = "Stop"
 # Preserve a native tool's actual exit code even when the caller enabled PowerShell 7 native errors.
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$environmentNames = @("VITE_SIGNALING_URL", "SIGNALING_ADDR", "PUBLIC_BASE_URL", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "APP_ORIGINS")
+$localPreviewOverrides = @(
+  "JWT_SECRET", "REFRESH_TOKEN_SECRET", "ACCESS_TOKEN_TTL", "REFRESH_TOKEN_TTL", "DEVICE_OFFLINE_AFTER",
+  "SESSION_CODE_TTL", "SESSION_ACTIVE_TTL", "WS_MAX_MESSAGE_BYTES", "RATE_LIMIT_PER_MINUTE",
+  "LOGIN_FAIL_LIMIT_PER_MINUTE", "LOG_LEVEL", "STUN_URLS", "TURN_URLS", "TURN_SECRET",
+  "TURN_CREDENTIAL_TTL", "TRUSTED_PROXY_CIDRS"
+)
+$environmentNames = @("VITE_SIGNALING_URL", "SIGNALING_ADDR", "PUBLIC_BASE_URL", "DATABASE_URL", "LOCAL_ADMIN_SEED_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "APP_ORIGINS") + $localPreviewOverrides
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
   $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
@@ -31,6 +37,9 @@ try {
     $env:PUBLIC_BASE_URL = "http://localhost:8080"
     $env:APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
     [Environment]::SetEnvironmentVariable("DATABASE_URL", $null, "Process")
+    foreach ($name in $localPreviewOverrides) {
+      [Environment]::SetEnvironmentVariable($name, $null, "Process")
+    }
     [Environment]::SetEnvironmentVariable("TLS_CERT_FILE", $null, "Process")
     [Environment]::SetEnvironmentVariable("TLS_KEY_FILE", $null, "Process")
     $seedPath = Join-Path $projectRoot ".local\admin-seed.json"
