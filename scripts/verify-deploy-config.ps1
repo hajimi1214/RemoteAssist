@@ -178,6 +178,11 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 $rendered = docker compose --env-file $EnvFile -f $composeFile config --format json 2>$null
 if ($LASTEXITCODE -ne 0) { throw "Docker Compose validation failed (exit $LASTEXITCODE)." }
 try { $compose = ($rendered -join "`n") | ConvertFrom-Json } catch { throw "Could not read rendered Docker Compose configuration." }
+$caddyHealthcheck = @($compose.services.caddy.healthcheck.test)
+$expectedCaddyHealthcheck = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+if (($caddyHealthcheck -join "|") -cne ($expectedCaddyHealthcheck -join "|")) {
+  throw "Caddy health check must validate the mounted Caddyfile."
+}
 $turn = $compose.services.coturn
 $expectedArgs = @(
   "--use-auth-secret", "--static-auth-secret=$($values["TURN_SECRET"])",
