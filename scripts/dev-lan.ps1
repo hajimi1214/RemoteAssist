@@ -17,7 +17,8 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $go = if ($TestGoExecutable) {
-  Get-Command -Name $TestGoExecutable -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!(Test-Path -LiteralPath $TestGoExecutable -PathType Leaf)) { throw "The test Go executable does not exist." }
+  [pscustomobject]@{ Source = (Resolve-Path -LiteralPath $TestGoExecutable).Path }
 } else {
   Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 }
