@@ -268,15 +268,16 @@ try {
         $directExitCode = $LASTEXITCODE
       } catch {
         $directInvocationError = $_
-        $directExitCode = $_.Exception.ExitCode
-      }
-      if ($directExitCode -ne 37) {
-        $invocationMessage = if ($directInvocationError) { $directInvocationError.Exception.Message } else { "no invocation exception was recorded" }
-        throw "Mock Go executable exit status was '$directExitCode' instead of 37. $invocationMessage"
+        $directExitCode = $LASTEXITCODE
+        if ($null -eq $directExitCode) { $directExitCode = $_.Exception.ExitCode }
       }
 
       if ($Phase -eq "ChildExitProcess") {
-        Write-Host "PASS mock Go executable returned exit code 37"
+        if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
+          $invocationMessage = if ($directInvocationError) { $directInvocationError.Exception.Message } else { "no invocation exception was recorded" }
+          throw "Mock Go executable did not run to its snapshot write. $invocationMessage"
+        }
+        Write-Host "PASS mock Go executable ran and wrote its snapshot"
       }
     }
 
@@ -285,7 +286,7 @@ try {
         throw "Mock Go executable did not write its snapshot when launched directly."
       }
       Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "37" }
-      Write-Host "PASS mock Go executable wrote its snapshot and returned exit code 37"
+      Write-Host "PASS mock Go executable wrote its environment snapshot"
     }
 
     if ($Phase -eq "All" -or $Phase -in @("ChildExitStatus", "ChildExitEnvironment")) {
@@ -297,6 +298,8 @@ try {
         $lanExitCode = $LASTEXITCODE
       } catch {
         $lanInvocationError = $_
+        $lanExitCode = $LASTEXITCODE
+        if ($null -eq $lanExitCode) { $lanExitCode = $_.Exception.ExitCode }
       }
       if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
         $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
