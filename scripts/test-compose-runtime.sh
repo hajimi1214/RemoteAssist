@@ -253,8 +253,101 @@ verify_persistent_api_data() {
 		printf 'FAIL registered device was not present after signaling container recreation\n' >&2
 		exit 1
 	fi
+	printf 'ACCEPTANCE_DEVICE_ID=%s\n' "$device_id" >>"$environment_file"
 
 	printf 'PASS PostgreSQL-backed account and device survive signaling container recreation\n'
+}
+
+verify_backup_restore() {
+	local username password fingerprint device_id recovery_database backup_path replacement_path postgres_password
+	local database_exists restored_records login_payload login_response access_token devices_response
+	require_project_ownership
+
+	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
+	password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
+	fingerprint="$(sed -n 's/^ACCEPTANCE_DEVICE_FINGERPRINT=//p' "$environment_file")"
+	device_id="$(sed -n 's/^ACCEPTANCE_DEVICE_ID=//p' "$environment_file")"
+	postgres_password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$environment_file")"
+	if [[ -z "$username" || -z "$password" || -z "$fingerprint" || -z "$device_id" || -z "$postgres_password" ]]; then
+		printf 'FAIL isolated backup/restore credentials were not prepared\n' >&2
+		exit 1
+	fi
+
+	recovery_database=ra_acceptance_restore
+	backup_path="$temporary_root/acceptance-backup.sql"
+	replacement_path="$environment_file.restore"
+	if [[ -e "$backup_path" || -e "$replacement_path" ]]; then
+		printf 'FAIL isolated backup/restore output path already exists\n' >&2
+		exit 1
+	fi
+
+	database_exists="$(compose exec -T postgres psql -X -U ra_acceptance -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = '$recovery_database'")"
+	if [[ -n "$database_exists" ]]; then
+		printf 'FAIL isolated recovery database already exists\n' >&2
+		exit 1
+	fi
+
+	if ! compose exec -T postgres pg_dump --no-owner --no-privileges -U ra_acceptance -d ra_acceptance >"$backup_path"; then
+		printf 'FAIL PostgreSQL backup command failed\n' >&2
+		exit 1
+	fi
+	if [[ ! -s "$backup_path" ]] || ! head -n 5 "$backup_path" | grep -Fxq -- '-- PostgreSQL database dump'; then
+		printf 'FAIL PostgreSQL backup was empty or not a plain-SQL dump\n' >&2
+		exit 1
+	fi
+
+	if ! compose exec -T postgres createdb -U ra_acceptance --maintenance-db=postgres "$recovery_database" >/dev/null; then
+		printf 'FAIL isolated recovery database creation failed\n' >&2
+		exit 1
+	fi
+	if ! compose exec -T postgres psql -X -U ra_acceptance -d "$recovery_database" --set ON_ERROR_STOP=on --single-transaction <"$backup_path" >/dev/null 2>&1; then
+		printf 'FAIL PostgreSQL restore into the empty recovery database failed\n' >&2
+		exit 1
+	fi
+
+	restored_records="$(compose exec -T postgres psql -X -U ra_acceptance -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
+	if [[ "$restored_records" != '3:1:1' ]]; then
+		printf 'FAIL restored database did not contain the expected migrations, account and device\n' >&2
+		exit 1
+	fi
+
+	if ! while IFS= read -r line || [[ -n "$line" ]]; do
+		if [[ "$line" == POSTGRES_DB=* ]]; then
+			printf 'POSTGRES_DB=%s\n' "$recovery_database"
+		elif [[ "$line" == DATABASE_URL=* ]]; then
+			printf 'DATABASE_URL=postgres://ra_acceptance:%s@postgres:5432/%s?sslmode=disable\n' "$postgres_password" "$recovery_database"
+		else
+			printf '%s\n' "$line"
+		fi
+	done <"$environment_file" >"$replacement_path"; then
+		printf 'FAIL could not prepare signaling for the restored database\n' >&2
+		exit 1
+	fi
+	chmod 600 "$replacement_path"
+	mv -- "$replacement_path" "$environment_file"
+	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
+
+	login_payload="$(jq -cn --arg username "$username" --arg password "$password" '{login:$username,password:$password}')"
+	if ! login_response="$(compose exec -T signaling wget -qO- --timeout=10 --post-data="$login_payload" --header='Content-Type: application/json' http://127.0.0.1:8080/api/v1/auth/login)"; then
+		printf 'FAIL signaling API login against the restored database failed\n' >&2
+		exit 1
+	fi
+	if ! access_token="$(jq -er '.accessToken | select(type == "string" and length > 0)' <<<"$login_response")"; then
+		printf 'FAIL signaling API login against the restored database returned no access token\n' >&2
+		exit 1
+	fi
+	if ! devices_response="$(compose exec -T signaling wget -qO- --timeout=10 --header="Authorization: Bearer $access_token" 'http://127.0.0.1:8080/api/v1/devices')"; then
+		printf 'FAIL signaling API device list against the restored database failed\n' >&2
+		exit 1
+	fi
+	if ! jq -e --arg device_id "$device_id" --arg fingerprint "$fingerprint" '
+		.devices | any(.[]; .id == $device_id and .deviceFingerprint == $fingerprint)
+	' <<<"$devices_response" >/dev/null; then
+		printf 'FAIL restored account could not retrieve its original device through the API\n' >&2
+		exit 1
+	fi
+
+	printf 'PASS PostgreSQL plain-SQL backup restores migrations and API data into an empty database\n'
 }
 
 verify_database_recovery() {
@@ -349,10 +442,11 @@ verify-health) verify_service_health ;;
 verify-signaling-health) verify_signaling_health ;;
 verify-migrations) verify_migrations ;;
 verify-api-persistence) verify_persistent_api_data ;;
+verify-backup-restore) verify_backup_restore ;;
 recovery) verify_database_recovery ;;
 cleanup) cleanup ;;
 *)
-	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-api-persistence|recovery|cleanup}\n' "$0" >&2
+	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-api-persistence|verify-backup-restore|recovery|cleanup}\n' "$0" >&2
 	exit 2
 	;;
 esac
