@@ -68,12 +68,134 @@ func FromEnv() Config {
 		RefreshTokenTTL:    durationEnv("REFRESH_TOKEN_TTL", 30*24*time.Hour),
 		DeviceOfflineAfter: durationEnv("DEVICE_OFFLINE_AFTER", 2*time.Minute),
 		ICEServers:         stunServersEnv(),
-		TURNURLs:           splitCSV(os.Getenv("TURN_URLS")),
+		TURNURLs:           turnURLsEnv(),
 		TURNSecret:         strings.TrimSpace(os.Getenv("TURN_SECRET")),
 		TURNCredentialTTL:  boundedDurationEnv("TURN_CREDENTIAL_TTL", 10*time.Minute, time.Minute, 24*time.Hour),
 		TrustedProxyCIDRs:  cidrsEnv("TRUSTED_PROXY_CIDRS"),
 		AppOrigins:         appOriginsEnv(),
 	}
+}
+
+func (c Config) Validate() error {
+	if len(c.TURNURLs) == 0 {
+		return nil
+	}
+	if len(c.TURNSecret) < 32 {
+		return errors.New("TURN_SECRET must contain at least 32 characters when TURN_URLS is configured")
+	}
+	if c.TURNSecret == c.JWTSecret || c.TURNSecret == c.RefreshTokenSecret {
+		return errors.New("TURN_SECRET must be different from token signing secrets")
+	}
+	for _, rawURL := range c.TURNURLs {
+		if err := validateTURNURL(rawURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func turnURLsEnv() []string {
+	raw := strings.TrimSpace(os.Getenv("TURN_URLS"))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+func validateTURNURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "turn") && !strings.EqualFold(parsed.Scheme, "turns")) || parsed.Opaque == "" || parsed.Host != "" || parsed.User != nil || strings.Contains(raw, "#") || parsed.ForceQuery {
+		return errors.New("TURN_URLS entries must be valid turn: or turns: URLs")
+	}
+	if strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, " \t\r\n") {
+		return errors.New("TURN_URLS entries must not contain whitespace")
+	}
+
+	host, port, err := splitTURNAuthority(parsed.Opaque)
+	if err != nil || !validTURNHost(host) {
+		return errors.New("TURN_URLS entries must contain a valid hostname or IP address")
+	}
+	if port != "" {
+		for _, digit := range port {
+			if digit < '0' || digit > '9' {
+				return errors.New("TURN_URLS ports must be decimal numbers")
+			}
+		}
+		portNumber, parseErr := strconv.Atoi(port)
+		if parseErr != nil || portNumber < 1 || portNumber > 65535 {
+			return errors.New("TURN_URLS ports must be between 1 and 65535")
+		}
+	}
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return errors.New("TURN_URLS query parameters are invalid")
+	}
+	for key, values := range query {
+		if key != "transport" || len(values) != 1 || (values[0] != "udp" && values[0] != "tcp") {
+			return errors.New("TURN_URLS supports only one transport=udp or transport=tcp parameter")
+		}
+	}
+	return nil
+}
+
+func splitTURNAuthority(authority string) (string, string, error) {
+	if strings.HasPrefix(authority, "[") {
+		closingBracket := strings.IndexByte(authority, ']')
+		if closingBracket < 0 {
+			return "", "", errors.New("invalid bracketed address")
+		}
+		host := authority[1:closingBracket]
+		if !strings.Contains(host, ":") || net.ParseIP(host) == nil {
+			return "", "", errors.New("brackets are reserved for IPv6 TURN addresses")
+		}
+		remainder := authority[closingBracket+1:]
+		if remainder == "" {
+			return host, "", nil
+		}
+		if !strings.HasPrefix(remainder, ":") || len(remainder) == 1 {
+			return "", "", errors.New("invalid TURN port")
+		}
+		return host, remainder[1:], nil
+	}
+	if strings.ContainsAny(authority, "/@?#") {
+		return "", "", errors.New("invalid TURN authority")
+	}
+	switch strings.Count(authority, ":") {
+	case 0:
+		return authority, "", nil
+	case 1:
+		host, port, _ := strings.Cut(authority, ":")
+		if host == "" || port == "" {
+			return "", "", errors.New("invalid TURN host or port")
+		}
+		return host, port, nil
+	default:
+		return "", "", errors.New("IPv6 TURN addresses must be bracketed")
+	}
+}
+
+func validTURNHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, character := range label {
+			if (character < 'a' || character > 'z') && (character < 'A' || character > 'Z') && (character < '0' || character > '9') && character != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (c Config) ServerTLSConfig() (*tls.Config, error) {

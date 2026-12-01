@@ -223,6 +223,9 @@ func TestFromEnvReadsTURNRESTSettings(t *testing.T) {
 	if !reflect.DeepEqual(cfg.TURNURLs, wantURLs) {
 		t.Fatalf("TURN URLs=%#v, want %#v", cfg.TURNURLs, wantURLs)
 	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid TURN configuration was rejected: %v", err)
+	}
 	if cfg.TURNSecret != "rest-shared-secret-long-enough-32" {
 		t.Fatalf("TURN secret was not loaded from TURN_SECRET")
 	}
@@ -233,6 +236,97 @@ func TestFromEnvReadsTURNRESTSettings(t *testing.T) {
 	if len(cfg.ICEServers) != 1 || !reflect.DeepEqual(cfg.ICEServers[0].URLs, wantSTUNURLs) {
 		t.Fatalf("STUN servers=%#v, want explicit configuration %#v", cfg.ICEServers, wantSTUNURLs)
 	}
+}
+
+func TestValidateTURNURLs(t *testing.T) {
+	validURLs := []string{
+		"turn:relay.example.test",
+		"turn:relay.example.test:3478?transport=udp",
+		"turn:relay.example.test:3478?transport=tcp",
+		"turns:relay.example.test:5349",
+		"TURN:relay.example.test:3478?transport=udp",
+		"turn:192.0.2.10:3478",
+		"turn:[2001:db8::10]:3478?transport=udp",
+	}
+	for _, turnURL := range validURLs {
+		t.Run(turnURL, func(t *testing.T) {
+			cfg := Config{TURNURLs: []string{turnURL}}
+			cfg.TURNSecret = "turn-rest-shared-secret-with-32-bytes"
+			cfg.JWTSecret = "jwt-signing-secret-with-32-bytes-long"
+			cfg.RefreshTokenSecret = "refresh-signing-secret-with-32-bytes"
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("valid TURN URL was rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsMalformedTURNURLs(t *testing.T) {
+	invalidURLs := []string{
+		"",
+		"turn://relay.example.test:3478",
+		"stun:relay.example.test:3478",
+		"turn:",
+		"turn:bad_host.example.test:3478",
+		"turn:relay..example.test:3478",
+		"turn:user@relay.example.test:3478",
+		"turn:relay.example.test:not-a-port",
+		"turn:relay.example.test:0",
+		"turn:relay.example.test:65536",
+		"turn:relay.example.test:+3478",
+		"turn:[relay.example.test]:3478",
+		"turn:[192.0.2.10]:3478",
+		"turn:[2001:db8::10:3478",
+		"turn:2001:db8::10:3478",
+		"turn:relay.example.test:3478/path",
+		"turn:relay.example.test:3478#fragment",
+		"turn:relay.example.test:3478?transport=",
+		"turn:relay.example.test:3478?transport=udp&transport=tcp",
+		"turn:relay.example.test:3478?transport=udp&credential=x",
+	}
+	for _, turnURL := range invalidURLs {
+		t.Run(turnURL, func(t *testing.T) {
+			cfg := Config{TURNURLs: []string{turnURL}}
+			cfg.TURNSecret = "turn-rest-shared-secret-with-32-bytes"
+			cfg.JWTSecret = "jwt-signing-secret-with-32-bytes-long"
+			cfg.RefreshTokenSecret = "refresh-signing-secret-with-32-bytes"
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("invalid TURN URL %q was accepted", turnURL)
+			}
+		})
+	}
+}
+
+func TestValidateTURNURLsRejectsEmptyCSVEntriesAndInvalidSecrets(t *testing.T) {
+	t.Run("turn_not_configured", func(t *testing.T) {
+		if err := (Config{}).Validate(); err != nil {
+			t.Fatalf("TURN-disabled configuration should be valid: %v", err)
+		}
+	})
+	t.Run("empty_csv_item", func(t *testing.T) {
+		t.Setenv("TURN_URLS", "turn:relay.example.test:3478,,turn:other.example.test:3478")
+		cfg := FromEnv()
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("empty TURN_URLS item was silently accepted")
+		}
+	})
+	t.Run("weak_secret", func(t *testing.T) {
+		cfg := Config{TURNURLs: []string{"turn:relay.example.test:3478"}, TURNSecret: "short"}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("short TURN secret was accepted")
+		}
+	})
+	t.Run("reused_signing_secret", func(t *testing.T) {
+		cfg := Config{
+			TURNURLs:           []string{"turn:relay.example.test:3478"},
+			TURNSecret:         "one-distinct-secret-with-at-least-32-chars",
+			JWTSecret:          "one-distinct-secret-with-at-least-32-chars",
+			RefreshTokenSecret: "another-distinct-secret-with-32-characters",
+		}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("reused TURN/signing secret was accepted")
+		}
+	})
 }
 
 func TestFromEnvDoesNotUsePublicSTUNByDefault(t *testing.T) {

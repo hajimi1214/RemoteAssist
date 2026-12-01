@@ -21,6 +21,10 @@ import (
 func main() {
 	cfg := config.FromEnv()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	if err := cfg.Validate(); err != nil {
+		logger.Error("signaling configuration is invalid", "error", err)
+		os.Exit(1)
+	}
 	tlsConfig, err := cfg.ServerTLSConfig()
 	if err != nil {
 		logger.Error("TLS configuration is invalid", "error", err)
