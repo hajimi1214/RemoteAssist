@@ -12,6 +12,8 @@ $unassignedPrivateAddress = "10.254.253.252"
 $mockGoSourcePath = Join-Path $temporaryRoot "mock-go.go"
 $mockGoPath = Join-Path $temporaryRoot "go.exe"
 $capturePath = Join-Path $temporaryRoot "child-environment.json"
+$goResolutionPath = Join-Path $temporaryRoot "lan-go-resolution.txt"
+$goExitCodePath = Join-Path $temporaryRoot "lan-go-exit-code.txt"
 $tlsCertificatePath = Join-Path $temporaryRoot "lan-test.cert.pem"
 $tlsKeyPath = Join-Path $temporaryRoot "lan-test.key.pem"
 $environmentNames = @(
@@ -305,11 +307,14 @@ try {
 
     if ($Phase -eq "All" -or $Phase -in @("ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment")) {
       if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
+      foreach ($diagnosticPath in @($goResolutionPath, $goExitCodePath)) {
+        if (Test-Path -LiteralPath $diagnosticPath) { Remove-Item -LiteralPath $diagnosticPath -Force }
+      }
       $env:REMOTEASSIST_TEST_GO_EXIT = "37"
       $lanExitCode = $null
       $lanInvocationError = $null
       try {
-        & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+        & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath -TestGoExecutable $mockGoPath -TestGoResolutionFile $goResolutionPath -TestGoExitCodeFile $goExitCodePath
         $lanExitCode = $LASTEXITCODE
       } catch {
         $lanInvocationError = $_
@@ -318,7 +323,13 @@ try {
       }
       if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
         $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
-        throw "Mock Go child did not write its snapshot when launched through dev-lan.ps1. $invocationMessage"
+        $selectedGoPath = if (Test-Path -LiteralPath $goResolutionPath) { Get-Content -LiteralPath $goResolutionPath -Raw } else { "unavailable" }
+        $nativeExitCode = if (Test-Path -LiteralPath $goExitCodePath) { Get-Content -LiteralPath $goExitCodePath -Raw } else { "unavailable" }
+        throw "Mock Go child did not write its snapshot through dev-lan.ps1. Selected Go executable '$selectedGoPath', native exit '$nativeExitCode'. $invocationMessage"
+      }
+      $selectedGoPath = (Get-Content -LiteralPath $goResolutionPath -Raw).Trim()
+      if ($selectedGoPath -ine $mockGoPath) {
+        throw "dev-lan.ps1 selected '$selectedGoPath' instead of the temporary mock executable '$mockGoPath'."
       }
 
       if ($Phase -eq "ChildExitWrapperSnapshot") {
@@ -329,6 +340,9 @@ try {
         $observedExitCode = $lanExitCode
         if ($null -eq $observedExitCode -and $lanInvocationError) {
           $observedExitCode = $lanInvocationError.Exception.ExitCode
+        }
+        if (Test-Path -LiteralPath $goExitCodePath) {
+          $observedExitCode = [int](Get-Content -LiteralPath $goExitCodePath -Raw)
         }
         if ($observedExitCode -ne 37) {
           $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }

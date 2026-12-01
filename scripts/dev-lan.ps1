@@ -6,14 +6,25 @@ param(
   [string]$StunUrls = "",
   [string]$TlsCertFile = "",
   [string]$TlsKeyFile = "",
-  [switch]$InsecureHttpTest
+  [switch]$InsecureHttpTest,
+  [Parameter(DontShow = $true)]
+  [string]$TestGoExecutable = "",
+  [string]$TestGoResolutionFile = "",
+  [string]$TestGoExitCodeFile = ""
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$go = if ($TestGoExecutable) {
+  Get-Command -Name $TestGoExecutable -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+} else {
+  Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+}
 if (!$go) { throw "Go was not found. Install Go or add go.exe to PATH." }
+if ($TestGoResolutionFile) {
+  [System.IO.File]::WriteAllText($TestGoResolutionFile, $go.Source, [System.Text.UTF8Encoding]::new($false))
+}
 $parsedAddress = $null
 if (![Net.IPAddress]::TryParse($Address, [ref]$parsedAddress) -or $parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $parsedAddress.ToString() -ne $Address) { throw "Address must be a canonical IPv4 address." }
 $bytes = $parsedAddress.GetAddressBytes()
@@ -66,6 +77,9 @@ try {
       Write-Host "Starting TLS LAN signaling at https://${Address}:$Port. Clients must trust the certificate issuer."
     }
     & $go.Source run ./cmd/signaling
+    if ($TestGoExitCodeFile) {
+      [System.IO.File]::WriteAllText($TestGoExitCodeFile, [string]$LASTEXITCODE, [System.Text.UTF8Encoding]::new($false))
+    }
   } finally { Pop-Location }
 } finally {
   foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], "Process") }
