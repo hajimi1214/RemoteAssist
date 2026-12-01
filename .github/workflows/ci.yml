@@ -156,8 +156,12 @@ jobs:
         run: bash scripts/test-compose-runtime.sh setup
       - name: Start isolated PostgreSQL, signaling and Coturn
         run: bash scripts/test-compose-runtime.sh start
-      - name: Verify Compose health checks and database migrations
-        run: bash scripts/test-compose-runtime.sh verify
+      - name: Verify Compose service health checks and published ports
+        run: bash scripts/test-compose-runtime.sh verify-health
+      - name: Verify signaling readiness endpoint
+        run: bash scripts/test-compose-runtime.sh verify-signaling-health
+      - name: Verify PostgreSQL migration records
+        run: bash scripts/test-compose-runtime.sh verify-migrations
       - name: Verify signaling database-loss recovery
         run: bash scripts/test-compose-runtime.sh recovery
       - name: Clean up isolated Compose project

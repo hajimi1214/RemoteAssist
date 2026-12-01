@@ -132,7 +132,7 @@ start_services() {
 	printf 'PASS PostgreSQL, signaling and Coturn started on internal networks\n'
 }
 
-verify_health_and_migrations() {
+verify_service_health() {
 	for service in postgres signaling coturn; do
 		container_id="$(compose ps --quiet "$service")"
 		if [[ -z "$container_id" ]]; then
@@ -151,20 +151,28 @@ verify_health_and_migrations() {
 		fi
 	done
 
+	printf 'PASS service health checks and no published ports\n'
+}
+
+verify_signaling_health() {
 	if ! compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null; then
 		printf 'FAIL signaling /healthz did not return success\n' >&2
 		exit 1
 	fi
 
+	printf 'PASS signaling /healthz\n'
+}
+
+verify_migrations() {
 	local migrations expected_migrations
 	migrations="$(compose exec -T postgres psql -U ra_acceptance -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
-	expected_migrations=$'001_init.sql\n002_user_roles.sql\n003_case_insensitive_user_identity.sql'
+	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql'
 	if [[ "$migrations" != "$expected_migrations" ]]; then
 		printf 'FAIL signaling migration records did not match the expected set\n' >&2
 		exit 1
 	fi
 
-	printf 'PASS health checks, signaling /healthz, migration versions 001–003 and no published ports\n'
+	printf 'PASS signaling migration records 001–003\n'
 }
 
 verify_database_recovery() {
@@ -248,11 +256,13 @@ cleanup() {
 case "${1:-}" in
 setup) setup ;;
 start) start_services ;;
-verify) verify_health_and_migrations ;;
+verify-health) verify_service_health ;;
+verify-signaling-health) verify_signaling_health ;;
+verify-migrations) verify_migrations ;;
 recovery) verify_database_recovery ;;
 cleanup) cleanup ;;
 *)
-	printf 'Usage: %s {setup|start|verify|recovery|cleanup}\n' "$0" >&2
+	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|recovery|cleanup}\n' "$0" >&2
 	exit 2
 	;;
 esac
