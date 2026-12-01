@@ -1,3 +1,8 @@
+param(
+  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExit", "AddressValidation", "PortValidation", "TlsValidation")]
+  [string]$Phase = "All"
+)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -149,12 +154,14 @@ try {
   $env:REMOTEASSIST_TEST_GO_EXIT = "0"
   $env:PATH = "$temporaryRoot;$previousPath"
 
-  $powerShell = (Get-Process -Id $PID).Path
-  & $powerShell -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "dev.ps1") -Mode Server
-  if ($LASTEXITCODE -ne 0) { throw "Local Server mode returned exit code $LASTEXITCODE." }
-  $localSeedPath = Join-Path $projectRoot ".local\admin-seed.json"
-  $expectedSeedPath = if (Test-Path -LiteralPath $localSeedPath -PathType Leaf) { $localSeedPath } else { "" }
-  Assert-ChildValues @{
+  $port = 54081
+  if ($Phase -in @("All", "LocalServer")) {
+    $powerShell = (Get-Process -Id $PID).Path
+    & $powerShell -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "dev.ps1") -Mode Server
+    if ($LASTEXITCODE -ne 0) { throw "Local Server mode returned exit code $LASTEXITCODE." }
+    $localSeedPath = Join-Path $projectRoot ".local\admin-seed.json"
+    $expectedSeedPath = if (Test-Path -LiteralPath $localSeedPath -PathType Leaf) { $localSeedPath } else { "" }
+    Assert-ChildValues @{
     SIGNALING_ADDR = "127.0.0.1:8080"
     PUBLIC_BASE_URL = "http://localhost:8080"
     APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
@@ -178,15 +185,16 @@ try {
     LOCAL_ADMIN_SEED_FILE = $expectedSeedPath
     TLS_CERT_FILE = ""
     TLS_KEY_FILE = ""
+    }
+    Assert-ParentEnvironmentRestored
+    Write-Host "PASS local Server mode clears inherited database, TLS, signing-secret and ICE/TURN settings"
   }
-  Assert-ParentEnvironmentRestored
-  Write-Host "PASS local Server mode clears inherited database, TLS, signing-secret and ICE/TURN settings"
 
-  $port = 54081
   $stunUrl = "stun:lan-environment-test.invalid:3478"
-  & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -StunUrls $stunUrl -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
-  if ($LASTEXITCODE -ne 0) { throw "LAN mode returned exit code $LASTEXITCODE." }
-  Assert-ChildValues @{
+  if ($Phase -in @("All", "TlsLan")) {
+    & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -StunUrls $stunUrl -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+    if ($LASTEXITCODE -ne 0) { throw "LAN mode returned exit code $LASTEXITCODE." }
+    Assert-ChildValues @{
     SIGNALING_ADDR = "${privateAddress}:$port"
     PUBLIC_BASE_URL = "https://${privateAddress}:$port"
     APP_ORIGINS = "http://tauri.localhost,https://tauri.localhost,tauri://localhost"
@@ -210,15 +218,17 @@ try {
     LOCAL_ADMIN_SEED_FILE = ""
     TLS_CERT_FILE = (Resolve-Path -LiteralPath $tlsCertificatePath).Path
     TLS_KEY_FILE = (Resolve-Path -LiteralPath $tlsKeyPath).Path
+    }
+    Assert-ParentEnvironmentRestored
+    Write-Host "PASS LAN mode keeps only explicitly selected STUN and clears inherited TURN and signing secrets"
   }
-  Assert-ParentEnvironmentRestored
-  Write-Host "PASS LAN mode keeps only explicitly selected STUN and clears inherited TURN and signing secrets"
 
-  Remove-Item -LiteralPath $capturePath -Force
-  $httpPort = $port + 1
-  & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $httpPort -InsecureHttpTest
-  if ($LASTEXITCODE -ne 0) { throw "Isolated HTTP LAN test mode returned exit code $LASTEXITCODE." }
-  Assert-ChildValues @{
+  if ($Phase -in @("All", "HttpLan")) {
+    if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
+    $httpPort = $port + 1
+    & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $httpPort -InsecureHttpTest
+    if ($LASTEXITCODE -ne 0) { throw "Isolated HTTP LAN test mode returned exit code $LASTEXITCODE." }
+    Assert-ChildValues @{
     SIGNALING_ADDR = "${privateAddress}:$httpPort"
     PUBLIC_BASE_URL = "http://${privateAddress}:$httpPort"
     STUN_URLS = ""
@@ -241,56 +251,65 @@ try {
     LOCAL_ADMIN_SEED_FILE = ""
     TLS_CERT_FILE = ""
     TLS_KEY_FILE = ""
+    }
+    Assert-ParentEnvironmentRestored
+    Write-Host "PASS isolated HTTP LAN test mode clears inherited TLS, provider and signing settings"
   }
-  Assert-ParentEnvironmentRestored
-  Write-Host "PASS isolated HTTP LAN test mode clears inherited TLS, provider and signing settings"
 
-  Remove-Item -LiteralPath $capturePath -Force
-  $env:REMOTEASSIST_TEST_GO_EXIT = "37"
-  $lanFailure = $false
-  try {
-    & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
-    $lanFailure = $LASTEXITCODE -eq 37
-  } catch {
-    $lanFailure = $true
+  if ($Phase -in @("All", "ChildExit")) {
+    if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
+    $env:REMOTEASSIST_TEST_GO_EXIT = "37"
+    $lanFailure = $false
+    try {
+      & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+      $lanFailure = $LASTEXITCODE -eq 37
+    } catch {
+      $lanFailure = $true
+    }
+    if (!$lanFailure) { throw "LAN mode did not preserve the mocked child failure status." }
+    Assert-ChildValues @{
+      TURN_URLS = ""
+      TURN_SECRET = ""
+      JWT_SECRET = ""
+      REFRESH_TOKEN_SECRET = ""
+      STUN_URLS = ""
+    }
+    Assert-ParentEnvironmentRestored
+    Write-Host "PASS LAN mode restores caller environment after child failure"
   }
-  if (!$lanFailure) { throw "LAN mode did not preserve the mocked child failure status." }
-  Assert-ChildValues @{
-    TURN_URLS = ""
-    TURN_SECRET = ""
-    JWT_SECRET = ""
-    REFRESH_TOKEN_SECRET = ""
-    STUN_URLS = ""
-  }
-  Assert-ParentEnvironmentRestored
-  Write-Host "PASS LAN mode restores caller environment after child failure"
 
-  Assert-LanRejectedBeforeGo "non-private address" "Address must be an RFC1918 private LAN IPv4 address" @{
-    Address = "8.8.8.8"; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  if ($Phase -in @("All", "AddressValidation")) {
+    Assert-LanRejectedBeforeGo "non-private address" "Address must be an RFC1918 private LAN IPv4 address" @{
+      Address = "8.8.8.8"; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+    }
+    Assert-LanRejectedBeforeGo "unassigned private address" "Address is not assigned to this computer" @{
+      Address = $unassignedPrivateAddress; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+    }
+    if ($unassignedPrivateAddress -notin $mockLanAddressQueries) {
+      throw "The unassigned-address rejection did not invoke the deterministic Get-NetIPAddress mock."
+    }
   }
-  Assert-LanRejectedBeforeGo "unassigned private address" "Address is not assigned to this computer" @{
-    Address = $unassignedPrivateAddress; Port = $port; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+  if ($Phase -in @("All", "PortValidation")) {
+    Assert-LanRejectedBeforeGo "port below the permitted range" "Port must be between 1024 and 65535" @{
+      Address = $privateAddress; Port = 1023; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+    }
+    Assert-LanRejectedBeforeGo "port above the permitted range" "Port must be between 1024 and 65535" @{
+      Address = $privateAddress; Port = 65536; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+    }
   }
-  if ($unassignedPrivateAddress -notin $mockLanAddressQueries) {
-    throw "The unassigned-address rejection did not invoke the deterministic Get-NetIPAddress mock."
-  }
-  Assert-LanRejectedBeforeGo "port below the permitted range" "Port must be between 1024 and 65535" @{
-    Address = $privateAddress; Port = 1023; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
-  }
-  Assert-LanRejectedBeforeGo "port above the permitted range" "Port must be between 1024 and 65535" @{
-    Address = $privateAddress; Port = 65536; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
-  }
-  Assert-LanRejectedBeforeGo "missing TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
-    Address = $privateAddress; Port = $port
-  }
-  Assert-LanRejectedBeforeGo "incomplete TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
-    Address = $privateAddress; Port = $port; TlsCertFile = $tlsCertificatePath
-  }
-  Assert-LanRejectedBeforeGo "HTTP mode with TLS files" "Insecure HTTP test mode cannot be combined with TLS files" @{
-    Address = $privateAddress; Port = $port; InsecureHttpTest = $true; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
-  }
-  Assert-LanRejectedBeforeGo "missing TLS file" "TLS file does not exist" @{
-    Address = $privateAddress; Port = $port; TlsCertFile = (Join-Path $temporaryRoot "missing.cert.pem"); TlsKeyFile = $tlsKeyPath
+  if ($Phase -in @("All", "TlsValidation")) {
+    Assert-LanRejectedBeforeGo "missing TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
+      Address = $privateAddress; Port = $port
+    }
+    Assert-LanRejectedBeforeGo "incomplete TLS certificate pair" "LAN servers require a trusted TLS certificate and private key" @{
+      Address = $privateAddress; Port = $port; TlsCertFile = $tlsCertificatePath
+    }
+    Assert-LanRejectedBeforeGo "HTTP mode with TLS files" "Insecure HTTP test mode cannot be combined with TLS files" @{
+      Address = $privateAddress; Port = $port; InsecureHttpTest = $true; TlsCertFile = $tlsCertificatePath; TlsKeyFile = $tlsKeyPath
+    }
+    Assert-LanRejectedBeforeGo "missing TLS file" "TLS file does not exist" @{
+      Address = $privateAddress; Port = $port; TlsCertFile = (Join-Path $temporaryRoot "missing.cert.pem"); TlsKeyFile = $tlsKeyPath
+    }
   }
 } catch {
   $testFailure = $true
