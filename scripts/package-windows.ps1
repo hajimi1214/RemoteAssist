@@ -34,6 +34,8 @@ try {
   $line = $_.InvocationInfo.ScriptLineNumber
   $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
   $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+  $annotationMessage = ("Windows package script failed at $scriptName line $line. $message").Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+  Write-Output "::error title=Windows package build failed::$annotationMessage"
   $summaryPath = [Environment]::GetEnvironmentVariable("GITHUB_STEP_SUMMARY", "Process")
   if (![string]::IsNullOrWhiteSpace($summaryPath)) {
     try {

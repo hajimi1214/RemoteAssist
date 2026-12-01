@@ -104,6 +104,8 @@ jobs:
             $line = $_.InvocationInfo.ScriptLineNumber
             $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
             $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+            $annotationMessage = ("Windows installer build failed at $scriptName line $line. $message").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows installer build failed::$annotationMessage"
             if (![string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
               try {
                 [System.IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "Windows installer build failed at $scriptName line $line. $message`n", [System.Text.UTF8Encoding]::new($false))

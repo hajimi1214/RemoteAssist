@@ -23,8 +23,7 @@ $previousPath = $env:PATH
 foreach ($name in @($environmentNames) + @($testControlNames)) {
   $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
-$realGo = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (!$realGo) { throw "Go is required to build the isolated child-process test executable." }
+$realGo = $null
 
 function Get-NetIPAddress {
   [CmdletBinding()]
@@ -38,10 +37,6 @@ function Get-NetIPAddress {
     return [pscustomobject]@{ AddressFamily = "IPv4"; IPAddress = $assignedLanAddress; AddressState = "Preferred" }
   }
 }
-if (!(Get-Command Get-NetIPAddress -CommandType Function -ErrorAction SilentlyContinue)) {
-  throw "The LAN test's deterministic Get-NetIPAddress mock is not active."
-}
-
 function Assert-ChildValues([System.Collections.IDictionary]$Expected) {
   if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) { throw "The mock Go child did not write its environment snapshot." }
   $actual = Get-Content -LiteralPath $capturePath -Raw | ConvertFrom-Json
@@ -78,7 +73,9 @@ function Assert-LanRejectedBeforeGo([string]$CaseName, [string]$ExpectedMessage,
   Write-Host "PASS LAN validation rejects $CaseName before launching Go"
 }
 
-function Add-GitHubStepSummaryLine([string]$Line) {
+function Write-LanFixtureFailure([string]$Line) {
+  $annotationMessage = $Line.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+  Write-Output "::error title=LAN environment fixture failure::$annotationMessage"
   $summaryPath = [Environment]::GetEnvironmentVariable("GITHUB_STEP_SUMMARY", "Process")
   if ([string]::IsNullOrWhiteSpace($summaryPath)) { return }
   try {
@@ -123,7 +120,14 @@ func main() {
 }
 '@
 
+$testFailure = $false
 try {
+  $realGo = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!$realGo) { throw "Go is required to build the isolated child-process test executable." }
+  if (!(Get-Command Get-NetIPAddress -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw "The LAN test's deterministic Get-NetIPAddress mock is not active."
+  }
+
   New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
   [System.IO.File]::WriteAllText($mockGoSourcePath, $mockGoSource, [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($tlsCertificatePath, "test-only placeholder", [System.Text.UTF8Encoding]::new($false))
@@ -289,23 +293,32 @@ try {
     Address = $privateAddress; Port = $port; TlsCertFile = (Join-Path $temporaryRoot "missing.cert.pem"); TlsKeyFile = $tlsKeyPath
   }
 } catch {
+  $testFailure = $true
   $line = $_.InvocationInfo.ScriptLineNumber
   $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
   $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
-  Add-GitHubStepSummaryLine "LAN environment fixture failed at $scriptName line $line. $message"
+  Write-LanFixtureFailure "LAN environment fixture failed at $scriptName line $line. $message"
   throw
 } finally {
-  $env:PATH = $previousPath
-  foreach ($name in @($environmentNames) + @($testControlNames)) {
-    [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
-  }
-  if (Test-Path -LiteralPath $temporaryRoot) {
-    $resolvedFixture = (Resolve-Path -LiteralPath $temporaryRoot).Path
-    $resolvedTemp = (Resolve-Path -LiteralPath $env:TEMP).Path
-    $tempPrefix = $resolvedTemp.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
-    if (!$resolvedFixture.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-      throw "Temporary test fixture escaped the system temp directory: $resolvedFixture"
+  try {
+    $env:PATH = $previousPath
+    foreach ($name in @($environmentNames) + @($testControlNames)) {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
     }
-    Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    if (Test-Path -LiteralPath $temporaryRoot) {
+      $resolvedFixture = (Resolve-Path -LiteralPath $temporaryRoot).Path
+      $resolvedTemp = (Resolve-Path -LiteralPath $env:TEMP).Path
+      $tempPrefix = $resolvedTemp.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+      if (!$resolvedFixture.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Temporary test fixture escaped the system temp directory: $resolvedFixture"
+      }
+      Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    }
+  } catch {
+    $line = $_.InvocationInfo.ScriptLineNumber
+    $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
+    $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
+    Write-LanFixtureFailure "LAN fixture cleanup failed at $scriptName line $line. $message"
+    if (!$testFailure) { throw }
   }
 }
