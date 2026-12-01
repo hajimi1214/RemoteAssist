@@ -260,47 +260,58 @@ try {
   if ($Phase -eq "All" -or $Phase -like "ChildExit*") {
     if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
     $env:REMOTEASSIST_TEST_GO_EXIT = "37"
-    $lanExitCode = $null
-    $lanInvocationError = $null
-    try {
-      & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
-      $lanExitCode = $LASTEXITCODE
-    } catch {
-      $lanInvocationError = $_
-    }
-    if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
-      $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
-      throw "Mock Go child did not write its exit-test snapshot. $invocationMessage"
-    }
-
     if ($Phase -in @("All", "ChildExitInvocation")) {
+      & $mockGoPath
+      $directExitCode = $LASTEXITCODE
+      if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
+        throw "Mock Go executable did not write its snapshot when launched directly. Exit code $directExitCode."
+      }
       Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "37" }
-      Write-Host "PASS LAN mode launched the mock child with exit code 37 configured"
+      if ($directExitCode -ne 37) {
+        throw "Mock Go executable returned exit code $directExitCode instead of 37 when launched directly."
+      }
+      Write-Host "PASS mock Go executable wrote its snapshot and returned exit code 37"
     }
 
-    if ($Phase -in @("All", "ChildExitStatus")) {
-      $observedExitCode = $lanExitCode
-      if ($null -eq $observedExitCode -and $lanInvocationError) {
-        $observedExitCode = $lanInvocationError.Exception.ExitCode
+    if ($Phase -eq "All" -or $Phase -in @("ChildExitStatus", "ChildExitEnvironment")) {
+      if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
+      $lanExitCode = $null
+      $lanInvocationError = $null
+      try {
+        & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $privateAddress -Port $port -TlsCertFile $tlsCertificatePath -TlsKeyFile $tlsKeyPath
+        $lanExitCode = $LASTEXITCODE
+      } catch {
+        $lanInvocationError = $_
       }
-      if ($observedExitCode -ne 37) {
+      if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
         $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
-        throw "LAN mode observed child exit code '$observedExitCode' instead of 37. $invocationMessage"
+        throw "Mock Go child did not write its snapshot when launched through dev-lan.ps1. $invocationMessage"
       }
-      Write-Host "PASS LAN mode observed mock child exit code 37"
-    }
 
-    if ($Phase -in @("All", "ChildExitEnvironment")) {
-      Assert-ChildValues @{
-        TURN_URLS = ""
-        TURN_SECRET = ""
-        JWT_SECRET = ""
-        REFRESH_TOKEN_SECRET = ""
-        STUN_URLS = ""
-        REMOTEASSIST_TEST_GO_EXIT = "37"
+      if ($Phase -eq "All" -or $Phase -eq "ChildExitStatus") {
+        $observedExitCode = $lanExitCode
+        if ($null -eq $observedExitCode -and $lanInvocationError) {
+          $observedExitCode = $lanInvocationError.Exception.ExitCode
+        }
+        if ($observedExitCode -ne 37) {
+          $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
+          throw "LAN mode observed child exit code '$observedExitCode' instead of 37. $invocationMessage"
+        }
+        Write-Host "PASS LAN mode observed mock child exit code 37"
       }
-      Assert-ParentEnvironmentRestored
-      Write-Host "PASS LAN mode restores caller environment after child failure"
+
+      if ($Phase -eq "All" -or $Phase -eq "ChildExitEnvironment") {
+        Assert-ChildValues @{
+          TURN_URLS = ""
+          TURN_SECRET = ""
+          JWT_SECRET = ""
+          REFRESH_TOKEN_SECRET = ""
+          STUN_URLS = ""
+          REMOTEASSIST_TEST_GO_EXIT = "37"
+        }
+        Assert-ParentEnvironmentRestored
+        Write-Host "PASS LAN mode restores caller environment after child failure"
+      }
     }
   }
 
