@@ -198,6 +198,9 @@ jobs:
       - name: Test LAN mock child environment snapshot
         run: .\scripts\test-dev-environment.ps1 -Phase ChildExitInvocation
         shell: pwsh
+      - name: Test LAN wrapper launches mock child
+        run: .\scripts\test-dev-environment.ps1 -Phase ChildExitWrapperSnapshot
+        shell: pwsh
       - name: Test LAN child exit code propagation
         run: .\scripts\test-dev-environment.ps1 -Phase ChildExitStatus
         shell: pwsh

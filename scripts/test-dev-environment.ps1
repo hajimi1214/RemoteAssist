@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitProcess", "ChildExitInvocation", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
+  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitProcess", "ChildExitInvocation", "ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
   [string]$Phase = "All"
 )
 
@@ -292,7 +292,7 @@ try {
       Write-Host "PASS mock Go executable wrote its environment snapshot"
     }
 
-    if ($Phase -eq "All" -or $Phase -in @("ChildExitStatus", "ChildExitEnvironment")) {
+    if ($Phase -eq "All" -or $Phase -in @("ChildExitWrapperSnapshot", "ChildExitStatus", "ChildExitEnvironment")) {
       if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
       $env:REMOTEASSIST_TEST_GO_EXIT = "37"
       $lanExitCode = $null
@@ -308,6 +308,10 @@ try {
       if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
         $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
         throw "Mock Go child did not write its snapshot when launched through dev-lan.ps1. $invocationMessage"
+      }
+
+      if ($Phase -eq "ChildExitWrapperSnapshot") {
+        Write-Host "PASS dev-lan.ps1 launched the mock Go child and produced its environment snapshot"
       }
 
       if ($Phase -eq "All" -or $Phase -eq "ChildExitStatus") {
