@@ -192,8 +192,14 @@ jobs:
       - name: Test isolated HTTP LAN environment isolation
         run: .\scripts\test-dev-environment.ps1 -Phase HttpLan
         shell: pwsh
-      - name: Test LAN child failure cleanup
-        run: .\scripts\test-dev-environment.ps1 -Phase ChildExit
+      - name: Test LAN mock child execution snapshot
+        run: .\scripts\test-dev-environment.ps1 -Phase ChildExitInvocation
+        shell: pwsh
+      - name: Test LAN child exit code propagation
+        run: .\scripts\test-dev-environment.ps1 -Phase ChildExitStatus
+        shell: pwsh
+      - name: Test LAN caller environment restoration after child failure
+        run: .\scripts\test-dev-environment.ps1 -Phase ChildExitEnvironment
         shell: pwsh
       - name: Test LAN address validation
         run: .\scripts\test-dev-environment.ps1 -Phase AddressValidation

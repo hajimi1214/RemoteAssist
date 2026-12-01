@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExit", "AddressValidation", "PortValidation", "TlsValidation")]
+  [ValidateSet("All", "LocalServer", "TlsLan", "HttpLan", "ChildExitInvocation", "ChildExitStatus", "ChildExitEnvironment", "AddressValidation", "PortValidation", "TlsValidation")]
   [string]$Phase = "All"
 )
 
@@ -257,7 +257,7 @@ try {
     Write-Host "PASS isolated HTTP LAN test mode clears inherited TLS, provider and signing settings"
   }
 
-  if ($Phase -in @("All", "ChildExit")) {
+  if ($Phase -eq "All" -or $Phase -like "ChildExit*") {
     if (Test-Path -LiteralPath $capturePath) { Remove-Item -LiteralPath $capturePath -Force }
     $env:REMOTEASSIST_TEST_GO_EXIT = "37"
     $lanExitCode = $null
@@ -268,22 +268,40 @@ try {
     } catch {
       $lanInvocationError = $_
     }
-    Assert-ChildValues @{
-      TURN_URLS = ""
-      TURN_SECRET = ""
-      JWT_SECRET = ""
-      REFRESH_TOKEN_SECRET = ""
-      STUN_URLS = ""
-      REMOTEASSIST_TEST_GO_EXIT = "37"
+    if (!(Test-Path -LiteralPath $capturePath -PathType Leaf)) {
+      $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
+      throw "Mock Go child did not write its exit-test snapshot. $invocationMessage"
     }
-    if ($lanInvocationError) {
-      throw "LAN mode raised while handling the mocked child exit 37: $($lanInvocationError.Exception.Message)"
+
+    if ($Phase -in @("All", "ChildExitInvocation")) {
+      Assert-ChildValues @{ REMOTEASSIST_TEST_GO_EXIT = "37" }
+      Write-Host "PASS LAN mode launched the mock child with exit code 37 configured"
     }
-    if ($lanExitCode -ne 37) {
-      throw "LAN mode returned child exit code $lanExitCode instead of 37."
+
+    if ($Phase -in @("All", "ChildExitStatus")) {
+      $observedExitCode = $lanExitCode
+      if ($null -eq $observedExitCode -and $lanInvocationError) {
+        $observedExitCode = $lanInvocationError.Exception.ExitCode
+      }
+      if ($observedExitCode -ne 37) {
+        $invocationMessage = if ($lanInvocationError) { $lanInvocationError.Exception.Message } else { "no invocation exception was recorded" }
+        throw "LAN mode observed child exit code '$observedExitCode' instead of 37. $invocationMessage"
+      }
+      Write-Host "PASS LAN mode observed mock child exit code 37"
     }
-    Assert-ParentEnvironmentRestored
-    Write-Host "PASS LAN mode restores caller environment after child failure"
+
+    if ($Phase -in @("All", "ChildExitEnvironment")) {
+      Assert-ChildValues @{
+        TURN_URLS = ""
+        TURN_SECRET = ""
+        JWT_SECRET = ""
+        REFRESH_TOKEN_SECRET = ""
+        STUN_URLS = ""
+        REMOTEASSIST_TEST_GO_EXIT = "37"
+      }
+      Assert-ParentEnvironmentRestored
+      Write-Host "PASS LAN mode restores caller environment after child failure"
+    }
   }
 
   if ($Phase -in @("All", "AddressValidation")) {
