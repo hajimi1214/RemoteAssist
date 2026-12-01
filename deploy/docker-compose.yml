@@ -92,6 +92,12 @@ services:
       - "3478:3478/tcp"
       - "3478:3478/udp"
       - "${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}:${TURN_MIN_PORT:-49152}-${TURN_MAX_PORT:-49200}/udp"
+    healthcheck:
+      test: ["CMD", "turnutils_stunclient", "-p", "3478", "${TURN_RELAY_IP:-172.30.218.2}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   caddy:
     image: caddy:2.8-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17

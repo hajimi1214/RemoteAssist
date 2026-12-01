@@ -112,7 +112,7 @@ notepad deploy/.env
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --no-build
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
 ```
 
 Do not hardcode TURN credentials in source. Put deployment secrets only in `deploy/.env` or equivalent server environment variables.

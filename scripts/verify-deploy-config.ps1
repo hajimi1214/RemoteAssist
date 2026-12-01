@@ -197,6 +197,11 @@ if (($caddyHealthcheck -join "|") -cne ($expectedCaddyHealthcheck -join "|")) {
   throw "Caddy health check must validate the mounted Caddyfile."
 }
 $turn = $compose.services.coturn
+$coturnHealthcheck = @($turn.healthcheck.test)
+$expectedCoturnHealthcheck = @("CMD", "turnutils_stunclient", "-p", "3478", $relay)
+if (($coturnHealthcheck -join "|") -cne ($expectedCoturnHealthcheck -join "|")) {
+  throw "Coturn health check must probe the configured UDP listener address on port 3478."
+}
 $expectedArgs = @(
   "--use-auth-secret", "--static-auth-secret=$($values["TURN_SECRET"])",
   "--listening-ip=$relay", "--relay-ip=$relay", "--external-ip=$external/$relay", "--listening-port=3478",
