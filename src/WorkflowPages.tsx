@@ -26,7 +26,7 @@ export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAs
   </section>;
 }
 
-export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onJoin, onActivity, onHostActive, onRecord }: {
+export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult | null;
   device: Device | null;
   signaling: SignalingClient;
@@ -35,16 +35,17 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onJoin
   onActivity: (active: boolean) => void;
   onHostActive: (active: boolean) => void;
   onRecord: (record: SessionSummary) => void;
+  onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
   if (!auth || !device) return <RemoteAssistGuest onLogin={onLogin}/>;
-  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord}/>;
+  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
 function RemoteAssistGuest({ onLogin }: { onLogin: () => void }) {
   return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
-function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onHostActive, onRecord }: {
+function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult;
   device: Device;
   signaling: SignalingClient;
@@ -52,10 +53,12 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
   onActivity: (active: boolean) => void;
   onHostActive: (active: boolean) => void;
   onRecord: (record: SessionSummary) => void;
+  onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
   const [enteredCode, setEnteredCode] = useState("");
   const [copied, setCopied] = useState(false);
   const host = useCodeAssistHost(auth, device, signaling, onActivity, onHostActive, onRecord);
+  onRegisterHostTeardown(host.stopForServerSwitch);
   const validCode = /^\d{8}$/.test(enteredCode);
   const copyCode = async () => {
     if (!host?.code) return;
@@ -69,7 +72,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
-        {host?.code ? <div className="share-active"><div className="code-row"><span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span><button className="secondary-action" onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div><p>{host.controllerName||"等待协助者输入操控码"} · {new Date(host.code.expiresAt).toLocaleTimeString("zh-CN")} 前有效。输入即表示允许本次控制。</p><button className="danger-quiet" onClick={()=>host.stop()}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
+        {host?.code ? <div className="share-active"><div className="code-row"><span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span><button className="secondary-action" onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div><p>{host.controllerName||"等待协助者输入操控码"} · {new Date(host.code.expiresAt).toLocaleTimeString("zh-CN")} 前有效。输入即表示允许本次控制。</p><button className="danger-quiet" onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>

@@ -15,6 +15,9 @@ type RunningSession = {
   socket: WebSocket;
   peer?: HostPeer;
   capture?: { stop: () => void };
+  authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
+  captureStart?: ReturnType<typeof startNativeStream>;
+  cleanup?: Promise<void>;
   cancelReady?: () => void;
   stopped: boolean;
 };
@@ -24,42 +27,73 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [state, setState] = useState({ active: false, name: "", error: "" });
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
   const latest = useRef(auth); latest.current = auth;
-  const stopRef = useRef<() => void>(() => {});
+  const stopRef = useRef<() => Promise<void>>(async () => {});
+  const activeRequestId = useRef<string | undefined>(undefined);
+  const switchingRef = useRef(false);
+  const nativeClearFailedRef = useRef(false);
+  const nativeClearPendingRef = useRef(false);
+  const pendingCleanupRef = useRef<Promise<void> | null>(null);
   const [paused, setPaused] = useState(false);
   useEffect(() => {
     setState({active:false,name:"",error:""});
     setTelemetry(null);
     if (!nativeDesktop || !enabled || !auth || !device || paused) return;
+    switchingRef.current = false;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let current: RunningSession | undefined;
     let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
-    const stop = (session: RunningSession | undefined = current) => {
-      if (!session || session.stopped) return;
+    const stop = (session: RunningSession | undefined = current): Promise<void> => {
+      if (!session) return Promise.resolve();
+      if (session.stopped) return session.cleanup ?? Promise.resolve();
       session.stopped = true;
+      nativeClearPendingRef.current = true;
       session.cancelReady?.(); session.cancelReady = undefined;
       session.peer?.close(); session.capture?.stop();
       session.socket.onclose = null; session.socket.onerror = null; session.socket.onmessage = null; session.socket.close();
-      // An old asynchronous cleanup can revoke only its own native request.
-      void invoke("clear_direct_capture", { requestId: session.requestId }).catch(() => {});
+      // Clear once immediately to invalidate in-flight authorization, then wait
+      // for authorization/capture setup to settle and clear again.
+      const clearNativeCapture = (async () => {
+        await invoke<void>("clear_direct_capture", { requestId: session.requestId }).catch(() => undefined);
+        await session.authorization?.catch(() => undefined);
+        if (session.captureStart) {
+          try { (await session.captureStart).stop(); } catch { /* Startup failure already stops its resources. */ }
+        }
+        await invoke<void>("clear_direct_capture", { requestId: session.requestId });
+        if (activeRequestId.current === session.requestId) activeRequestId.current = undefined;
+        nativeClearPendingRef.current = false;
+        nativeClearFailedRef.current = false;
+        if (!disposed) setState(previous => ({ ...previous, active: false, name: "" }));
+      })().catch(error => {
+        nativeClearFailedRef.current = true;
+        if (!disposed) setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试结束连接。" }));
+        throw error;
+      });
+      session.cleanup = clearNativeCapture;
+      pendingCleanupRef.current = clearNativeCapture;
+      void clearNativeCapture.then(() => {
+        if (pendingCleanupRef.current === clearNativeCapture) pendingCleanupRef.current = null;
+      }, () => undefined);
       void signaling.disconnect(session.pending.id, session.pending.hostToken).catch(() => {});
       if (current === session) {
         current = undefined;
         setTelemetry(null);
-        if (!disposed) setState(previous => ({ ...previous, active: false, name: "" }));
       }
+      return clearNativeCapture;
     };
     stopRef.current = () => stop();
+    const stopInBackground = (session?: RunningSession) => { void stop(session).catch(() => undefined); };
     const fail = (session: RunningSession, message: string) => {
       if (live(session)) setState(previous => ({ ...previous, error: message }));
-      stop(session);
+      stopInBackground(session);
     };
     const begin = async (pending: DirectPending) => {
-      if (disposed || current) return;
+      if (disposed || switchingRef.current || nativeClearFailedRef.current || current) return;
       const socket = new WebSocket(signaling.wsURL(pending.id, "host"));
       const session: RunningSession = { pending, requestId: crypto.randomUUID(), socket, stopped: false };
       current = session;
+      activeRequestId.current = session.requestId;
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
       try {
         await new Promise<void>((resolve, reject) => {
@@ -82,18 +116,24 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           };
         });
         if (!live(session) || !latest.current) return;
-        const result = await invoke<{ controllerToken: string; expiresAt: string }>("accept_direct_capture", {
+        session.authorization = invoke<{ controllerToken: string; expiresAt: string }>("accept_direct_capture", {
           serverUrl: signaling.serviceURL(), accessToken: latest.current.accessToken,
           deviceId: device.id, sessionId: pending.id, hostToken: pending.hostToken, requestId: session.requestId
         });
-        if (!live(session)) { void invoke("clear_direct_capture", { requestId: session.requestId }).catch(() => {}); return; }
+        let result: { controllerToken: string; expiresAt: string };
+        try { result = await session.authorization; }
+        finally { session.authorization = undefined; }
+        if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         let peer: HostPeer | undefined;
-        const source = await startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
+        session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
           captureTiming = summary;
           peer?.setCaptureTiming(summary);
           setTelemetry(previous => previous ? { ...previous, captureTiming: summary } : previous);
         });
+        let source: Awaited<ReturnType<typeof startNativeStream>>;
+        try { source = await session.captureStart; }
+        finally { session.captureStart = undefined; }
         if (!live(session)) { source.stop(); return; }
         session.capture = source;
         const gate = new InputEventGate(result.controllerToken, () => live(session));
@@ -103,13 +143,13 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
         }, { preference: "auto", gameInput: device.osName === "Windows", loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
         session.peer = peer;
-        socket.onclose = () => stop(session); socket.onerror = () => stop(session);
+        socket.onclose = () => stopInBackground(session); socket.onerror = () => stopInBackground(session);
         socket.onmessage = event => {
           if (!live(session)) return;
           let message: SignalMessage;
-          try { message = JSON.parse(event.data) as SignalMessage; } catch { stop(session); return; }
+          try { message = JSON.parse(event.data) as SignalMessage; } catch { stopInBackground(session); return; }
           if (message.sessionId !== pending.id) return;
-          if (["disconnect", "expired", "rejected"].includes(message.type)) { stop(session); return; }
+          if (["disconnect", "expired", "rejected"].includes(message.type)) { stopInBackground(session); return; }
           void peer.handleSignal(message);
         };
         await peer.start(source.stream, gate);
@@ -119,15 +159,71 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     };
     const poll = async () => {
       try {
-        if (!current && latest.current) {
+        if (!switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !current && latest.current) {
           const pending = await signaling.incomingDevices(latest.current.accessToken, device.id);
-          if (!disposed && !current && pending.length) void begin(pending[0]);
+          if (!disposed && !switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !current && pending.length) void begin(pending[0]);
         }
       } catch { /* The native lease and session websocket remain fail-closed. */ }
       finally { if (!disposed) timer = setTimeout(() => void poll(), 2500); }
     };
     void poll();
-    return () => { disposed = true; clearTimeout(timer); stop(); };
+    return () => { disposed = true; clearTimeout(timer); stopInBackground(); };
   }, [auth?.user.id, device?.id, paused, signaling, enabled]);
-  return { ...state, telemetry, paused, pause: () => { stopRef.current(); setPaused(true); }, resume: () => setPaused(false) };
+
+  async function stopForServerSwitch() {
+    switchingRef.current = true;
+    setPaused(true);
+    await stopRef.current().catch(() => undefined);
+    await pendingCleanupRef.current?.catch(() => undefined);
+    const requestId = activeRequestId.current;
+    if (requestId) {
+      try {
+        await invoke<void>("clear_direct_capture", { requestId });
+      } catch {
+        throw new Error("native_capture_clear_failed");
+      }
+      if (activeRequestId.current === requestId) activeRequestId.current = undefined;
+      nativeClearPendingRef.current = false;
+      nativeClearFailedRef.current = false;
+    } else if (nativeClearFailedRef.current || nativeClearPendingRef.current) {
+      throw new Error("native_capture_clear_failed");
+    }
+  }
+
+  async function resume() {
+    await pendingCleanupRef.current?.catch(() => undefined);
+    const requestId = activeRequestId.current;
+    if ((nativeClearFailedRef.current || nativeClearPendingRef.current) && requestId) {
+      try {
+        await invoke<void>("clear_direct_capture", { requestId });
+        if (activeRequestId.current === requestId) activeRequestId.current = undefined;
+        nativeClearPendingRef.current = false;
+        nativeClearFailedRef.current = false;
+        switchingRef.current = false;
+        setPaused(false);
+      } catch {
+        setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试。" }));
+      }
+      return;
+    }
+    if (nativeClearFailedRef.current || nativeClearPendingRef.current) {
+      setState(previous => ({ ...previous, error: "无法确认远程输入已释放，请重新启动应用后再试。" }));
+      return;
+    }
+    switchingRef.current = false;
+    setPaused(false);
+  }
+
+  return {
+    ...state,
+    telemetry,
+    paused,
+    pause: () => {
+      switchingRef.current = true;
+      setPaused(true);
+      void stopRef.current().catch(() => undefined);
+    },
+    resume,
+    stopForServerSwitch,
+  };
 }
