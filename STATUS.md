@@ -93,6 +93,12 @@
 - Added narrowly scoped Private/LocalSubnet examples for HTTPS signaling on 8443 and an optional public-material download server on 8090, plus cleanup commands. The insecure 8080 route is explicitly excluded from normal HTTPS setup. Managed or Public profiles are left unchanged.
 - Validation: parsed all four new PowerShell snippets with the PowerShell AST parser and `git diff --check` passed. No firewall/network diagnostics or rule changes were executed; `.100` and `.101` were not accessed.
 
+## M49 — fail-closed ICE route labeling
+
+- The client now labels a selected path P2P only when both candidate records explicitly identify a known direct candidate type (`host`, `srflx`, or `prflx`). An explicit relay on either side remains TURN; missing candidate records or candidate types remain Unknown.
+- The controller path label now distinguishes route detection while connecting, unavailable statistics after connection, and an inactive session. It no longer presents a connected session with missing candidate statistics as “waiting for connection.”
+- PASS: frontend tests 144/144 and `npm run build`. New tests cover direct candidate combinations, missing/unsupported candidate types, relay on either side, and state-aware route labels. No WebRTC network test or `.100`/`.101` test was run.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.

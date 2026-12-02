@@ -31,7 +31,7 @@ import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { pages, friendlyError, connectionLabel, transportFailure } from "./ux";
+import { pages, friendlyError, connectionLabel, connectionRouteLabel, transportFailure } from "./ux";
 import type { View } from "./ux";
 type AuthMode = "signin" | "register";
 
@@ -556,7 +556,7 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
       {!session&&!busy&&<button className="primary-action" onClick={()=>void connect()}>重新连接</button>}
       {busy&&<p role="status">正在连接设备…</p>}
       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} autoFullscreen deviceName={targetName} status={connectionLabel(status)} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller");onBack();}} />
-      <dl className="connection-details"><div><dt>连接状态</dt><dd>{connectionLabel(status)}</dd></div><div><dt>传输路径</dt><dd>{relay==="P2P"?"设备直连":relay==="TURN Relay"?"中继连接":"等待连接"}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
+      <dl className="connection-details"><div><dt>连接状态</dt><dd>{connectionLabel(status)}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       <ConnectionDiagnostics sample={telemetry} version={appVersion} />
     </section>
   );

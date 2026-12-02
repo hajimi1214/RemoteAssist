@@ -47,6 +47,20 @@ export function connectionLabel(status: string): string {
   return labels[status] ?? "正在连接";
 }
 
+export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay" | "Unknown"): string {
+  if (route === "P2P") return "设备直连";
+  if (route === "TURN Relay") return "中继连接";
+  if (status === "connected") return "路径暂不可用";
+  if (["connecting", "new", "Waiting for device"].includes(status)) return "等待路径检测";
+  if ([
+    "Idle", "failed", "disconnected", "closed", "Closed", "Disconnected", "Connection failed", "Connection lost",
+    "Session ended", "Session expired", "Capture stopped", "Stopped by host", "Stopped by controller", "signaling error",
+  ].includes(status)) {
+    return "无活动路径";
+  }
+  return "路径未知";
+}
+
 export function transportFailure(reason:string):string {
   const messages:Record<string,string>={
     negotiation_timeout:"画面连接超时，请检查双方网络或中继服务，再重新发起协助。",

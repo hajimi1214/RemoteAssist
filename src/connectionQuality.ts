@@ -2,6 +2,7 @@ export type VideoQuality = "Economy" | "Constrained" | "Balanced" | "Sharp";
 export type VideoPreference = "auto" | "text" | "motion";
 export interface VideoSourceSize { width?: number; height?: number }
 export const videoTarget = { width: 3840, height: 2160, maxFramerate: 60 } as const;
+const directCandidateTypes = new Set(["host", "srflx", "prflx"]);
 
 export interface ConnectionSample {
   rttMs?: number;
@@ -161,7 +162,10 @@ export function connectionRouteDetails(stats: RTCStatsReport): {
   const remoteProtocol = candidateProtocol(remote?.protocol);
   const relayedCandidate = local?.candidateType === "relay" ? local : remote?.candidateType === "relay" ? remote : undefined;
   const relayProtocol = turnProtocol(relayedCandidate?.relayProtocol);
-  const route = relayedCandidate ? "TURN Relay" : local && remote ? "P2P" : "Unknown";
+  const hasKnownDirectPair =
+    typeof local?.candidateType === "string" && directCandidateTypes.has(local.candidateType) &&
+    typeof remote?.candidateType === "string" && directCandidateTypes.has(remote.candidateType);
+  const route = relayedCandidate ? "TURN Relay" : hasKnownDirectPair ? "P2P" : "Unknown";
   return {
     route,
     ...(localProtocol ? { localProtocol } : {}),
