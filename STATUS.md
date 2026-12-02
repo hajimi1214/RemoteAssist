@@ -1,6 +1,6 @@
 # Status
 
-## G0 accepted; G1 continued — updated 2026-12-02
+## G0 accepted; G1 continued — updated 2026-12-03
 
 - Owner formally accepted G0 on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`. See [`docs/g0-current-source-review-2026-11-30.md`](docs/g0-current-source-review-2026-11-30.md).
 - G1 resumed on `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit. The complete prior `codex/g1-lan-self-hosting` branch history was merged non-fast-forward from `d8523e92f21990fe1c1624e438128d31c0aef98b`. The old branch remains intact.
@@ -86,6 +86,13 @@
 - The post-merge main CI run passed all seven checks, including the x64 installer build and artifact upload.
 - Downloaded and verified the public CI artifact. Unsigned installer size is 2,439,263 bytes, SHA-256 `d9e35e62772af289a62280796880060d932ae6fb6c2bb163444aa6c52613b7b4`. It includes the license inventory and MPL-2.0 text, is retained through 2026-12-14, and must be reconfigured from its placeholder service URL. The checksum matched after downloading the artifact ZIP.
 - No real two-PC or public-network acceptance is claimed. No formal GitHub Release was created.
+
+## M47 — custom PostgreSQL archive restore hardening
+
+- Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.
+- Runtime permission checks now reject signaling-role grants in either direction, unsafe default ACLs for roles that can create in `public`, and unexpected PUBLIC/runtime ACLs on custom types. Role provisioning reconciles type grants and rejects unapproved composite objects, indexes, collations and large objects; restore preflight checks public schema dependencies, large objects and non-system schemas.
+- PASS: isolated local PostgreSQL 16 Compose acceptance for migration, API persistence, backup/restore through the restricted migrator, injected ACL/member drift fail-closed checks, pre-split volume upgrade, and PostgreSQL health recovery. Networks were internal and no host ports were published; the test project, volume, image, archive, and matching generated environment files were removed. `go test ./...` and `go vet ./...` in `server`, `scripts/test-deploy-config.ps1`, PowerShell parsing, Bash syntax and `git diff --check` pass.
+- G1 remains in progress. This work does not verify operator-owned production data, the two-PC `.100`/`.101` path, public HTTPS, P2P/TURN relay, or physical video/input. No `.100`/`.101` tests were run. See [G1 PostgreSQL archive hardening report](docs/g1-postgres-archive-hardening-progress-2026-12-03.md).
 
 - Dependency advisory refresh on 2026-11-28: npm audit found 0/88 vulnerable packages; govulncheck v1.10.0 on Go 1.26.11 found no reachable Go vulnerabilities; cargo-audit 0.23.0 found 0 vulnerabilities among 447 locked crates against RustSec database commit `c5279d0b0c9e8b70df666eb6d1edbabcfd1176bd`. Three unmaintained/unsound informational findings remain. `glib` and GTK are absent from the Windows/MSVC target dependency graph. Details are recorded in [`security review`](docs/security-review-latest.md).
 - Current-source Windows x64 Release package: PASS from application source revision `e0416dc`. Portable EXE SHA-256 `730E9321F814740BF46C937A48BAC6BB7BE76839B1BB3BF027C9171F6A5CA368` at 10,602,496 bytes. NSIS installer SHA-256 `4A4075B647F393AC60558B2872D7D9A1817624DEF5BDD84C4AC5DCF320E7C5A9` at 2,434,732 bytes. Authenticode status is `NotSigned`. The Release binary and extracted NSIS executable contain no localhost HTTP/WS backend addresses. The embedded application executable matches all standalone PE sections except Tauri's expected `UNK` to `NSS` three-byte bundle marker. The NSIS archive contains no LICENSE/NOTICE/COPYING file. Build passed; independent installation and launch remain unverified.

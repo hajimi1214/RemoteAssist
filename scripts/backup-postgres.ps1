@@ -1,5 +1,5 @@
 param(
-  [string]$Output = "remoteassist-backup.sql"
+  [string]$Output = "remoteassist-backup.dump"
 )
 
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
@@ -47,26 +47,46 @@ try {
   $temporaryPath = Join-Path $outputDirectory ".$((Split-Path -Leaf $outputPath)).$PID.partial"
   if (Test-Path -LiteralPath $temporaryPath) { throw "Temporary backup path already exists: $temporaryPath" }
 
+  $containerDumpPath = "/tmp/remoteassist-backup-$PID-$([Guid]::NewGuid().ToString('N')).dump"
+  $containerId = (& $docker.Source compose --env-file $envFile -f $composeFile ps --quiet postgres | Out-String).Trim()
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) {
+    throw "Could not locate the Compose PostgreSQL container for the backup archive."
+  }
   $arguments = @(
     "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "postgres", "sh", "-c",
-    'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$BACKUP_DATABASE"; exec pg_dump --no-password --username="$POSTGRES_USER"'
+    "exec", "-T", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "-e", "BACKUP_FILE=$containerDumpPath", "postgres", "sh", "-c",
+    'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$BACKUP_DATABASE"; exec pg_dump --no-password --format=custom --no-owner --no-acl --username="$POSTGRES_USER" --file="$BACKUP_FILE"'
   )
 
   try {
-    & $docker.Source @arguments > $temporaryPath
+    & $docker.Source @arguments
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) { throw "PostgreSQL backup failed with exit code $exitCode." }
-    if (!(Test-Path -LiteralPath $temporaryPath -PathType Leaf) -or (Get-Item -LiteralPath $temporaryPath).Length -eq 0) {
-      throw "PostgreSQL backup produced an empty output file."
+    & $docker.Source cp "${containerId}:$containerDumpPath" $temporaryPath
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive from its container (exit code $exitCode)." }
+    if (!(Test-Path -LiteralPath $temporaryPath -PathType Leaf) -or (Get-Item -LiteralPath $temporaryPath).Length -lt 5) {
+      throw "PostgreSQL backup produced an empty or truncated custom archive."
     }
-    if (-not (Test-PlainPostgreSqlDumpHeader $temporaryPath)) {
-      throw "PostgreSQL backup output did not contain the expected plain-SQL dump header."
+    if (-not (Test-PostgreSqlCustomArchive $temporaryPath)) {
+      throw "PostgreSQL backup output did not contain the expected custom-archive signature."
     }
+    $listArguments = @(
+      "compose", "--env-file", $envFile, "-f", $composeFile,
+      "exec", "-T", "-e", "BACKUP_FILE=$containerDumpPath", "postgres", "sh", "-c",
+      'exec pg_restore --list "$BACKUP_FILE" >/dev/null'
+    )
+    & $docker.Source @listArguments
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) { throw "PostgreSQL custom archive validation failed (exit code $exitCode)." }
 
     [System.IO.File]::Move($temporaryPath, $outputPath, $true)
     Write-Host "PostgreSQL backup written to $outputPath"
   } finally {
+    if ($containerId -and $containerDumpPath) {
+      & $docker.Source exec -e "BACKUP_FILE=$containerDumpPath" $containerId sh -c 'rm -f "$BACKUP_FILE"' *> $null
+    }
     Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
   }
 } finally {

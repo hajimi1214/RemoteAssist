@@ -247,7 +247,7 @@ verify_runtime_database_permissions() {
 		printf 'FAIL signaling PostgreSQL role has cluster-level or inherited privileges\n' >&2
 		exit 1
 	fi
-	membership_count="$(compose exec -T postgres psql -U ra_bootstrap -d postgres -At -c "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'ra_app'")"
+	membership_count="$(compose exec -T postgres psql -U ra_bootstrap -d postgres -At -c "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member OR r.oid = m.roleid WHERE r.rolname = 'ra_app'")"
 	if [[ "$membership_count" != '0' ]]; then
 		printf 'FAIL signaling PostgreSQL role inherits another role\n' >&2
 		exit 1
@@ -267,6 +267,54 @@ verify_runtime_database_permissions() {
 		printf 'FAIL signaling PostgreSQL role created a table\n' >&2
 		exit 1
 	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE TYPE public.unapproved_composite AS (value integer)' >/dev/null
+	if compose exec -T -e REMOTEASSIST_TARGET_DATABASE=ra_acceptance postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL role provisioner accepted an unapproved public composite type\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'DROP TYPE public.unapproved_composite' >/dev/null
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE INDEX unapproved_public_index ON public.users (lower(password_hash))' >/dev/null
+	if compose exec -T -e REMOTEASSIST_TARGET_DATABASE=ra_acceptance postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL role provisioner accepted an unapproved public index\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'DROP INDEX public.unapproved_public_index' >/dev/null
+	large_object_oid="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT lo_create(0)')"
+	if [[ -z "$large_object_oid" ]] || compose exec -T -e REMOTEASSIST_TARGET_DATABASE=ra_acceptance postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL role provisioner accepted a PostgreSQL large object\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c "SELECT lo_unlink($large_object_oid)" >/dev/null
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE COLLATION public.unapproved_collation FROM pg_catalog."C"' >/dev/null
+	if compose exec -T -e REMOTEASSIST_TARGET_DATABASE=ra_acceptance postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL role provisioner accepted an unapproved public collation\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'DROP COLLATION public.unapproved_collation' >/dev/null
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE TYPE public.runtime_type_probe AS (value integer); GRANT USAGE ON TYPE public.runtime_type_probe TO PUBLIC' >/dev/null
+	if compose run --rm --no-deps signaling >/dev/null 2>&1; then
+		printf 'FAIL signaling started while a custom public type had an unexpected PUBLIC grant\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'DROP TYPE public.runtime_type_probe' >/dev/null
+	compose run --rm --no-deps signaling-migrate >/dev/null
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'GRANT USAGE ON TYPE public.users TO PUBLIC' >/dev/null
+	if compose run --rm --no-deps signaling >/dev/null 2>&1; then
+		printf 'FAIL signaling started while a public type had an unexpected PUBLIC grant\n' >&2
+		exit 1
+	fi
+	compose run --rm --no-deps signaling-migrate >/dev/null
+	type_public_usage="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_type_privilege('public', 'public.users', 'USAGE')")"
+	if [[ "$type_public_usage" != f ]]; then
+		printf 'FAIL role provisioner did not remove the unexpected PUBLIC type grant\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE ROLE remoteassist_test_delegate NOLOGIN; GRANT ra_app TO remoteassist_test_delegate' >/dev/null
+	if compose run --rm --no-deps signaling >/dev/null 2>&1; then
+		printf 'FAIL signaling started while its runtime role was granted to another role\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'REVOKE ra_app FROM remoteassist_test_delegate; DROP ROLE remoteassist_test_delegate' >/dev/null
 	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'GRANT UPDATE (password_hash) ON public.users TO ra_app' >/dev/null
 	if compose run --rm --no-deps signaling >/dev/null 2>&1; then
 		printf 'FAIL signaling started while the runtime role had an unauthorized password_hash grant\n' >&2
@@ -274,7 +322,7 @@ verify_runtime_database_permissions() {
 	fi
 	compose run --rm --no-deps signaling-migrate >/dev/null
 	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
-	printf 'PASS signaling role is DML-only, cannot assign admin roles, and has no cluster role membership\n'
+	printf 'PASS signaling role is DML-only, rejects type ACL and role-membership drift, and starts after permissions are reconciled\n'
 }
 
 verify_existing_volume_role_upgrade() {
@@ -408,7 +456,7 @@ verify_persistent_api_data() {
 }
 
 verify_backup_restore() {
-	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password
+	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password postgres_container
 	local database_exists restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 
@@ -424,7 +472,7 @@ verify_backup_restore() {
 	fi
 
 	recovery_database=ra_acceptance_restore
-	backup_path="$temporary_root/acceptance-backup.sql"
+	backup_path="$temporary_root/acceptance-backup.dump"
 	replacement_path="$environment_file.restore"
 	if [[ -e "$backup_path" || -e "$replacement_path" ]]; then
 		printf 'FAIL isolated backup/restore output path already exists\n' >&2
@@ -437,13 +485,12 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	if ! compose exec -T postgres pg_dump --no-owner --no-privileges -U ra_bootstrap -d ra_acceptance >"$backup_path"; then
+	if ! compose exec -T postgres pg_dump --format=custom --no-owner --no-acl -U ra_bootstrap -d ra_acceptance >"$backup_path"; then
 		printf 'FAIL PostgreSQL backup command failed\n' >&2
 		exit 1
 	fi
-	dump_header="$(head -n 5 "$backup_path")"
-	if [[ ! -s "$backup_path" ]] || ! grep -Fx -- '-- PostgreSQL database dump' <<<"$dump_header" >/dev/null; then
-		printf 'FAIL PostgreSQL backup was empty or not a plain-SQL dump\n' >&2
+	if [[ ! -s "$backup_path" ]] || [[ "$(dd if="$backup_path" bs=1 count=5 2>/dev/null)" != 'PGDMP' ]]; then
+		printf 'FAIL PostgreSQL custom backup was empty or had an invalid archive signature\n' >&2
 		exit 1
 	fi
 
@@ -451,15 +498,55 @@ verify_backup_restore() {
 		printf 'FAIL isolated recovery database creation failed\n' >&2
 		exit 1
 	fi
-	if ! compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" --set ON_ERROR_STOP=on --single-transaction <"$backup_path" >/dev/null 2>&1; then
-		printf 'FAIL PostgreSQL restore into the empty recovery database failed\n' >&2
+	preflight_object_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n') + (SELECT count(*) FROM pg_largeobject_metadata) + (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$')")"
+	if [[ "$preflight_object_count" != 0 ]]; then
+		printf 'FAIL isolated empty database was not recognized as empty by restore preflight\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 -c 'CREATE COLLATION public.restore_guard FROM pg_catalog."C"' >/dev/null
+	preflight_object_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n'")"
+	if [[ "$preflight_object_count" == 0 ]] || compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" -e REMOTEASSIST_REQUIRE_EMPTY=1 postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL restore preflight or role provisioner accepted a public collation in the target\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 -c 'DROP COLLATION public.restore_guard' >/dev/null
+	large_object_oid="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c 'SELECT lo_create(0)')"
+	preflight_object_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c 'SELECT count(*) FROM pg_largeobject_metadata')"
+	if [[ "$preflight_object_count" == 0 ]] || compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" -e REMOTEASSIST_REQUIRE_EMPTY=1 postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL restore preflight or role provisioner accepted a large object in the target\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 -c "SELECT lo_unlink($large_object_oid)" >/dev/null
+	if ! compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 -c 'CREATE TYPE public.restore_guard AS (value integer)' >/dev/null; then
+		printf 'FAIL isolated composite-type guard setup failed\n' >&2
+		exit 1
+	fi
+	if compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" -e REMOTEASSIST_REQUIRE_EMPTY=1 postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
+		printf 'FAIL recovery role provisioner accepted a database with a standalone composite type\n' >&2
+		exit 1
+	fi
+	if ! compose exec -T postgres dropdb -U ra_bootstrap --maintenance-db=postgres "$recovery_database" >/dev/null ||
+		! compose exec -T postgres createdb -U ra_bootstrap --maintenance-db=postgres "$recovery_database" >/dev/null; then
+		printf 'FAIL isolated recovery database reset after composite-type guard failed\n' >&2
+		exit 1
+	fi
+	if ! compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" -e REMOTEASSIST_REQUIRE_EMPTY=1 postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null; then
+		printf 'FAIL recovery database role/schema preparation failed\n' >&2
+		exit 1
+	fi
+	postgres_container="$(compose ps --quiet postgres)"
+	if [[ -z "$postgres_container" ]] || ! docker cp "$backup_path" "$postgres_container:/tmp/remoteassist-acceptance.dump" >/dev/null; then
+		printf 'FAIL custom archive could not be copied to the isolated PostgreSQL container\n' >&2
+		exit 1
+	fi
+	if ! compose exec -T -e "RESTORE_DATABASE=$recovery_database" postgres sh -c 'export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore --no-password --exit-on-error --single-transaction --no-owner --no-acl --username="$MIGRATION_DB_USER" --dbname="$RESTORE_DATABASE" /tmp/remoteassist-acceptance.dump' >/dev/null; then
+		printf 'FAIL custom archive restore into the empty recovery database failed\n' >&2
 		exit 1
 	fi
 	if ! compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null; then
-		printf 'FAIL recovery database roles and ownership could not be reconciled\n' >&2
+		printf 'FAIL recovery database runtime grants could not be reconciled after restore\n' >&2
 		exit 1
 	fi
-
 	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
 	if [[ "$restored_records" != '3:1:1' ]]; then
 		printf 'FAIL restored database did not contain the expected migrations, account and device\n' >&2
@@ -476,7 +563,7 @@ verify_backup_restore() {
 		else
 			printf '%s\n' "$line"
 		fi
-	done <"$environment_file" >"$replacement_path"; then
+		done <"$environment_file" >"$replacement_path"; then
 		printf 'FAIL could not prepare signaling for the restored database\n' >&2
 		exit 1
 	fi
@@ -505,7 +592,8 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	printf 'PASS PostgreSQL plain-SQL backup restores migrations and API data into an empty database\n'
+	printf 'PASS PostgreSQL custom archive restores migrations and API data through the restricted migration role\n'
+	compose exec -T postgres rm -f /tmp/remoteassist-acceptance.dump >/dev/null 2>&1 || true
 }
 
 verify_database_recovery() {

@@ -56,7 +56,7 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
 Back up PostgreSQL before upgrading. The dump contains account, device and audit metadata. Store it in an access-restricted encrypted backup location. Review new or changed keys in `deploy/.env.example`; the deployment environment has no key migration, so preserve local secrets and update required settings deliberately. Signaling migrations are embedded, run in sorted filename order and commit together in one PostgreSQL transaction. There are no automatic down-migrations.
 
 ```powershell
-.\scripts\backup-postgres.ps1 -Output .\.local\remoteassist-pre-upgrade.sql
+.\scripts\backup-postgres.ps1 -Output .\.local\remoteassist-pre-upgrade.dump
 $previousImageId = docker compose --env-file deploy/.env -f deploy/docker-compose.yml images -q signaling | Select-Object -First 1
 if (!$previousImageId) { throw "No current signaling image was found to retain for rollback." }
 docker tag $previousImageId remoteassist-signaling:previous
@@ -87,7 +87,7 @@ First make and verify an encrypted backup, retain a copy of the current `deploy/
 .\scripts\upgrade-postgres-roles.ps1
 ```
 
-The upgrade script safely stops signaling if it is running, recreates only the PostgreSQL service with the updated environment, applies the idempotent role/schema ownership and ACL setup to the existing database, then builds and runs the one-shot migrator. It returns success only after the migration command succeeds. Provisioning changes the target database's `PUBLIC CREATE/TEMP` grants and takes ownership of all relations in `public`; it refuses unrelated schemas, relations, routines or standalone types. Use a database and PostgreSQL cluster dedicated to RemoteAssist. Leave signaling stopped if any step fails; fix the reported condition or restore the retained configuration and backup before proceeding.
+The upgrade script safely stops signaling if it is running, recreates only the PostgreSQL service with the updated environment, applies the idempotent role/schema ownership and ACL setup to the existing database, then builds and runs the one-shot migrator. It returns success only after the migration command succeeds. Provisioning changes the target database's `PUBLIC CREATE/TEMP` grants and takes ownership of approved relations in `public`; it refuses unrelated schemas, relations, indexes, routines, types, collations and large objects. Use a database and PostgreSQL cluster dedicated to RemoteAssist. Leave signaling stopped if any step fails; fix the reported condition or restore the retained configuration and backup before proceeding.
 
 After successful role migration, start and check the remaining services:
 
@@ -137,24 +137,24 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 ## Backup
 
 ```powershell
-.\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
+.\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
-The backup script checks that `DATABASE_URL` points to the configured Compose PostgreSQL service and database, then uses the bootstrap administrator credentials to dump that database. The runtime URL is used to validate the application target; the administrator password is not passed in process arguments. The script commits the destination file only after validating successful plain-SQL output. Restrict access to the backup and store it encrypted. It contains account, device, token-hash and audit metadata.
+The backup script validates the runtime and migration URLs against the configured Compose database, then writes a PostgreSQL custom-format archive with owners and ACLs omitted. It uses the bootstrap administrator credential inside the PostgreSQL container; passwords are not passed in process arguments. The archive stays binary through copy and validation, then replaces the destination atomically. Keep backups access-restricted and encrypted. They contain account, device, token-hash and audit metadata. Older plain-SQL backups are not accepted by the hardened restore command.
 
 ## Restore
 
-Stop signaling and restore into an empty, dedicated RemoteAssist database. The target must not be shared with another application, and its `public` schema must contain only RemoteAssist objects. This requirement also applies to a `-DatabaseName` recovery target. The provisioner checks this boundary, takes ownership of all relations in `public`, and revokes `CREATE` and `TEMP` from `PUBLIC` on the target database. The restore script uses the bootstrap administrator and `ON_ERROR_STOP` in a single transaction. It does not drop an existing database. Any SQL failure rolls the transaction back. After a successful restore, it reapplies RemoteAssist schema ownership and runtime ACLs to the selected target; the one-shot migrator can then verify or apply migrations as needed. For rollback, create a separate empty database, restore the pre-upgrade dump there with `-DatabaseName`, then point `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` at that target, verify configuration, and run the one-shot migrator before recreating signaling. Keep the previous database available until the recovered service has been accepted.
+Stop signaling and restore a trusted custom archive into an empty, dedicated RemoteAssist database. The target must not be shared with another application, and its `public` schema must contain only RemoteAssist objects. This requirement also applies to a `-DatabaseName` recovery target. The script checks for public schema objects, large objects and application schemas, configures the roles, then uses `pg_restore --single-transaction --no-owner --no-acl` with the non-superuser migration role. `pg_restore` executes SQL as that restricted role; the archive is never passed through `psql` input, so psql backslash-command execution is unavailable. Restore failure rolls back the data transaction; the script does not drop an existing database. After a successful restore, it reapplies RemoteAssist schema ownership and runtime ACLs to the selected target; the one-shot migrator can then verify or apply migrations as needed. For rollback, create a separate empty database, restore the pre-upgrade custom archive there with `-DatabaseName`, then point `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` at that target, verify configuration, and run the one-shot migrator before recreating signaling. Keep the previous database available until the recovered service has been accepted.
 
 ```powershell
-.\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
+.\scripts\restore-postgres.ps1 -Input remoteassist-backup.dump
 ```
 
 For an isolated recovery database, stop signaling, create an empty, dedicated database that will contain only RemoteAssist objects, and provide its name explicitly:
 
 ```powershell
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgres sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec createdb --no-password --username="$POSTGRES_USER" remoteassist_restore'
-.\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql -DatabaseName remoteassist_restore
+.\scripts\restore-postgres.ps1 -Input remoteassist-backup.dump -DatabaseName remoteassist_restore
 ```
 
 After validating the restored data, set `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` to `remoteassist_restore`, run `scripts/verify-deploy-config.ps1`, then run `docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate` before recreating signaling. Keep the previous database intact until recovery is accepted. `POSTGRES_DB` only initializes a new PostgreSQL data volume and changing it does not create this database; the `createdb` command above does that explicitly.

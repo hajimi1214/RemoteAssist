@@ -31,7 +31,6 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
   if ($databaseUser -ceq [string]$settings["POSTGRES_USER"]) {
     throw "DATABASE_URL must not use the PostgreSQL bootstrap administrator role."
   }
-
   foreach ($identifier in @($databaseName, $databaseUser, $postgresDatabase)) {
     if ([string]::IsNullOrWhiteSpace($identifier) -or [System.Text.Encoding]::UTF8.GetByteCount($identifier) -gt 63 -or $identifier -match '[\x00-\x1F\x7F]') {
       throw "PostgreSQL user and database names must be nonempty identifiers of at most 63 UTF-8 bytes."
@@ -42,24 +41,40 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
     throw "PostgreSQL database names must not be libpq connection strings."
   }
 
+  $migrationUri = $null
+  if (![Uri]::TryCreate([string]$settings["MIGRATION_DATABASE_URL"], [UriKind]::Absolute, [ref]$migrationUri) -or
+      $migrationUri.Scheme -notin @("postgres", "postgresql") -or $migrationUri.Host -cne "postgres" -or
+      ($migrationUri.Port -ne -1 -and $migrationUri.Port -ne 5432)) {
+    throw "MIGRATION_DATABASE_URL must target the Compose PostgreSQL service."
+  }
+  $migrationUserInfoParts = $migrationUri.UserInfo.Split(':', 2)
+  if ($migrationUserInfoParts.Count -ne 2 -or
+      [Uri]::UnescapeDataString($migrationUserInfoParts[0]) -cne [string]$settings["MIGRATION_DB_USER"] -or
+      [Uri]::UnescapeDataString($migrationUserInfoParts[1]) -cne [string]$settings["MIGRATION_DB_PASSWORD"]) {
+    throw "MIGRATION_DATABASE_URL credentials must match MIGRATION_DB_USER and MIGRATION_DB_PASSWORD."
+  }
+  $migrationDatabaseName = [Uri]::UnescapeDataString($migrationUri.AbsolutePath.TrimStart('/'))
+  if ($migrationDatabaseName -cne $databaseName) {
+    throw "MIGRATION_DATABASE_URL and DATABASE_URL must target the same PostgreSQL database."
+  }
+
   return [pscustomobject]@{
     DatabaseName = $databaseName
     UserName = $databaseUser
     BootstrapUserName = [string]$settings["POSTGRES_USER"]
+    MigrationUserName = [string]$settings["MIGRATION_DB_USER"]
     PostgresDatabase = $postgresDatabase
   }
 }
 
-function Test-PlainPostgreSqlDumpHeader([string]$Path) {
-  $reader = [System.IO.StreamReader]::new($Path, [System.Text.Encoding]::UTF8, $true)
+function Test-PostgreSqlCustomArchive([string]$Path) {
+  $stream = [System.IO.File]::OpenRead($Path)
   try {
-    for ($lineNumber = 0; $lineNumber -lt 5; $lineNumber++) {
-      $line = $reader.ReadLine()
-      if ($null -eq $line) { return $false }
-      if ($line -ceq "-- PostgreSQL database dump") { return $true }
-    }
-    return $false
+    if ($stream.Length -lt 5) { return $false }
+    $magic = [byte[]]::new(5)
+    if ($stream.Read($magic, 0, $magic.Length) -ne $magic.Length) { return $false }
+    return [System.Text.Encoding]::ASCII.GetString($magic) -ceq "PGDMP"
   } finally {
-    $reader.Dispose()
+    $stream.Dispose()
   }
 }

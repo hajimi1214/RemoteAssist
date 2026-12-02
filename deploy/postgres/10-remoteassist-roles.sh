@@ -2,6 +2,7 @@
 set -eu
 
 target_database="${REMOTEASSIST_TARGET_DATABASE:-${POSTGRES_DB:?POSTGRES_DB is required}}"
+require_empty="${REMOTEASSIST_REQUIRE_EMPTY:-0}"
 : "${POSTGRES_USER:?POSTGRES_USER is required}"
 : "${MIGRATION_DB_USER:?MIGRATION_DB_USER is required}"
 : "${MIGRATION_DB_PASSWORD:?MIGRATION_DB_PASSWORD is required}"
@@ -16,6 +17,7 @@ if [ "$POSTGRES_USER" = "$MIGRATION_DB_USER" ] ||
 fi
 
 export REMOTEASSIST_TARGET_DATABASE="$target_database"
+export REMOTEASSIST_REQUIRE_EMPTY="$require_empty"
 psql --no-password --username="$POSTGRES_USER" --dbname="$target_database" \
 	--set ON_ERROR_STOP=on --single-transaction <<'SQL'
 \getenv bootstrap_user POSTGRES_USER
@@ -24,6 +26,8 @@ psql --no-password --username="$POSTGRES_USER" --dbname="$target_database" \
 \getenv signaling_user SIGNALING_DB_USER
 \getenv signaling_password SIGNALING_DB_PASSWORD
 \getenv target_database REMOTEASSIST_TARGET_DATABASE
+\getenv require_empty REMOTEASSIST_REQUIRE_EMPTY
+SELECT set_config('remoteassist.require_empty', :'require_empty', true);
 
 DO $admin$
 BEGIN
@@ -35,21 +39,54 @@ $admin$;
 
 DO $scope$
 BEGIN
+    IF current_setting('remoteassist.require_empty') = '1' AND EXISTS (
+        SELECT 1
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f', 'c')
+    ) THEN
+        RAISE EXCEPTION 'Restore target must be an empty RemoteAssist database';
+    END IF;
     IF EXISTS (
         SELECT 1
         FROM pg_namespace
         WHERE nspname NOT IN ('public', 'information_schema')
-          AND left(nspname, 3) <> 'pg_'
+          AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$'
     ) THEN
         RAISE EXCEPTION 'Role provisioning requires a dedicated RemoteAssist database without other application schemas';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_largeobject_metadata) THEN
+        RAISE EXCEPTION 'Role provisioning requires a dedicated RemoteAssist database without large objects';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_collation WHERE collnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_conversion WHERE connamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_operator WHERE oprnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_opclass WHERE opcnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_opfamily WHERE opfnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_ts_dict WHERE dictnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_ts_parser WHERE prsnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_ts_template WHERE tmplnamespace = 'public'::regnamespace) OR
+       EXISTS (SELECT 1 FROM pg_statistic_ext WHERE stxnamespace = 'public'::regnamespace) THEN
+        RAISE EXCEPTION 'Role provisioning requires public schema to contain only RemoteAssist objects';
     END IF;
     IF EXISTS (
         SELECT 1
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public'
-          AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
-          AND c.relname NOT IN ('users', 'devices', 'refresh_tokens', 'remote_sessions', 'audit_logs', 'schema_migrations')
+          AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f', 'c', 'i', 'I')
+          AND c.relname NOT IN (
+              'users', 'devices', 'refresh_tokens', 'remote_sessions', 'audit_logs', 'schema_migrations',
+              'users_pkey', 'users_username_key', 'users_email_key',
+              'devices_pkey', 'devices_user_id_device_fingerprint_key',
+              'refresh_tokens_pkey', 'refresh_tokens_token_hash_key',
+              'remote_sessions_pkey', 'audit_logs_pkey', 'schema_migrations_pkey',
+              'idx_devices_user_id', 'idx_devices_last_seen_at', 'idx_refresh_tokens_user_id',
+              'idx_remote_sessions_host_device_id', 'idx_audit_logs_user_id',
+              'idx_users_username_lower_unique', 'idx_users_email_lower_unique'
+          )
     ) THEN
         RAISE EXCEPTION 'Role provisioning requires public schema to contain only RemoteAssist tables';
     END IF;
@@ -105,9 +142,24 @@ GRANT USAGE ON SCHEMA public TO :"signaling_user";
 REVOKE CREATE ON SCHEMA public FROM :"signaling_user";
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+SELECT format('REVOKE ALL PRIVILEGES ON TYPE %I.%I FROM PUBLIC, %I', n.nspname, t.typname, :'signaling_user')
+FROM pg_type AS t
+JOIN pg_namespace AS n ON n.oid = t.typnamespace
+WHERE n.nspname = 'public'
+  AND t.typtype <> 'p'
+  AND t.typcategory <> 'A'
+\gexec
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" REVOKE ALL ON TABLES FROM PUBLIC, :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" REVOKE ALL ON SEQUENCES FROM PUBLIC, :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" REVOKE ALL ON TYPES FROM PUBLIC, :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE ALL ON TABLES FROM :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE ALL ON SEQUENCES FROM :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM :"signaling_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration_user" IN SCHEMA public REVOKE ALL ON TYPES FROM :"signaling_user";
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 
 SELECT format('REVOKE %s (%I) ON TABLE %I.%I FROM PUBLIC', privilege.privilege, a.attname, n.nspname, c.relname)

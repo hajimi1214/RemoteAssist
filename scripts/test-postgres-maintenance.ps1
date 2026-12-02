@@ -6,8 +6,9 @@ $fixtureDirectory = Join-Path $projectRoot ".local\postgres-maintenance-test"
 $deploymentEnvPath = Join-Path $fixtureDirectory "deployment.env"
 $temporaryDeployEnv = Join-Path $projectRoot "deploy\.env"
 $mockRoot = Join-Path $fixtureDirectory "mock-docker"
-$backupPath = Join-Path $fixtureDirectory "valid-backup.sql"
-$badInputPath = Join-Path $fixtureDirectory "invalid-backup.sql"
+$mockArchiveCache = Join-Path $fixtureDirectory "mock-postgres-archive.dump"
+$backupPath = Join-Path $fixtureDirectory "valid-backup.dump"
+$badInputPath = Join-Path $fixtureDirectory "invalid-backup.dump"
 $badOutputPath = Join-Path $fixtureDirectory "preserved-backup.sql"
 $postgresPassword = "test-only-password"
 $migrationPassword = "test-only-migration-password"
@@ -47,7 +48,6 @@ package main
 
 import (
     "fmt"
-    "io"
     "os"
     "strings"
     "time"
@@ -71,6 +71,34 @@ func main() {
         file.Close()
     }
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
+    arguments := strings.Join(os.Args[1:], "\n")
+    if strings.Contains(arguments, "RESTORE_EMPTY_QUERY=") {
+        require("RESTORE_DATABASE=remoteassist_restore-v2", "restore preflight database")
+        if mode == "restore-nonempty" { fmt.Fprintln(os.Stdout, "1") } else { fmt.Fprintln(os.Stdout, "0") }
+        return
+    }
+    if strings.Contains(arguments, "ps\n--quiet\npostgres") {
+        fmt.Fprintln(os.Stdout, "mock-postgres-container")
+        return
+    }
+    if len(os.Args) > 1 && os.Args[1] == "cp" {
+        if len(os.Args) < 4 { os.Exit(64) }
+        source, destination := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
+        if strings.HasPrefix(source, "mock-postgres-container:") {
+            archive, err := os.ReadFile(os.Getenv("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE"))
+            if err != nil { os.Exit(74) }
+            if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
+            return
+        }
+        archive, err := os.ReadFile(source)
+        if err != nil || len(archive) < 5 || string(archive[:5]) != "PGDMP" { os.Exit(65) }
+        if strings.Contains(destination, ":/") { return }
+        if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
+        return
+    }
+    if strings.Contains(arguments, "pg_restore --list") || strings.Contains(arguments, "rm -f \"$BACKUP_FILE\"") || strings.Contains(arguments, "rm -f \"$RESTORE_FILE\"") {
+        return
+    }
     if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
         require("REMOTEASSIST_TARGET_DATABASE=remoteassist_restore-v2", "role provisioning target database environment")
         return
@@ -78,8 +106,8 @@ func main() {
     if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" {
         require("BACKUP_DATABASE=remoteassist-backup-db", "backup database environment")
         arguments := strings.Join(os.Args[1:], "\n")
-        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password --username=\"$POSTGRES_USER\"") || strings.Contains(arguments, "--dbname") {
-            fmt.Fprintln(os.Stderr, "mock Docker missing safe pg_dump password/database configuration")
+        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password --format=custom --no-owner --no-acl --username=\"$POSTGRES_USER\" --file=\"$BACKUP_FILE\"") || strings.Contains(arguments, "--dbname") {
+            fmt.Fprintln(os.Stderr, "mock Docker missing custom archive pg_dump configuration")
             os.Exit(64)
         }
         if mode == "backup-wait" {
@@ -94,23 +122,22 @@ func main() {
                 time.Sleep(50 * time.Millisecond)
             }
         }
-        sentinel := os.Getenv("REMOTEASSIST_TEST_BACKUP_SENTINEL")
-        if sentinel == "" { sentinel = "RESTORE_SENTINEL" }
-        if _, err := fmt.Fprintf(os.Stdout, "-- PostgreSQL database dump\n-- Dumped from test fixture\n-- %s\nBEGIN;\nCOMMIT;\n", sentinel); err != nil { os.Exit(74) }
         if mode == "backup-failure" { os.Exit(9) }
+        archiveCache := os.Getenv("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE")
+        archive := append([]byte("PGDMP"), []byte(os.Getenv("REMOTEASSIST_TEST_BACKUP_SENTINEL"))...)
+        if archiveCache == "" || os.WriteFile(archiveCache, archive, 0600) != nil { os.Exit(74) }
         return
     }
     if mode == "restore" || mode == "restore-failure" {
         require("RESTORE_DATABASE=remoteassist_restore-v2", "recovery database environment")
+        require("RESTORE_USERNAME=remoteassist_migrator", "restricted restore role")
         arguments := strings.Join(os.Args[1:], "\n")
-        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$RESTORE_DATABASE\"; exec psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=on --username=\"$POSTGRES_USER\"") || strings.Contains(arguments, "--dbname") {
-            fmt.Fprintln(os.Stderr, "mock Docker missing safe psql password/database/transaction configuration")
+        if !strings.Contains(arguments, "export PGPASSWORD=\"$MIGRATION_DB_PASSWORD\"; exec pg_restore --no-password --exit-on-error --single-transaction --no-owner --no-acl --username=\"$RESTORE_USERNAME\" --dbname=\"$RESTORE_DATABASE\" \"$RESTORE_FILE\"") {
+            fmt.Fprintln(os.Stderr, "mock Docker missing restricted transactional pg_restore configuration")
             os.Exit(64)
         }
-        body, err := io.ReadAll(os.Stdin)
-        if err != nil || !strings.Contains(string(body), "RESTORE_SENTINEL") { fmt.Fprintln(os.Stderr, "mock Docker did not receive the restore SQL input"); os.Exit(65) }
-        if mode == "restore-failure" { fmt.Fprintln(os.Stderr, "mock SQL execution failure"); os.Exit(10) }
-        fmt.Fprintln(os.Stdout, "mock transactional restore accepted")
+        if mode == "restore-failure" { fmt.Fprintln(os.Stderr, "mock archive restore failure"); os.Exit(10) }
+        fmt.Fprintln(os.Stdout, "mock transactional archive restore accepted")
         return
     }
     fmt.Fprintln(os.Stderr, "unsupported mock Docker mode")
@@ -137,16 +164,25 @@ try {
   }
   Write-Host "PASS DATABASE_URL selects the matching Compose PostgreSQL target"
 
-  $settingsWithRecoveryDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable")
+  $settingsWithRecoveryDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable", $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithRecoveryDatabase, [System.Text.UTF8Encoding]::new($false))
   $recoveryTarget = Get-ComposePostgresTarget $deploymentEnvPath
   if ($recoveryTarget.DatabaseName -cne "remoteassist_restore-v2" -or $recoveryTarget.PostgresDatabase -cne "remoteassist") {
     throw "PostgreSQL maintenance did not allow a separate recovery database on the same Compose service."
   }
 
+  $migrationMismatch = @(
+    $validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4],
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/another_database?sslmode=disable",
+    $validSettings[6], $validSettings[7], $validSettings[8]
+  )
+  [System.IO.File]::WriteAllLines($deploymentEnvPath, $migrationMismatch, [System.Text.UTF8Encoding]::new($false))
+  Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "MIGRATION_DATABASE_URL and DATABASE_URL must target the same PostgreSQL database"
+
   foreach ($databasePath in @("host%3Devil", "postgresql%3A%2F%2Fevil")) {
     $databaseConnectionString = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/$databasePath"
-    $settingsWithConnectionStringDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], $databaseConnectionString)
+    $migrationConnectionStringDatabase = "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/$databasePath"
+    $settingsWithConnectionStringDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $migrationConnectionStringDatabase, $validSettings[6], $validSettings[7], $databaseConnectionString)
     [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithConnectionStringDatabase, [System.Text.UTF8Encoding]::new($false))
     Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "PostgreSQL database names must not be libpq connection strings"
   }
@@ -164,19 +200,10 @@ try {
   Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL credentials must match SIGNALING_DB_USER and SIGNALING_DB_PASSWORD"
 
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $validSettings, [System.Text.UTF8Encoding]::new($false))
-  $validHeader = @(
-    "-- PostgreSQL database dump",
-    "-- Dumped from database version 16.16",
-    "-- Dumped by pg_dump version 16.16",
-    "",
-    "BEGIN;",
-    "COMMIT;"
-  )
-  [System.IO.File]::WriteAllLines($backupPath, $validHeader, [System.Text.UTF8Encoding]::new($false))
+  $validArchive = [byte[]]@(0x50, 0x47, 0x44, 0x4d, 0x50, 0x01, 0x02, 0x03)
+  [System.IO.File]::WriteAllBytes($backupPath, $validArchive)
   [System.IO.File]::WriteAllText($badOutputPath, "old-backup", [System.Text.UTF8Encoding]::new($false))
-  if (!(Test-PlainPostgreSqlDumpHeader $backupPath)) { throw "Valid UTF-8 backup header was rejected." }
-  [System.IO.File]::WriteAllText($backupPath, "`u{FEFF}$($validHeader -join "`n")", [System.Text.UTF8Encoding]::new($false))
-  if (!(Test-PlainPostgreSqlDumpHeader $backupPath)) { throw "Valid UTF-8 BOM backup header was rejected." }
+  if (!(Test-PostgreSqlCustomArchive $backupPath)) { throw "Valid custom archive signature was rejected." }
 
   Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $badOutputPath } "Deployment env file not found"
   if ((Get-Content -LiteralPath $badOutputPath -Raw) -ne "old-backup") { throw "Backup preflight changed the previous output." }
@@ -186,10 +213,8 @@ try {
   [System.IO.File]::Move($replacementPath, $badOutputPath, $true)
   if ((Get-Content -LiteralPath $badOutputPath -Raw) -ne "verified-backup") { throw "Atomic backup replacement failed." }
 
-  [System.IO.File]::WriteAllText($badInputPath, "not a database dump", [System.Text.UTF8Encoding]::new($false))
-  if (Test-PlainPostgreSqlDumpHeader $badInputPath) { throw "Invalid plain-text input was accepted as a backup." }
-  [System.IO.File]::WriteAllLines($badInputPath, @("one", "two", "three", "four", "five", "-- PostgreSQL database dump"), [System.Text.UTF8Encoding]::new($false))
-  if (Test-PlainPostgreSqlDumpHeader $badInputPath) { throw "A dump header beyond the first five lines was accepted." }
+  [System.IO.File]::WriteAllText($badInputPath, "-- PostgreSQL database dump`n\! touch /tmp/restore-command-ran", [System.Text.UTF8Encoding]::new($false))
+  if (Test-PostgreSqlCustomArchive $badInputPath) { throw "Plain SQL input with a psql shell escape was accepted as a custom archive." }
   Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $badInputPath } "Deployment env file not found"
 
   $temporaryHeaderPath = Join-Path $fixtureDirectory "empty.sql"
@@ -209,6 +234,7 @@ try {
   $previousMode = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", "Process")
   $previousArgumentsPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", "Process")
   $previousDockerBackupSentinel = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", "Process")
+  $previousDockerArchiveCache = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", "Process")
   try {
     Push-Location $mockRoot
     try {
@@ -232,13 +258,15 @@ try {
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $specialDatabaseSettings, [System.Text.UTF8Encoding]::new($false))
     $env:PATH = "$mockRoot;$previousPath"
     $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
+    $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = $mockArchiveCache
 
-    $mockBackupPath = Join-Path $fixtureDirectory "docker-cli-backup.sql"
+  $mockBackupPath = Join-Path $fixtureDirectory "docker-cli-backup.dump"
     if (Test-Path -LiteralPath $mockBackupPath) { throw "Preserving existing integration backup: $mockBackupPath" }
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "FIRST_SNAPSHOT"
     & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $mockBackupPath
-    if ($LASTEXITCODE -ne 0 -or !(Test-PlainPostgreSqlDumpHeader $mockBackupPath)) {
-      throw "Backup wrapper rejected valid mocked pg_dump output."
+    if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $mockBackupPath)) {
+      throw "Backup wrapper rejected a valid mocked custom archive."
     }
     Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     Write-Host "PASS pg_dump invocation uses the configured database without exposing its password in process arguments"
@@ -252,7 +280,7 @@ try {
     if (Test-Path -LiteralPath $partialPath) { throw "Failed pg_dump left a partial backup file: $partialPath" }
     Write-Host "PASS failed pg_dump preserves the prior backup and removes its partial file"
 
-    $concurrentBackupPath = Join-Path $fixtureDirectory "concurrent-backup.sql"
+    $concurrentBackupPath = Join-Path $fixtureDirectory "concurrent-backup.dump"
     $backupStartedPath = Join-Path $fixtureDirectory "concurrent-backup-started"
     $backupReleasePath = Join-Path $fixtureDirectory "concurrent-backup-release"
     $concurrentChildScript = Join-Path $fixtureDirectory "concurrent-backup-child.ps1"
@@ -322,7 +350,8 @@ try {
       [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousConcurrentBackupSentinel, "Process")
     }
     $concurrentBackupContents = Get-Content -LiteralPath $concurrentBackupPath -Raw
-    if ($concurrentBackupContents -notmatch '-- OLDER_SNAPSHOT' -or $concurrentBackupContents -match 'NEWER_SNAPSHOT') {
+    $concurrentArchiveText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($concurrentBackupPath))
+    if ($concurrentArchiveText -notmatch 'PGDMPOLDER_SNAPSHOT' -or $concurrentArchiveText -match 'NEWER_SNAPSHOT') {
       throw "The serialized older backup did not become the final snapshot after the concurrent request was rejected."
     }
     Write-Host "PASS serialized backup keeps the owning snapshot and cannot be rolled back by a later process"
@@ -330,7 +359,8 @@ try {
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
     $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "LATEST_SNAPSHOT"
     & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $concurrentBackupPath
-    if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath $concurrentBackupPath -Raw) -notmatch '-- LATEST_SNAPSHOT') {
+    $latestArchiveText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($concurrentBackupPath))
+    if ($LASTEXITCODE -ne 0 -or $latestArchiveText -notmatch 'PGDMPLATEST_SNAPSHOT') {
       throw "The backup lock was not released after the owning process completed."
     }
     $concurrentLockPath = Join-Path (Split-Path -Parent $concurrentBackupPath) ".$(Split-Path -Leaf $concurrentBackupPath).lock"
@@ -339,33 +369,69 @@ try {
     }
     Write-Host "PASS completed backup releases the output lock and keeps an empty sidecar marker"
 
-    $restoreInput = Join-Path $fixtureDirectory "restore-input.sql"
-    [System.IO.File]::WriteAllLines($restoreInput, @("-- PostgreSQL database dump", "-- RESTORE_SENTINEL", "BEGIN;", "COMMIT;"), [System.Text.UTF8Encoding]::new($false))
+    $restoreInput = Join-Path $fixtureDirectory "restore-input.dump"
+    [System.IO.File]::WriteAllBytes($restoreInput, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x01,0x02,0x03))
     $argumentsBeforeInvalidDatabase = Get-Content -LiteralPath $mockArgumentsPath -Raw
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName 'host=evil' } "DatabaseName must be a PostgreSQL database name, not a libpq connection string"
     if ((Get-Content -LiteralPath $mockArgumentsPath -Raw) -ne $argumentsBeforeInvalidDatabase) {
       throw "Invalid recovery database input reached the Docker process."
     }
+    $maliciousPlainSql = Join-Path $fixtureDirectory "malicious-restore.sql"
+    [System.IO.File]::WriteAllText($maliciousPlainSql, "-- PostgreSQL database dump`n\! touch /tmp/restore-command-ran", [System.Text.UTF8Encoding]::new($false))
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $maliciousPlainSql -DatabaseName "remoteassist_restore-v2" } "Plain-SQL restore input is not accepted"
+    if ((Get-Content -LiteralPath $mockArgumentsPath -Raw) -ne $argumentsBeforeInvalidDatabase) {
+      throw "Untrusted plain-SQL restore input reached Docker."
+    }
+
+    $restoreSettings = @(
+      "POSTGRES_USER=remoteassist_admin",
+      "POSTGRES_DB=remoteassist",
+      "POSTGRES_PASSWORD=$postgresPassword",
+      "MIGRATION_DB_USER=remoteassist_migrator",
+      "MIGRATION_DB_PASSWORD=$migrationPassword",
+      "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist?sslmode=disable",
+      "SIGNALING_DB_USER=remoteassist_app",
+      "SIGNALING_DB_PASSWORD=$signalingPassword",
+      "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
+    )
+    [System.IO.File]::WriteAllLines($temporaryDeployEnv, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
     & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
-    if ($LASTEXITCODE -ne 0) { throw "Mock transactional restore failed with exit $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0) { throw "Mock custom archive restore failed with exit $LASTEXITCODE." }
     $restoreArguments = Get-Content -LiteralPath $mockArgumentsPath
     Assert-NoProcessSecrets -CommandLines $restoreArguments -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     if ($restoreArguments -notcontains "RESTORE_DATABASE=remoteassist_restore-v2" -or
-        !($restoreArguments | Where-Object { $_ -like '*export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$RESTORE_DATABASE"; exec psql*--single-transaction*--set ON_ERROR_STOP=on*' })) {
-      throw "Restore wrapper omitted its internal password setup, requested database or atomic SQL transaction flags."
+        !($restoreArguments | Where-Object { $_ -like '*export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore*--single-transaction*--no-owner*--no-acl*--dbname="$RESTORE_DATABASE"*' })) {
+      throw "Restore wrapper omitted the restricted migration role, requested database or custom-archive transaction flags."
     }
-    Write-Host "PASS restore streams the dump to psql with ON_ERROR_STOP and one transaction"
+    if (!($restoreArguments | Where-Object { $_ -like "*refclassid = 'pg_namespace'::regclass*'public'::regnamespace*pg_largeobject_metadata*" })) {
+      throw "Restore preflight does not count public schema objects and PostgreSQL large objects."
+    }
+    Write-Host "PASS custom archive restore rejects psql metacommands and uses a restricted migration role in one transaction"
+
+    $beforeNonemptyRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-nonempty"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" } "Restore target must be an empty, dedicated RemoteAssist database"
+    $afterNonemptyRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    if (!$afterNonemptyRestore.StartsWith($beforeNonemptyRestore, [StringComparison]::Ordinal)) {
+      throw "Restore preflight rewrote earlier Docker audit arguments."
+    }
+    $nonemptyRestoreArguments = $afterNonemptyRestore.Substring($beforeNonemptyRestore.Length)
+    if ($nonemptyRestoreArguments.Contains("10-remoteassist-roles.sh") -or $nonemptyRestoreArguments.Contains("pg_restore --no-password") -or $nonemptyRestoreArguments.Contains(" docker`ncp`n")) {
+      throw "Nonempty restore target proceeded to role provisioning or archive restore."
+    }
+    Write-Host "PASS nonempty recovery database is rejected before role or data changes"
 
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-failure"
-    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" } "restore failed and its single transaction was rolled back"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" } "PostgreSQL archive restore failed and its transaction was rolled back"
     $global:LASTEXITCODE = 0
-    Write-Host "PASS psql failure is surfaced as a rolled-back restore"
+    Write-Host "PASS pg_restore failure is surfaced as a rolled-back restore"
   } finally {
     $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", $previousMode, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", $previousArgumentsPath, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", $previousDockerArchiveCache, "Process")
     Remove-Item -LiteralPath $temporaryDeployEnv -Force -ErrorAction SilentlyContinue
   }
 

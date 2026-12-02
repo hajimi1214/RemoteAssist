@@ -15,8 +15,8 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statements) != 13 {
-		t.Fatalf("runtime permission statement count=%d, want 13", len(statements))
+	if len(statements) != 14 {
+		t.Fatalf("runtime permission statement count=%d, want 14", len(statements))
 	}
 	if !strings.Contains(statements[0], `REVOKE ALL PRIVILEGES (%s) ON TABLE`) || !strings.Contains(statements[0], `current_setting('remoteassist.runtime_role')`) {
 		t.Fatalf("column-level ACLs are not reset for every public relation: %q", statements[0])
@@ -24,10 +24,13 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 	if !strings.Contains(statements[1], `ON ALL TABLES IN SCHEMA public`) {
 		t.Fatalf("existing table permissions are not revoked from the public schema: %q", statements[1])
 	}
-	for _, statement := range statements[1:] {
+	for _, statement := range statements[1 : len(statements)-1] {
 		if !strings.HasSuffix(statement, `"runtime""role"`) {
 			t.Errorf("role identifier was not safely quoted in %q", statement)
 		}
+	}
+	if !strings.Contains(statements[len(statements)-1], `REVOKE ALL PRIVILEGES ON TYPE %I.%I FROM PUBLIC, %I`) || !strings.Contains(statements[len(statements)-1], `current_setting('remoteassist.runtime_role')`) || !strings.Contains(statements[len(statements)-1], `t.typcategory <> 'A'`) {
+		t.Fatalf("type ACLs are not reset for every public type: %q", statements[len(statements)-1])
 	}
 	joined := strings.Join(statements, "\n")
 	for _, required := range []string{
@@ -56,21 +59,26 @@ func TestVerifyRuntimePermissionsAcceptsLeastPrivilegeRole(t *testing.T) {
 	if err := VerifyRuntimePermissions(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.queries) != 5 {
-		t.Fatalf("verification ran %d queries, want role, ownership, ACL, required-access, and DELETE checks", len(state.queries))
+	if len(state.queries) != 7 {
+		t.Fatalf("verification ran %d queries, want role, schema CREATE, ownership, ACL/default ACL, required-access, and DELETE checks", len(state.queries))
 	}
 	for _, required := range []string{
 		`r.rolbypassrls`,
-		`m.member = r.oid`,
+		`m.member = r.oid OR m.roleid = r.oid`,
 		`has_database_privilege(r.oid, current_database(), 'CREATE')`,
 		`has_database_privilege(r.oid, current_database(), 'TEMPORARY')`,
 		`has_schema_privilege(r.oid, 'public', 'CREATE')`,
+		`has_schema_privilege(r.oid, n.oid, 'CREATE')`,
+		`FROM pg_namespace n`,
+		`FROM pg_default_acl d`,
+		`has_schema_privilege(creator.oid, 'public', 'CREATE')`,
 		`has_column_privilege(r.oid, 'public.users', 'role', 'INSERT')`,
 		`has_column_privilege(r.oid, 'public.users', 'role', 'UPDATE')`,
+		`has_schema_privilege(r.oid, n.oid, 'CREATE')`,
 		`d.datdba = (SELECT oid FROM runtime_role)`,
 		`n.nspowner = (SELECT oid FROM runtime_role)`,
 		`n.nspname NOT IN ('public', 'information_schema')`,
-		`left(n.nspname, 3) <> 'pg_'`,
+		`n.nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$'`,
 		`c.relowner = (SELECT oid FROM runtime_role)`,
 		`p.proowner = (SELECT oid FROM runtime_role)`,
 		`p.pronamespace`,
@@ -79,7 +87,11 @@ func TestVerifyRuntimePermissionsAcceptsLeastPrivilegeRole(t *testing.T) {
 		`aclexplode(c.relacl)`,
 		`aclexplode(a.attacl)`,
 		`aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner)))`,
+		`aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner)))`,
+		`t.typcategory <> 'A'`,
+		`OR acl.acl_level = 'type'`,
 		`FROM pg_proc p`,
+		`FROM pg_default_acl d`,
 		`OR acl.acl_level = 'routine'`,
 		`acl.grantee = 0`,
 		`acl.is_grantable`,
@@ -112,16 +124,20 @@ func TestVerifyRuntimePermissionsFailsClosed(t *testing.T) {
 		attribute    int
 		missing      string
 		owner        string
+		schemaCreate string
 		acl          string
+		defaultACL   string
 		deleteSchema string
 		deleteTable  string
 		wantErr      string
 	}{
 		{name: "superuser", attribute: 0, wantErr: "elevated PostgreSQL role attributes"},
-		{name: "role membership", attribute: 5, wantErr: "member of another role"},
+		{name: "role membership", attribute: 5, wantErr: "must not participate in role membership or grants"},
 		{name: "database create", attribute: 6, wantErr: "CREATE on the database or public schema"},
 		{name: "database temporary table", attribute: 7, wantErr: "TEMPORARY on the database"},
 		{name: "public schema create", attribute: 8, wantErr: "CREATE on the database or public schema"},
+		{name: "pg_catalog schema create", attribute: -1, schemaCreate: "pg_catalog", wantErr: "must not have CREATE on schema pg_catalog"},
+		{name: "information_schema create", attribute: -1, schemaCreate: "information_schema", wantErr: "must not have CREATE on schema information_schema"},
 		{name: "users role insert", attribute: 9, wantErr: "insert or update users.role"},
 		{name: "users role update", attribute: 10, wantErr: "insert or update users.role"},
 		{name: "database owner", attribute: -1, owner: "current database", wantErr: "must not own the database, approved schema, or application object"},
@@ -140,8 +156,11 @@ func TestVerifyRuntimePermissionsFailsClosed(t *testing.T) {
 		{name: "PUBLIC table SELECT ACL", attribute: -1, acl: "PUBLIC SELECT on public.users", wantErr: "unexpected relation ACL"},
 		{name: "PUBLIC function EXECUTE ACL", attribute: -1, acl: "PUBLIC EXECUTE on public.lookup_user", wantErr: "unexpected relation ACL"},
 		{name: "runtime function EXECUTE ACL", attribute: -1, acl: "runtime role EXECUTE on public.lookup_user", wantErr: "unexpected relation ACL"},
+		{name: "PUBLIC custom type USAGE ACL", attribute: -1, acl: "PUBLIC USAGE on public.restore_guard", wantErr: "unexpected relation ACL"},
 		{name: "TRUNCATE ACL", attribute: -1, acl: "runtime role TRUNCATE on public.devices", wantErr: "unexpected relation ACL"},
 		{name: "grant option ACL", attribute: -1, acl: "runtime role grant option on public.devices", wantErr: "unexpected relation ACL"},
+		{name: "PUBLIC default table grants", attribute: -1, defaultACL: "PUBLIC INSERT on <all schemas> for r", wantErr: "runtime default privileges could grant unexpected access"},
+		{name: "runtime default function grants", attribute: -1, defaultACL: "runtime role EXECUTE on public for f", wantErr: "runtime default privileges could grant unexpected access"},
 		{name: "missing required column grant", attribute: -1, missing: "devices INSERT device_name", wantErr: "missing required permission"},
 		{name: "missing audit log column grant", attribute: -1, missing: "audit_logs INSERT metadata_json", wantErr: "missing required permission"},
 		{name: "table delete", attribute: -1, deleteSchema: "public", deleteTable: "devices", wantErr: "must not have DELETE on public.devices"},
@@ -154,7 +173,9 @@ func TestVerifyRuntimePermissionsFailsClosed(t *testing.T) {
 			}
 			state.missingPrivilege = testCase.missing
 			state.ownerViolation = testCase.owner
+			state.schemaCreateViolation = testCase.schemaCreate
 			state.aclViolation = testCase.acl
+			state.defaultACLViolation = testCase.defaultACL
 			state.deleteSchema = testCase.deleteSchema
 			state.deleteTable = testCase.deleteTable
 			db := openRuntimePermissionCheckDB(t, state)
@@ -175,13 +196,15 @@ func TestQuotePostgresIdentifierRejectsInvalidLengthAndNul(t *testing.T) {
 }
 
 type runtimePermissionCheckState struct {
-	roleAttributes   []bool
-	missingPrivilege string
-	ownerViolation   string
-	aclViolation     string
-	deleteSchema     string
-	deleteTable      string
-	queries          []string
+	roleAttributes        []bool
+	missingPrivilege      string
+	ownerViolation        string
+	schemaCreateViolation string
+	aclViolation          string
+	defaultACLViolation   string
+	deleteSchema          string
+	deleteTable           string
+	queries               []string
 }
 
 func newRuntimePermissionCheckState() *runtimePermissionCheckState {
@@ -234,6 +257,11 @@ func (c runtimePermissionCheckConn) QueryContext(_ context.Context, query string
 			return &permissionCheckRows{columns: []string{"privilege"}}, nil
 		}
 		return &permissionCheckRows{columns: []string{"privilege"}, values: [][]driver.Value{{c.state.missingPrivilege}}}, nil
+	case query == runtimeSchemaCreateCheckQuery:
+		if c.state.schemaCreateViolation == "" {
+			return &permissionCheckRows{columns: []string{"schema"}}, nil
+		}
+		return &permissionCheckRows{columns: []string{"schema"}, values: [][]driver.Value{{c.state.schemaCreateViolation}}}, nil
 	case query == runtimeOwnershipCheckQuery:
 		if c.state.ownerViolation == "" {
 			return &permissionCheckRows{columns: []string{"object"}}, nil
@@ -244,6 +272,11 @@ func (c runtimePermissionCheckConn) QueryContext(_ context.Context, query string
 			return &permissionCheckRows{columns: []string{"violation"}}, nil
 		}
 		return &permissionCheckRows{columns: []string{"violation"}, values: [][]driver.Value{{c.state.aclViolation}}}, nil
+	case query == runtimeDefaultACLCheckQuery:
+		if c.state.defaultACLViolation == "" {
+			return &permissionCheckRows{columns: []string{"violation"}}, nil
+		}
+		return &permissionCheckRows{columns: []string{"violation"}, values: [][]driver.Value{{c.state.defaultACLViolation}}}, nil
 	case query == runtimeDeletePrivilegeQuery:
 		if c.state.deleteSchema == "" {
 			return &permissionCheckRows{columns: []string{"schema", "table"}}, nil

@@ -39,18 +39,18 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 ## Backup
 
 ```powershell
-.\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
+.\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
 ## Restore
 
 ```powershell
-.\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
+.\scripts\restore-postgres.ps1 -Input remoteassist-backup.dump
 ```
 
-Restore into an empty, dedicated RemoteAssist database after stopping the signaling service. If you use `-DatabaseName`, that recovery database must also be dedicated, and its `public` schema must contain only RemoteAssist objects. See the [database operations guide](../docs/database.md) for the transaction and backup-file handling behavior.
+Restore a trusted custom archive into an empty, dedicated RemoteAssist database after stopping the signaling service. If you use `-DatabaseName`, that recovery database must also be dedicated, and its `public` schema must contain only RemoteAssist objects. See the [database operations guide](../docs/database.md) for the transaction and backup-file handling behavior.
 
-The restore script uses the bootstrap administrator to restore the SQL dump and then reapplies the RemoteAssist schema ownership and runtime role grants to the selected target database. The provisioner takes ownership of all relations in `public` and revokes database-level `CREATE` and `TEMP` from `PUBLIC`.
+The restore script restores the custom-format archive with `pg_restore` under the non-superuser migration role, then reapplies RemoteAssist schema ownership and runtime role grants to the selected target. Archive input is never passed through `psql`; older plain-SQL backups are rejected. The provisioner takes ownership of all relations in `public` and revokes database-level `CREATE` and `TEMP` from `PUBLIC`.
 
 ## Health
 

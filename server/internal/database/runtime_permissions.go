@@ -53,6 +53,7 @@ func runtimePermissionStatements(role string) ([]string, error) {
 		`GRANT INSERT (id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at) ON TABLE public.devices TO ` + quotedRole,
 		`GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE public.devices TO ` + quotedRole,
 		`GRANT INSERT (id, user_id, device_id, event_type, metadata_json, created_at) ON TABLE public.audit_logs TO ` + quotedRole,
+		runtimeRevokeTypeACLStatement,
 	}, nil
 }
 
@@ -82,7 +83,7 @@ func VerifyRuntimePermissions(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("runtime database role has elevated PostgreSQL role attributes")
 	}
 	if hasRoleMembership {
-		return fmt.Errorf("runtime database role must not be a member of another role")
+		return fmt.Errorf("runtime database role must not participate in role membership or grants")
 	}
 	if canCreateInDatabase || canCreateInPublicSchema {
 		return fmt.Errorf("runtime database role must not have CREATE on the database or public schema")
@@ -92,6 +93,14 @@ func VerifyRuntimePermissions(ctx context.Context, db *sql.DB) error {
 	}
 	if canInsertRole || canUpdateRole {
 		return fmt.Errorf("runtime database role must not insert or update users.role")
+	}
+	var schemaCreateViolation string
+	err = db.QueryRowContext(ctx, runtimeSchemaCreateCheckQuery).Scan(&schemaCreateViolation)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("verify runtime schema CREATE privileges: %w", err)
+	}
+	if err == nil {
+		return fmt.Errorf("runtime database role must not have CREATE on schema %s", schemaCreateViolation)
 	}
 	var ownedObject string
 	err = db.QueryRowContext(ctx, runtimeOwnershipCheckQuery).Scan(&ownedObject)
@@ -109,6 +118,14 @@ func VerifyRuntimePermissions(ctx context.Context, db *sql.DB) error {
 	}
 	if err == nil {
 		return fmt.Errorf("runtime database role has an unexpected relation ACL: %s", aclViolation)
+	}
+	var defaultACLViolation string
+	err = db.QueryRowContext(ctx, runtimeDefaultACLCheckQuery).Scan(&defaultACLViolation)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("verify runtime default privileges: %w", err)
+	}
+	if err == nil {
+		return fmt.Errorf("runtime default privileges could grant unexpected access: %s", defaultACLViolation)
 	}
 
 	var missingPrivilege string
@@ -137,7 +154,7 @@ SELECT r.rolsuper,
        r.rolcreaterole,
        r.rolreplication,
        r.rolbypassrls,
-       EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid),
+       EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid),
        has_database_privilege(r.oid, current_database(), 'CREATE'),
        has_database_privilege(r.oid, current_database(), 'TEMPORARY'),
        has_schema_privilege(r.oid, 'public', 'CREATE'),
@@ -145,6 +162,13 @@ SELECT r.rolsuper,
        has_column_privilege(r.oid, 'public.users', 'role', 'UPDATE')
 FROM pg_roles r
 WHERE r.rolname = current_user`
+
+const runtimeSchemaCreateCheckQuery = `
+SELECT n.nspname
+FROM pg_namespace n
+CROSS JOIN LATERAL (SELECT oid FROM pg_roles WHERE rolname = current_user) r
+WHERE has_schema_privilege(r.oid, n.oid, 'CREATE')
+LIMIT 1`
 
 const runtimeOwnershipCheckQuery = `
 WITH runtime_role AS (
@@ -163,7 +187,7 @@ WITH runtime_role AS (
     SELECT format('unapproved schema %I', n.nspname)
     FROM pg_namespace n
     WHERE n.nspname NOT IN ('public', 'information_schema')
-      AND left(n.nspname, 3) <> 'pg_'
+      AND n.nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$'
     UNION ALL
     SELECT format('%I.%I', n.nspname, c.relname)
     FROM pg_class c
@@ -231,6 +255,19 @@ WITH runtime_role AS (
     JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
     WHERE n.nspname = 'public'
+    UNION ALL
+    SELECT t.typname,
+           't'::"char",
+           NULL::text,
+           'type'::text,
+           acl.grantee,
+           acl.privilege_type,
+           acl.is_grantable
+    FROM pg_type t
+    JOIN pg_namespace n ON n.oid = t.typnamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) acl
+    WHERE n.nspname = 'public'
+      AND t.typcategory <> 'A'
 )
 SELECT format('%s %s on public.%s%s',
               CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE 'runtime role' END,
@@ -243,6 +280,7 @@ WHERE (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM runtime_role))
       acl.grantee = 0
       OR acl.is_grantable
       OR acl.acl_level = 'routine'
+      OR acl.acl_level = 'type'
       OR acl.relkind = 'S'
       OR (
           acl.acl_level = 'table'
@@ -264,6 +302,34 @@ WHERE (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM runtime_role))
           )
       )
   )
+LIMIT 1`
+
+const runtimeDefaultACLCheckQuery = `
+WITH runtime_role AS (
+    SELECT oid FROM pg_roles WHERE rolname = current_user
+), default_acl AS (
+    SELECT d.defaclobjtype,
+           COALESCE(n.nspname, '<all schemas>') AS schema_name,
+           acl.grantee,
+           acl.privilege_type,
+           acl.is_grantable
+    FROM pg_default_acl d
+    LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+    JOIN pg_roles creator ON creator.oid = d.defaclrole
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+    WHERE creator.rolname = current_user
+       OR (
+           d.defaclnamespace = 0
+           OR n.nspname = 'public'
+       ) AND has_schema_privilege(creator.oid, 'public', 'CREATE')
+)
+SELECT format('%s %s on %s for %s',
+              CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE 'runtime role' END,
+              acl.privilege_type,
+              acl.schema_name,
+              acl.defaclobjtype)
+FROM default_acl acl
+WHERE (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM runtime_role))
 LIMIT 1`
 
 const runtimeRevokeColumnACLStatement = `
@@ -295,6 +361,25 @@ BEGIN
                 target_role
             );
         END IF;
+    END LOOP;
+END
+$remoteassist$`
+
+const runtimeRevokeTypeACLStatement = `
+DO $remoteassist$
+DECLARE
+    object_record RECORD;
+    target_role TEXT := current_setting('remoteassist.runtime_role');
+BEGIN
+    FOR object_record IN
+        SELECT n.nspname AS schema_name, t.typname AS type_name
+        FROM pg_type t
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname = 'public'
+          AND t.typtype <> 'p'
+          AND t.typcategory <> 'A'
+    LOOP
+        EXECUTE format('REVOKE ALL PRIVILEGES ON TYPE %I.%I FROM PUBLIC, %I', object_record.schema_name, object_record.type_name, target_role);
     END LOOP;
 END
 $remoteassist$`
