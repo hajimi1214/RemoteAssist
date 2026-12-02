@@ -20,6 +20,7 @@ G1.2: make backup and recovery safer for user-managed PostgreSQL deployments. Th
 - `scripts/test-deploy-config.ps1` — PASS.
 - `scripts/test-postgres-maintenance.ps1` — PASS after final re-run.
 - Follow-up malformed custom-archive fixture — PASS: an archive with a valid `PGDMP` header but a failing full archive parse is rejected before role provisioning or data restore; the cleanup removes only its temporary container copy.
+- Hosted CI — PASS: commit `11dc39e`, run `46992445245`, all 8 jobs including Compose and Windows `deployment-validation`.
 - PowerShell parser on backup, maintenance, restore and deployment test scripts — PASS.
 - `bash -n scripts/test-compose-runtime.sh deploy/postgres/10-remoteassist-roles.sh` — PASS.
 - `git diff --check` — PASS.
