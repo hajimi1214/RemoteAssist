@@ -21,7 +21,7 @@ Get-NetIPAddress -AddressFamily IPv4 |
   Select-Object InterfaceAlias,IPAddress,PrefixLength
 ```
 
-On the second PC, run `ipconfig`. Confirm both addresses are on the same subnet and neither is a guest Wi-Fi client. Do not reuse the earlier `192.168.0.100` address if it is no longer assigned to the host.
+On the second PC, run `ipconfig`. Confirm both addresses are on the same subnet and neither is a guest Wi-Fi client. Do not assume an address from an earlier test is still assigned to the host.
 
 Set the actual host address in a local PowerShell variable, for example:
 
@@ -97,16 +97,33 @@ New-Item -ItemType Directory -Force "$LanCertDir\public" | Out-Null
 Copy-Item .\.local\lan-certs\$LanHostAddress\ca.cert.cer "$LanCertDir\public\ca.cert.cer"
 Copy-Item .\.local\lan-certs\$LanHostAddress\manifest.json "$LanCertDir\public\manifest.json"
 Copy-Item .\.local\lan-certs\$LanHostAddress\lan-ca.crl "$LanCertDir\public\lan-ca.crl"
-Copy-Item .\src-tauri\target\release\bundle\nsis\RemoteAssist_0.15.1-alpha_x64-setup.exe "$LanCertDir\public\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+$InstallerPath = ".\src-tauri\target\release\bundle\nsis\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+$PublicInstallerPath = "$LanCertDir\public\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+Copy-Item $InstallerPath $PublicInstallerPath
+$InstallerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash
+Set-Content -LiteralPath "$PublicInstallerPath.sha256" -Value $InstallerHash -Encoding ascii -NoNewline
+Write-Output "Installer SHA-256 (share separately): $InstallerHash"
 python -m http.server 8090 --bind $LanHostAddress --directory "$LanCertDir\public"
 ```
 
-The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, and interactive Windows installer. It does not carry account credentials, tokens, screen data, or signaling traffic. Verify the CA fingerprint and installer SHA-256 hash over a trusted channel before using them. The signaling endpoint remains HTTPS/WSS.
+The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, installer and its checksum. It does not carry account credentials, tokens, screen data, or signaling traffic. The `.sha256` file helps detect download corruption, but because it comes from the same HTTP server it does not authenticate the publisher. Compare the installer hash with the value shared separately over a trusted channel. The signaling endpoint remains HTTPS/WSS.
 
 The temporary installer download URL is:
 
 ```text
 http://<host-address>:8090/RemoteAssist_0.15.1-alpha_x64-setup.exe
+```
+
+After downloading on the second PC, compare the file with the hash the host shared separately (for example, in person or through an authenticated private channel):
+
+```powershell
+$ExpectedInstallerSha256 = "<replace with the 64-character SHA-256 from the host>"
+$DownloadedInstaller = ".\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+$ActualInstallerSha256 = (Get-FileHash -LiteralPath $DownloadedInstaller -Algorithm SHA256).Hash
+if ($ActualInstallerSha256 -cne $ExpectedInstallerSha256.Trim()) {
+  throw "Installer SHA-256 mismatch; do not run this file."
+}
+Write-Output "Installer SHA-256 verified: $ActualInstallerSha256"
 ```
 
 If Windows Firewall asks, allow the foreground Go signaling process and optional Python download server on the trusted **Private** network only. Do not disable the firewall or create a router port-forward.
@@ -180,8 +197,9 @@ On both PCs, install the normal Windows client interactively. It embeds the sele
 On the second PC:
 
 ```powershell
-Test-NetConnection <host-address> -Port 8443
-Test-NetConnection <host-address> -Port 8090
+$LanHostAddress = "<host-address>"
+Test-NetConnection $LanHostAddress -Port 8443
+Test-NetConnection $LanHostAddress -Port 8090
 ```
 
 On the host, verify `https://<host-address>:8443/healthz` returns status `ok` in a browser running as the user who trusted the CA. A working `/healthz` or TCP port does not establish WebRTC media connectivity.
@@ -242,22 +260,4 @@ Run a 5-minute moving pattern first, then a 30-minute desktop/game session. Repe
 
 For every check use `PASS`, `FAIL`, or `NOT VERIFIED`, and attach the tested machine/build/route and measured values. Do not label a synthetic browser loopback as dual-PC evidence. Close both foreground test servers after the run. No LAN service or port-forward should be left running.
 
-Current machine record on 2026-11-25: this host's Ethernet address is `192.168.0.101`; Windows classifies the network as Public. ICMP probes to `.100` and `.102` responded. TCP `192.168.0.100:8080`, `:8090`, and `192.168.0.102:8080` did not establish connections. The final LAN installer was built for `192.168.0.101:8080`, 3,228,005 bytes, SHA-256 `0FFDE82F1D7C79F80BCF778BFF98C045E6671D51583E4519480E3A6864D8240F`. Its JavaScript bundle and CSP permit that exact HTTP/WS origin. This turn did not start a service or change firewall rules. The final process audit identified and stopped two pre-existing project test services bound to the stale `192.168.1.102` address. The unrelated `127.0.0.1:8080` development service remains running. Installed-client screen/input acceptance remains NOT VERIFIED.
-
-2026-11-26 initial package follow-up: the unsigned LAN debug installer for `192.168.0.101:8080` was 3,229,002 bytes, SHA-256 `750B7EECF85A5F045AF5EC1A5D77E1BE295E1DF73DFE751C7D62D5B779AF6C64`. It included one-click full-window control and the Balanced startup bitrate ceiling. `.100` responded to ICMP, but its service ports were closed. No firewall rule was changed.
-
-The test services were subsequently started on `.101`. The in-memory signaling server returns HTTP 200 from `/healthz`, the LAN download server returns HTTP 200 for the installer, and the `hajim` and `hajim-assist` test accounts passed local login/logout checks. The service records last only until the foreground server exits. Remote TCP reachability from `.100` to `.101` still needs confirmation from `.100`. No firewall settings were changed.
-
-Current process check on 2026-11-26: `.101:8080` and `.101:8090` remain listening, local health/download checks return HTTP 200, and the installer length is 3,229,002 bytes. The only other known untracked workspace item is the prior `.playwright-cli/` automation output. The temporary browser/dev server for the `DeviceWorkspace` entry checks has been closed.
-
-Earlier signaling check on 2026-11-26: both accounts could log in and receive the then-configured public STUN entry, but both device lists were empty. No TURN server was configured. The remote PC had not registered on that restarted memory service, so physical device discovery and media connectivity were NOT VERIFIED.
-
-Acceptance check on 2026-11-26: `.101` was healthy and both test listeners were active. No RemoteAssist desktop window was visible to the automation runner, `.100` had not reached either service port, and the account device lists were empty. The host-side capture smoke reported DXGI `E_ACCESSDENIED`, while the runner's read-only input-desktop probe was also denied. These results required a visibly started host client and a client launched on `.100`; API checks did not establish dual-PC media success.
-
-Package/service refresh on 2026-11-26: the earlier foreground service handles expired, so they were replaced by hidden local PowerShell/Python helpers scoped to `.101:8080` and `.101:8090`. Rebuilt package: 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`, unsigned. A full HTTP download matched the served file's length and SHA-256. The two in-memory accounts were recreated, live code and direct-session API flows passed, and temporary device registrations were revoked. `.100` TCP reachability and a user-launched host client remained unverified.
-
-2026-11-28 follow-up: `.100` responds as Windows host `DESKTOP-6JPA9U0` with a distinct MAC address from `.101`; ICMP RTT is 1 ms and SMB is reachable. The `.101` TLS signaling and public-material download services are available on 8443 and 8090. A newly built installer configured for `https://192.168.0.101:8443` was downloaded back and matched SHA-256 `6AB8004C827E2F64DDEB1574D9BA6D8C72465861BC58FEF5A4B8E38C689266DA`. Client reachability from `.100`, account/device registration, video, input and disconnect still require a test run on `.100`.
-
-Live endpoint check on 2026-11-26: separate accounts created and joined a one-time code, a replay was rejected, and host rejection ended the pending session. Two synthetic Windows device records under one account completed direct connect and host acceptance, returning `AUTHORIZED_ACTIVE`; both records were then revoked and confirmed removed. These are HTTP API checks on `.101`, not a two-PC media/input acceptance. The foreground services remain active for the user's manual run and should be closed afterward.
-
-Environment recheck on 2026-11-28: the host Ethernet address is `192.168.0.101/24`, and Windows classifies the network as Public. Only the unrelated loopback development service on `127.0.0.1:8080` is listening; there is no LAN signaling or download listener on ports 8080, 8090, or 8443. TCP probes from the host to `192.168.0.100:8080` and `:8090` timed out. The temporary LAN CA is absent from the current user's trusted roots. No LAN server was started and no firewall or trust-store setting was changed during this recheck. The second PC's client, video, input, and disconnect behavior therefore remain NOT VERIFIED.
+Per-run machine addresses, hostnames, hashes, and listener status belong in dated G1 progress records, not in this reusable procedure. A historical result does not imply a service or CA is still present; repeat the preflight on the actual test computers before use. See the [verification matrix](verification-matrix.md) for current evidence and limits.

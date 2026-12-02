@@ -8,7 +8,7 @@ RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面�
 
 1. 正式版请查看 [GitHub Releases](https://github.com/hajimi1214/RemoteAssist/releases)。目前尚无正式安装包。你可以下载[临时 CI 测试安装包](https://github.com/hajimi1214/RemoteAssist/actions/runs/46360018706)，保留至 2026-12-14，或按下方步骤从源码构建。测试包未签名，且需先配置自己的服务器。
 2. 准备一个你自行部署或明确选择的 HTTPS 信令服务。项目不提供作者运营的公共服务器。跟随[服务端部署指南](docs/public-server-deployment.md)启动信令、PostgreSQL、Coturn 和 Caddy。
-3. 打开 RemoteAssist，在“设置 → 连接服务”填写服务 HTTPS 地址。两台 Windows 设备必须使用同一个服务地址。
+3. 打开 RemoteAssist，在“设置 → 连接服务”填写服务 HTTPS 地址。两台 Windows 设备必须使用同一个服务地址。若不需要服务端或公网接入，可先按[双机 LAN HTTPS 手册](docs/lan-two-pc-runbook.md)在同一可信局域网测试。
 4. 登录同一账号，在“我的设备”选择在线电脑开始连接。协助另一位用户时，由主机生成一次性连接码，控制端使用自己的账号输入连接码。
 
 连接设置会根据地址提示本机开发、局域网或公网 HTTPS 类型；这只是地址分类，不代表验证了服务运营者身份。只连接你自行部署或信任的服务。当前没有社区服务器，客户端也不会默认选择第三方服务器。

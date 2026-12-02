@@ -105,6 +105,12 @@
 - The UI explains the HTTPS/certificate expectation for LAN service, warns that localhost is normally unreachable from other devices, labels public HTTPS as an address-derived category rather than proof of ownership, and states that no community service is provided by default.
 - PASS: service-profile tests cover localhost/loopback, RFC1918 and ULA/link-local LAN addresses, `.local`/`.lan`/`.internal`/`home.arpa`, public HTTPS, invalid public HTTP, embedded credentials, URL paths and unconfigured state. Frontend tests 146/146, `npm run build`, and `git diff --check` pass. GitHub Actions run [46959579193](https://github.com/hajimi1214/RemoteAssist/actions/runs/46959579193) for `be73025` passed all eight jobs, including the Windows installer, Compose and deployment validation. No server was contacted.
 
+## M51 — reusable Chinese LAN onboarding and installer integrity steps
+
+- The Chinese quick start now offers the trusted-LAN HTTPS runbook before the full public-server deployment path.
+- The reusable LAN runbook now removes stale machine-specific addresses, hostnames and listener results; dated evidence remains in the status/progress reports. It includes host-side installer SHA-256 generation and an other-PC comparison using a hash shared over a trusted channel. The served `.sha256` file is explicitly described as corruption detection, not publisher authentication.
+- Validation: all PowerShell code fences in the runbook parse with the PowerShell AST parser; `git diff --check` passes. No network, firewall or certificate-store commands were executed and no `.100`/`.101` tests were run.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.
