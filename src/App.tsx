@@ -19,7 +19,10 @@ import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
-import { switchServerAfterAuthClear } from "./serverSwitch";
+import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
+import { updateOwnedActivity } from "./sessionActivity";
+import type { OwnedActivity } from "./sessionActivity";
+import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
@@ -51,8 +54,10 @@ export function App() {
   const [serviceStatus, setServiceStatus] = useState("Disconnected");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [sessionActive, setSessionActive] = useState(false);
-  const [assistHostActive, setAssistHostActive] = useState(false);
+  const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
+  const [assistHostActivity, setAssistHostActivity] = useState<OwnedActivity>({ owner: null, active: false });
+  const sessionActive = sessionActivity.active;
+  const assistHostActive = assistHostActivity.active;
   const [retry, setRetry] = useState(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const controlFullscreenEpoch = useRef(0);
@@ -67,7 +72,8 @@ export function App() {
   authRef.current = auth;
 
   function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]);  setServiceStatus("Disconnected"); setView("My Devices"); }
-  function updateActivity(active: boolean) { setSessionActive(active); }
+  function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
+  function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
   function requestLogin(next: View = view) { if(androidClient&&!configuredServer()&&!import.meta.env.VITE_SIGNALING_URL){setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
   async function enterControlFullscreen() {
@@ -207,33 +213,33 @@ export function App() {
   async function signOut(requirePersistedStorageSuccess = false) {
     const current = auth;
     authRef.current=null;
-    setTargetDevice(null);
-    setAssistCode(null);
-    setUser(null);
-    setDevice(null);
-    setDevices([]);
-    setView("My Devices");
-     setNotice("已退出登录，可以继续浏览。"); setError(""); setServiceStatus("Disconnected");
     let credentialRemovalFailed = false;
     try {
       await setAuth(null, undefined, requirePersistedStorageSuccess);
     } catch {
       credentialRemovalFailed = true;
     }
+    if (credentialRemovalFailed && requirePersistedStorageSuccess) {
+      authRef.current = current;
+      throw new Error("stored_auth_clear_failed");
+    }
+    setTargetDevice(null);
+    setAssistCode(null);
+    setUser(null);
+    setDevice(null);
+    setDevices([]);
+    setView("My Devices");
+    setNotice("已退出登录，可以继续浏览。"); setError(""); setServiceStatus("Disconnected");
     if (current) await signaling.logout(current.refreshToken).catch(() => undefined);
     if (credentialRemovalFailed) throw new Error("stored_auth_clear_failed");
   }
 
   async function stopNativeSessionBeforeServerSwitch() {
-    if (nativeDesktop) {
-      try {
-        await invoke<void>("clear_input_authorization");
-      } catch {
-        throw new Error("native_capture_clear_failed");
-      }
-    }
-    await directHost.stopForServerSwitch();
-    await codeAssistStopRef.current();
+    await stopNativeSessionsForServerSwitch(
+      nativeDesktop ? () => invoke<void>("clear_input_authorization") : null,
+      () => directHost.stopForServerSwitch(),
+      () => codeAssistStopRef.current(),
+    );
   }
 
   function registerCodeAssistStop(stop: () => Promise<void>) {
@@ -274,7 +280,7 @@ export function App() {
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={setAssistHostActive} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onBack={returnToDevices}/>}
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
@@ -293,7 +299,8 @@ export function App() {
   );
 }
 
-function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFullscreen, onActivity, onRecord }: { auth: AuthResult; target?:Device;controller:Device;joinCode?:string;onBack:()=>void;onExitFullscreen:()=>void;onActivity: (active: boolean) => void; onRecord:(summary:SessionSummary)=>void }) {
+function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFullscreen, onActivity, onRecord }: { auth: AuthResult; target?:Device;controller:Device;joinCode?:string;onBack:()=>void;onExitFullscreen:()=>void;onActivity: (owner: symbol, active: boolean) => void; onRecord:(summary:SessionSummary)=>void }) {
+  const activityOwner = useRef<symbol | null>(null);
   const recorder=useRef<ReturnType<typeof createSessionRecorder>|null>(null);
   const latestAuth=useRef(auth);latestAuth.current=auth;
   const [status, setStatus] = useState("Idle");
@@ -326,8 +333,12 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
   async function connect() {
     if (connectingRef.current) return;
     connectingRef.current = true;
-    setBusy(true); setError(""); onActivity(true);
     const generation = ++generationRef.current;
+    const connectionOwner = Symbol("control-session");
+    activityOwner.current = connectionOwner;
+    const forCurrentGeneration = (callback: () => void) =>
+      runIfCurrentGeneration(generationRef.current, generation, callback);
+    setBusy(true); setError(""); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
     try {
       const joined = joinCode
@@ -344,38 +355,73 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
       const ws = new WebSocket(signaling.wsURL(joined.id, "controller"));
       wsRef.current = ws;
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], {
-        onQualityControl:sample=>{setQualityControl(sample.supported);if(sample.supported){const compatibleMode=sample.mode==="game"?compatibleQualityMode(sample.mode,gameInputSupportedRef.current):sample.mode;setQualityNotice(`电脑端画质偏好：${{auto:"自动",sharp:"清晰",smooth:"流畅",economy:"省带宽",game:"游戏"}[compatibleMode]}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);}},
-        onInputStatus:sample=>setInputNotice(sample.reason==="limited"?"输入频率较高，正在合并鼠标移动以降低积压。":"部分输入未送达电脑，请查看连接状态。"),
-        onTextSupport:setTextSupported,
-        onGameSupport:supported=>{gameInputSupportedRef.current=supported;setGameInputSupported(supported);const compatibleMode=compatibleQualityMode(qualityModeRef.current,supported);if(compatibleMode!==qualityModeRef.current){qualityModeRef.current=compatibleMode;setQualityMode(compatibleMode);}},
-        onRemoteStream: (stream) => { if (videoRef.current) videoRef.current.srcObject = stream; },
-        onConnectionStatus: (status) => { setStatus(status);if(status==="connected"){window.clearTimeout(readyTimer.current);recorder.current?.connected();} if (["failed","disconnected","signaling error"].includes(status)) disconnect("Connection lost"); },
-        onRelayStatus: setRelay,
-        onLatency: setLatency,
-        onTelemetry:sample=>{
+        onQualityControl: sample => forCurrentGeneration(() => {
+          setQualityControl(sample.supported);
+          if (sample.supported) {
+            const compatibleMode = sample.mode === "game"
+              ? compatibleQualityMode(sample.mode, gameInputSupportedRef.current)
+              : sample.mode;
+            setQualityNotice(`电脑端画质偏好：${{auto:"自动",sharp:"清晰",smooth:"流畅",economy:"省带宽",game:"游戏"}[compatibleMode]}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
+          }
+        }),
+        onInputStatus: sample => forCurrentGeneration(() => setInputNotice(sample.reason === "limited"
+          ? "输入频率较高，正在合并鼠标移动以降低积压。"
+          : "部分输入未送达电脑，请查看连接状态。")),
+        onTextSupport: supported => forCurrentGeneration(() => setTextSupported(supported)),
+        onGameSupport: supported => forCurrentGeneration(() => {
+          gameInputSupportedRef.current = supported;
+          setGameInputSupported(supported);
+          const compatibleMode = compatibleQualityMode(qualityModeRef.current, supported);
+          if (compatibleMode !== qualityModeRef.current) {
+            qualityModeRef.current = compatibleMode;
+            setQualityMode(compatibleMode);
+          }
+        }),
+        onRemoteStream: stream => forCurrentGeneration(() => {
+          if (videoRef.current) videoRef.current.srcObject = stream;
+        }),
+        onConnectionStatus: status => forCurrentGeneration(() => {
+          setStatus(status);
+          if (status === "connected") {
+            window.clearTimeout(readyTimer.current);
+            recorder.current?.connected();
+          }
+          if (["failed", "disconnected", "signaling error"].includes(status)) disconnect("Connection lost", generation);
+        }),
+        onRelayStatus: status => forCurrentGeneration(() => setRelay(status)),
+        onLatency: sample => forCurrentGeneration(() => setLatency(sample)),
+        onTelemetry: sample => forCurrentGeneration(() => {
           const presentation=performance.now()-presentationAtRef.current<=2_000?presentationRef.current:undefined;
           setTelemetry(presentation?{...sample,presentation}:sample);
           recorder.current?.route(sample.route);
-        },
-        onFailure:(reason)=>setError(transportFailure(reason))
+        }),
+        onFailure: reason => forCurrentGeneration(() => setError(transportFailure(reason)))
       },{qualityMode,loadIceServers:()=>signaling.iceServers(latestAuth.current.accessToken)});
       peerRef.current = peer;
-      ws.onopen = () => ws.send(JSON.stringify({ type: "authenticate", token: joined.controllerToken }));
-      ws.onmessage = (ev) => {
+      ws.onopen = () => forCurrentGeneration(() => ws.send(JSON.stringify({ type: "authenticate", token: joined.controllerToken })));
+      ws.onmessage = ev => forCurrentGeneration(() => {
         let msg: SignalMessage;
-        try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message"); return; }
+        try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message", generation); return; }
         if (msg.sessionId !== joined.id) return;
         if (msg.type === "ready") {
           ws.send(JSON.stringify({ type: "ping", sessionId: joined.id, sessionToken: joined.controllerToken, ts: Date.now() }));
           return;
         }
-        if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended"); return; }
+        if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended", generation); return; }
         void peer.handleSignal(msg);
-      };
-      ws.onclose = () => disconnect("Disconnected");
-      ws.onerror = () => disconnect("Connection failed");
-      readyTimer.current=window.setTimeout(()=>{setError(joinCode?"操控码暂未建立连接，请确认对方电脑仍在等待协助并且操控码未过期。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");disconnect("failed");},55_000);
-    } catch (err) { if (generationRef.current === generation) { setError(joinCode&&err instanceof SignalingHttpError&&err.status===404?"操控码无效、已过期或已经使用，请让对方重新生成。":friendlyError(err)); disconnect("failed"); } }
+      });
+      ws.onclose = () => forCurrentGeneration(() => disconnect("Disconnected", generation));
+      ws.onerror = () => forCurrentGeneration(() => disconnect("Connection failed", generation));
+      readyTimer.current=window.setTimeout(()=>forCurrentGeneration(()=>{
+        setError(joinCode?"操控码暂未建立连接，请确认对方电脑仍在等待协助并且操控码未过期。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");
+        disconnect("failed", generation);
+      }),55_000);
+    } catch (err) {
+      forCurrentGeneration(() => {
+        setError(joinCode&&err instanceof SignalingHttpError&&err.status===404?"操控码无效、已过期或已经使用，请让对方重新生成。":friendlyError(err));
+        disconnect("failed", generation);
+      });
+    }
   }
 
   function sendPointer(type: "mouse_move" | "mouse_down" | "mouse_up", ev: React.PointerEvent<HTMLVideoElement>) {
@@ -418,7 +464,8 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
     peerRef.current?.sendInput(wheelInput(sessionRef.current.controllerToken, ev));
   }
 
-  function disconnect(reason = "Disconnected") {
+  function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current) {
+    if (generationRef.current !== expectedGeneration) return;
     recorder.current?.finish(reason);recorder.current=null;
     connectingRef.current = false;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
@@ -440,7 +487,11 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
     setRelay("Unknown");
     if(reason!=="Closed")setStatus(reason);
     setSession(null);
-    setBusy(false); onActivity(false);onExitFullscreen();
+    const owner = activityOwner.current;
+    activityOwner.current = null;
+    setBusy(false);
+    if (owner) onActivity(owner, false);
+    onExitFullscreen();
   }
 
   useEffect(() => { const timer=setTimeout(()=>void connect(),0); return()=>{clearTimeout(timer);disconnect("Closed");}; }, []);
@@ -555,7 +606,13 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
       else await invoke("delete_stored_auth");
     });
     storageQueue.current = pendingWrite.catch(() => undefined);
-    await (requirePersistedStorageSuccess ? pendingWrite : storageQueue.current);
+    if (requirePersistedStorageSuccess) {
+      await pendingWrite;
+      setAuthState(next);
+    } else {
+      setAuthState(next);
+      await storageQueue.current;
+    }
   }
   return [auth, setAuth, loaded];
 }

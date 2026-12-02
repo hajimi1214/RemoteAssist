@@ -32,8 +32,8 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onJoin
   signaling: SignalingClient;
   onLogin: () => void;
   onJoin: (code: string) => void;
-  onActivity: (active: boolean) => void;
-  onHostActive: (active: boolean) => void;
+  onActivity: (owner: symbol, active: boolean) => void;
+  onHostActive: (owner: symbol, active: boolean) => void;
   onRecord: (record: SessionSummary) => void;
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
@@ -50,14 +50,21 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
   device: Device;
   signaling: SignalingClient;
   onJoin: (code: string) => void;
-  onActivity: (active: boolean) => void;
-  onHostActive: (active: boolean) => void;
+  onActivity: (owner: symbol, active: boolean) => void;
+  onHostActive: (owner: symbol, active: boolean) => void;
   onRecord: (record: SessionSummary) => void;
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
   const [enteredCode, setEnteredCode] = useState("");
   const [copied, setCopied] = useState(false);
-  const host = useCodeAssistHost(auth, device, signaling, onActivity, onHostActive, onRecord);
+  const host = useCodeAssistHost(
+    auth,
+    device,
+    signaling,
+    onActivity,
+    onHostActive,
+    onRecord,
+  );
   onRegisterHostTeardown(host.stopForServerSwitch);
   const validCode = /^\d{8}$/.test(enteredCode);
   const copyCode = async () => {

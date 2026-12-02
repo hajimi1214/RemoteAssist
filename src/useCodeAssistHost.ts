@@ -8,17 +8,25 @@ import type { CaptureTimingSummary } from "./captureTiming";
 import { nativeDesktop } from "./platform";
 import { createSessionRecorder } from "./sessionJournal";
 import type { SessionSummary } from "./sessionJournal";
+import {
+  canClearCodeAssistSwitchRequest,
+  canStartCodeAssistSession,
+  finishCurrentSession,
+  retryAfterCleanupFailure,
+} from "./sessionLifecycle";
 
 type CodeSession = { id: string; code: string; hostToken: string; expiresAt: string };
 type RunningAssist = {
   code: CodeSession;
   requestId: string;
+  activityOwner: symbol;
   socket: WebSocket;
   peer?: HostPeer;
   capture?: { stop: () => void };
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
   captureStart?: ReturnType<typeof startNativeStream>;
   cleanup?: Promise<void>;
+  cleanupRetry?: Promise<void>;
   stopped: boolean;
   activating: boolean;
   recorder?: ReturnType<typeof createSessionRecorder>;
@@ -28,8 +36,8 @@ export function useCodeAssistHost(
   auth: AuthResult,
   device: Device,
   signaling: SignalingClient,
-  onActivity: (active: boolean) => void,
-  onSharing: (active: boolean) => void,
+  onActivity: (owner: symbol, active: boolean) => void,
+  onSharing: (owner: symbol, active: boolean) => void,
   onRecord: (record: SessionSummary) => void
 ) {
   const latestAuth = useRef(auth);
@@ -38,6 +46,7 @@ export function useCodeAssistHost(
   const starting = useRef(false);
   const startFlight = useRef<Promise<void> | null>(null);
   const switchRequested = useRef(false);
+  const serverSwitchStopInFlight = useRef(false);
   const running = useRef<RunningAssist | null>(null);
   const pendingCleanup = useRef<Promise<void> | null>(null);
   const [code, setCode] = useState<CodeSession | null>(null);
@@ -46,20 +55,35 @@ export function useCodeAssistHost(
   const [error, setError] = useState("");
 
   function finishStoppedSession(current: RunningAssist) {
-    if (running.current === current) running.current = null;
-    if (mounted.current) {
-      setCode(null);
-      setControllerName("");
-      setBusy(false);
-    }
-    onSharing(false);
-    onActivity(false);
+    finishCurrentSession(running.current, current, () => {
+      running.current = null;
+      if (mounted.current) {
+        setCode(null);
+        setControllerName("");
+        setBusy(false);
+        setError("");
+      }
+      onSharing(current.activityOwner, false);
+      onActivity(current.activityOwner, false);
+      if (canClearCodeAssistSwitchRequest(serverSwitchStopInFlight.current, !!pendingCleanup.current)) {
+        switchRequested.current = false;
+      }
+    });
   }
 
   function stop(reason = "Stopped by host"): Promise<void> {
     const current = running.current;
     if (!current) return pendingCleanup.current ?? Promise.resolve();
-    if (current.stopped) return current.cleanup ?? Promise.resolve();
+    if (current.stopped) {
+      const previousCleanup = current.cleanup;
+      if (!previousCleanup) return Promise.resolve();
+      return retryAfterCleanupFailure(current, previousCleanup, async () => {
+        await invoke<void>("clear_direct_capture", { requestId: current.requestId });
+      }, () => {
+        if (pendingCleanup.current === previousCleanup) pendingCleanup.current = null;
+        finishStoppedSession(current);
+      });
+    }
     current.stopped = true;
     current.recorder?.finish(reason);
     current.peer?.close();
@@ -79,8 +103,10 @@ export function useCodeAssistHost(
       if (pendingCleanup.current === cleanup) pendingCleanup.current = null;
       finishStoppedSession(current);
     }).catch(error => {
-      if (mounted.current) setError("无法安全释放远程输入，请重试结束本次远程协助。");
-      onActivity(false);
+      if (running.current === current) {
+        if (mounted.current) setError("无法安全释放远程输入，请重试结束本次远程协助。");
+        onActivity(current.activityOwner, false);
+      }
       throw error;
     });
     current.cleanup = cleanup;
@@ -118,10 +144,10 @@ export function useCodeAssistHost(
       const peer = new HostPeer(current.code.id, current.code.hostToken, current.socket, [], {
         onCaptureFrameRate: capture.setFrameRate,
         onConnectionStatus: status => {
-          if (status === "connected") {
+          if (status === "connected" && !current.stopped && running.current === current) {
             current.recorder?.connected();
             setControllerName("协助者已连接，本码已使用");
-            onActivity(true);
+            onActivity(current.activityOwner, true);
           }
         },
         onFailure: () => { void stop("Connection lost").catch(() => undefined); }
@@ -138,7 +164,13 @@ export function useCodeAssistHost(
   }
 
   async function start() {
-    if (!nativeDesktop || running.current || starting.current || switchRequested.current) return;
+    if (!canStartCodeAssistSession(
+      nativeDesktop,
+      running.current !== null,
+      starting.current,
+      switchRequested.current,
+      pendingCleanup.current !== null,
+    )) return;
     starting.current = true;
     setBusy(true);
     setError("");
@@ -151,13 +183,13 @@ export function useCodeAssistHost(
         }
         const socket = new WebSocket(signaling.wsURL(created.id, "host"));
         const current: RunningAssist = {
-          code: created, requestId: crypto.randomUUID(), socket,
+          code: created, requestId: crypto.randomUUID(), activityOwner: Symbol("code-assist-session"), socket,
           stopped: false, activating: false,
           recorder: createSessionRecorder("share", onRecord)
         };
         running.current = current;
         setCode(created);
-        onSharing(true);
+        onSharing(current.activityOwner, true);
         socket.onopen = () => {
           if (running.current === current && !current.stopped) socket.send(JSON.stringify({ type: "authenticate", token: created.hostToken }));
         };
@@ -196,22 +228,28 @@ export function useCodeAssistHost(
 
   async function stopForServerSwitch() {
     switchRequested.current = true;
-    await startFlight.current?.catch(() => undefined);
-    const current = running.current;
-    if (current) await stop("Server switching").catch(() => undefined);
-    await pendingCleanup.current?.catch(() => undefined);
+    serverSwitchStopInFlight.current = true;
+    try {
+      await startFlight.current?.catch(() => undefined);
+      const current = running.current;
+      if (current) await stop("Server switching").catch(() => undefined);
+      await pendingCleanup.current?.catch(() => undefined);
 
-    const stopped = running.current;
-    if (stopped?.stopped) {
-      try {
-        await invoke<void>("clear_direct_capture", { requestId: stopped.requestId });
-      } catch {
+      const stopped = running.current;
+      if (stopped?.stopped) {
+        try {
+          await invoke<void>("clear_direct_capture", { requestId: stopped.requestId });
+        } catch {
+          throw new Error("native_capture_clear_failed");
+        }
+        if (pendingCleanup.current === stopped.cleanup) pendingCleanup.current = null;
+        finishStoppedSession(stopped);
+      } else if (pendingCleanup.current) {
         throw new Error("native_capture_clear_failed");
       }
-      if (pendingCleanup.current === stopped.cleanup) pendingCleanup.current = null;
-      finishStoppedSession(stopped);
-    } else if (pendingCleanup.current) {
-      throw new Error("native_capture_clear_failed");
+      switchRequested.current = false;
+    } finally {
+      serverSwitchStopInFlight.current = false;
     }
   }
 

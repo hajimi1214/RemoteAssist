@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { switchServerAfterAuthClear } from "./serverSwitch.ts";
+import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch.ts";
 
 test("server switching stops the active session before clearing authentication and saving the new address", async () => {
   const operations: string[] = [];
@@ -68,4 +68,27 @@ test("server switching leaves the saved address unchanged when authentication ca
   );
 
   assert.deepEqual(operations, ["stop-session", "clear-auth"]);
+});
+
+test("server switching preserves authentication and address when native input authorization cannot be cleared", async () => {
+  const operations: string[] = [];
+
+  await assert.rejects(
+    switchServerAfterAuthClear(
+      () => stopNativeSessionsForServerSwitch(
+        async () => {
+          operations.push("clear-input-authorization");
+          throw new Error("injected_native_clear_failure");
+        },
+        async () => { operations.push("stop-direct-host"); },
+        async () => { operations.push("stop-code-assist-host"); },
+      ),
+      async () => { operations.push("clear-auth"); },
+      () => { operations.push("save-address"); },
+      () => { operations.push("reload"); },
+    ),
+    /native_capture_clear_failed/,
+  );
+
+  assert.deepEqual(operations, ["clear-input-authorization"]);
 });
