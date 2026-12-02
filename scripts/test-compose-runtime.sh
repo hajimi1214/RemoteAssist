@@ -278,9 +278,15 @@ verify_runtime_database_permissions() {
 }
 
 verify_existing_volume_role_upgrade() {
-	local legacy_state upgraded_owners migration_count records_before records_after
+	local legacy_state upgraded_owners migration_count records_before records_after acceptance_username acceptance_password login_payload login_response access_token
 	require_project_ownership
 	compose stop signaling >/dev/null
+	acceptance_username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
+	acceptance_password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
+	if [[ -z "$acceptance_username" || -z "$acceptance_password" ]]; then
+		printf 'FAIL legacy upgrade fixture lost its existing API account\n' >&2
+		exit 1
+	fi
 	records_before="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c "SELECT (SELECT count(*) FROM users) || ':' || (SELECT count(*) FROM devices)")"
 
 	# Convert the initialized disposable database to the ownership state used by
@@ -324,7 +330,16 @@ SQL
 		printf 'FAIL signaling did not start with the least-privilege role after the existing-volume upgrade\n' >&2
 		exit 1
 	fi
-	printf 'PASS initialized pre-split volume upgrades without replacing its database or losing migrations\n'
+	login_payload="$(jq -cn --arg username "$acceptance_username" --arg password "$acceptance_password" '{login:$username,password:$password}')"
+	if ! login_response="$(compose exec -T signaling wget -qO- --timeout=10 --post-data="$login_payload" --header='Content-Type: application/json' http://127.0.0.1:8080/api/v1/auth/login)"; then
+		printf 'FAIL existing API account could not log in after existing-volume role upgrade\n' >&2
+		exit 1
+	fi
+	if ! access_token="$(jq -er '.accessToken | select(type == "string" and length > 0)' <<<"$login_response")"; then
+		printf 'FAIL existing API account returned no access token after existing-volume role upgrade\n' >&2
+		exit 1
+	fi
+	printf 'PASS initialized pre-split volume upgrades without losing migrations, API data or account access\n'
 }
 
 verify_persistent_api_data() {

@@ -1,0 +1,24 @@
+# G1 Device Presence Freshness — 2026-12-02
+
+## Task
+
+**G1-027 — Avoid presenting stale remote devices as online.** A successful service heartbeat previously marked signaling connected even when the parallel device-list refresh failed. The device cache remained untouched, so remote devices from an earlier successful response could continue to look online and remain selectable.
+
+## Change
+
+The polling path now records the heartbeat result and feeds failed list refreshes through `devicesAfterListRefreshFailure`. A successful heartbeat keeps or inserts the local device as online and current, while cached remote devices are marked offline until a later list request confirms their presence. If both requests fail, all cached devices become offline. The existing service status continues to reflect the heartbeat result.
+
+The helper copies device values instead of mutating cached objects. Three tests cover remote-device staleness, both requests failing, and a successful local heartbeat with an empty cache.
+
+## Verification
+
+- `npm test`: 140 passed, 0 failed.
+- `npm run build`: TypeScript and Vite production build passed.
+- GitHub Actions run `46903442053` for commit `4febb26`: all 8 jobs passed, including frontend tests/build and deployment validation.
+- No `.100`/`.101` or public-network access was used.
+
+The code, tests, and verification-matrix entry were included with the database role-upgrade CI coverage in commit `4febb26` to keep the work tree and hosted test run aligned.
+
+## Remaining evidence
+
+The UI behavior is covered by helper tests and the hosted frontend job. A physical service-loss or device-offline presentation test remains unverified, as do the G1 two-PC video/input and public-network P2P/TURN acceptance gates.
