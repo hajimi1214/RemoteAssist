@@ -96,7 +96,7 @@ func main() {
         if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
         return
     }
-    if strings.Contains(arguments, "exec pg_restore --exit-on-error --no-owner --no-acl") {
+    if strings.Contains(arguments, "exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null") {
         if mode == "restore-invalid-archive" { fmt.Fprintln(os.Stderr, "mock archive content validation failure"); os.Exit(11) }
         return
     }
@@ -409,7 +409,7 @@ try {
         !($restoreArguments | Where-Object { $_ -like '*export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore*--single-transaction*--no-owner*--no-acl*--dbname="$RESTORE_DATABASE"*' })) {
       throw "Restore wrapper omitted the restricted migration role, requested database or custom-archive transaction flags."
     }
-    $archiveValidationCommands = @($restoreArguments | Where-Object { $_ -like '*exec pg_restore --exit-on-error --no-owner --no-acl "$RESTORE_FILE" >/dev/null*' })
+    $archiveValidationCommands = @($restoreArguments | Where-Object { $_ -like '*exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"*' })
     if ($archiveValidationCommands.Count -ne 1) {
       throw "Restore wrapper did not parse the archive contents before database changes."
     }

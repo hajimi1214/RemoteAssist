@@ -44,7 +44,7 @@ try {
   $archiveValidationArguments = @(
     "compose", "--env-file", $envFile, "-f", $composeFile,
     "exec", "-T", "-e", "RESTORE_FILE=$containerArchivePath", "postgres", "sh", "-c",
-    'exec pg_restore --exit-on-error --no-owner --no-acl "$RESTORE_FILE" >/dev/null'
+    'exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"'
   )
   & $docker.Source @archiveValidationArguments
   $exitCode = $LASTEXITCODE
