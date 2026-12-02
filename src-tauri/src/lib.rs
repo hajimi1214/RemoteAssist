@@ -35,6 +35,34 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
+    struct FailingReleaseAdapter;
+
+    #[cfg(windows)]
+    impl InputAdapter for FailingReleaseAdapter {
+        fn send(&self, _event: &InputEvent) -> Result<(), InputError> {
+            Err(InputError::PlatformNotSupported)
+        }
+
+        fn release(&self, _key: Option<u16>, _button: Option<i64>) -> Result<(), InputError> {
+            Err(InputError::SendInputFailed)
+        }
+    }
+
+    #[cfg(windows)]
+    struct SuccessfulReleaseAdapter;
+
+    #[cfg(windows)]
+    impl InputAdapter for SuccessfulReleaseAdapter {
+        fn send(&self, _event: &InputEvent) -> Result<(), InputError> {
+            Err(InputError::PlatformNotSupported)
+        }
+
+        fn release(&self, _key: Option<u16>, _button: Option<i64>) -> Result<(), InputError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn lan_test_http_host_is_limited_to_private_ipv4() {
         assert!(is_private_lan_ipv4(Some("192.168.0.100")));
@@ -274,6 +302,90 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn failed_input_release_during_capture_clear_still_revokes_authorization() {
+        let mut capture = DirectCaptureState {
+            request_id: Some("failed-clear-request".into()),
+            ..Default::default()
+        };
+        let previous_generation = capture.generation;
+        let mut permission = PermissionAdapter {
+            authorized: true,
+            session_token: Some("active-session-token".into()),
+            expires_at_ms: Some(20_000),
+            lease_deadline: Some(Instant::now() + INPUT_LEASE),
+            recent_events: vec![1_000],
+            pressed_keys: BTreeSet::from([65]),
+            pressed_buttons: BTreeSet::from([0]),
+        };
+
+        let result = clear_direct_capture_request(
+            &mut capture,
+            &mut permission,
+            "failed-clear-request",
+            &FailingReleaseAdapter,
+        );
+
+        assert!(matches!(result, Err(InputError::SendInputFailed)));
+        assert!(capture.request_id.is_none());
+        assert!(capture.active.is_none());
+        assert_ne!(capture.generation, previous_generation);
+        assert!(!permission.authorized);
+        assert!(permission.session_token.is_none());
+        assert!(permission.expires_at_ms.is_none());
+        assert!(permission.lease_deadline.is_none());
+        assert!(permission.recent_events.is_empty());
+        assert_eq!(permission.pressed_keys, BTreeSet::from([65]));
+        assert_eq!(permission.pressed_buttons, BTreeSet::from([0]));
+
+        let retry = clear_direct_capture_request(
+            &mut capture,
+            &mut permission,
+            "failed-clear-request",
+            &SuccessfulReleaseAdapter,
+        );
+
+        assert!(retry.is_ok());
+        assert!(permission.pressed_keys.is_empty());
+        assert!(permission.pressed_buttons.is_empty());
+        assert!(!permission.authorized);
+        assert!(permission.session_token.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_capture_cleanup_does_not_release_inputs_from_a_new_request() {
+        let mut capture = DirectCaptureState {
+            request_id: Some("new-request".into()),
+            ..Default::default()
+        };
+        let mut permission = PermissionAdapter {
+            authorized: true,
+            session_token: Some("new-session-token".into()),
+            expires_at_ms: Some(20_000),
+            lease_deadline: Some(Instant::now() + INPUT_LEASE),
+            pressed_keys: BTreeSet::from([66]),
+            ..Default::default()
+        };
+
+        let result = clear_direct_capture_request(
+            &mut capture,
+            &mut permission,
+            "old-request",
+            &FailingReleaseAdapter,
+        );
+
+        assert!(result.is_ok());
+        assert_eq!(capture.request_id.as_deref(), Some("new-request"));
+        assert!(permission.authorized);
+        assert_eq!(
+            permission.session_token.as_deref(),
+            Some("new-session-token")
+        );
+        assert_eq!(permission.pressed_keys, BTreeSet::from([66]));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn failed_capture_start_releases_pending_reservation() {
         let state = Arc::new(Mutex::new(DirectCaptureState::default()));
         state.lock().unwrap().request_id = Some("failed-request".into());
@@ -322,6 +434,28 @@ impl DirectCaptureState {
         self.clear();
         true
     }
+}
+#[cfg(windows)]
+fn clear_direct_capture_request(
+    capture: &mut DirectCaptureState,
+    permission: &mut PermissionAdapter,
+    request_id: &str,
+    adapter: &impl InputAdapter,
+) -> Result<(), InputError> {
+    if capture.clear_request(request_id) {
+        revoke_permission_with_adapter(permission, adapter)?;
+        return Ok(());
+    }
+
+    if capture.request_id.is_some()
+        || capture.active.is_some()
+        || permission.authorized
+        || permission.session_token.is_some()
+    {
+        return Ok(());
+    }
+
+    release_pressed_with_adapter(permission, adapter)
 }
 #[cfg(windows)]
 struct PendingCaptureGuard {
@@ -701,9 +835,19 @@ fn clear_direct_capture(request_id: String, state: State<'_, AppState>) -> Resul
     #[cfg(windows)]
     {
         let mut capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
-        if capture.clear_request(&request_id) {
+        if capture
+            .request_id
+            .as_deref()
+            .is_some_and(|active_request_id| active_request_id != request_id)
+        {
+            return Ok(());
+        }
+
+        {
             let mut permission = state.permission.lock().map_err(|_| "input_unavailable")?;
-            revoke_permission(&mut permission).map_err(|_| "input_release_failed")?;
+            let adapter = platform_input_adapter();
+            clear_direct_capture_request(&mut capture, &mut permission, &request_id, &adapter)
+                .map_err(|_| "input_release_failed")?;
         }
         Ok(())
     }
@@ -773,6 +917,13 @@ async fn next_desktop_frame(
 
 fn release_pressed(permission: &mut PermissionAdapter) -> Result<(), InputError> {
     let adapter = platform_input_adapter();
+    release_pressed_with_adapter(permission, &adapter)
+}
+
+fn release_pressed_with_adapter(
+    permission: &mut PermissionAdapter,
+    adapter: &impl InputAdapter,
+) -> Result<(), InputError> {
     let mut failed = false;
     for key in permission.pressed_keys.clone() {
         if adapter.release(Some(key), None).is_ok() {
@@ -796,12 +947,20 @@ fn release_pressed(permission: &mut PermissionAdapter) -> Result<(), InputError>
 }
 
 fn revoke_permission(permission: &mut PermissionAdapter) -> Result<(), InputError> {
+    let adapter = platform_input_adapter();
+    revoke_permission_with_adapter(permission, &adapter)
+}
+
+fn revoke_permission_with_adapter(
+    permission: &mut PermissionAdapter,
+    adapter: &impl InputAdapter,
+) -> Result<(), InputError> {
     permission.authorized = false;
     permission.session_token = None;
     permission.expires_at_ms = None;
     permission.lease_deadline = None;
     permission.recent_events.clear();
-    release_pressed(permission)
+    release_pressed_with_adapter(permission, adapter)
 }
 
 #[tauri::command]
