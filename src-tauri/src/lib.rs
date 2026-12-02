@@ -331,14 +331,13 @@ mod tests {
         );
 
         assert!(matches!(result, Err(InputError::CaptureUnavailable)));
-        let capture = capture
-            .lock()
-            .err()
-            .expect("capture mutex should stay poisoned")
-            .into_inner();
-        assert!(capture.request_id.is_none());
-        assert!(capture.active.is_none());
-        assert_ne!(capture.generation, 0);
+        {
+            let capture = capture.lock().unwrap();
+            assert!(capture.request_id.is_none());
+            assert!(capture.active.is_none());
+            assert_ne!(capture.generation, 0);
+        }
+        assert!(clear_capture_state(&capture).is_ok());
 
         let permission = permission.lock().unwrap();
         assert!(!permission.authorized);
@@ -377,16 +376,20 @@ mod tests {
         );
 
         assert!(matches!(result, Err(InputError::PermissionUnavailable)));
-        let permission = permission
-            .lock()
-            .err()
-            .expect("permission mutex should stay poisoned")
-            .into_inner();
-        assert!(!permission.authorized);
-        assert!(permission.session_token.is_none());
-        assert!(permission.expires_at_ms.is_none());
-        assert!(permission.lease_deadline.is_none());
-        assert!(permission.recent_events.is_empty());
+        {
+            let permission = permission.lock().unwrap();
+            assert!(!permission.authorized);
+            assert!(permission.session_token.is_none());
+            assert!(permission.expires_at_ms.is_none());
+            assert!(permission.lease_deadline.is_none());
+            assert!(permission.recent_events.is_empty());
+        }
+        assert!(clear_input_authorization_state(
+            || clear_capture_state(&capture),
+            &permission,
+            &SuccessfulReleaseAdapter,
+        )
+        .is_ok());
     }
 
     #[cfg(windows)]
@@ -696,8 +699,10 @@ fn clear_input_authorization_state(
     let permission_result = match permission.lock() {
         Ok(mut permission) => revoke_permission_with_adapter(&mut permission, adapter),
         Err(poisoned) => {
-            let mut permission = poisoned.into_inner();
-            let _ = revoke_permission_with_adapter(&mut permission, adapter);
+            let mut recovered_permission = poisoned.into_inner();
+            let _ = revoke_permission_with_adapter(&mut recovered_permission, adapter);
+            drop(recovered_permission);
+            permission.clear_poison();
             Err(InputError::PermissionUnavailable)
         }
     };
@@ -714,6 +719,7 @@ fn clear_capture_state(capture: &Mutex<DirectCaptureState>) -> Result<(), InputE
         }
         Err(poisoned) => {
             poisoned.into_inner().clear();
+            capture.clear_poison();
             Err(InputError::CaptureUnavailable)
         }
     }
