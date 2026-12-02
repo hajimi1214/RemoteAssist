@@ -39,7 +39,7 @@ Deployment database names must not contain `=` or start with `postgres://` or `p
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
 ```
 
-The script takes the database named by `DATABASE_URL` after validating its Compose host, database, user and password against the PostgreSQL service settings. It writes a plain-SQL dump to a temporary file and replaces the requested output only after `pg_dump` exits successfully and the dump header is verified. The backup contains account and device records and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git.
+The script takes the database named by `DATABASE_URL` after validating its Compose host, database, user and password against the PostgreSQL service settings. It locks the requested output path while the dump is running, writes a plain-SQL dump to a temporary file and replaces the requested output only after `pg_dump` exits successfully and the dump header is verified. A zero-byte sidecar `.lock` file remains beside the output so concurrent PowerShell sessions can coordinate through an exclusive file handle. The backup contains account and device records and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git.
 
 ## Restore
 

@@ -33,6 +33,12 @@ The standalone LAN certificate flow from [G1.1](g1-lan-https-progress.md) uses a
 
 No database container, named volume, service or production endpoint was started, stopped, modified or removed during these checks.
 
+## 2026-12-02 backup concurrency follow-up
+
+`backup-postgres.ps1` now opens an exclusive sidecar lock file for the output target and holds the handle through dump validation and atomic replacement. Concurrent PowerShell sessions targeting the same backup path fail before running `pg_dump`. The zero-byte `.lock` marker remains beside the destination because deleting it could allow a later process to create a second file while another process still holds the original open.
+
+The mocked maintenance fixture starts a backup in a child PowerShell process and pauses its mock Docker CLI. A second request for the same target is rejected while the first is running, the previous output remains untouched, and releasing the gate lets the owning process write its dump. The fixture passed locally without starting Docker.
+
 ## Acceptance still pending
 
 - The mocked Docker process validates PowerShell argument and pipe behavior only. PostgreSQL container backup, restore, and rollback remain NOT VERIFIED until Docker Engine and an operator-owned deployment configuration are available.
