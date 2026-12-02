@@ -21,6 +21,8 @@ The current development version is `0.15.1-alpha`. RemoteAssist project code is 
 
 An HTTPS service is required for normal use. A development server uses loopback HTTP only on the local computer. For two computers on one trusted LAN, follow the certificate-validated [LAN test runbook](docs/lan-two-pc-runbook.md).
 
+Connection settings infer whether the address is a local development endpoint, a LAN endpoint, or a public HTTPS endpoint; the label describes the address and does not verify who operates it. Use only a service you operate or trust. Community servers are not currently provided, and the client does not select one by default.
+
 ## What works today
 
 - **Primary desktop target:** Windows 10/11 x64. Other desktop platforms are not verified.
