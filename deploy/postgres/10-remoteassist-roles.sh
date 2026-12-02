@@ -39,7 +39,7 @@ BEGIN
         SELECT 1
         FROM pg_namespace
         WHERE nspname NOT IN ('public', 'information_schema')
-          AND nspname NOT LIKE 'pg_%'
+          AND left(nspname, 3) <> 'pg_'
     ) THEN
         RAISE EXCEPTION 'Role provisioning requires a dedicated RemoteAssist database without other application schemas';
     END IF;

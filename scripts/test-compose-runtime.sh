@@ -510,6 +510,15 @@ cleanup() {
 		resources_clear=false
 	fi
 
+	local test_image="remoteassist-signaling:$project"
+	if docker image inspect "$test_image" >/dev/null 2>&1; then
+		if ! docker image rm "$test_image" >/dev/null; then
+			printf 'FAIL could not remove isolated Compose test image %s\n' "$test_image" >&2
+			exit_code=1
+			resources_clear=false
+		fi
+	fi
+
 	if [[ -e "$temporary_root" ]]; then
 		local resolved_root
 		resolved_root="$(cd "$temporary_root" && pwd -P)"

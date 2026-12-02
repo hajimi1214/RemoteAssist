@@ -99,7 +99,7 @@ func VerifyRuntimePermissions(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("verify runtime database object ownership: %w", err)
 	}
 	if err == nil {
-		return fmt.Errorf("runtime database role must not own the database or public relation %s", ownedObject)
+		return fmt.Errorf("runtime database role must not own the database, approved schema, or application object %s", ownedObject)
 	}
 
 	var aclViolation string
@@ -159,6 +159,11 @@ WITH runtime_role AS (
     FROM pg_namespace n
     WHERE n.nspname = 'public'
       AND n.nspowner = (SELECT oid FROM runtime_role)
+    UNION ALL
+    SELECT format('unapproved schema %I', n.nspname)
+    FROM pg_namespace n
+    WHERE n.nspname NOT IN ('public', 'information_schema')
+      AND left(n.nspname, 3) <> 'pg_'
     UNION ALL
     SELECT format('%I.%I', n.nspname, c.relname)
     FROM pg_class c
