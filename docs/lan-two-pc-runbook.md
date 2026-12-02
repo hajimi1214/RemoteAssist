@@ -111,6 +111,68 @@ http://<host-address>:8090/RemoteAssist_0.15.1-alpha_x64-setup.exe
 
 If Windows Firewall asks, allow the foreground Go signaling process and optional Python download server on the trusted **Private** network only. Do not disable the firewall or create a router port-forward.
 
+If no firewall prompt appears, inspect the host before changing any rules. A missing prompt can mean the service did not start, it is listening only on loopback, a matching rule already exists, or policy controls the firewall. These commands only read the active network profile, listeners and enabled inbound rules:
+
+```powershell
+# 8080 is only for the disposable insecure-HTTP test route below.
+$LanTestPorts = @('8080', '8090', '8443')
+Get-NetConnectionProfile |
+  Select-Object InterfaceAlias,NetworkCategory,IPv4Connectivity
+
+Get-NetFirewallProfile -PolicyStore ActiveStore |
+  Select-Object Name,Enabled,DefaultInboundAction
+
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+  Where-Object LocalPort -In $LanTestPorts |
+  Select-Object LocalAddress,LocalPort,OwningProcess
+
+Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True |
+  ForEach-Object {
+    $Rule = $_
+    $PortFilter = $Rule | Get-NetFirewallPortFilter
+    $AddressFilter = $Rule | Get-NetFirewallAddressFilter
+    $RelevantPorts = @($PortFilter.LocalPort | Where-Object {
+      $_ -eq 'Any' -or $_ -In $LanTestPorts -or $_ -match '-'
+    })
+    if ($RelevantPorts.Count -gt 0) {
+      [pscustomobject]@{
+        DisplayName = $Rule.DisplayName
+        Action = $Rule.Action
+        Profile = $Rule.Profile
+        Protocol = $PortFilter.Protocol
+        LocalPort = $RelevantPorts -join ','
+        RemoteAddress = $AddressFilter.RemoteAddress -join ','
+      }
+    }
+  } | Format-Table -AutoSize
+```
+
+The HTTPS signaling listener should bind to `$LanHostAddress` (or `0.0.0.0`), not only `127.0.0.1`; the optional download server uses TCP 8090. Review matching **Block** rules as well as **Allow** rules. Port ranges are shown as candidates and need manual checking for overlap with the test ports. If a required rule is absent, no blocking rule applies, and you administer this trusted Private network, open an elevated PowerShell session and add only the required port for the local subnet. Do not change the profile to Private merely to make the test pass.
+
+For HTTPS signaling on 8443, create this rule only if no suitable allow rule already exists:
+
+```powershell
+New-NetFirewallRule -Name "RemoteAssistLanHttpsTest" -DisplayName "RemoteAssist LAN HTTPS test" `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8443 `
+  -Profile Private -RemoteAddress LocalSubnet
+```
+
+Only when serving the certificate and installer on port 8090, create this additional rule if needed:
+
+```powershell
+New-NetFirewallRule -Name "RemoteAssistLanDownloadTest" -DisplayName "RemoteAssist LAN download test" `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 `
+  -Profile Private -RemoteAddress LocalSubnet
+```
+
+Do not create a 8080 rule for normal HTTPS LAN use; that port is reserved for the insecure disposable test route. Remove whichever test rules you created when the LAN test ends:
+
+```powershell
+Remove-NetFirewallRule -Name "RemoteAssistLanHttpsTest","RemoteAssistLanDownloadTest"
+```
+
+If the machine is managed or the active profile is Public, leave its profile and firewall policy unchanged and ask its administrator to authorize the narrow LAN rule.
+
 ## Install and confirm service reachability
 
 On both PCs, install the normal Windows client interactively. It embeds the selected HTTPS service URL. The app uses the Windows certificate store to validate the generated LAN certificate. If a different saved service URL is present, open Settings → Connection service and set `https://<host-address>:8443`.

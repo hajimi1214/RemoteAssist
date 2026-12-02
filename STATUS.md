@@ -87,6 +87,12 @@
 - Downloaded and verified the public CI artifact. Unsigned installer size is 2,439,263 bytes, SHA-256 `d9e35e62772af289a62280796880060d932ae6fb6c2bb163444aa6c52613b7b4`. It includes the license inventory and MPL-2.0 text, is retained through 2026-12-14, and must be reconfigured from its placeholder service URL. The checksum matched after downloading the artifact ZIP.
 - No real two-PC or public-network acceptance is claimed. No formal GitHub Release was created.
 
+## M48 — no-prompt Windows Firewall runbook
+
+- Expanded `docs/lan-two-pc-runbook.md` with read-only checks for the active network category, firewall profile/default inbound action, TCP listeners and enabled inbound allow/block rules when Windows shows no firewall prompt. Listener binding and port ranges are called out so firewall rules are not mistaken for a service that is stopped or bound only to loopback.
+- Added narrowly scoped Private/LocalSubnet examples for HTTPS signaling on 8443 and an optional public-material download server on 8090, plus cleanup commands. The insecure 8080 route is explicitly excluded from normal HTTPS setup. Managed or Public profiles are left unchanged.
+- Validation: parsed all four new PowerShell snippets with the PowerShell AST parser and `git diff --check` passed. No firewall/network diagnostics or rule changes were executed; `.100` and `.101` were not accessed.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.
