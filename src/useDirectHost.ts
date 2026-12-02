@@ -8,6 +8,7 @@ import { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import type { VideoTelemetry } from "./videoTelemetry";
 import { nativeDesktop } from "./platform";
+import { waitForDirectHostReady } from "./sessionLifecycle";
 
 type RunningSession = {
   pending: DirectPending;
@@ -96,25 +97,12 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       activeRequestId.current = session.requestId;
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
       try {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error("device_handshake_timeout")), 12_000);
-          const settle = (error?: Error) => {
-            clearTimeout(timeout); session.cancelReady = undefined;
-            if (error) reject(error); else resolve();
-          };
-          session.cancelReady = () => settle(new Error("device_cancelled"));
-          socket.onopen = () => { if (live(session)) socket.send(JSON.stringify({ type: "authenticate", token: pending.hostToken })); };
-          socket.onerror = () => settle(new Error("device_communication_failed"));
-          socket.onclose = () => settle(new Error("device_disconnected"));
-          socket.onmessage = event => {
-            try {
-              const message = JSON.parse(event.data) as SignalMessage;
-              if (message.sessionId !== pending.id) return;
-              if (message.type === "ready") settle();
-              else if (["disconnect", "expired", "rejected"].includes(message.type)) settle(new Error("device_disconnected"));
-            } catch { settle(new Error("invalid_device_message")); }
-          };
+        const handshake = waitForDirectHostReady(socket, pending.id, pending.hostToken, () => live(session), reason => {
+          fail(session, reason === "error" ? "信令连接失败，请检查服务地址和网络。" : "设备信令已断开，已停止远程访问。");
         });
+        session.cancelReady = () => handshake.cancel(new Error("device_cancelled"));
+        try { await handshake.ready; }
+        finally { session.cancelReady = undefined; }
         if (!live(session) || !latest.current) return;
         session.authorization = invoke<{ controllerToken: string; expiresAt: string }>("accept_direct_capture", {
           serverUrl: signaling.serviceURL(), accessToken: latest.current.accessToken,

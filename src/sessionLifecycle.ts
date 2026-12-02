@@ -2,6 +2,98 @@ export type RetryableCleanup = {
   cleanupRetry?: Promise<void>;
 };
 
+export type DirectHostSignalFailure = "close" | "error" | "signal";
+
+export interface DirectHostReadyWait {
+  ready: Promise<void>;
+  cancel: (error: Error) => void;
+}
+
+export function waitForDirectHostReady(
+  socket: WebSocket,
+  sessionId: string,
+  hostToken: string,
+  isCurrent: () => boolean,
+  onFailureAfterReady: (reason: DirectHostSignalFailure) => void,
+  timeoutMs = 12_000,
+): DirectHostReadyWait {
+  let state: "waiting" | "ready" | "failed" | "cancelled" = "waiting";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveReady!: () => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
+  const clearTimer = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  const failBeforeReady = (error: Error) => {
+    if (state !== "waiting") return;
+    state = "failed";
+    clearTimer();
+    rejectReady(error);
+  };
+  const failAfterReady = (reason: DirectHostSignalFailure) => {
+    if (state !== "ready" || !isCurrent()) return;
+    state = "failed";
+    onFailureAfterReady(reason);
+  };
+  const onSocketFailure = (reason: "close" | "error") => {
+    if (state === "waiting") {
+      failBeforeReady(new Error(reason === "close" ? "device_disconnected" : "device_communication_failed"));
+    } else {
+      failAfterReady(reason);
+    }
+  };
+
+  timer = setTimeout(() => failBeforeReady(new Error("device_handshake_timeout")), timeoutMs);
+  socket.onopen = () => {
+    if (state !== "waiting" || !isCurrent()) return;
+    try {
+      socket.send(JSON.stringify({ type: "authenticate", token: hostToken }));
+    } catch {
+      failBeforeReady(new Error("device_communication_failed"));
+    }
+  };
+  socket.onerror = () => onSocketFailure("error");
+  socket.onclose = () => onSocketFailure("close");
+  socket.onmessage = event => {
+    let message: { sessionId?: unknown; type?: unknown };
+    try {
+      message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown };
+    } catch {
+      if (state === "waiting") failBeforeReady(new Error("invalid_device_message"));
+      else failAfterReady("signal");
+      return;
+    }
+    if (message.sessionId !== sessionId || typeof message.type !== "string") return;
+    if (message.type === "ready" && state === "waiting") {
+      state = "ready";
+      clearTimer();
+      resolveReady();
+      return;
+    }
+    if (["disconnect", "expired", "rejected"].includes(message.type)) {
+      if (state === "waiting") failBeforeReady(new Error("device_disconnected"));
+      else failAfterReady("signal");
+    }
+  };
+
+  return {
+    ready,
+    cancel: error => {
+      if (state !== "waiting" && state !== "ready") return;
+      const wasWaiting = state === "waiting";
+      state = "cancelled";
+      clearTimer();
+      if (wasWaiting) rejectReady(error);
+    },
+  };
+}
+
 export function finishCurrentSession<T>(
   current: T | null,
   completed: T,

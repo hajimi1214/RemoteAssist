@@ -111,6 +111,11 @@
 - The reusable LAN runbook now removes stale machine-specific addresses, hostnames and listener results; dated evidence remains in the status/progress reports. It includes host-side installer SHA-256 generation and an other-PC comparison using a hash shared over a trusted channel. The served `.sha256` file is explicitly described as corruption detection, not publisher authentication.
 - Validation: all PowerShell code fences in the runbook parse with the PowerShell AST parser; `git diff --check` passes. No network, firewall or certificate-store commands were executed and no `.100`/`.101` tests were run.
 
+## M52 — direct-host WebSocket ready-to-capture race
+
+- Fixed a teardown gap after the direct-host WebSocket reports `ready`: close/error/disconnect could arrive while native authorization or capture startup was pending, after the handshake Promise had already resolved but before active-session handlers were installed. The new handshake lifecycle rejects failures before ready and immediately calls the current-session failure path after ready.
+- PASS: fake-WebSocket tests cover close before ready (including 1001), abrupt close after ready (1006), error after ready, duplicate error/close suppression and stale-session guards. Frontend tests 149/149, `npm run build` and `git diff --check` pass. The test exercises event-to-teardown callback routing; it does not run Windows native capture or a physical signaling restart.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.
