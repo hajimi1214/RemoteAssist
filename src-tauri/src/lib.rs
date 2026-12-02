@@ -302,6 +302,95 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn poisoned_capture_clear_still_releases_resources_and_revokes_permission() {
+        let capture = Arc::new(Mutex::new(DirectCaptureState {
+            request_id: Some("poisoned-clear-request".into()),
+            ..Default::default()
+        }));
+        let poisoned_state = capture.clone();
+        assert!(std::thread::spawn(move || {
+            let _capture = poisoned_state.lock().unwrap();
+            panic!("inject capture-state mutex poison");
+        })
+        .join()
+        .is_err());
+
+        let permission = Mutex::new(PermissionAdapter {
+            authorized: true,
+            session_token: Some("active-session-token".into()),
+            expires_at_ms: Some(20_000),
+            lease_deadline: Some(Instant::now() + INPUT_LEASE),
+            recent_events: vec![1_000],
+            pressed_keys: BTreeSet::from([65]),
+            pressed_buttons: BTreeSet::from([0]),
+        });
+        let result = clear_input_authorization_state(
+            || clear_capture_state(&capture),
+            &permission,
+            &SuccessfulReleaseAdapter,
+        );
+
+        assert!(matches!(result, Err(InputError::CaptureUnavailable)));
+        let capture = capture
+            .lock()
+            .err()
+            .expect("capture mutex should stay poisoned")
+            .into_inner();
+        assert!(capture.request_id.is_none());
+        assert!(capture.active.is_none());
+        assert_ne!(capture.generation, 0);
+
+        let permission = permission.lock().unwrap();
+        assert!(!permission.authorized);
+        assert!(permission.session_token.is_none());
+        assert!(permission.expires_at_ms.is_none());
+        assert!(permission.lease_deadline.is_none());
+        assert!(permission.recent_events.is_empty());
+        assert!(permission.pressed_keys.is_empty());
+        assert!(permission.pressed_buttons.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn poisoned_permission_clear_still_revokes_authorization_and_returns_error() {
+        let capture = Mutex::new(DirectCaptureState::default());
+        let permission = Arc::new(Mutex::new(PermissionAdapter {
+            authorized: true,
+            session_token: Some("active-session-token".into()),
+            expires_at_ms: Some(20_000),
+            lease_deadline: Some(Instant::now() + INPUT_LEASE),
+            recent_events: vec![1_000],
+            ..Default::default()
+        }));
+        let poisoned_permission = permission.clone();
+        assert!(std::thread::spawn(move || {
+            let _permission = poisoned_permission.lock().unwrap();
+            panic!("inject permission-state mutex poison");
+        })
+        .join()
+        .is_err());
+
+        let result = clear_input_authorization_state(
+            || clear_capture_state(&capture),
+            &permission,
+            &SuccessfulReleaseAdapter,
+        );
+
+        assert!(matches!(result, Err(InputError::PermissionUnavailable)));
+        let permission = permission
+            .lock()
+            .err()
+            .expect("permission mutex should stay poisoned")
+            .into_inner();
+        assert!(!permission.authorized);
+        assert!(permission.session_token.is_none());
+        assert!(permission.expires_at_ms.is_none());
+        assert!(permission.lease_deadline.is_none());
+        assert!(permission.recent_events.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn failed_input_release_during_capture_clear_still_revokes_authorization() {
         let mut capture = DirectCaptureState {
             request_id: Some("failed-clear-request".into()),
@@ -567,6 +656,10 @@ enum InputError {
     #[cfg_attr(windows, allow(dead_code))]
     #[error("platform_not_supported")]
     PlatformNotSupported,
+    #[error("capture_unavailable")]
+    CaptureUnavailable,
+    #[error("permission_unavailable")]
+    PermissionUnavailable,
     #[error("send_input_failed")]
     SendInputFailed,
 }
@@ -583,17 +676,47 @@ impl serde::Serialize for InputError {
 #[tauri::command]
 fn clear_input_authorization(state: State<'_, AppState>) -> Result<(), InputError> {
     #[cfg(windows)]
-    if let Ok(mut capture) = state.capture.lock() {
-        capture.clear();
-    }
-    let mut permission = state
-        .permission
-        .lock()
-        .map_err(|_| InputError::NotAuthorized)?;
-    revoke_permission(&mut permission)?;
+    let clear_capture = || clear_capture_state(&state.capture);
+    #[cfg(not(windows))]
+    let clear_capture = || Ok(());
+
+    let adapter = platform_input_adapter();
+    clear_input_authorization_state(clear_capture, &state.permission, &adapter)?;
     NoopCaptureAdapter.stop_capture();
     NoopSessionIndicator.set_status("disconnected");
     Ok(())
+}
+
+fn clear_input_authorization_state(
+    clear_capture: impl FnOnce() -> Result<(), InputError>,
+    permission: &Mutex<PermissionAdapter>,
+    adapter: &impl InputAdapter,
+) -> Result<(), InputError> {
+    let capture_result = clear_capture();
+    let permission_result = match permission.lock() {
+        Ok(mut permission) => revoke_permission_with_adapter(&mut permission, adapter),
+        Err(poisoned) => {
+            let mut permission = poisoned.into_inner();
+            let _ = revoke_permission_with_adapter(&mut permission, adapter);
+            Err(InputError::PermissionUnavailable)
+        }
+    };
+
+    capture_result.and(permission_result)
+}
+
+#[cfg(windows)]
+fn clear_capture_state(capture: &Mutex<DirectCaptureState>) -> Result<(), InputError> {
+    match capture.lock() {
+        Ok(mut capture) => {
+            capture.clear();
+            Ok(())
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().clear();
+            Err(InputError::CaptureUnavailable)
+        }
+    }
 }
 
 #[derive(serde::Serialize, Deserialize)]
