@@ -49,7 +49,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
       return Promise.resolve();
     },
     disconnectSession: async () => { events.push("signaling.disconnect"); throw new Error("server already stopped"); },
-    onCleanupPending: promise => { cleanupPending = promise; events.push("cleanup.pending"); },
+    onCleanupPending: (_requestId, promise) => { cleanupPending = promise; events.push("cleanup.pending"); },
     onCleanupSucceeded: () => { cleanupSucceeded += 1; events.push("cleanup.succeeded"); },
     onCleanupFailed: () => { cleanupFailed += 1; },
     onSessionDetached: () => events.push("session.detached"),

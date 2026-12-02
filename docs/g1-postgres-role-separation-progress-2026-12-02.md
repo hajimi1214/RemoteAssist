@@ -38,7 +38,7 @@ An injected `UPDATE(password_hash)` grant caused an ephemeral signaling process 
 
 Additional checks passed: `go test ./...` in `server`, including fail-closed cases for missing `audit_logs` column grants and unapproved schemas; `scripts/test-deploy-config.ps1`; `scripts/test-postgres-maintenance.ps1`; `bash -n scripts/test-compose-runtime.sh`; Compose config rendering; and `git diff --check`. Hosted CI run `46895791583` for `ef65835` passed the other seven jobs but failed the Compose least-privilege fixture because Linux `psql -At` emits scalar booleans as `t/f`, while the test compared them to `true/false`. The fixture now checks `f`, the Compose workflow includes the simulated existing-volume upgrade, and run `46903442053` for `4febb26` passed all eight jobs.
 
-The test project containers, networks, named volume, and test-specific image were removed. Automatic review rejected deletion of the generated temporary test environment file at `C:\Users\30317\AppData\Local\Temp\remoteassist-role-fdae9aef7f80\compose.env`; it contains only random acceptance credentials and is not part of the repository. Manual second-PC, `.100`/`.101`, public HTTPS, public P2P, public TURN, and video/input acceptance were not attempted.
+The test project containers, networks, named volume, and test-specific image were removed. Automatic review rejected deletion of the generated temporary test environment file at `%TEMP%\remoteassist-test\compose.env`; it contains only random acceptance credentials and is not part of the repository. Manual peer-PC/test-host, public HTTPS, public P2P, public TURN, and video/input acceptance were not attempted.
 
 ## Rollback
 

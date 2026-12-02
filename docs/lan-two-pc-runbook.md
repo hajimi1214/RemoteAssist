@@ -26,7 +26,7 @@ On the second PC, run `ipconfig`. Confirm both addresses are on the same subnet 
 Set the actual host address in a local PowerShell variable, for example:
 
 ```powershell
-$LanHostAddress = "10.250.218.84"
+$LanHostAddress = Read-Host "Enter the current private IPv4 address assigned to this PC"
 ```
 
 ## Start an isolated local signaling service

@@ -1,6 +1,6 @@
 # Windows 局域网测试
 
-> 旧测试记录中使用的 `192.168.0.100` 地址已失效。当前双机测试请使用 [动态地址版 runbook](lan-two-pc-runbook.md)，它要求先查出本机实际 IPv4 地址再构建测试包。
+正式 HTTPS 双机测试请使用[双机验收 runbook](lan-two-pc-runbook.md)，它会先查出当前主机 IPv4 地址再构建测试包。本页仅记录隔离的 HTTP 调试路径。
 
 这是一个仅用于同一路由器双 Windows 验收的测试路径。优先按 [双机验收 runbook](lan-two-pc-runbook.md) 配置短期 IP SAN TLS 证书，并用正常 HTTPS/WSS Windows 包测试。撤销测试信任时，应从每台测试电脑的 CurrentUser 根证书存储删除临时 CA。`lan-test` debug 包仅用于隔离的一次性 HTTP 调试。HTTP 会明文传输账号密码和 Token，只能使用临时账号，不得复用真实密码，不得部署到公网，也不得称为安全的 LAN 连接方式。
 
@@ -9,7 +9,7 @@
 运行 `ipconfig` 或 `Get-NetIPAddress`，找到连接目标 PC 的专用 IPv4。每次路由器或网络改变后重新查询，不能假定旧地址仍有效。
 
 ```powershell
-$LanHostAddress = "10.0.0.25" # 换成本机实际私有 IPv4
+$LanHostAddress = Read-Host "输入当前分配给这台电脑的私有 IPv4 地址"
 ```
 
 ## 启动信令服务

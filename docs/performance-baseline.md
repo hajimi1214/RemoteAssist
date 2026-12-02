@@ -74,7 +74,7 @@ The GPU timer measures asynchronous GPU execution between the timer-query marker
 - Rust advisory remediation updated `url`, `cookie` and `rustix` in the lockfile. No GPU timer or runtime vendor SDK dependency was added.
 - Windows x64 NSIS Release installer: PASS, 2,434,731 bytes, SHA-256 `B69ACE2BE21927E2EF9A9022AF579AA23FA42B1885D63335E9DB03539E05F685`, `NotSigned`.
 - Portable Windows EXE: PASS, 10,602,496 bytes, SHA-256 `0A7119F3FE9542BD958B72F1E100D671DADDC39FFCCA9F4B8AD2021E1108DBD0`, `NotSigned`.
-- LAN test NSIS installer: PASS, 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`, configured for `192.168.0.101:8080`. Generated Tauri CSP and JavaScript target only that private HTTP/WS origin, IPC and loopback.
+- LAN test NSIS installer: PASS, 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`, configured for the test host's LAN signaling service on port 8080. Generated Tauri CSP and JavaScript target only that private HTTP/WS origin, IPC and loopback.
 - Release artifacts contain no production signaling domain. They build and package successfully but need a configured HTTPS service before operational use.
 
 ## Verification gaps
@@ -83,11 +83,11 @@ The GPU timer measures asynchronous GPU execution between the timer-query marker
 - Go 1.26.11 follow-up on 2026-11-26: normal Go tests, Vet, signaling build, module verification, and fresh `go test -race -count=1 ./...` passed. The Race run used the preserved temporary LLVM-MinGW compiler with environment changes scoped to the command.
 - Strict Clippy with `-D warnings` failed on five existing lint categories: test-module placement, two metadata modulo checks, one helper argument count, and two platform-cfg return expressions. This command is not an established CI gate and no functional test failed.
 - Cargo audit reported three informational Rust advisories after fixing all vulnerabilities. The `glib` soundness advisory is limited to GTK's Linux target and is not in the Windows target dependency graph. The two unmaintained crates are transitive build/runtime dependencies with no fixed version currently offered by RustSec.
-- No physical RemoteAssist session, two-account code session, public DNS/TLS, TURN UDP/TCP, weak-network run, 30-minute session, or route-change recovery was tested. The latest host address is `192.168.0.101`, and Windows currently classifies its network as Public. Final process cleanup stopped the two pre-existing project test listeners bound to stale `192.168.1.102:8080` and `:8090`. An unrelated loopback development service remains active.
-- LAN reachability recheck on 2026-11-26: peer `.100` responds to ICMP but ports 8080/8090 are closed; `.102` does not respond to ICMP. The host has no current 8080/8090 listener.
-- Subsequent LAN setup started `.101:8080` signaling and `.101:8090` installer serving. Local health/download requests returned 200; TCP reachability from `.100` remains unverified.
+- No physical RemoteAssist session, two-account code session, public DNS/TLS, TURN UDP/TCP, weak-network run, 30-minute session, or route-change recovery was tested. The test host's private address is omitted here; Windows classified its network as Public. Final process cleanup stopped two pre-existing project test listeners bound to a stale LAN address on ports 8080 and 8090. An unrelated loopback development service remains active.
+- LAN reachability recheck on 2026-11-26: the peer PC responded to ICMP but its ports 8080/8090 were closed; another test PC did not respond to ICMP. The test host had no current 8080/8090 listener.
+- Subsequent LAN setup started signaling on the test host's port 8080 and installer serving on port 8090. Local health/download requests returned 200; peer-to-host TCP reachability remains unverified.
 - Final listener check confirms those two intended services are still available; the package endpoint reports 3,229,002 bytes. The temporary browser/dev server used for UI entry tests is closed.
-- Refreshed unsigned package after HRESULT logging: 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`. A full local HTTP download matched the artifact hash. Services are now hidden local helpers bound only to `.101`; `.100` connectivity remains UNVERIFIED.
+- Refreshed unsigned package after HRESULT logging: 3,226,303 bytes, SHA-256 `F7D071B86AD8E36CFB32CC5A37F4AF14D2DB574C0F088F6B3A0E5DB4EE627BA8`. A full local HTTP download matched the artifact hash. At the time, services were local helpers bound only to the test host; peer-PC connectivity remained UNVERIFIED.
 - No sustained WebView2 encoder selection/FPS, actual monitor scanout, 4K game capture or physical input-to-photon P50/P95 was measured. A synchronized optical measurement is required for input-to-display latency.
 
 ## Historical repository baseline

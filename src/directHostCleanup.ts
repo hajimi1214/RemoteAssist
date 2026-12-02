@@ -15,7 +15,7 @@ export interface DirectHostCleanupDependencies {
   markStopping: () => void;
   clearNativeCapture: (requestId: string) => Promise<void>;
   disconnectSession: (sessionId: string, hostToken: string) => Promise<void>;
-  onCleanupPending: (cleanup: Promise<void>) => void;
+  onCleanupPending: (requestId: string, cleanup: Promise<void>) => void;
   onCleanupSucceeded: () => void;
   onCleanupFailed: (error: unknown) => void;
   onSessionDetached: () => void;
@@ -63,7 +63,7 @@ export function stopDirectHostSession(
   });
 
   session.cleanup = cleanup;
-  dependencies.onCleanupPending(cleanup);
+  dependencies.onCleanupPending(session.requestId, cleanup);
   void dependencies.disconnectSession(session.pending.id, session.pending.hostToken).catch(() => undefined);
   dependencies.onSessionDetached();
   return cleanup;

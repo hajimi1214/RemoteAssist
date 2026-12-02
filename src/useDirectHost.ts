@@ -10,6 +10,7 @@ import type { VideoTelemetry } from "./videoTelemetry";
 import { nativeDesktop } from "./platform";
 import { waitForDirectHostReady } from "./sessionLifecycle";
 import { stopDirectHostSession } from "./directHostCleanup";
+import { directHostCleanupRetries } from "./directHostCleanupRetry";
 
 type RunningSession = {
   pending: DirectPending;
@@ -26,18 +27,28 @@ type RunningSession = {
 
 /** Account/device authorization happens independently inside the native accept command. */
 export function useDirectHost(auth: AuthResult | null, device: Device | null, signaling: SignalingClient, enabled = true) {
-  const [state, setState] = useState({ active: false, name: "", error: "" });
+  const initialCleanupIds = directHostCleanupRetries.getSnapshot();
+  const hasInitialCleanup = initialCleanupIds.length > 0;
+  const [state, setState] = useState({
+    active: false,
+    name: "",
+    error: hasInitialCleanup ? "上次连接的屏幕清理仍未完成，请重试恢复访问。" : "",
+  });
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
   const latest = useRef(auth); latest.current = auth;
   const stopRef = useRef<() => Promise<void>>(async () => {});
-  const activeRequestId = useRef<string | undefined>(undefined);
-  const switchingRef = useRef(false);
-  const nativeClearFailedRef = useRef(false);
-  const nativeClearPendingRef = useRef(false);
+  const activeRequestId = useRef<string | undefined>(initialCleanupIds[0]);
+  const switchingRef = useRef(hasInitialCleanup);
+  const nativeClearFailedRef = useRef(hasInitialCleanup);
+  const nativeClearPendingRef = useRef(hasInitialCleanup);
   const pendingCleanupRef = useRef<Promise<void> | null>(null);
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState(hasInitialCleanup);
   useEffect(() => {
-    setState({active:false,name:"",error:""});
+    setState({
+      active: false,
+      name: "",
+      error: directHostCleanupRetries.hasPending() ? "上次连接的屏幕清理仍未完成，请重试恢复访问。" : "",
+    });
     setTelemetry(null);
     if (!nativeDesktop || !enabled || !auth || !device || paused) return;
     switchingRef.current = false;
@@ -50,21 +61,26 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       markStopping: () => { nativeClearPendingRef.current = true; },
       clearNativeCapture: requestId => invoke<void>("clear_direct_capture", { requestId }),
       disconnectSession: (sessionId, hostToken) => signaling.disconnect(sessionId, hostToken).then(() => undefined),
-      onCleanupPending: cleanup => {
+      onCleanupPending: (requestId, cleanup) => {
         pendingCleanupRef.current = cleanup;
         void cleanup.then(() => {
           if (pendingCleanupRef.current === cleanup) pendingCleanupRef.current = null;
         }, () => undefined);
+        directHostCleanupRetries.register(requestId, id => invoke<void>("clear_direct_capture", { requestId: id }), cleanup);
       },
       onCleanupSucceeded: () => {
         if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
         nativeClearPendingRef.current = false;
         nativeClearFailedRef.current = false;
-        if (!disposed) setState(previous => ({ ...previous, active: false, name: "" }));
+        if (!disposed) setState(previous => ({ ...previous, active: false, name: "", error: "" }));
       },
       onCleanupFailed: () => {
         nativeClearFailedRef.current = true;
-        if (!disposed) setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试结束连接。" }));
+        nativeClearPendingRef.current = true;
+        if (!disposed) {
+          setPaused(true);
+          setState(previous => ({ ...previous, error: "无法确认屏幕清理已完成。请重试恢复访问，清理完成前不会接受新连接。" }));
+        }
       },
       onSessionDetached: () => {
         if (current === session) {
@@ -137,9 +153,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     };
     const poll = async () => {
       try {
-        if (!switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !current && latest.current) {
+        if (!switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !directHostCleanupRetries.hasPending() && !current && latest.current) {
           const pending = await signaling.incomingDevices(latest.current.accessToken, device.id);
-          if (!disposed && !switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !current && pending.length) void begin(pending[0]);
+          if (!disposed && !switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !directHostCleanupRetries.hasPending() && !current && pending.length) void begin(pending[0]);
         }
       } catch { /* The native lease and session websocket remain fail-closed. */ }
       finally { if (!disposed) timer = setTimeout(() => void poll(), 2500); }
@@ -153,6 +169,18 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setPaused(true);
     await stopRef.current().catch(() => undefined);
     await pendingCleanupRef.current?.catch(() => undefined);
+    const deferredCleanupIds = directHostCleanupRetries.getSnapshot();
+    if (deferredCleanupIds.length) {
+      try {
+        await directHostCleanupRetries.retryAll();
+      } catch {
+        throw new Error("native_capture_clear_failed");
+      }
+      if (activeRequestId.current && deferredCleanupIds.includes(activeRequestId.current)) activeRequestId.current = undefined;
+      if (directHostCleanupRetries.hasPending()) throw new Error("native_capture_clear_failed");
+      nativeClearPendingRef.current = false;
+      nativeClearFailedRef.current = false;
+    }
     const requestId = activeRequestId.current;
     if (requestId) {
       try {
@@ -170,6 +198,23 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
 
   async function resume() {
     await pendingCleanupRef.current?.catch(() => undefined);
+    const deferredCleanupIds = directHostCleanupRetries.getSnapshot();
+    if (deferredCleanupIds.length) {
+      try {
+        await directHostCleanupRetries.retryAll();
+      } catch {
+        setState(previous => ({ ...previous, error: "无法安全释放远程输入，请稍后重试恢复访问。" }));
+        return;
+      }
+      if (activeRequestId.current && deferredCleanupIds.includes(activeRequestId.current)) activeRequestId.current = undefined;
+      if (directHostCleanupRetries.hasPending()) {
+        setState(previous => ({ ...previous, error: "仍有屏幕清理未完成，请重试恢复访问。" }));
+        return;
+      }
+      nativeClearPendingRef.current = false;
+      nativeClearFailedRef.current = false;
+      setState(previous => ({ ...previous, error: "" }));
+    }
     const requestId = activeRequestId.current;
     if ((nativeClearFailedRef.current || nativeClearPendingRef.current) && requestId) {
       try {
@@ -180,7 +225,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         switchingRef.current = false;
         setPaused(false);
       } catch {
-        setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试。" }));
+        setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试恢复访问。" }));
       }
       return;
     }

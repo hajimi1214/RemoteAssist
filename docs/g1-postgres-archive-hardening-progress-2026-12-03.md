@@ -27,4 +27,4 @@ G1.2: make backup and recovery safer for user-managed PostgreSQL deployments. Th
 
 ## Limits and remaining G1 work
 
-No operator-owned production volume was touched. These checks do not establish public deployment, external HTTPS, public P2P/TURN, or physical two-PC media and input behavior. `.100` and `.101` were not tested. G1 remains open pending real-device/network acceptance and other outstanding G1 items.
+No operator-owned production volume was touched. These checks do not establish public deployment, external HTTPS, public P2P/TURN, or physical two-PC media and input behavior. The peer PC and test host were not accessed. G1 remains open pending real-device/network acceptance and other outstanding G1 items.

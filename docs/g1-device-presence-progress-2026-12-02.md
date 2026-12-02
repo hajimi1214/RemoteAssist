@@ -15,7 +15,7 @@ The helper copies device values instead of mutating cached objects. Three tests 
 - `npm test`: 140 passed, 0 failed.
 - `npm run build`: TypeScript and Vite production build passed.
 - GitHub Actions run `46903442053` for commit `4febb26`: all 8 jobs passed, including frontend tests/build and deployment validation.
-- No `.100`/`.101` or public-network access was used.
+- No peer-PC, test-host or public-network access was used.
 
 The code, tests, and verification-matrix entry were included with the database role-upgrade CI coverage in commit `4febb26` to keep the work tree and hosted test run aligned.
 
