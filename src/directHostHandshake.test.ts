@@ -29,23 +29,18 @@ test("direct host fails the handshake when the socket closes before ready", asyn
   assert.deepEqual(afterReadyFailures, []);
 });
 
-test("direct host stops immediately when signaling fails after ready but before native startup finishes", async () => {
+test("dispatches close and error to teardown immediately after ready while startup is pending", async () => {
   for (const event of ["close", "error"] as const) {
     const socket = fakeWebSocket();
-    const teardown: string[] = [];
-    const handshake = waitForDirectHostReady(socket, "session-1", "host-token", () => true, reason => {
-      teardown.push(reason);
-      // This is the same fail/stop callback used by useDirectHost and represents
-      // its first native clear before pending authorization/capture setup settles.
-      teardown.push("clear-native-capture", "disconnect-session");
-    });
+    const teardownReasons: string[] = [];
+    const handshake = waitForDirectHostReady(socket, "session-1", "host-token", () => true, reason => teardownReasons.push(reason));
     ready(socket);
     await handshake.ready;
 
     if (event === "close") socket.onclose?.call(socket, new CloseEvent("close", { code: 1006 }));
     else socket.onerror?.call(socket, new Event("error"));
 
-    assert.deepEqual(teardown, [event, "clear-native-capture", "disconnect-session"]);
+    assert.deepEqual(teardownReasons, [event]);
   }
 });
 
