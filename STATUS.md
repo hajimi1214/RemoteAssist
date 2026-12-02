@@ -120,7 +120,7 @@
 ## M53 — retain Direct Host cleanup retries across hook remounts
 
 - A request-keyed cleanup registry keeps an in-flight or failed native capture clear reachable after the Direct Host hook/effect is replaced. The server-switch and Resume actions retry the same request; concurrent retries share one promise, and incoming Direct Host sessions stay blocked while any cleanup remains pending. The native command's request ID check prevents an old retry from clearing a newer request.
-- PASS: registry tests cover in-flight cleanup tracking, persistence after failure, retry after a later owner takes over, duplicate retry coalescing and old/new request isolation. The full frontend suite passes 156/156, `npm run build` and `git diff --check` pass.
+- PASS: registry tests cover in-flight cleanup tracking, persistence after failure, retry after a later owner takes over, duplicate retry coalescing and old/new request isolation. The full frontend suite passes 155/155, `npm run build` and `git diff --check` pass. Commit `be83078` passed GitHub Actions run `46985428821` with all 8 jobs successful: frontend, server, component inventory, Rust audit, Windows desktop, Windows installer, Compose and deployment validation.
 - NOT VERIFIED: real Windows Tauri IPC failure/recovery and signaling restart. The registry is in-memory and cannot survive a full frontend WebView reload while the native process stays alive; application restart resets process-owned capture state.
 
 ## M47 — custom PostgreSQL archive restore hardening
