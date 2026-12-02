@@ -103,7 +103,7 @@
 
 - Connection settings and the service-address dialog now identify the current address as local development, LAN, self-hosted/public HTTPS, unconfigured, or invalid. The category is derived from the address rather than stored as a second setting, preventing a selected profile from drifting away from the actual endpoint.
 - The UI explains the HTTPS/certificate expectation for LAN service, warns that localhost is normally unreachable from other devices, labels public HTTPS as an address-derived category rather than proof of ownership, and states that no community service is provided by default.
-- PASS: service-profile tests cover localhost/loopback, RFC1918 and ULA/link-local LAN addresses, `.local`/`.lan`/`.internal`/`home.arpa`, public HTTPS, invalid public HTTP, embedded credentials, URL paths and unconfigured state. Frontend tests 146/146, `npm run build`, and `git diff --check` pass. No server was contacted.
+- PASS: service-profile tests cover localhost/loopback, RFC1918 and ULA/link-local LAN addresses, `.local`/`.lan`/`.internal`/`home.arpa`, public HTTPS, invalid public HTTP, embedded credentials, URL paths and unconfigured state. Frontend tests 146/146, `npm run build`, and `git diff --check` pass. GitHub Actions run [46959579193](https://github.com/hajimi1214/RemoteAssist/actions/runs/46959579193) for `be73025` passed all eight jobs, including the Windows installer, Compose and deployment validation. No server was contacted.
 
 ## M47 — custom PostgreSQL archive restore hardening
 
