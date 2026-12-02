@@ -114,7 +114,7 @@
 ## M52 — direct-host WebSocket ready-to-capture race
 
 - Fixed a teardown gap after the direct-host WebSocket reports `ready`: close/error/disconnect could arrive while native authorization or capture startup was pending, after the handshake Promise had already resolved but before active-session handlers were installed. The new handshake lifecycle rejects failures before ready and immediately calls the current-session failure path after ready.
-- PASS: fake-WebSocket tests cover close before ready (including 1001), abrupt close after ready (1006), error after ready, duplicate error/close suppression and stale-session guards. Frontend tests 149/149, `npm run build` and `git diff --check` pass. The test exercises event-to-teardown callback routing; it does not run Windows native capture or a physical signaling restart.
+- PASS: fake-WebSocket tests cover close before ready (including 1001), abrupt close after ready (1006), error after ready, duplicate error/close suppression and stale-session guards. Production cleanup-coordinator tests verify the immediate native clear, wait for authorization/capture startup, stop a late capture source, run the final clear, share cleanup across repeated stops, and surface final-clear failure. Frontend tests 151/151, `npm run build` and `git diff --check` pass. These tests inject the native clear command; they do not exercise Windows Tauri IPC or a physical signaling restart.
 
 ## M47 — custom PostgreSQL archive restore hardening
 

@@ -1,0 +1,70 @@
+export interface DirectHostCleanupSession {
+  pending: { id: string; hostToken: string };
+  requestId: string;
+  socket: Pick<WebSocket, "onclose" | "onerror" | "onmessage" | "close">;
+  peer?: { close: () => void };
+  capture?: { stop: () => void };
+  authorization?: Promise<unknown>;
+  captureStart?: Promise<{ stop: () => void }>;
+  cleanup?: Promise<void>;
+  cancelReady?: () => void;
+  stopped: boolean;
+}
+
+export interface DirectHostCleanupDependencies {
+  markStopping: () => void;
+  clearNativeCapture: (requestId: string) => Promise<void>;
+  disconnectSession: (sessionId: string, hostToken: string) => Promise<void>;
+  onCleanupPending: (cleanup: Promise<void>) => void;
+  onCleanupSucceeded: () => void;
+  onCleanupFailed: (error: unknown) => void;
+  onSessionDetached: () => void;
+}
+
+export function stopDirectHostSession(
+  session: DirectHostCleanupSession | undefined,
+  dependencies: DirectHostCleanupDependencies,
+): Promise<void> {
+  if (!session) return Promise.resolve();
+  if (session.stopped) return session.cleanup ?? Promise.resolve();
+
+  session.stopped = true;
+  dependencies.markStopping();
+  session.cancelReady?.();
+  session.cancelReady = undefined;
+  session.peer?.close();
+  session.capture?.stop();
+  session.socket.onclose = null;
+  session.socket.onerror = null;
+  session.socket.onmessage = null;
+  session.socket.close();
+
+  let firstClear: Promise<void>;
+  try {
+    firstClear = dependencies.clearNativeCapture(session.requestId);
+  } catch (error) {
+    firstClear = Promise.reject(error);
+  }
+  const cleanup = (async () => {
+    await firstClear.catch(() => undefined);
+    await session.authorization?.catch(() => undefined);
+    if (session.captureStart) {
+      try {
+        (await session.captureStart).stop();
+      } catch {
+        // Startup failure already stops its partially created resources.
+      }
+    }
+    await dependencies.clearNativeCapture(session.requestId);
+    dependencies.onCleanupSucceeded();
+  })().catch(error => {
+    dependencies.onCleanupFailed(error);
+    throw error;
+  });
+
+  session.cleanup = cleanup;
+  dependencies.onCleanupPending(cleanup);
+  void dependencies.disconnectSession(session.pending.id, session.pending.hostToken).catch(() => undefined);
+  dependencies.onSessionDetached();
+  return cleanup;
+}
