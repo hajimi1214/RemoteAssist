@@ -48,6 +48,7 @@ import (
     "io"
     "os"
     "strings"
+    "time"
 )
 
 func require(value, label string) {
@@ -65,7 +66,7 @@ func main() {
         if err := os.WriteFile(logPath, []byte(strings.Join(os.Args[1:], "\n")), 0600); err != nil { os.Exit(74) }
     }
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
-    if mode == "backup" || mode == "backup-failure" {
+    if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" {
         require("BACKUP_DATABASE=remoteassist-backup-db", "backup database environment")
         require("BACKUP_USERNAME=remoteassist", "backup role environment")
         arguments := strings.Join(os.Args[1:], "\n")
@@ -73,7 +74,21 @@ func main() {
             fmt.Fprintln(os.Stderr, "mock Docker missing safe pg_dump password/database configuration")
             os.Exit(64)
         }
-        if _, err := os.Stdout.WriteString("-- PostgreSQL database dump\n-- Dumped from test fixture\n-- RESTORE_SENTINEL\nBEGIN;\nCOMMIT;\n"); err != nil { os.Exit(74) }
+        if mode == "backup-wait" {
+            startedPath := os.Getenv("REMOTEASSIST_TEST_BACKUP_STARTED")
+            releasePath := os.Getenv("REMOTEASSIST_TEST_BACKUP_RELEASE")
+            if startedPath == "" || releasePath == "" { os.Exit(64) }
+            if err := os.WriteFile(startedPath, []byte("started"), 0600); err != nil { os.Exit(74) }
+            deadline := time.Now().Add(20 * time.Second)
+            for {
+                if _, err := os.Stat(releasePath); err == nil { break }
+                if time.Now().After(deadline) { os.Exit(75) }
+                time.Sleep(50 * time.Millisecond)
+            }
+        }
+        sentinel := os.Getenv("REMOTEASSIST_TEST_BACKUP_SENTINEL")
+        if sentinel == "" { sentinel = "RESTORE_SENTINEL" }
+        if _, err := fmt.Fprintf(os.Stdout, "-- PostgreSQL database dump\n-- Dumped from test fixture\n-- %s\nBEGIN;\nCOMMIT;\n", sentinel); err != nil { os.Exit(74) }
         if mode == "backup-failure" { os.Exit(9) }
         return
     }
@@ -181,6 +196,7 @@ try {
   $previousPath = $env:PATH
   $previousMode = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", "Process")
   $previousArgumentsPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", "Process")
+  $previousDockerBackupSentinel = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", "Process")
   try {
     Push-Location $mockRoot
     try {
@@ -219,6 +235,93 @@ try {
     if (Test-Path -LiteralPath $partialPath) { throw "Failed pg_dump left a partial backup file: $partialPath" }
     Write-Host "PASS failed pg_dump preserves the prior backup and removes its partial file"
 
+    $concurrentBackupPath = Join-Path $fixtureDirectory "concurrent-backup.sql"
+    $backupStartedPath = Join-Path $fixtureDirectory "concurrent-backup-started"
+    $backupReleasePath = Join-Path $fixtureDirectory "concurrent-backup-release"
+    $concurrentChildScript = Join-Path $fixtureDirectory "concurrent-backup-child.ps1"
+    $concurrentChildLog = Join-Path $fixtureDirectory "concurrent-backup-child-args.log"
+    $concurrentChildStdout = Join-Path $fixtureDirectory "concurrent-backup-child.stdout"
+    $concurrentChildStderr = Join-Path $fixtureDirectory "concurrent-backup-child.stderr"
+    $backupScriptPath = Join-Path $PSScriptRoot "backup-postgres.ps1"
+    [System.IO.File]::WriteAllText($concurrentBackupPath, "prior-backup", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllLines($concurrentChildScript, @(
+      '$ErrorActionPreference = "Stop"',
+      '$env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-wait"',
+      '$env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "OLDER_SNAPSHOT"',
+      '$env:REMOTEASSIST_TEST_DOCKER_ARGS = $env:REMOTEASSIST_TEST_BACKUP_CHILD_ARGS',
+      '& $env:REMOTEASSIST_TEST_BACKUP_SCRIPT -Output $env:REMOTEASSIST_TEST_BACKUP_OUTPUT',
+      'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+      'exit 0'
+    ), [System.Text.UTF8Encoding]::new($false))
+
+    $previousBackupScript = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SCRIPT", "Process")
+    $previousBackupOutput = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_OUTPUT", "Process")
+    $previousBackupChildArgs = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_CHILD_ARGS", "Process")
+    $previousBackupStarted = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_STARTED", "Process")
+    $previousBackupRelease = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_RELEASE", "Process")
+    $previousConcurrentBackupSentinel = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", "Process")
+    $concurrentProcess = $null
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SCRIPT", $backupScriptPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_OUTPUT", $concurrentBackupPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_CHILD_ARGS", $concurrentChildLog, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_STARTED", $backupStartedPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_RELEASE", $backupReleasePath, "Process")
+    try {
+      $pwshPath = Join-Path $PSHOME "pwsh.exe"
+      $concurrentProcess = Start-Process -FilePath $pwshPath -ArgumentList @("-NoProfile", "-NonInteractive", "-File", $concurrentChildScript) -PassThru -WindowStyle Hidden -RedirectStandardOutput $concurrentChildStdout -RedirectStandardError $concurrentChildStderr
+      $started = $false
+      for ($attempt = 0; $attempt -lt 150; $attempt++) {
+        if (Test-Path -LiteralPath $backupStartedPath -PathType Leaf) { $started = $true; break }
+        if ($concurrentProcess.HasExited) { throw "Concurrent backup child exited before entering pg_dump (exit $($concurrentProcess.ExitCode))." }
+        Start-Sleep -Milliseconds 100
+      }
+      if (!$started) { throw "Concurrent backup child did not enter the mocked pg_dump before the timeout." }
+
+      $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+      $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "NEWER_SNAPSHOT"
+      Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $concurrentBackupPath } "Another PostgreSQL backup is already running for output path"
+      if ((Get-Content -LiteralPath $concurrentBackupPath -Raw) -ne "prior-backup") {
+        throw "A concurrent backup changed the previous output while the owning backup was still running."
+      }
+      Write-Host "PASS concurrent backup to the same target is rejected without replacing its contents"
+    } finally {
+      [System.IO.File]::WriteAllText($backupReleasePath, "release", [System.Text.Encoding]::ASCII)
+      if ($concurrentProcess) {
+        if (!$concurrentProcess.WaitForExit(15000)) {
+          Stop-Process -Id $concurrentProcess.Id -Force -ErrorAction SilentlyContinue
+          throw "Concurrent backup child did not finish after its mock pg_dump was released."
+        }
+        if ($concurrentProcess.ExitCode -ne 0) {
+          $childError = if (Test-Path -LiteralPath $concurrentChildStderr) { Get-Content -LiteralPath $concurrentChildStderr -Raw } else { "" }
+          throw "Concurrent backup child failed with exit $($concurrentProcess.ExitCode): $childError"
+        }
+        $concurrentProcess.Dispose()
+      }
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SCRIPT", $previousBackupScript, "Process")
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_OUTPUT", $previousBackupOutput, "Process")
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_CHILD_ARGS", $previousBackupChildArgs, "Process")
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_STARTED", $previousBackupStarted, "Process")
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_RELEASE", $previousBackupRelease, "Process")
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousConcurrentBackupSentinel, "Process")
+    }
+    $concurrentBackupContents = Get-Content -LiteralPath $concurrentBackupPath -Raw
+    if ($concurrentBackupContents -notmatch '-- OLDER_SNAPSHOT' -or $concurrentBackupContents -match 'NEWER_SNAPSHOT') {
+      throw "The serialized older backup did not become the final snapshot after the concurrent request was rejected."
+    }
+    Write-Host "PASS serialized backup keeps the owning snapshot and cannot be rolled back by a later process"
+
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "LATEST_SNAPSHOT"
+    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $concurrentBackupPath
+    if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath $concurrentBackupPath -Raw) -notmatch '-- LATEST_SNAPSHOT') {
+      throw "The backup lock was not released after the owning process completed."
+    }
+    $concurrentLockPath = Join-Path (Split-Path -Parent $concurrentBackupPath) ".$(Split-Path -Leaf $concurrentBackupPath).lock"
+    if (!(Test-Path -LiteralPath $concurrentLockPath -PathType Leaf) -or (Get-Item -LiteralPath $concurrentLockPath).Length -ne 0) {
+      throw "The expected empty backup lock marker is missing or contains data."
+    }
+    Write-Host "PASS completed backup releases the output lock and keeps an empty sidecar marker"
+
     $restoreInput = Join-Path $fixtureDirectory "restore-input.sql"
     [System.IO.File]::WriteAllLines($restoreInput, @("-- PostgreSQL database dump", "-- RESTORE_SENTINEL", "BEGIN;", "COMMIT;"), [System.Text.UTF8Encoding]::new($false))
     $argumentsBeforeInvalidDatabase = Get-Content -LiteralPath $mockArgumentsPath -Raw
@@ -245,6 +348,7 @@ try {
     $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", $previousMode, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", $previousArgumentsPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
     Remove-Item -LiteralPath $temporaryDeployEnv -Force -ErrorAction SilentlyContinue
   }
 
