@@ -10,6 +10,7 @@ import { readQualityPreference } from "./qualityMode";
 import type { QualityMode } from "./qualityMode";
 import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
+import { classifyServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -82,6 +83,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
   const serviceURL = (() => { try { return new URL(signaling.serviceURL()).origin; } catch { return "尚未配置"; } })();
+  const serviceProfile = classifyServiceAddress(serviceURL === "尚未配置" ? "" : serviceURL);
   const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "服务在线" : serviceStatus === "Connecting" ? "正在连接…" : "暂时无法连接";
 
   useEffect(() => {
@@ -180,8 +182,8 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
 
         {section === "connection" && <>
           <Panel icon="grid" title="连接服务" description="手机、平板和电脑需要使用同一个服务地址。">
-            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL}</small></div><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
-            <Note>切换服务将退出当前账号并重新载入。请先结束正在进行的远程连接。</Note>
+            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
+            <Note>{serviceProfileDescription(serviceProfile)} 社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。切换服务将退出当前账号并重新载入，请先结束正在进行的远程连接。</Note>
           </Panel>
           <Panel icon="shield" title="连接与隐私" description="访问状态保持可见，电脑端可随时暂停远程访问。">
             <ul className="settings-feature-list"><li><Icon name="check"/><span>同账号设备按设备归属校验，连接时无需临时连接码。</span></li><li><Icon name="check"/><span>优先使用设备直连，无法直连时才使用 TURN 中继。</span></li><li><Icon name="check"/><span>失焦、会话过期或断开时释放远程输入。</span></li><li><Icon name="check"/><span>会话摘要只保存时间、结果和传输路径，不保存画面与键盘内容。</span></li></ul>

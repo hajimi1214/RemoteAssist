@@ -99,6 +99,12 @@
 - The controller path label now distinguishes route detection while connecting, unavailable statistics after connection, and an inactive session. It no longer presents a connected session with missing candidate statistics as “waiting for connection.”
 - PASS: frontend tests 144/144 and `npm run build`. New tests cover direct candidate combinations, missing/unsupported candidate types, relay on either side, and state-aware route labels. No WebRTC network test or `.100`/`.101` test was run.
 
+## M50 — explicit service categories in connection settings
+
+- Connection settings and the service-address dialog now identify the current address as local development, LAN, self-hosted/public HTTPS, unconfigured, or invalid. The category is derived from the address rather than stored as a second setting, preventing a selected profile from drifting away from the actual endpoint.
+- The UI explains the HTTPS/certificate expectation for LAN service, warns that localhost is normally unreachable from other devices, labels public HTTPS as an address-derived category rather than proof of ownership, and states that no community service is provided by default.
+- PASS: service-profile tests cover localhost/loopback, RFC1918 and ULA/link-local LAN addresses, `.local`/`.lan`/`.internal`/`home.arpa`, public HTTPS, invalid public HTTP, embedded credentials, URL paths and unconfigured state. Frontend tests 146/146, `npm run build`, and `git diff --check` pass. No server was contacted.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.

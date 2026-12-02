@@ -35,6 +35,9 @@
 .mobile-server-link > span { flex: 1; min-width: 0; font-size: .875rem; }
 .mobile-server-link small { display: block; color: var(--muted); font-size: .75rem; margin-block-start: 4px; overflow-wrap: anywhere; }
 .server-dialog .dialog-body > p { font-size: .8125rem; color: var(--muted); }
+.service-profile-summary { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--subtle); }
+.service-profile-summary strong { font-size: .8125rem; }
+.service-profile-summary span,.service-profile-summary small { color: var(--muted); font-size: .75rem; line-height: 1.55; }
 .server-dialog form { display: grid; gap: 16px; }
 .mobile-settings-server { margin-block-end: 14px; }
 .touch-tools-toggle { font-size: .75rem; color: var(--blue); background: var(--subtle); padding: 8px 14px; width: 100%; }
