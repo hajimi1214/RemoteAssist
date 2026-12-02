@@ -8,9 +8,16 @@ function isLoopbackHost(host: string): boolean {
   return octets.length === 4 && octets.every(value => Number.isInteger(value) && value >= 0 && value <= 255) && octets[0] === 127;
 }
 
+function isIPv4LinkLocal(host: string): boolean {
+  const octets = host.split(".");
+  if (octets.length !== 4 || octets.some(part => !/^\d{1,3}$/.test(part))) return false;
+  const values = octets.map(Number);
+  return values.every(value => value <= 255) && values[0] === 169 && values[1] === 254;
+}
+
 function isLanHost(host: string): boolean {
   if (isPrivateLanHost(host) || host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".internal") || host.endsWith(".home.arpa")) return true;
-  if (host.startsWith("169.254.")) return true;
+  if (isIPv4LinkLocal(host)) return true;
   if (host.includes(":") && (/^(fc|fd)/.test(host) || /^fe[89ab]/.test(host))) return true;
   return false;
 }
@@ -27,7 +34,7 @@ export function classifyServiceAddress(value: string): ServiceProfile {
   }
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return "invalid";
 
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isLoopbackHost(host)) {
     return url.protocol === "https:" || url.protocol === "http:" ? "local" : "invalid";
   }

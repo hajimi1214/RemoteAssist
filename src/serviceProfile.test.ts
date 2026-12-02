@@ -10,6 +10,9 @@ test("derives local, LAN, and self-hosted service profiles from the saved addres
   assert.equal(classifyServiceAddress("https://assist.home.local"), "lan");
   assert.equal(classifyServiceAddress("https://[fd12:3456::10]:8443"), "lan");
   assert.equal(classifyServiceAddress("https://169.254.1.2"), "lan");
+  assert.equal(classifyServiceAddress("https://assist.home.arpa."), "lan");
+  assert.equal(classifyServiceAddress("https://assist.local."), "lan");
+  assert.equal(classifyServiceAddress("https://169.254.evil.example"), "self-hosted");
   assert.equal(classifyServiceAddress("https://assist.example.org"), "self-hosted");
 });
 

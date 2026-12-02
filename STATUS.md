@@ -123,6 +123,11 @@
 - PASS: registry tests cover in-flight cleanup tracking, persistence after failure, retry after a later owner takes over, duplicate retry coalescing and old/new request isolation. The full frontend suite passes 155/155, `npm run build` and `git diff --check` pass. Commit `be83078` passed GitHub Actions run `46985428821` with all 8 jobs successful: frontend, server, component inventory, Rust audit, Windows desktop, Windows installer, Compose and deployment validation.
 - NOT VERIFIED: real Windows Tauri IPC failure/recovery and signaling restart. The registry is in-memory and cannot survive a full frontend WebView reload while the native process stays alive; application restart resets process-owned capture state.
 
+## M54 — classify LAN service hostnames precisely
+
+- Restrict IPv4 link-local detection to four numeric octets, avoiding LAN labels for DNS names such as `169.254.evil.example`. Normalize one DNS trailing dot so local suffixes and `localhost.` retain their address-derived category.
+- PASS: service-profile regressions cover true link-local IPv4, deceptive numeric-prefix DNS, and trailing-dot `.local` / `home.arpa` names. Full frontend suite passes 155/155, production build and `git diff --check` pass. No endpoint was contacted.
+
 ## M47 — custom PostgreSQL archive restore hardening
 
 - Backup now emits a PostgreSQL custom-format archive and validates its `PGDMP` signature and `pg_restore --list` contents before atomically replacing the destination. Restore rejects plain SQL and restores with `pg_restore --single-transaction --no-owner --no-acl` as the non-superuser migration role, after refusing a nonempty target. This removes psql backslash-command execution from the restore path.
