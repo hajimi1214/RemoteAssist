@@ -54,6 +54,24 @@ try {
   }
   Write-Host "PASS valid synthetic deployment configuration"
 
+  $composeText = [System.IO.File]::ReadAllText((Join-Path $projectRoot "deploy\docker-compose.yml"))
+  $hookMountPattern = '(?m)^[\t ]*- \./postgres/10-remoteassist-roles\.sh:/docker-entrypoint-initdb\.d/10-remoteassist-roles\.sh:ro\r?\n'
+  $composeWithoutRoleHook = [regex]::Replace($composeText, $hookMountPattern, "", 1)
+  if ($composeWithoutRoleHook -ceq $composeText) {
+    throw "Could not construct the negative PostgreSQL role-hook Compose fixture."
+  }
+  $negativeComposeFile = Join-Path $fixtureRoot "docker-compose-without-role-hook.yml"
+  [System.IO.File]::WriteAllText($negativeComposeFile, $composeWithoutRoleHook, [System.Text.UTF8Encoding]::new($false))
+  $missingRoleHookRejected = $false
+  try {
+    & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile -ComposeFile $negativeComposeFile
+  } catch {
+    $missingRoleHookRejected = $_.Exception.Message -like "*PostgreSQL must have the read-only roles initialization hook mounted*"
+    if (!$missingRoleHookRejected) { Write-Host "Expected missing role-hook mount rejection, received '$($_.Exception.Message)'" }
+  }
+  if (!$missingRoleHookRejected) { throw "The verifier did not reject a Compose config without the PostgreSQL role hook mount." }
+  Write-Host "PASS PostgreSQL role-hook bind mount is required"
+
   $emptyStunFixture = @($fixture | Where-Object { $_ -notmatch '^STUN_URLS=' }) + "STUN_URLS="
   [System.IO.File]::WriteAllLines($envFile, $emptyStunFixture, [System.Text.UTF8Encoding]::new($false))
   & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile

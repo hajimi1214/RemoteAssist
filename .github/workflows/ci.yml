@@ -172,6 +172,8 @@ jobs:
         run: bash scripts/test-compose-runtime.sh verify-runtime-database-permissions
       - name: Verify account and device persist across signaling recreation
         run: bash scripts/test-compose-runtime.sh verify-api-persistence
+      - name: Verify existing PostgreSQL volume role upgrade
+        run: bash scripts/test-compose-runtime.sh verify-existing-volume-role-upgrade
       - name: Verify PostgreSQL backup and restore against the API
         run: bash scripts/test-compose-runtime.sh verify-backup-restore
       - name: Verify signaling database-loss recovery

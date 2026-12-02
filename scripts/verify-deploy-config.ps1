@@ -1,5 +1,6 @@
 param(
-  [string]$EnvFile = ""
+  [string]$EnvFile = "",
+  [string]$ComposeFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,7 +10,13 @@ if ([string]::IsNullOrWhiteSpace($EnvFile)) {
 } elseif (!(Split-Path -IsAbsolute $EnvFile)) {
   $EnvFile = Join-Path $root $EnvFile
 }
-$composeFile = Join-Path $root "deploy\docker-compose.yml"
+if ([string]::IsNullOrWhiteSpace($ComposeFile)) {
+  $composeFile = Join-Path $root "deploy\docker-compose.yml"
+} elseif (!(Split-Path -IsAbsolute $ComposeFile)) {
+  $composeFile = Join-Path $root $ComposeFile
+} else {
+  $composeFile = $ComposeFile
+}
 
 if (!(Test-Path -LiteralPath $EnvFile)) {
   throw "Deployment env file not found: $EnvFile. Copy deploy/.env.example to deploy/.env and replace every placeholder first."
@@ -227,9 +234,18 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 
 # Inspect the effective config in memory: Compose environment overrides must not
 # silently point the advertised EIP/UDP range somewhere other than the verified file.
-$rendered = docker compose --profile maintenance --env-file $EnvFile -f $composeFile config --format json 2>$null
+$rendered = docker compose --project-directory (Join-Path $root "deploy") --profile maintenance --env-file $EnvFile -f $composeFile config --format json 2>$null
 if ($LASTEXITCODE -ne 0) { throw "Docker Compose validation failed (exit $LASTEXITCODE)." }
 try { $compose = ($rendered -join "`n") | ConvertFrom-Json } catch { throw "Could not read rendered Docker Compose configuration." }
+$postgresRoleHookTarget = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"
+$postgresRoleHookSource = [System.IO.Path]::GetFullPath((Join-Path $root "deploy\postgres\10-remoteassist-roles.sh"))
+$postgresRoleHookMounts = @($compose.services.postgres.volumes | Where-Object {
+  $_.type -ceq "bind" -and $_.target -ceq $postgresRoleHookTarget -and $_.read_only -eq $true -and
+  [System.IO.Path]::GetFullPath([string]$_.source) -ieq $postgresRoleHookSource
+})
+if ($postgresRoleHookMounts.Count -ne 1) {
+  throw "PostgreSQL must have the read-only roles initialization hook mounted from deploy/postgres/10-remoteassist-roles.sh at $postgresRoleHookTarget."
+}
 $postgresNetworks = @($compose.services.postgres.networks.PSObject.Properties.Name)
 $signalingNetworks = @($compose.services.signaling.networks.PSObject.Properties.Name)
 $migrationNetworks = @($compose.services.'signaling-migrate'.networks.PSObject.Properties.Name)

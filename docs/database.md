@@ -28,6 +28,8 @@ The database must not save screen content, screenshots, video, keyboard content,
 
 ## Migration
 
+`scripts/migrate-db.ps1` is a standalone migration runner, not a first-run provisioning path. The PostgreSQL database and both `MIGRATION_DB_USER` and `SIGNALING_DB_USER` roles must already exist before it runs. For a new Compose deployment, follow the [first-deployment steps](public-server-deployment.md#start): initialize the PostgreSQL volume so its image hook creates the roles, then run the one-shot `signaling-migrate` service. For an older initialized volume that lacks the split roles, first follow the [existing-volume role upgrade](public-server-deployment.md#upgrade-an-existing-postgresql-volume) with `scripts/upgrade-postgres-roles.ps1`.
+
 ```powershell
 $env:MIGRATION_DATABASE_URL="postgres://remoteassist_migrator:replace-with-random-migration-password@localhost:5432/remoteassist?sslmode=disable"
 $env:SIGNALING_DB_USER="remoteassist_app"

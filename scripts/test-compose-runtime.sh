@@ -258,7 +258,8 @@ verify_runtime_database_permissions() {
 	role_update="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_column_privilege('ra_app', 'public.users', 'role', 'UPDATE')")"
 	table_delete="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_table_privilege('ra_app', 'public.users', 'DELETE')")"
 	migration_schema_owner="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'")"
-	if [[ "$schema_create" != false || "$database_create" != false || "$role_insert" != false || "$role_update" != false || "$table_delete" != false || "$migration_schema_owner" != 'ra_migrator' ]]; then
+	# psql prints boolean scalars as PostgreSQL's t/f representation in -At mode.
+	if [[ "$schema_create" != f || "$database_create" != f || "$role_insert" != f || "$role_update" != f || "$table_delete" != f || "$migration_schema_owner" != 'ra_migrator' ]]; then
 		printf 'FAIL PostgreSQL runtime privileges or migration schema ownership exceed the least-privilege contract\n' >&2
 		exit 1
 	fi
@@ -274,6 +275,56 @@ verify_runtime_database_permissions() {
 	compose run --rm --no-deps signaling-migrate >/dev/null
 	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
 	printf 'PASS signaling role is DML-only, cannot assign admin roles, and has no cluster role membership\n'
+}
+
+verify_existing_volume_role_upgrade() {
+	local legacy_state upgraded_owners migration_count records_before records_after
+	require_project_ownership
+	compose stop signaling >/dev/null
+	records_before="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c "SELECT (SELECT count(*) FROM users) || ':' || (SELECT count(*) FROM devices)")"
+
+	# Convert the initialized disposable database to the ownership state used by
+	# pre-role-split volumes while preserving the migration records and API data.
+	compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+ALTER SCHEMA public OWNER TO ra_bootstrap;
+DO $legacy$
+DECLARE
+	app_table RECORD;
+BEGIN
+	FOR app_table IN SELECT schemaname, tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+		EXECUTE format('ALTER TABLE %I.%I OWNER TO ra_bootstrap', app_table.schemaname, app_table.tablename);
+	END LOOP;
+END
+$legacy$;
+DROP OWNED BY ra_app;
+DROP OWNED BY ra_migrator;
+DROP ROLE ra_app;
+DROP ROLE ra_migrator;
+SQL
+	legacy_state="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -F ':' -c "SELECT pg_get_userbyid(nspowner) || ':' || (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) = 'ra_bootstrap') || ':' || (SELECT count(*) FROM pg_roles WHERE rolname IN ('ra_app','ra_migrator')) FROM pg_namespace WHERE nspname = 'public'")"
+	if [[ "$legacy_state" != 'ra_bootstrap:6:0' ]]; then
+		printf 'FAIL isolated legacy database fixture did not reach the bootstrap-owned pre-split state\n' >&2
+		exit 1
+	fi
+
+	compose up --detach --force-recreate --wait --wait-timeout 120 postgres >/dev/null
+	compose exec -T postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null
+	compose build signaling-migrate >/dev/null
+	compose run --rm --no-deps signaling-migrate >/dev/null
+	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
+
+	upgraded_owners="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -F ':' -c "SELECT pg_get_userbyid(nspowner) || ':' || (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) = 'ra_migrator') || ':' || pg_get_userbyid((SELECT datdba FROM pg_database WHERE datname = current_database())) FROM pg_namespace WHERE nspname = 'public'")"
+	migration_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT count(*) FROM schema_migrations')"
+	records_after="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c "SELECT (SELECT count(*) FROM users) || ':' || (SELECT count(*) FROM devices)")"
+	if [[ "$upgraded_owners" != 'ra_migrator:6:ra_bootstrap' || "$migration_count" != '3' || "$records_after" != "$records_before" ]]; then
+		printf 'FAIL existing-volume upgrade did not preserve ownership, schema versions, or API data\n' >&2
+		exit 1
+	fi
+	if ! compose exec -T signaling wget -qO- --tries=1 --timeout=4 http://127.0.0.1:8080/healthz >/dev/null; then
+		printf 'FAIL signaling did not start with the least-privilege role after the existing-volume upgrade\n' >&2
+		exit 1
+	fi
+	printf 'PASS initialized pre-split volume upgrades without replacing its database or losing migrations\n'
 }
 
 verify_persistent_api_data() {
@@ -543,12 +594,13 @@ verify-health) verify_service_health ;;
 verify-signaling-health) verify_signaling_health ;;
 verify-migrations) verify_migrations ;;
 verify-runtime-database-permissions) verify_runtime_database_permissions ;;
+verify-existing-volume-role-upgrade) verify_existing_volume_role_upgrade ;;
 verify-api-persistence) verify_persistent_api_data ;;
 verify-backup-restore) verify_backup_restore ;;
 recovery) verify_database_recovery ;;
 cleanup) cleanup ;;
 *)
-	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-runtime-database-permissions|verify-api-persistence|verify-backup-restore|recovery|cleanup}\n' "$0" >&2
+	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-runtime-database-permissions|verify-existing-volume-role-upgrade|verify-api-persistence|verify-backup-restore|recovery|cleanup}\n' "$0" >&2
 	exit 2
 	;;
 esac

@@ -25,6 +25,7 @@ import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
+import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
@@ -193,8 +194,10 @@ export function App() {
     const poll = async () => {
       const results = await Promise.allSettled([signaling.heartbeat(auth.accessToken,device.id),signaling.devices(auth.accessToken,device.id)]);
       if (cancelled || authRef.current !== auth) return;
-      if (results[0].status === "fulfilled") { setDevice(results[0].value); setServiceStatus("Connected"); } else setServiceStatus("Disconnected");
+      const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
+      if (heartbeatDevice) { setDevice(heartbeatDevice); setServiceStatus("Connected"); } else setServiceStatus("Disconnected");
       if (results[1].status === "fulfilled") setDevices(results[1].value ?? []);
+      else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
       timer = window.setTimeout(() => { void poll(); },12_000);
     };
     void poll();

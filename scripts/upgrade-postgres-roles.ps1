@@ -35,7 +35,7 @@ if ($signalingContainer) {
 
 # Recreate only PostgreSQL so docker exec receives the newly configured role credentials.
 # The named data volume remains attached and Compose does not run init scripts on it.
-& $docker.Source @composeArguments up -d --wait postgres
+& $docker.Source @composeArguments up -d --force-recreate --wait postgres
 if ($LASTEXITCODE -ne 0) { throw "PostgreSQL did not become healthy (exit $LASTEXITCODE)." }
 
 & $docker.Source @composeArguments exec -T postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
