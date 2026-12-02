@@ -7,7 +7,7 @@ G1.2: make backup and recovery safer for user-managed PostgreSQL deployments. Th
 ## Changes
 
 - `scripts/backup-postgres.ps1` writes PostgreSQL custom-format archives with owners and ACLs omitted, keeps the archive binary across container copy, validates its `PGDMP` header and `pg_restore --list` output, and atomically replaces the destination while holding its sidecar lock.
-- `scripts/restore-postgres.ps1` accepts only custom archives, checks the selected target before any restore changes, prepares the application roles, and invokes `pg_restore` with one transaction, no owner restoration and no ACL restoration, using the non-superuser migration role. Existing data is not dropped. Restore errors roll back the archive transaction.
+- `scripts/restore-postgres.ps1` accepts only custom archives and parses all archive entries with `pg_restore` (no database connection, generated SQL discarded to `/dev/null`) before any database mutation. It then checks the selected target, prepares the application roles, and invokes `pg_restore` with one transaction, no owner restoration and no ACL restoration, using the non-superuser migration role. Existing data is not dropped. Restore errors roll back the archive transaction.
 - `deploy/postgres/10-remoteassist-roles.sh` rejects nonempty recovery targets, unapproved composite relations and indexes, large objects and public collations, and reconciles ACLs on existing custom types and default type privileges.
 - `server/internal/database/runtime_permissions.go` fails closed on CREATE in any schema, signaling role membership or grants in either direction, unsafe defaults for roles able to create in `public`, and unexpected PUBLIC/runtime ACLs on relations, routines or custom types.
 - The PowerShell and Compose fixtures cover malicious plain-SQL rejection, invalid and nonempty targets before mutation, custom archive recovery, composite/index/collation/large-object guards, type ACL drift, reverse role grants, rollback/error reporting, and the existing API records after restore. The Compose restore command now passes an explicit `--dbname`.
@@ -19,6 +19,7 @@ G1.2: make backup and recovery safer for user-managed PostgreSQL deployments. Th
 - `go -C server vet ./...` — PASS.
 - `scripts/test-deploy-config.ps1` — PASS.
 - `scripts/test-postgres-maintenance.ps1` — PASS after final re-run.
+- Follow-up malformed custom-archive fixture — PASS: an archive with a valid `PGDMP` header but a failing full archive parse is rejected before role provisioning or data restore; the cleanup removes only its temporary container copy.
 - PowerShell parser on backup, maintenance, restore and deployment test scripts — PASS.
 - `bash -n scripts/test-compose-runtime.sh deploy/postgres/10-remoteassist-roles.sh` — PASS.
 - `git diff --check` — PASS.

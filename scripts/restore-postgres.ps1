@@ -34,6 +34,22 @@ $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
 $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
 $containerId = $null
 try {
+  $containerId = (& $docker.Source @composeArguments ps --quiet postgres | Out-String).Trim()
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) { throw "Could not locate the Compose PostgreSQL container for restore." }
+  & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive into its container (exit code $exitCode)." }
+
+  $archiveValidationArguments = @(
+    "compose", "--env-file", $envFile, "-f", $composeFile,
+    "exec", "-T", "-e", "RESTORE_FILE=$containerArchivePath", "postgres", "sh", "-c",
+    'exec pg_restore --exit-on-error --no-owner --no-acl "$RESTORE_FILE" >/dev/null'
+  )
+  & $docker.Source @archiveValidationArguments
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "PostgreSQL custom archive validation failed before database changes (exit code $exitCode)." }
+
   $emptyDatabaseQuery = "SELECT (SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n') + (SELECT count(*) FROM pg_largeobject_metadata) + (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$')"
   $preflightArguments = @(
     "compose", "--env-file", $envFile, "-f", $composeFile,
@@ -48,13 +64,6 @@ try {
   & $docker.Source @composeArguments exec -T -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" -e "REMOTEASSIST_REQUIRE_EMPTY=1" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "Could not prepare restricted restore roles and schema (exit code $exitCode)." }
-
-  $containerId = (& $docker.Source @composeArguments ps --quiet postgres | Out-String).Trim()
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) { throw "Could not locate the Compose PostgreSQL container for restore." }
-  & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive into its container (exit code $exitCode)." }
 
   $restoreArguments = @(
     "compose", "--env-file", $envFile, "-f", $composeFile,

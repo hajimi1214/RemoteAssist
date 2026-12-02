@@ -96,7 +96,12 @@ func main() {
         if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
         return
     }
-    if strings.Contains(arguments, "pg_restore --list") || strings.Contains(arguments, "rm -f \"$BACKUP_FILE\"") || strings.Contains(arguments, "rm -f \"$RESTORE_FILE\"") {
+    if strings.Contains(arguments, "exec pg_restore --exit-on-error --no-owner --no-acl") {
+        if mode == "restore-invalid-archive" { fmt.Fprintln(os.Stderr, "mock archive content validation failure"); os.Exit(11) }
+        return
+    }
+    if strings.Contains(arguments, "pg_restore --list") { return }
+    if strings.Contains(arguments, "rm -f \"$BACKUP_FILE\"") || strings.Contains(arguments, "rm -f \"$RESTORE_FILE\"") {
         return
     }
     if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
@@ -128,7 +133,7 @@ func main() {
         if archiveCache == "" || os.WriteFile(archiveCache, archive, 0600) != nil { os.Exit(74) }
         return
     }
-    if mode == "restore" || mode == "restore-failure" {
+    if mode == "restore" || mode == "restore-failure" || mode == "restore-invalid-archive" {
         require("RESTORE_DATABASE=remoteassist_restore-v2", "recovery database environment")
         require("RESTORE_USERNAME=remoteassist_migrator", "restricted restore role")
         arguments := strings.Join(os.Args[1:], "\n")
@@ -404,10 +409,34 @@ try {
         !($restoreArguments | Where-Object { $_ -like '*export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore*--single-transaction*--no-owner*--no-acl*--dbname="$RESTORE_DATABASE"*' })) {
       throw "Restore wrapper omitted the restricted migration role, requested database or custom-archive transaction flags."
     }
+    $archiveValidationCommands = @($restoreArguments | Where-Object { $_ -like '*exec pg_restore --exit-on-error --no-owner --no-acl "$RESTORE_FILE" >/dev/null*' })
+    if ($archiveValidationCommands.Count -ne 1) {
+      throw "Restore wrapper did not parse the archive contents before database changes."
+    }
+    if ($archiveValidationCommands[0].Contains("--dbname") -or
+        $archiveValidationCommands[0].Contains("PGPASSWORD") -or
+        $archiveValidationCommands[0].Contains("MIGRATION_DB_PASSWORD")) {
+      throw "Archive validation unexpectedly connects to PostgreSQL or exposes database credentials."
+    }
     if (!($restoreArguments | Where-Object { $_ -like "*refclassid = 'pg_namespace'::regclass*'public'::regnamespace*pg_largeobject_metadata*" })) {
       throw "Restore preflight does not count public schema objects and PostgreSQL large objects."
     }
     Write-Host "PASS custom archive restore rejects psql metacommands and uses a restricted migration role in one transaction"
+
+    $beforeInvalidArchiveRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-invalid-archive"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" } "custom archive validation failed before database changes"
+    $afterInvalidArchiveRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    if (!$afterInvalidArchiveRestore.StartsWith($beforeInvalidArchiveRestore, [StringComparison]::Ordinal)) {
+      throw "Invalid archive validation rewrote earlier Docker audit arguments."
+    }
+    $invalidArchiveArguments = $afterInvalidArchiveRestore.Substring($beforeInvalidArchiveRestore.Length)
+    if (!($invalidArchiveArguments | Select-String -SimpleMatch 'pg_restore --exit-on-error --no-owner --no-acl') -or
+        $invalidArchiveArguments.Contains("10-remoteassist-roles.sh") -or
+        $invalidArchiveArguments.Contains("pg_restore --no-password --exit-on-error")) {
+      throw "A structurally invalid archive reached role provisioning or data restore."
+    }
+    Write-Host "PASS invalid custom archive is rejected before role provisioning or restore"
 
     $beforeNonemptyRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-nonempty"
