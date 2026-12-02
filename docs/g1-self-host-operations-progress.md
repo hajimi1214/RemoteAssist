@@ -37,7 +37,7 @@ No database container, named volume, service or production endpoint was started,
 
 `backup-postgres.ps1` now opens an exclusive sidecar lock file for the output target and holds the handle through dump validation and atomic replacement. Concurrent PowerShell sessions targeting the same backup path fail before running `pg_dump`. The zero-byte `.lock` marker remains beside the destination because deleting it could allow a later process to create a second file while another process still holds the original open.
 
-The mocked maintenance fixture starts a backup in a child PowerShell process and pauses its mock Docker CLI. A second request for the same target is rejected while the first is running, the previous output remains untouched, and releasing the gate lets the owning process write its dump. The fixture passed locally without starting Docker.
+The mocked maintenance fixture starts a backup in a child PowerShell process and pauses its mock Docker CLI. A second request for the same target is rejected while the first is running, the previous output remains untouched, and releasing the gate lets the owning process write its dump. A subsequent backup to the same target succeeds after lock release. The fixture passed locally without Docker Engine and in hosted GitHub Actions run 46860353341.
 
 ## Acceptance still pending
 
