@@ -195,6 +195,20 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 $rendered = docker compose --env-file $EnvFile -f $composeFile config --format json 2>$null
 if ($LASTEXITCODE -ne 0) { throw "Docker Compose validation failed (exit $LASTEXITCODE)." }
 try { $compose = ($rendered -join "`n") | ConvertFrom-Json } catch { throw "Could not read rendered Docker Compose configuration." }
+$postgresNetworks = @($compose.services.postgres.networks.PSObject.Properties.Name)
+$signalingNetworks = @($compose.services.signaling.networks.PSObject.Properties.Name)
+$caddyNetworks = @($compose.services.caddy.networks.PSObject.Properties.Name)
+$coturnNetworks = @($compose.services.coturn.networks.PSObject.Properties.Name)
+if ($compose.networks.database.internal -ne $true -or
+    $postgresNetworks.Count -ne 1 -or $postgresNetworks[0] -cne "database" -or
+    $signalingNetworks.Count -ne 2 -or
+    "database" -cnotin $signalingNetworks -or "default" -cnotin $signalingNetworks -or
+    $caddyNetworks.Count -ne 1 -or $caddyNetworks[0] -cne "default" -or
+    $coturnNetworks.Count -ne 1 -or $coturnNetworks[0] -cne "turn" -or
+    $compose.networks.default.internal -eq $true -or
+    $compose.networks.turn.internal -eq $true) {
+  throw "Compose must isolate PostgreSQL on the internal database network and keep Caddy and Coturn on their separate public-facing networks."
+}
 $caddyHealthcheck = @($compose.services.caddy.healthcheck.test)
 $expectedCaddyHealthcheck = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
 if (($caddyHealthcheck -join "|") -cne ($expectedCaddyHealthcheck -join "|")) {

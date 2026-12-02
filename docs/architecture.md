@@ -4,14 +4,16 @@
 flowchart LR
   Host["Host Windows Client"] -->|Auth, Device, Session REST| Signaling["Go API + Signaling Service"]
   Controller["Controller Windows Client"] -->|Auth, Device, Session REST| Signaling
-  Signaling --> DB["PostgreSQL"]
   Host <-->|WS SDP/ICE only| Signaling
   Controller <-->|WS SDP/ICE only| Signaling
   Host <-->|WebRTC video + input DataChannel| Controller
   Controller -. fallback .-> TURN["coturn TURN Relay"]
   Host -. fallback .-> TURN
-  Caddy["Caddy TLS Reverse Proxy"] --> Signaling
+  Caddy["Caddy TLS Reverse Proxy"] -->|Proxy network| Signaling
+  Signaling -->|Internal database network| DB["PostgreSQL"]
 ```
+
+Compose attaches Caddy and signaling to the proxy network. PostgreSQL shares a separate internal-only network with signaling, so Caddy has no direct network path to the database. Coturn uses a separate relay network.
 
 RemoteAssist has three parts:
 

@@ -149,7 +149,12 @@ jobs:
             -f deploy/docker-compose.yml -f deploy/docker-compose.ci.yml config --format json |
             jq -e '
               .networks.default.internal == true and
+              .networks.database.internal == true and
               .networks.turn.internal == true and
+              ((.services.postgres.networks | keys) == ["database"]) and
+              ((.services.signaling.networks | keys | sort) == ["database", "default"]) and
+              ((.services.caddy.networks | keys) == ["default"]) and
+              ((.services.coturn.networks | keys) == ["turn"]) and
               ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
             ' >/dev/null
       - name: Prepare isolated Compose project

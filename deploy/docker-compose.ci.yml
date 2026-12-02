@@ -1,5 +1,5 @@
 # Isolated integration-test overrides. This file disables host-published ports
-# and keeps both test networks internal to the Compose project.
+# and keeps all three test networks internal to the Compose project.
 services:
   postgres:
     healthcheck:
@@ -16,6 +16,8 @@ services:
 
 networks:
   default:
+    internal: true
+  database:
     internal: true
   turn:
     internal: true

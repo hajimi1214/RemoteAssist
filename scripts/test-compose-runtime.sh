@@ -132,7 +132,12 @@ start_services() {
 
 	if ! compose config --format json | jq -e '
     .networks.default.internal == true and
+    .networks.database.internal == true and
     .networks.turn.internal == true and
+    ((.services.postgres.networks | keys) == ["database"]) and
+    ((.services.signaling.networks | keys | sort) == ["database", "default"]) and
+    ((.services.caddy.networks | keys) == ["default"]) and
+    ((.services.coturn.networks | keys) == ["turn"]) and
     ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
   ' >/dev/null; then
 		printf 'FAIL runtime Compose config must use internal networks and publish no host ports\n' >&2
@@ -141,7 +146,7 @@ start_services() {
 
 	compose up --detach --build --wait --wait-timeout 240 postgres signaling coturn
 
-	for network_name in "${project}_default" "${project}_turn"; do
+	for network_name in "${project}_default" "${project}_database" "${project}_turn"; do
 		network_internal="$(docker network inspect --format '{{.Internal}}' "$network_name")"
 		if [[ "$network_internal" != true ]]; then
 			printf 'FAIL Compose network %s is not internal\n' "$network_name" >&2
@@ -149,7 +154,32 @@ start_services() {
 		fi
 	done
 
-	printf 'PASS PostgreSQL, signaling and Coturn started on internal networks\n'
+	local service container_id network_json expected_networks_json
+	for service in postgres signaling coturn; do
+		container_id="$(compose ps --quiet "$service")"
+		if [[ -z "$container_id" ]]; then
+			printf 'FAIL Compose service %s has no container for network verification\n' "$service" >&2
+			exit 1
+		fi
+		network_json="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$container_id")"
+		case "$service" in
+		postgres)
+			expected_networks_json="$(jq -cn --arg network "${project}_database" '[ $network ]')"
+			;;
+		signaling)
+			expected_networks_json="$(jq -cn --arg database "${project}_database" --arg default "${project}_default" '[ $database, $default ] | sort')"
+			;;
+		coturn)
+			expected_networks_json="$(jq -cn --arg network "${project}_turn" '[ $network ]')"
+			;;
+		esac
+		if ! jq -e --argjson expected "$expected_networks_json" '(keys | sort) == $expected' <<<"$network_json" >/dev/null; then
+			printf 'FAIL Compose service %s is connected to unexpected networks\n' "$service" >&2
+			exit 1
+		fi
+	done
+
+	printf 'PASS PostgreSQL, signaling and Coturn started on their expected internal networks\n'
 }
 
 verify_service_health() {

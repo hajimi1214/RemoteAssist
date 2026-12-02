@@ -18,6 +18,8 @@ The final `--wait` checks the health of PostgreSQL, signaling, Coturn and Caddy 
 
 The explicit migration command validates the database before signaling is started. Signaling also runs the same embedded, advisory-locked migrations during startup, so a later service restart safely checks for unapplied migrations. For version upgrades, configuration changes, and rollback limits, follow the [deployment upgrade procedure](../docs/public-server-deployment.md#upgrade).
 
+Compose isolates PostgreSQL on an internal `database` network shared only with signaling. Caddy and signaling share the proxy network, while Caddy has no direct network path to PostgreSQL. Coturn remains on its separate TURN relay network. Signaling is the only service attached to both the database and proxy networks.
+
 ## Stop
 
 ```powershell
