@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,55 @@ func TestRunMigrationsSerializesConcurrentRunners(t *testing.T) {
 	}
 	if state.lockAcquisitions != 2 || state.scriptAttempts != len(files) || len(state.applied) != len(files) {
 		t.Fatalf("parallel runners replayed migrations: locks=%d scripts=%d versions=%d", state.lockAcquisitions, state.scriptAttempts, len(state.applied))
+	}
+}
+
+func TestVerifyMigrationsAcceptsTheExactAppliedSetWithoutMutation(t *testing.T) {
+	state := newMigrationDriverState()
+	files, err := Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		state.applied[file] = true
+	}
+	db := openMigrationTestDB(t, state)
+	if err := VerifyMigrations(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if state.lockAcquisitions != 0 || state.scriptAttempts != 0 || state.commits != 0 || state.rollbacks != 0 {
+		t.Fatalf("verification attempted a migration mutation: locks=%d scripts=%d commits=%d rollbacks=%d", state.lockAcquisitions, state.scriptAttempts, state.commits, state.rollbacks)
+	}
+}
+
+func TestVerifyMigrationsRejectsMissingAndUnsupportedVersions(t *testing.T) {
+	files, err := Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		applied []string
+		wantErr string
+	}{
+		{name: "missing version", applied: files[:len(files)-1], wantErr: "missing migration"},
+		{name: "unsupported future version", applied: append(append([]string(nil), files...), "migrations/999_future.sql"), wantErr: "unsupported migration"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			state := newMigrationDriverState()
+			for _, file := range testCase.applied {
+				state.applied[file] = true
+			}
+			db := openMigrationTestDB(t, state)
+			err := VerifyMigrations(context.Background(), db)
+			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf("VerifyMigrations() error=%v, want substring %q", err, testCase.wantErr)
+			}
+			if state.lockAcquisitions != 0 || state.scriptAttempts != 0 || state.commits != 0 || state.rollbacks != 0 {
+				t.Fatalf("failed verification attempted a migration mutation: locks=%d scripts=%d commits=%d rollbacks=%d", state.lockAcquisitions, state.scriptAttempts, state.commits, state.rollbacks)
+			}
+		})
 	}
 }
 
@@ -203,6 +253,18 @@ func (c *migrationConn) ExecContext(_ context.Context, query string, args []driv
 }
 
 func (c *migrationConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.tx == nil && query == "SELECT version FROM schema_migrations ORDER BY version" {
+		c.state.mu.Lock()
+		defer c.state.mu.Unlock()
+		versions := make([]string, 0, len(c.state.applied))
+		for version, applied := range c.state.applied {
+			if applied {
+				versions = append(versions, version)
+			}
+		}
+		sort.Strings(versions)
+		return &migrationVersionRows{versions: versions}, nil
+	}
 	if c.tx == nil || !c.tx.locked || !strings.HasPrefix(query, "SELECT EXISTS") {
 		return nil, errors.New("unexpected migration query")
 	}
@@ -246,6 +308,22 @@ func (tx *migrationTx) release() {
 type migrationRows struct {
 	applied bool
 	done    bool
+}
+
+type migrationVersionRows struct {
+	versions []string
+	index    int
+}
+
+func (*migrationVersionRows) Columns() []string { return []string{"version"} }
+func (*migrationVersionRows) Close() error      { return nil }
+func (r *migrationVersionRows) Next(dest []driver.Value) error {
+	if r.index >= len(r.versions) {
+		return io.EOF
+	}
+	dest[0] = r.versions[r.index]
+	r.index++
+	return nil
 }
 
 func (*migrationRows) Columns() []string { return []string{"exists"} }

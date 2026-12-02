@@ -11,9 +11,13 @@ import (
 )
 
 func main() {
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := os.Getenv("MIGRATION_DATABASE_URL")
 	if databaseURL == "" {
-		log.Fatal("DATABASE_URL is required")
+		log.Fatal("MIGRATION_DATABASE_URL is required")
+	}
+	runtimeRole := os.Getenv("SIGNALING_DB_USER")
+	if runtimeRole == "" {
+		log.Fatal("SIGNALING_DB_USER is required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -23,6 +27,9 @@ func main() {
 	}
 	defer db.Close()
 	if err := database.RunMigrations(ctx, db); err != nil {
+		log.Fatal(err)
+	}
+	if err := database.GrantRuntimePermissions(ctx, db, runtimeRole); err != nil {
 		log.Fatal(err)
 	}
 	log.Print("migrations applied")

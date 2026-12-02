@@ -32,11 +32,18 @@ if (-not (Test-PlainPostgreSqlDumpHeader $inputPath)) {
 
 $arguments = @(
   "compose", "--env-file", $envFile, "-f", $composeFile,
-  "exec", "-T", "-e", "RESTORE_DATABASE=$DatabaseName", "-e", "RESTORE_USERNAME=$($databaseTarget.UserName)", "postgres", "sh", "-c",
-  'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$RESTORE_DATABASE"; exec psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=on --username="$RESTORE_USERNAME"'
+  "exec", "-T", "-e", "RESTORE_DATABASE=$DatabaseName", "postgres", "sh", "-c",
+  'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$RESTORE_DATABASE"; exec psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=on --username="$POSTGRES_USER"'
 )
 
 Get-Content -LiteralPath $inputPath -Encoding UTF8 | & $docker.Source @arguments
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "PostgreSQL restore failed and its single transaction was rolled back (exit code $exitCode)." }
+
+$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+& $docker.Source @composeArguments exec -T -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
+$exitCode = $LASTEXITCODE
+if ($exitCode -ne 0) {
+  throw "PostgreSQL data was restored, but role ownership and grants were not reconciled (exit code $exitCode). Rerun the role provisioning step for this database."
+}
 Write-Host "PostgreSQL backup restored from $inputPath"

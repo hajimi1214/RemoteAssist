@@ -49,8 +49,8 @@ try {
 
   $arguments = @(
     "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "-e", "BACKUP_USERNAME=$($databaseTarget.UserName)", "postgres", "sh", "-c",
-    'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$BACKUP_DATABASE"; exec pg_dump --no-password --username="$BACKUP_USERNAME"'
+    "exec", "-T", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "postgres", "sh", "-c",
+    'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$BACKUP_DATABASE"; exec pg_dump --no-password --username="$POSTGRES_USER"'
   )
 
   try {

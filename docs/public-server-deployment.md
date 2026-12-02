@@ -2,7 +2,9 @@
 
 ## Environment Variables
 
-Use `deploy/.env.example` as the template. Replace `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `POSTGRES_PASSWORD`, `DATABASE_URL`, `JWT_SECRET`, `REFRESH_TOKEN_SECRET`, `TURN_REALM`, `TURN_EXTERNAL_IP`, and `TURN_SECRET` before deployment. Use unique random values of at least 32 characters for all token-signing and TURN secrets. Keep `TRUSTED_PROXY_CIDRS` limited to the private network ranges used by your reverse proxy, and keep `APP_ORIGINS` limited to the installed desktop app origins.
+Use `deploy/.env.example` as the template. Replace the PostgreSQL bootstrap, migration and signaling role passwords and URLs, plus `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `JWT_SECRET`, `REFRESH_TOKEN_SECRET`, `TURN_REALM`, `TURN_EXTERNAL_IP`, and `TURN_SECRET` before deployment. Use distinct random passwords for the three PostgreSQL roles and distinct values of at least 32 characters for the token-signing and TURN secrets. Keep `TRUSTED_PROXY_CIDRS` limited to the private network ranges used by your reverse proxy, and keep `APP_ORIGINS` limited to the installed desktop app origins.
+
+`POSTGRES_USER`/`POSTGRES_PASSWORD` are the bootstrap administrator created by the official PostgreSQL image. Keep this identity for backup, restore and role maintenance; do not put its connection URL in the signaling service. `MIGRATION_DB_USER` is a non-superuser schema migration role, and its `MIGRATION_DATABASE_URL` is supplied only to the one-shot `signaling-migrate` service. `SIGNALING_DB_USER` is a separate non-superuser runtime role in `DATABASE_URL`. It cannot create or alter schema objects and receives only the current API's required table and column privileges. These three role names must be different.
 
 The deployment checker reads `deploy/.env`, refuses template values, and runs Compose validation without printing resolved secrets:
 
@@ -16,7 +18,7 @@ The signaling container runs as an unprivileged user with a read-only root files
 
 The Compose services and signaling Dockerfile base images are pinned to multi-platform OCI index digests. This makes a deployment reproducible across tag movement while selecting the matching platform manifest. To upgrade an upstream image, deliberately change both its reviewed tag and digest, refresh the component inventory, and regenerate/review its SBOM before deployment. Verify the resulting Compose configuration before applying it.
 
-The production Compose topology terminates public HTTPS at Caddy. Go signaling listens on port 8080 inside the proxy network and is not published directly. PostgreSQL is attached only to the internal `database` network shared with signaling. Caddy cannot connect directly to PostgreSQL. Signaling uses the directly connected proxy and database subnets and currently has no configured external-provider dependency. The deployment guide supports Docker Compose v2 without a narrower minimum. Compose `gw_priority` requires version 2.33.1 or newer, so this configuration leaves signaling's default gateway unspecified. If signaling gains an external egress dependency, update the Compose minimum and verify the selected route. Coturn remains on its separate TURN network. Do not mount a development LAN certificate into the public deployment by setting `TLS_CERT_FILE` or `TLS_KEY_FILE` unless you also redesign and review the Caddy-to-signaling transport. For a standalone trusted-LAN test only, `scripts/dev-lan.ps1` can start the Go listener with an IP-SAN certificate and matching `PUBLIC_BASE_URL`; follow the certificate creation, per-user trust, key protection, fingerprint verification and trust-removal steps in the [LAN two-PC runbook](lan-two-pc-runbook.md). This direct LAN mode is separate from the production Caddy deployment.
+The production Compose topology terminates public HTTPS at Caddy. Go signaling listens on port 8080 inside the proxy network and is not published directly. PostgreSQL is attached only to the internal `database` network shared with signaling and the one-shot migration service. Caddy cannot connect directly to PostgreSQL, and the migration service is not attached to the proxy network. Signaling uses the directly connected proxy and database subnets and currently has no configured external-provider dependency. The deployment guide supports Docker Compose v2 without a narrower minimum. Compose `gw_priority` requires version 2.33.1 or newer, so this configuration leaves signaling's default gateway unspecified. If signaling gains an external egress dependency, update the Compose minimum and verify the selected route. Coturn remains on its separate TURN network. Do not mount a development LAN certificate into the public deployment by setting `TLS_CERT_FILE` or `TLS_KEY_FILE` unless you also redesign and review the Caddy-to-signaling transport. For a standalone trusted-LAN test only, `scripts/dev-lan.ps1` can start the Go listener with an IP-SAN certificate and matching `PUBLIC_BASE_URL`; follow the certificate creation, per-user trust, key protection, fingerprint verification and trust-removal steps in the [LAN two-PC runbook](lan-two-pc-runbook.md). This direct LAN mode is separate from the production Caddy deployment.
 
 Point the domain A/AAAA record to the server. Caddy listens on TCP `80` and `443` and obtains TLS certificates automatically.
 
@@ -37,9 +39,11 @@ notepad deploy/.env
 ./scripts/verify-deploy-config.ps1
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
 ```
+
+The PostgreSQL initialization hook creates the migration and runtime roles only when a new data volume is initialized. The one-shot migrator runs embedded migrations and applies the runtime ACLs. Signaling only verifies the applied migration versions at startup and refuses to serve if they are incomplete.
 
 ## Stop
 
@@ -66,11 +70,34 @@ Set `REMOTEASSIST_VERSION` to the new version in `deploy/.env`, add any required
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml stop signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
 ```
 
-A previous image is usable only when its schema and protocol remain compatible with the already-applied migrations.
+The upgrade above assumes the data volume already has the separate bootstrap, migration and runtime roles. An initialized volume from an older release still has its original `POSTGRES_USER` as the superuser and does not run the new image's initialization hook. Use the dedicated [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before starting the new signaling image.
+
+### Upgrade an existing PostgreSQL volume
+
+The PostgreSQL image's initialization scripts run only for an empty data directory. Changing `POSTGRES_USER`, `POSTGRES_PASSWORD`, or adding a role hook does not update an existing volume. Keep the existing `POSTGRES_USER` and `POSTGRES_PASSWORD` values unchanged: they are the real administrator credentials already stored in the cluster. Do not delete or recreate the volume.
+
+First make and verify an encrypted backup, retain a copy of the current `deploy/.env` and the previous Compose files, and stop signaling. Add distinct `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `SIGNALING_DB_USER`, `SIGNALING_DB_PASSWORD`, `MIGRATION_DATABASE_URL`, and `DATABASE_URL` values. Point both URLs at the existing `POSTGRES_DB`; do not put the administrator URL in `DATABASE_URL`.
+
+```powershell
+.\scripts\verify-deploy-config.ps1
+.\scripts\upgrade-postgres-roles.ps1
+```
+
+The upgrade script safely stops signaling if it is running, recreates only the PostgreSQL service with the updated environment, applies the idempotent role/schema ownership and ACL setup to the existing database, then builds and runs the one-shot migrator. It returns success only after the migration command succeeds. Provisioning changes the target database's `PUBLIC CREATE/TEMP` grants and takes ownership of all relations in `public`; it refuses unrelated schemas, relations, routines or standalone types. Use a database and PostgreSQL cluster dedicated to RemoteAssist. Leave signaling stopped if any step fails; fix the reported condition or restore the retained configuration and backup before proceeding.
+
+After successful role migration, start and check the remaining services:
+
+```powershell
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
+```
+
+The script does not remove the old administrator role or drop any database. Keep its credentials for maintenance and for rollback to a pre-role-split image/configuration.
+
+A previous image is usable only when its schema and protocol remain compatible with the already-applied migrations. An image from before the role split expects startup migrations through `DATABASE_URL`; for rollback to that image, restore the retained pre-upgrade Compose file and `.env` so it continues to use the original bootstrap account. Do not weaken the new signaling role to make that older image work.
 
 `SESSION_ACTIVE_TTL` defaults to 8 hours from session creation (supported range 1 minute to 8 hours). This is separate from the five-minute legacy invitation code. Same-account direct sessions do not require that code. Both the server and Windows input gate enforce the active deadline.
 
@@ -84,7 +111,7 @@ notepad deploy/.env
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build --no-deps signaling
 ```
 
-This does not reverse database migrations. If the older image cannot use the new schema, create a separate empty compatible database, restore the pre-upgrade dump there with `-DatabaseName`, then set both `DATABASE_URL` and `POSTGRES_DB` to that existing recovery database. `POSTGRES_DB` on an initialized volume does not create a database. Verify the effective config before recreating the older signaling service. Keep the previous database intact until rollback is accepted.
+This does not reverse database migrations. For an image released after the role split, keep the runtime and migration URLs on the current roles and database. A pre-role-split image also runs DDL through `DATABASE_URL`; roll it back only with the retained pre-upgrade Compose file and `.env` that use the original bootstrap identity. If an image cannot use the new schema, create a separate empty compatible database, restore the pre-upgrade dump there with `-DatabaseName`, then point `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` to that recovery database, verify the effective config, and run the one-shot migrator before starting a role-split image. `POSTGRES_DB` on an initialized volume does not create a database. Keep the previous database intact until rollback is accepted.
 
 ## Health Check
 
@@ -113,24 +140,24 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
 ```
 
-The backup script checks that the host, database, user and password in `DATABASE_URL` match the Compose PostgreSQL settings, then dumps that database. It commits the destination file only after validating successful plain-SQL output. Restrict access to the backup and store it encrypted. It contains account, device, token-hash and audit metadata.
+The backup script checks that `DATABASE_URL` points to the configured Compose PostgreSQL service and database, then uses the bootstrap administrator credentials to dump that database. The runtime URL is used to validate the application target; the administrator password is not passed in process arguments. The script commits the destination file only after validating successful plain-SQL output. Restrict access to the backup and store it encrypted. It contains account, device, token-hash and audit metadata.
 
 ## Restore
 
-Stop signaling and restore into an empty target database. The restore script uses `ON_ERROR_STOP` and a single transaction. It does not drop an existing database. Any SQL failure rolls the restore back. For a rollback, create a separate empty database, restore into it with `-DatabaseName`, then change both `DATABASE_URL` and `POSTGRES_DB`, verify configuration, and recreate signaling. Keep the previous database available until the recovered service has been accepted.
+Stop signaling and restore into an empty, dedicated RemoteAssist database. The target must not be shared with another application, and its `public` schema must contain only RemoteAssist objects. This requirement also applies to a `-DatabaseName` recovery target. The provisioner checks this boundary, takes ownership of all relations in `public`, and revokes `CREATE` and `TEMP` from `PUBLIC` on the target database. The restore script uses the bootstrap administrator and `ON_ERROR_STOP` in a single transaction. It does not drop an existing database. Any SQL failure rolls the transaction back. After a successful restore, it reapplies RemoteAssist schema ownership and runtime ACLs to the selected target; the one-shot migrator can then verify or apply migrations as needed. For rollback, create a separate empty database, restore the pre-upgrade dump there with `-DatabaseName`, then point `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` at that target, verify configuration, and run the one-shot migrator before recreating signaling. Keep the previous database available until the recovered service has been accepted.
 
 ```powershell
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
 ```
 
-For an isolated recovery database, stop signaling, create an empty database and provide its name explicitly:
+For an isolated recovery database, stop signaling, create an empty, dedicated database that will contain only RemoteAssist objects, and provide its name explicitly:
 
 ```powershell
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml exec -T postgres sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec createdb --no-password --username="$POSTGRES_USER" remoteassist_restore'
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql -DatabaseName remoteassist_restore
 ```
 
-After validating the restored data, set both `DATABASE_URL` and `POSTGRES_DB` to `remoteassist_restore`, run `scripts/verify-deploy-config.ps1`, and recreate the signaling service. `POSTGRES_DB` only initializes a new PostgreSQL data volume and changing it does not create this database; the `createdb` command above does that explicitly. Keep the previous database intact until recovery is accepted.
+After validating the restored data, set `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` to `remoteassist_restore`, run `scripts/verify-deploy-config.ps1`, then run `docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate` before recreating signaling. Keep the previous database intact until recovery is accepted. `POSTGRES_DB` only initializes a new PostgreSQL data volume and changing it does not create this database; the `createdb` command above does that explicitly.
 
 ## P2P and TURN Fallback Verification
 

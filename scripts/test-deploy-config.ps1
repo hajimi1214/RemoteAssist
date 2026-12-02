@@ -4,7 +4,9 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $fixtureRoot = Join-Path $env:TEMP ("remoteassist-deploy-config-test-" + [Guid]::NewGuid().ToString("N"))
 $envFile = Join-Path $fixtureRoot ".env"
 
-$postgresPassword = "TestOnly-Postgres-Password-2026"
+$postgresPassword = "TestOnly-Postgres-Password-2026-Secret"
+$migrationPassword = "TestOnly-Migration-Database-Password-2026"
+$signalingPassword = "TestOnly-Signaling-Database-Password-2026"
 $jwtSecret = "TestOnly-JWT-Signing-Secret-2026"
 $refreshSecret = "TestOnly-Refresh-Token-Secret-2026"
 $turnSecret = "TestOnly-TURN-Shared-Secret-2026"
@@ -22,9 +24,14 @@ $fixture = @(
   "STUN_URLS=stun:stun.lan-config-test.invalid:3478",
   "LOG_LEVEL=info",
   "POSTGRES_DB=remoteassist",
-  "POSTGRES_USER=remoteassist",
+  "POSTGRES_USER=remoteassist_admin",
   "POSTGRES_PASSWORD=$postgresPassword",
-  "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/remoteassist?sslmode=disable",
+  "MIGRATION_DB_USER=remoteassist_migrator",
+  "MIGRATION_DB_PASSWORD=$migrationPassword",
+  "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist?sslmode=disable",
+  "SIGNALING_DB_USER=remoteassist_app",
+  "SIGNALING_DB_PASSWORD=$signalingPassword",
+  "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable",
   "JWT_SECRET=$jwtSecret",
   "REFRESH_TOKEN_SECRET=$refreshSecret",
   "TURN_REALM=lan-config-test.invalid",
@@ -55,7 +62,8 @@ try {
 
   $recoveryFixture = @($fixture | ForEach-Object {
     if ($_ -like "POSTGRES_DB=*") { "POSTGRES_DB=remoteassist_restore" }
-    elseif ($_ -like "DATABASE_URL=*") { "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/remoteassist_restore?sslmode=disable" }
+    elseif ($_ -like "MIGRATION_DATABASE_URL=*") { "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist_restore?sslmode=disable" }
+    elseif ($_ -like "DATABASE_URL=*") { "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore?sslmode=disable" }
     else { $_ }
   })
   [System.IO.File]::WriteAllLines($envFile, $recoveryFixture, [System.Text.UTF8Encoding]::new($false))
@@ -87,11 +95,16 @@ try {
     @{ Name = "empty TURN URL list entry"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,"; Message = "TURN_URLS must contain comma-separated TURN URLs without empty entries" },
     @{ Name = "invalid trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "unrestricted trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
-    @{ Name = "external database host"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@external-postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL must target the Compose PostgreSQL service" },
-    @{ Name = "database name omitted"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/?sslmode=disable"; Message = "DATABASE_URL must name a nonempty PostgreSQL database" },
-    @{ Name = "connection-string-shaped database name"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/host%3Devil?sslmode=disable"; Message = "DATABASE_URL and POSTGRES_DB must not name a libpq connection string" },
-    @{ Name = "database role mismatch"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://other:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL user must match POSTGRES_USER" },
-    @{ Name = "database password mismatch"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist:wrong%2Dpassword@postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL credentials must match POSTGRES_USER and POSTGRES_PASSWORD" }
+    @{ Name = "external database host"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@external-postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL must target the Compose PostgreSQL service" },
+    @{ Name = "database name omitted"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/?sslmode=disable"; Message = "DATABASE_URL must name a nonempty PostgreSQL database" },
+    @{ Name = "connection-string-shaped database name"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/host%3Devil?sslmode=disable"; Message = "DATABASE_URL must not name a libpq connection string" },
+    @{ Name = "database role mismatch"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://other:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL credentials must match its dedicated database role and password" },
+    @{ Name = "database password mismatch"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:wrong-password@postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL credentials must match its dedicated database role and password" },
+    @{ Name = "external migration database host"; Key = "MIGRATION_DATABASE_URL"; Line = "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@external-postgres:5432/remoteassist?sslmode=disable"; Message = "MIGRATION_DATABASE_URL must target the Compose PostgreSQL service" },
+    @{ Name = "migration database role mismatch"; Key = "MIGRATION_DATABASE_URL"; Line = "MIGRATION_DATABASE_URL=postgres://other:$migrationPassword@postgres:5432/remoteassist?sslmode=disable"; Message = "MIGRATION_DATABASE_URL credentials must match its dedicated database role and password" },
+    @{ Name = "migration database password mismatch"; Key = "MIGRATION_DATABASE_URL"; Line = "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:wrong-password@postgres:5432/remoteassist?sslmode=disable"; Message = "MIGRATION_DATABASE_URL credentials must match its dedicated database role and password" },
+    @{ Name = "runtime and migration database mismatch"; Key = "MIGRATION_DATABASE_URL"; Line = "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/other_database?sslmode=disable"; Message = "DATABASE_URL and MIGRATION_DATABASE_URL must target POSTGRES_DB" },
+    @{ Name = "signaling and bootstrap role reuse"; Key = "SIGNALING_DB_USER"; Line = "SIGNALING_DB_USER=remoteassist_admin"; Message = "POSTGRES_USER, MIGRATION_DB_USER, and SIGNALING_DB_USER must be distinct roles" }
   )) {
     $settingPattern = "^{0}=" -f [regex]::Escape($case.Key)
     $invalidFixture = @($fixture | Where-Object { $_ -notmatch $settingPattern }) + $case.Line
@@ -116,7 +129,7 @@ try {
       $settingLine = $fixture | Where-Object { $_ -like "$name=*" } | Select-Object -Last 1
       [Environment]::SetEnvironmentVariable($name, $settingLine.Substring($name.Length + 1), "Process")
     }
-    $env:DATABASE_URL = "postgres://other:$($postgresPassword.Replace('-', '%2D'))@postgres:5432/remoteassist?sslmode=disable"
+    $env:DATABASE_URL = "postgres://other:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
     $overrideRejected = $false
     try {
       & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
@@ -125,6 +138,21 @@ try {
     }
     if (!$overrideRejected) { throw "The verifier did not reject a process-level DATABASE_URL override." }
     Write-Host "PASS process-level DATABASE_URL overrides are rejected"
+
+    $configuredDatabaseLine = $fixture | Where-Object { $_ -like "DATABASE_URL=*" } | Select-Object -Last 1
+    [Environment]::SetEnvironmentVariable("DATABASE_URL", $configuredDatabaseLine.Substring("DATABASE_URL".Length + 1), "Process")
+
+    $env:MIGRATION_DATABASE_URL = "postgres://other:$migrationPassword@postgres:5432/remoteassist?sslmode=disable"
+    $migrationOverrideRejected = $false
+    try {
+      & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+    } catch {
+      $migrationOverrideRejected = $_.Exception.Message -like "*Effective migration setting 'MIGRATION_DATABASE_URL' differs from the deployment env file*"
+    }
+    if (!$migrationOverrideRejected) { throw "The verifier did not reject a process-level MIGRATION_DATABASE_URL override." }
+    Write-Host "PASS process-level MIGRATION_DATABASE_URL overrides are rejected"
+    $migrationDatabaseLine = $fixture | Where-Object { $_ -like "MIGRATION_DATABASE_URL=*" } | Select-Object -Last 1
+    [Environment]::SetEnvironmentVariable("MIGRATION_DATABASE_URL", $migrationDatabaseLine.Substring("MIGRATION_DATABASE_URL".Length + 1), "Process")
 
     $configuredDatabaseLine = $fixture | Where-Object { $_ -like "DATABASE_URL=*" } | Select-Object -Last 1
     [Environment]::SetEnvironmentVariable("DATABASE_URL", $configuredDatabaseLine.Substring("DATABASE_URL".Length + 1), "Process")

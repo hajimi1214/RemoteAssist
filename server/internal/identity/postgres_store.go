@@ -50,11 +50,11 @@ func withDefaultPostgresConnectTimeout(databaseURL string) string {
 }
 
 func (s *PostgresStore) CreateUser(ctx context.Context, user User) error {
-	if user.Role == "" {
-		user.Role = "user"
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO users (id, username, email, password_hash, created_at, updated_at, disabled_at, role) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		user.ID, user.Username, user.Email, user.PasswordHash, user.CreatedAt, user.UpdatedAt, user.DisabledAt, user.Role)
+	// Role assignment is intentionally omitted: the database default keeps new
+	// runtime-created accounts as regular users, and the runtime role does not
+	// need permission to set administrative roles.
+	_, err := s.db.ExecContext(ctx, `INSERT INTO users (id, username, email, password_hash, created_at, updated_at, disabled_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		user.ID, user.Username, user.Email, user.PasswordHash, user.CreatedAt, user.UpdatedAt, user.DisabledAt)
 	if err != nil {
 		return mapSQLError(err)
 	}

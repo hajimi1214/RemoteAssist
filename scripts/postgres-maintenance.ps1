@@ -22,12 +22,15 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
   $databaseName = [Uri]::UnescapeDataString($databaseUri.AbsolutePath.TrimStart('/'))
   $postgresDatabase = [string]$settings["POSTGRES_DB"]
   $userInfoParts = $databaseUri.UserInfo.Split(':', 2)
-  if ($userInfoParts.Count -ne 2 -or [Uri]::UnescapeDataString($userInfoParts[1]) -cne [string]$settings["POSTGRES_PASSWORD"]) {
-    throw "DATABASE_URL credentials must match POSTGRES_USER and POSTGRES_PASSWORD."
+  if ($userInfoParts.Count -ne 2 -or [Uri]::UnescapeDataString($userInfoParts[1]) -cne [string]$settings["SIGNALING_DB_PASSWORD"]) {
+    throw "DATABASE_URL credentials must match SIGNALING_DB_USER and SIGNALING_DB_PASSWORD."
   }
   $databaseUser = [Uri]::UnescapeDataString($userInfoParts[0])
-  $postgresUser = [string]$settings["POSTGRES_USER"]
-  if ($databaseUser -cne $postgresUser) { throw "DATABASE_URL user must match POSTGRES_USER." }
+  $signalingUser = [string]$settings["SIGNALING_DB_USER"]
+  if ($databaseUser -cne $signalingUser) { throw "DATABASE_URL user must match SIGNALING_DB_USER." }
+  if ($databaseUser -ceq [string]$settings["POSTGRES_USER"]) {
+    throw "DATABASE_URL must not use the PostgreSQL bootstrap administrator role."
+  }
 
   foreach ($identifier in @($databaseName, $databaseUser, $postgresDatabase)) {
     if ([string]::IsNullOrWhiteSpace($identifier) -or [System.Text.Encoding]::UTF8.GetByteCount($identifier) -gt 63 -or $identifier -match '[\x00-\x1F\x7F]') {
@@ -39,7 +42,12 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
     throw "PostgreSQL database names must not be libpq connection strings."
   }
 
-  return [pscustomobject]@{ DatabaseName = $databaseName; UserName = $databaseUser; PostgresDatabase = $postgresDatabase }
+  return [pscustomobject]@{
+    DatabaseName = $databaseName
+    UserName = $databaseUser
+    BootstrapUserName = [string]$settings["POSTGRES_USER"]
+    PostgresDatabase = $postgresDatabase
+  }
 }
 
 function Test-PlainPostgreSqlDumpHeader([string]$Path) {

@@ -22,7 +22,9 @@ foreach ($line in Get-Content -LiteralPath $EnvFile) {
   }
 }
 $required = @(
-  "PUBLIC_DOMAIN", "PUBLIC_BASE_URL", "POSTGRES_PASSWORD", "DATABASE_URL",
+  "PUBLIC_DOMAIN", "PUBLIC_BASE_URL", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
+  "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "MIGRATION_DATABASE_URL",
+  "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD", "DATABASE_URL",
   "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_REALM", "TURN_EXTERNAL_IP",
   "TURN_URLS", "TURN_SECRET", "APP_ORIGINS", "TRUSTED_PROXY_CIDRS"
 )
@@ -61,23 +63,56 @@ $databaseUri = $null
 if (![Uri]::TryCreate([string]$values["DATABASE_URL"], [UriKind]::Absolute, [ref]$databaseUri) -or $databaseUri.Scheme -notin @("postgres", "postgresql")) {
   throw "DATABASE_URL must be an absolute PostgreSQL connection URL."
 }
-if ($databaseUri.Host -cne "postgres" -or ($databaseUri.Port -ne -1 -and $databaseUri.Port -ne 5432)) {
-  throw "DATABASE_URL must target the Compose PostgreSQL service."
-}
-$databaseName = [Uri]::UnescapeDataString($databaseUri.AbsolutePath.TrimStart('/'))
-$databaseCredentials = $databaseUri.UserInfo.Split(':', 2)
-if ($databaseCredentials.Count -ne 2 -or [Uri]::UnescapeDataString($databaseCredentials[1]) -cne [string]$values["POSTGRES_PASSWORD"]) {
-  throw "DATABASE_URL credentials must match POSTGRES_USER and POSTGRES_PASSWORD."
-}
-$databaseUser = [Uri]::UnescapeDataString($databaseCredentials[0])
-if ($databaseUser -cne [string]$values["POSTGRES_USER"]) { throw "DATABASE_URL user must match POSTGRES_USER." }
-if ([string]::IsNullOrWhiteSpace($databaseName) -or [System.Text.Encoding]::UTF8.GetByteCount($databaseName) -gt 63 -or $databaseName -match '[\x00-\x1F\x7F]') {
-  throw "DATABASE_URL must name a nonempty PostgreSQL database of at most 63 UTF-8 bytes."
-}
 $postgresDatabase = [string]$values["POSTGRES_DB"]
-if ($databaseName.Contains('=') -or $postgresDatabase.Contains('=') -or
-    $databaseName -match '^(postgres|postgresql)://' -or $postgresDatabase -match '^(postgres|postgresql)://') {
-  throw "DATABASE_URL and POSTGRES_DB must not name a libpq connection string."
+foreach ($name in @("POSTGRES_USER", "MIGRATION_DB_USER", "SIGNALING_DB_USER", "POSTGRES_DB")) {
+  $identifier = [string]$values[$name]
+  if ([string]::IsNullOrWhiteSpace($identifier) -or [System.Text.Encoding]::UTF8.GetByteCount($identifier) -gt 63 -or $identifier -match '[\x00-\x1F\x7F]') {
+    throw "$name must be a nonempty PostgreSQL identifier of at most 63 UTF-8 bytes."
+  }
+  if ($identifier.Contains('=') -or $identifier -match '^(postgres|postgresql)://') {
+    throw "$name must not contain a libpq connection string."
+  }
+}
+$roleNames = @([string]$values["POSTGRES_USER"], [string]$values["MIGRATION_DB_USER"], [string]$values["SIGNALING_DB_USER"])
+if (@($roleNames | Select-Object -Unique).Count -ne 3) {
+  throw "POSTGRES_USER, MIGRATION_DB_USER, and SIGNALING_DB_USER must be distinct roles."
+}
+$databaseSecrets = @([string]$values["POSTGRES_PASSWORD"], [string]$values["MIGRATION_DB_PASSWORD"], [string]$values["SIGNALING_DB_PASSWORD"])
+foreach ($secret in $databaseSecrets) {
+  if ($secret.Length -lt 32) { throw "PostgreSQL bootstrap, migration, and signaling passwords must each contain at least 32 characters." }
+}
+if (@($databaseSecrets | Select-Object -Unique).Count -ne 3) {
+  throw "PostgreSQL bootstrap, migration, and signaling passwords must be distinct."
+}
+
+function Get-VerifiedDatabaseTarget([string]$Setting, [string]$ExpectedUser, [string]$ExpectedPassword) {
+  $uri = $null
+  $rawUrl = [string]$values[$Setting]
+  if (![Uri]::TryCreate($rawUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @("postgres", "postgresql")) {
+    throw "$Setting must be an absolute PostgreSQL connection URL."
+  }
+  if ($uri.Host -cne "postgres" -or ($uri.Port -ne -1 -and $uri.Port -ne 5432)) {
+    throw "$Setting must target the Compose PostgreSQL service."
+  }
+  $parts = $uri.UserInfo.Split(':', 2)
+  if ($parts.Count -ne 2 -or [Uri]::UnescapeDataString($parts[0]) -cne $ExpectedUser -or
+      [Uri]::UnescapeDataString($parts[1]) -cne $ExpectedPassword) {
+    throw "$Setting credentials must match its dedicated database role and password."
+  }
+  $name = [Uri]::UnescapeDataString($uri.AbsolutePath.TrimStart('/'))
+  if ([string]::IsNullOrWhiteSpace($name) -or [System.Text.Encoding]::UTF8.GetByteCount($name) -gt 63 -or $name -match '[\x00-\x1F\x7F]') {
+    throw "$Setting must name a nonempty PostgreSQL database of at most 63 UTF-8 bytes."
+  }
+  if ($name.Contains('=') -or $name -match '^(postgres|postgresql)://') {
+    throw "$Setting must not name a libpq connection string."
+  }
+  return [pscustomobject]@{ Uri = $uri; DatabaseName = $name; UserName = [Uri]::UnescapeDataString($parts[0]) }
+}
+
+$databaseTarget = Get-VerifiedDatabaseTarget "DATABASE_URL" ([string]$values["SIGNALING_DB_USER"]) ([string]$values["SIGNALING_DB_PASSWORD"])
+$migrationDatabaseTarget = Get-VerifiedDatabaseTarget "MIGRATION_DATABASE_URL" ([string]$values["MIGRATION_DB_USER"]) ([string]$values["MIGRATION_DB_PASSWORD"])
+if ($databaseTarget.DatabaseName -cne $postgresDatabase -or $migrationDatabaseTarget.DatabaseName -cne $postgresDatabase) {
+  throw "DATABASE_URL and MIGRATION_DATABASE_URL must target POSTGRES_DB."
 }
 $turnUrls = @(([string]$values["TURN_URLS"]).Split(',', [StringSplitOptions]::None) | ForEach-Object { $_.Trim() })
 if ($turnUrls.Count -eq 0 -or @($turnUrls | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
@@ -192,17 +227,19 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 
 # Inspect the effective config in memory: Compose environment overrides must not
 # silently point the advertised EIP/UDP range somewhere other than the verified file.
-$rendered = docker compose --env-file $EnvFile -f $composeFile config --format json 2>$null
+$rendered = docker compose --profile maintenance --env-file $EnvFile -f $composeFile config --format json 2>$null
 if ($LASTEXITCODE -ne 0) { throw "Docker Compose validation failed (exit $LASTEXITCODE)." }
 try { $compose = ($rendered -join "`n") | ConvertFrom-Json } catch { throw "Could not read rendered Docker Compose configuration." }
 $postgresNetworks = @($compose.services.postgres.networks.PSObject.Properties.Name)
 $signalingNetworks = @($compose.services.signaling.networks.PSObject.Properties.Name)
+$migrationNetworks = @($compose.services.'signaling-migrate'.networks.PSObject.Properties.Name)
 $caddyNetworks = @($compose.services.caddy.networks.PSObject.Properties.Name)
 $coturnNetworks = @($compose.services.coturn.networks.PSObject.Properties.Name)
 if ($compose.networks.database.internal -ne $true -or
     $postgresNetworks.Count -ne 1 -or $postgresNetworks[0] -cne "database" -or
     $signalingNetworks.Count -ne 2 -or
     "database" -cnotin $signalingNetworks -or "default" -cnotin $signalingNetworks -or
+    $migrationNetworks.Count -ne 1 -or $migrationNetworks[0] -cne "database" -or
     $caddyNetworks.Count -ne 1 -or $caddyNetworks[0] -cne "default" -or
     $coturnNetworks.Count -ne 1 -or $coturnNetworks[0] -cne "turn" -or
     $compose.networks.default.internal -eq $true -or
@@ -230,7 +267,11 @@ foreach ($arg in $expectedArgs) {
 }
 if ([string]$compose.services.postgres.environment.POSTGRES_DB -cne [string]$values["POSTGRES_DB"] -or
     [string]$compose.services.postgres.environment.POSTGRES_USER -cne [string]$values["POSTGRES_USER"] -or
-    [string]$compose.services.postgres.environment.POSTGRES_PASSWORD -cne [string]$values["POSTGRES_PASSWORD"]) {
+    [string]$compose.services.postgres.environment.POSTGRES_PASSWORD -cne [string]$values["POSTGRES_PASSWORD"] -or
+    [string]$compose.services.postgres.environment.MIGRATION_DB_USER -cne [string]$values["MIGRATION_DB_USER"] -or
+    [string]$compose.services.postgres.environment.MIGRATION_DB_PASSWORD -cne [string]$values["MIGRATION_DB_PASSWORD"] -or
+    [string]$compose.services.postgres.environment.SIGNALING_DB_USER -cne [string]$values["SIGNALING_DB_USER"] -or
+    [string]$compose.services.postgres.environment.SIGNALING_DB_PASSWORD -cne [string]$values["SIGNALING_DB_PASSWORD"]) {
   throw "Effective PostgreSQL initialization settings differ from the deployment env file. Check Compose overrides."
 }
 $expectedSignalingSettings = @{
@@ -257,6 +298,32 @@ foreach ($name in $expectedSignalingSettings.Keys) {
   if ($actual -cne $expectedSignalingSettings[$name]) {
     throw "Effective signaling setting '$name' differs from the deployment env file. Check Compose overrides."
   }
+}
+$signalingEnvironment = $compose.services.signaling.environment
+foreach ($name in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "MIGRATION_DATABASE_URL", "SIGNALING_DB_PASSWORD", "MIGRATION_DB_USER")) {
+  if ($signalingEnvironment.PSObject.Properties[$name]) {
+    throw "The signaling service must not receive bootstrap or migration credentials."
+  }
+}
+$migrationService = $compose.services.'signaling-migrate'
+$expectedMigrationSettings = @{
+  "MIGRATION_DATABASE_URL" = [string]$values["MIGRATION_DATABASE_URL"]
+  "SIGNALING_DB_USER" = [string]$values["SIGNALING_DB_USER"]
+}
+foreach ($name in $expectedMigrationSettings.Keys) {
+  $property = $migrationService.environment.PSObject.Properties[$name]
+  $actual = if ($property) { [string]$property.Value } else { "" }
+  if ($actual -cne $expectedMigrationSettings[$name]) {
+    throw "Effective migration setting '$name' differs from the deployment env file. Check Compose overrides."
+  }
+}
+foreach ($name in @("POSTGRES_PASSWORD", "DATABASE_URL", "SIGNALING_DB_PASSWORD", "MIGRATION_DB_PASSWORD")) {
+  if ($migrationService.environment.PSObject.Properties[$name]) {
+    throw "The one-shot migration service must not receive bootstrap or runtime connection credentials."
+  }
+}
+if ($migrationService.PSObject.Properties["ports"] -and $migrationService.ports) {
+  throw "The one-shot migration service must not publish host ports."
 }
 if ([string]$compose.services.caddy.environment.PUBLIC_DOMAIN -cne [string]$values["PUBLIC_DOMAIN"]) {
   throw "Effective Caddy HTTPS domain differs from the deployment env file. Check Compose overrides."

@@ -2,11 +2,19 @@
 
 The canonical PostgreSQL migrations live in `server/internal/database/migrations` and are embedded by the Go migration command. Matching SQL files are mirrored in `server/migrations` for deployment inspection. Migration tests verify the mirrored copies stay identical. Migrations execute in sorted filename order in one PostgreSQL transaction under an advisory lock. The runner records applied versions and provides no automatic down-migration.
 
+## Database roles
+
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are the bootstrap superuser created by the official PostgreSQL image. Keep them for database administration and backup/restore tools; this role retains database ownership. The `MIGRATION_DB_USER` role is a non-superuser that owns the RemoteAssist `public` schema objects and is used only by `signaling-migrate` through `MIGRATION_DATABASE_URL`. The long-running service connects with the separate `SIGNALING_DB_USER` in `DATABASE_URL`; this role owns neither the database nor application objects and has no schema `CREATE`, superuser, role-management, database-creation, temporary-table or replication rights.
+
+The runtime ACL is limited to the current API: read users, devices, refresh tokens and migration versions; insert users without setting the `role` column; insert tokens, devices and audit logs; update token revocation and the device fields required for registration, notes, heartbeat and revocation. It has no `DELETE` permission and no permission on `remote_sessions`, which currently has no PostgreSQL-backed API. When a migration adds runtime SQL access to a table or column, update and review the grant list as part of that migration.
+
+The PostgreSQL image hook creates the two non-superuser roles only on a new volume. For an existing data volume, keep the existing bootstrap username/password, back up first, stop signaling and run `scripts/upgrade-postgres-roles.ps1`; see the [existing-volume upgrade instructions](public-server-deployment.md#upgrade-an-existing-postgresql-volume). Do not rely on changing `POSTGRES_USER` or the init script to modify an initialized cluster.
+
 Run `scripts/test-postgres-maintenance.ps1` to exercise local dump-header and Compose database-target validation without connecting to PostgreSQL.
 
 Migration 003 adds case-insensitive unique indexes for usernames and email addresses after the existing migration 002 adds user roles. It checks for case-folded duplicates before creating the indexes and fails with an actionable error without renaming or deleting accounts if conflicts exist. Normalize or resolve any such legacy accounts before retrying deployment.
 
-Migrations 001–003 were exercised through the Go migration runner against a temporary PostgreSQL 18.2 Windows server bound only to `127.0.0.1`. Clean repeat application, case-insensitive uniqueness, separate legacy duplicate username/email preflight failures, and transactional rollback without partial schema changes were checked. On 2026-11-30, an isolated Docker Compose PostgreSQL 16.16 instance also applied all three migrations during signaling startup. A backup restored the migration records and a disposable signaling-API account into a separate empty recovery database. This verifies the documented local Compose path on that host. Production deployment and operator-owned infrastructure remain unverified.
+Migrations 001–003 were exercised through the Go migration runner against a temporary PostgreSQL 18.2 Windows server bound only to `127.0.0.1`. Clean repeat application, case-insensitive uniqueness, separate legacy duplicate username/email preflight failures, and transactional rollback without partial schema changes were checked. On 2026-11-30, before role separation, an isolated Docker Compose PostgreSQL 16.16 instance applied all three migrations during signaling startup and restored migration records and a disposable API account into a separate recovery database. The current Compose flow runs the separate one-shot migrator first; automated role-isolation and restore checks are tracked in the verification matrix. Production deployment and operator-owned infrastructure remain unverified.
 
 ## Tables
 
@@ -21,15 +29,18 @@ The database must not save screen content, screenshots, video, keyboard content,
 ## Migration
 
 ```powershell
-$env:DATABASE_URL="postgres://remoteassist:replace-with-random-postgres-password@localhost:5432/remoteassist?sslmode=disable"
+$env:MIGRATION_DATABASE_URL="postgres://remoteassist_migrator:replace-with-random-migration-password@localhost:5432/remoteassist?sslmode=disable"
+$env:SIGNALING_DB_USER="remoteassist_app"
 .\scripts\migrate-db.ps1
 ```
 
 Docker deployment:
 
 ```powershell
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
 ```
+
+The migration role and runtime role must already exist and be distinct from the bootstrap superuser. The migration command applies DDL through `MIGRATION_DATABASE_URL`, then reconciles the least-privilege ACL for `SIGNALING_DB_USER`. The signaling service receives only `DATABASE_URL`; it performs a read-only version check on startup and exits if required migrations are missing.
 
 Deployment database names must not contain `=` or start with `postgres://` or `postgresql://`. libpq treats those values as connection strings during PostgreSQL initialization, so the deployment verifier rejects them.
 
@@ -39,7 +50,7 @@ Deployment database names must not contain `=` or start with `postgres://` or `p
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.sql
 ```
 
-The script takes the database named by `DATABASE_URL` after validating its Compose host, database, user and password against the PostgreSQL service settings. It locks the requested output path while the dump is running, writes a plain-SQL dump to a temporary file and replaces the requested output only after `pg_dump` exits successfully and the dump header is verified. A zero-byte sidecar `.lock` file remains beside the output so concurrent PowerShell sessions can coordinate through an exclusive file handle. The backup contains account and device records and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git.
+The script takes the database named by `DATABASE_URL` after validating its Compose host and database. It connects to PostgreSQL with the separate bootstrap administrator credential for a complete dump. It locks the requested output path while the dump is running, writes a plain-SQL dump to a temporary file and replaces the requested output only after `pg_dump` exits successfully and the dump header is verified. A zero-byte sidecar `.lock` file remains beside the output so concurrent PowerShell sessions can coordinate through an exclusive file handle. The backup contains account and device records and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git.
 
 ## Restore
 
@@ -47,4 +58,4 @@ The script takes the database named by `DATABASE_URL` after validating its Compo
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
 ```
 
-Stop the signaling service before restoring. The target database must be empty. By default, restore targets the database named by `DATABASE_URL`; supply `-DatabaseName` for a separate recovery target on the Compose PostgreSQL service. Restore uses `ON_ERROR_STOP` and one SQL transaction; a SQL error returns a nonzero result and rolls the transaction back. The script does not drop or recreate a database, so existing tables and rows remain in place if restoration fails. If signaling will use a separately created recovery database, set both `DATABASE_URL` and `POSTGRES_DB` to that database and run the deployment verifier before recreating signaling. Changing `POSTGRES_DB` on an initialized PostgreSQL volume does not create a database; use `createdb` first.
+Stop the signaling service before restoring. The target must be an empty, dedicated RemoteAssist database; this also applies when `-DatabaseName` selects a recovery target. Its `public` schema must contain only RemoteAssist objects. The provisioner checks that boundary, takes ownership of all relations in `public`, and revokes `CREATE` and `TEMP` from `PUBLIC` on the target database. Do not restore into a database or schema shared with another application. By default, restore targets the database named by `DATABASE_URL`; supply `-DatabaseName` for a separate recovery target on the Compose PostgreSQL service. Restore uses the bootstrap administrator, `ON_ERROR_STOP` and one SQL transaction; a SQL error returns a nonzero result and rolls the transaction back. The script does not drop or recreate a database, so existing tables and rows remain in place if restoration fails. After a successful restore it reapplies RemoteAssist schema ownership and runtime ACLs to the selected target. If signaling will use a separately created recovery database, set `DATABASE_URL`, `MIGRATION_DATABASE_URL` and `POSTGRES_DB` to that database and run the deployment verifier and one-shot migrator before recreating signaling. Changing `POSTGRES_DB` on an initialized PostgreSQL volume does not create a database; use `createdb` first.

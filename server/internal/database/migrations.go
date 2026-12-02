@@ -61,3 +61,41 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 	}
 	return tx.Commit()
 }
+
+// VerifyMigrations checks that the schema has exactly the migration set
+// supported by this binary. Runtime signaling connections use this read-only
+// check so they can fail closed without receiving schema modification rights.
+func VerifyMigrations(ctx context.Context, db *sql.DB) error {
+	expected, err := Files()
+	if err != nil {
+		return err
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read schema migration state: %w", err)
+	}
+	defer rows.Close()
+
+	index := 0
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			return fmt.Errorf("read schema migration version: %w", err)
+		}
+		if index >= len(expected) {
+			return fmt.Errorf("database schema contains unsupported migration %q", version)
+		}
+		if version != expected[index] {
+			return fmt.Errorf("database schema migration mismatch at %d: got %q, want %q", index, version, expected[index])
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read schema migration state: %w", err)
+	}
+	if index != len(expected) {
+		return fmt.Errorf("database schema is missing migration %q; run the signaling migration command before startup", expected[index])
+	}
+	return nil
+}

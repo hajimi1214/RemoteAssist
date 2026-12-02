@@ -10,15 +10,17 @@ notepad deploy/.env
 ./scripts/verify-deploy-config.ps1
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
 ```
 
 The final `--wait` checks the health of PostgreSQL, signaling, Coturn and Caddy before the command returns.
 
-The explicit migration command validates the database before signaling is started. Signaling also runs the same embedded, advisory-locked migrations during startup, so a later service restart safely checks for unapplied migrations. For version upgrades, configuration changes, and rollback limits, follow the [deployment upgrade procedure](../docs/public-server-deployment.md#upgrade).
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are the PostgreSQL bootstrap administrator credentials. Keep them available for maintenance, backup and restore. Signaling uses the separate `SIGNALING_DB_USER` credentials in `DATABASE_URL`; this role has only the table and column permissions required by the API. The one-shot `signaling-migrate` service alone receives `MIGRATION_DATABASE_URL` and `SIGNALING_DB_USER`. It applies migrations and grants the runtime ACLs before signaling starts. The long-running signaling process checks the migration versions and exits if they are missing; it never applies DDL itself.
 
-Compose isolates PostgreSQL on an internal `database` network shared only with signaling. Caddy and signaling share the proxy network, while Caddy has no direct network path to PostgreSQL. Coturn remains on its separate TURN relay network. Signaling is the only service attached to both the database and proxy networks.
+Compose isolates PostgreSQL and the one-shot migrator on the internal `database` network. Caddy and signaling share the proxy network, while Caddy has no direct network path to PostgreSQL. Coturn remains on its separate TURN relay network. Signaling is the only long-running service attached to both the database and proxy networks.
+
+For an existing PostgreSQL volume, do not expect the image initialization script to update roles. Keep the existing bootstrap username and password, add the migration/runtime role settings to `deploy/.env`, back up the database, and follow the explicit [existing-volume upgrade procedure](../docs/public-server-deployment.md#upgrade-an-existing-postgresql-volume).
 
 ## Stop
 
@@ -46,7 +48,9 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.sql
 ```
 
-Restore into an empty database after stopping the signaling service. See the [database operations guide](../docs/database.md) for the transaction and backup-file handling behavior.
+Restore into an empty, dedicated RemoteAssist database after stopping the signaling service. If you use `-DatabaseName`, that recovery database must also be dedicated, and its `public` schema must contain only RemoteAssist objects. See the [database operations guide](../docs/database.md) for the transaction and backup-file handling behavior.
+
+The restore script uses the bootstrap administrator to restore the SQL dump and then reapplies the RemoteAssist schema ownership and runtime role grants to the selected target database. The provisioner takes ownership of all relations in `public` and revokes database-level `CREATE` and `TEMP` from `PUBLIC`.
 
 ## Health
 

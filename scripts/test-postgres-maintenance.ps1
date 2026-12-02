@@ -10,6 +10,8 @@ $backupPath = Join-Path $fixtureDirectory "valid-backup.sql"
 $badInputPath = Join-Path $fixtureDirectory "invalid-backup.sql"
 $badOutputPath = Join-Path $fixtureDirectory "preserved-backup.sql"
 $postgresPassword = "test-only-password"
+$migrationPassword = "test-only-migration-password"
+$signalingPassword = "test-only-signaling-password"
 if (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf) {
   throw "Refusing to modify an existing deployment env file: $temporaryDeployEnv"
 }
@@ -63,14 +65,20 @@ func require(value, label string) {
 
 func main() {
     if logPath := os.Getenv("REMOTEASSIST_TEST_DOCKER_ARGS"); logPath != "" {
-        if err := os.WriteFile(logPath, []byte(strings.Join(os.Args[1:], "\n")), 0600); err != nil { os.Exit(74) }
+        file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+        if err != nil { os.Exit(74) }
+        if _, err := fmt.Fprintln(file, strings.Join(os.Args[1:], "\n")); err != nil { file.Close(); os.Exit(74) }
+        file.Close()
     }
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
+    if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
+        require("REMOTEASSIST_TARGET_DATABASE=remoteassist_restore-v2", "role provisioning target database environment")
+        return
+    }
     if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" {
         require("BACKUP_DATABASE=remoteassist-backup-db", "backup database environment")
-        require("BACKUP_USERNAME=remoteassist", "backup role environment")
         arguments := strings.Join(os.Args[1:], "\n")
-        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password") || strings.Contains(arguments, "--dbname") {
+        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password --username=\"$POSTGRES_USER\"") || strings.Contains(arguments, "--dbname") {
             fmt.Fprintln(os.Stderr, "mock Docker missing safe pg_dump password/database configuration")
             os.Exit(64)
         }
@@ -94,9 +102,8 @@ func main() {
     }
     if mode == "restore" || mode == "restore-failure" {
         require("RESTORE_DATABASE=remoteassist_restore-v2", "recovery database environment")
-        require("RESTORE_USERNAME=remoteassist", "restore role environment")
         arguments := strings.Join(os.Args[1:], "\n")
-        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$RESTORE_DATABASE\"; exec psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=on") || strings.Contains(arguments, "--dbname") {
+        if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$RESTORE_DATABASE\"; exec psql --no-psqlrc --single-transaction --set ON_ERROR_STOP=on --username=\"$POSTGRES_USER\"") || strings.Contains(arguments, "--dbname") {
             fmt.Fprintln(os.Stderr, "mock Docker missing safe psql password/database/transaction configuration")
             os.Exit(64)
         }
@@ -113,19 +120,24 @@ func main() {
 
 try {
   $validSettings = @(
-    "POSTGRES_USER=remoteassist",
+    "POSTGRES_USER=remoteassist_admin",
     "POSTGRES_DB=remoteassist",
     "POSTGRES_PASSWORD=$postgresPassword",
-    "DATABASE_URL=postgres://remoteassist:$postgresPassword@postgres:5432/remoteassist?sslmode=disable"
+    "MIGRATION_DB_USER=remoteassist_migrator",
+    "MIGRATION_DB_PASSWORD=$migrationPassword",
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist?sslmode=disable",
+    "SIGNALING_DB_USER=remoteassist_app",
+    "SIGNALING_DB_PASSWORD=$signalingPassword",
+    "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
   )
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $validSettings, [System.Text.UTF8Encoding]::new($false))
   $databaseTarget = Get-ComposePostgresTarget $deploymentEnvPath
-  if ($databaseTarget.DatabaseName -cne "remoteassist" -or $databaseTarget.UserName -cne "remoteassist") {
+  if ($databaseTarget.DatabaseName -cne "remoteassist" -or $databaseTarget.UserName -cne "remoteassist_app" -or $databaseTarget.BootstrapUserName -cne "remoteassist_admin") {
     throw "PostgreSQL maintenance did not select the configured Compose database and role."
   }
   Write-Host "PASS DATABASE_URL selects the matching Compose PostgreSQL target"
 
-  $settingsWithRecoveryDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], "DATABASE_URL=postgres://remoteassist:test-only-password@postgres:5432/remoteassist_restore-v2?sslmode=disable")
+  $settingsWithRecoveryDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithRecoveryDatabase, [System.Text.UTF8Encoding]::new($false))
   $recoveryTarget = Get-ComposePostgresTarget $deploymentEnvPath
   if ($recoveryTarget.DatabaseName -cne "remoteassist_restore-v2" -or $recoveryTarget.PostgresDatabase -cne "remoteassist") {
@@ -133,23 +145,23 @@ try {
   }
 
   foreach ($databasePath in @("host%3Devil", "postgresql%3A%2F%2Fevil")) {
-    $databaseConnectionString = "DATABASE_URL=postgres://remoteassist:test-only-password@postgres:5432/$databasePath"
-    $settingsWithConnectionStringDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $databaseConnectionString)
+    $databaseConnectionString = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/$databasePath"
+    $settingsWithConnectionStringDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], $databaseConnectionString)
     [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithConnectionStringDatabase, [System.Text.UTF8Encoding]::new($false))
     Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "PostgreSQL database names must not be libpq connection strings"
   }
 
-  $settingsWithExternalHost = @($validSettings[0], $validSettings[1], $validSettings[2], "DATABASE_URL=postgres://remoteassist:test-only-password@external-postgres:5432/remoteassist")
+  $settingsWithExternalHost = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@external-postgres:5432/remoteassist")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithExternalHost, [System.Text.UTF8Encoding]::new($false))
   Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL must target the PostgreSQL service"
 
-  $settingsWithWrongUser = @("POSTGRES_USER=other", $validSettings[1], $validSettings[2], $validSettings[3])
+  $settingsWithWrongUser = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://other:$signalingPassword@postgres:5432/remoteassist")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithWrongUser, [System.Text.UTF8Encoding]::new($false))
-  Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL user must match POSTGRES_USER"
+  Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL user must match SIGNALING_DB_USER"
 
-  $settingsWithWrongPassword = @($validSettings[0], $validSettings[1], "POSTGRES_PASSWORD=expected-password", "DATABASE_URL=postgres://remoteassist:wrong-password@postgres:5432/remoteassist")
+  $settingsWithWrongPassword = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:wrong-password@postgres:5432/remoteassist")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithWrongPassword, [System.Text.UTF8Encoding]::new($false))
-  Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL credentials must match POSTGRES_USER and POSTGRES_PASSWORD"
+  Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL credentials must match SIGNALING_DB_USER and SIGNALING_DB_PASSWORD"
 
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $validSettings, [System.Text.UTF8Encoding]::new($false))
   $validHeader = @(
@@ -207,10 +219,15 @@ try {
     }
 
     $specialDatabaseSettings = @(
-      "POSTGRES_USER=remoteassist",
+      "POSTGRES_USER=remoteassist_admin",
       "POSTGRES_DB=remoteassist-backup-db",
       "POSTGRES_PASSWORD=$postgresPassword",
-      "DATABASE_URL=postgres://remoteassist:$postgresPassword@postgres:5432/remoteassist-backup-db?sslmode=disable"
+      "MIGRATION_DB_USER=remoteassist_migrator",
+      "MIGRATION_DB_PASSWORD=$migrationPassword",
+      "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist-backup-db?sslmode=disable",
+      "SIGNALING_DB_USER=remoteassist_app",
+      "SIGNALING_DB_PASSWORD=$signalingPassword",
+      "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist-backup-db?sslmode=disable"
     )
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $specialDatabaseSettings, [System.Text.UTF8Encoding]::new($false))
     $env:PATH = "$mockRoot;$previousPath"
@@ -223,7 +240,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or !(Test-PlainPostgreSqlDumpHeader $mockBackupPath)) {
       throw "Backup wrapper rejected valid mocked pg_dump output."
     }
-    Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword)
+    Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     Write-Host "PASS pg_dump invocation uses the configured database without exposing its password in process arguments"
 
     $oldBackup = "old-backup-before-failed-pg-dump"
@@ -333,7 +350,7 @@ try {
     & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
     if ($LASTEXITCODE -ne 0) { throw "Mock transactional restore failed with exit $LASTEXITCODE." }
     $restoreArguments = Get-Content -LiteralPath $mockArgumentsPath
-    Assert-NoProcessSecrets -CommandLines $restoreArguments -Secrets @($postgresPassword)
+    Assert-NoProcessSecrets -CommandLines $restoreArguments -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     if ($restoreArguments -notcontains "RESTORE_DATABASE=remoteassist_restore-v2" -or
         !($restoreArguments | Where-Object { $_ -like '*export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$RESTORE_DATABASE"; exec psql*--single-transaction*--set ON_ERROR_STOP=on*' })) {
       throw "Restore wrapper omitted its internal password setup, requested database or atomic SQL transaction flags."

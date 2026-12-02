@@ -110,7 +110,11 @@ func identityStoreFromConfig(ctx context.Context, cfg config.Config, logger *slo
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := database.RunMigrations(ctx, db); err != nil {
+	if err := database.VerifyMigrations(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	if err := database.VerifyRuntimePermissions(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, nil, err
 	}

@@ -31,7 +31,7 @@ ECS 负责登录、设备在线状态和连接协商。游戏继续在被控 Win
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml config --quiet
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /signaling-migrate signaling
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
 ```
 

@@ -72,7 +72,7 @@ setup() {
 		exit 1
 	fi
 
-	local owner_token postgres_password jwt_secret refresh_secret turn_secret acceptance_id acceptance_password acceptance_fingerprint
+	local owner_token postgres_password migration_password signaling_password jwt_secret refresh_secret turn_secret acceptance_id acceptance_password acceptance_fingerprint
 	owner_token="$(openssl rand -hex 32)"
 	mkdir -m 700 -- "$temporary_root"
 	printf '%s\n' "$owner_token" >"$ownership_marker"
@@ -83,6 +83,8 @@ setup() {
 	fi
 
 	postgres_password="$(openssl rand -hex 32)"
+	migration_password="$(openssl rand -hex 32)"
+	signaling_password="$(openssl rand -hex 32)"
 	jwt_secret="$(openssl rand -hex 32)"
 	refresh_secret="$(openssl rand -hex 32)"
 	turn_secret="$(openssl rand -hex 32)"
@@ -104,9 +106,14 @@ APP_ORIGINS=http://tauri.localhost,https://tauri.localhost,tauri://localhost
 STUN_URLS=
 LOG_LEVEL=info
 POSTGRES_DB=ra_acceptance
-POSTGRES_USER=ra_acceptance
+POSTGRES_USER=ra_bootstrap
 POSTGRES_PASSWORD=$postgres_password
-DATABASE_URL=postgres://ra_acceptance:$postgres_password@postgres:5432/ra_acceptance?sslmode=disable
+MIGRATION_DB_USER=ra_migrator
+MIGRATION_DB_PASSWORD=$migration_password
+MIGRATION_DATABASE_URL=postgres://ra_migrator:$migration_password@postgres:5432/ra_acceptance?sslmode=disable
+SIGNALING_DB_USER=ra_app
+SIGNALING_DB_PASSWORD=$signaling_password
+DATABASE_URL=postgres://ra_app:$signaling_password@postgres:5432/ra_acceptance?sslmode=disable
 JWT_SECRET=$jwt_secret
 REFRESH_TOKEN_SECRET=$refresh_secret
 TURN_REALM=remoteassist.test
@@ -130,21 +137,25 @@ EOF
 start_services() {
 	require_project_ownership
 
-	if ! compose config --format json | jq -e '
+	if ! compose --profile maintenance config --format json | jq -e '
     .networks.default.internal == true and
     .networks.database.internal == true and
     .networks.turn.internal == true and
     ((.services.postgres.networks | keys) == ["database"]) and
+    ((.services."signaling-migrate".networks | keys) == ["database"]) and
     ((.services.signaling.networks | keys | sort) == ["database", "default"]) and
     ((.services.caddy.networks | keys) == ["default"]) and
     ((.services.coturn.networks | keys) == ["turn"]) and
-    ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
+    ([.services.postgres.ports // [], .services."signaling-migrate".ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
   ' >/dev/null; then
 		printf 'FAIL runtime Compose config must use internal networks and publish no host ports\n' >&2
 		exit 1
 	fi
 
-	compose up --detach --build --wait --wait-timeout 240 postgres signaling coturn
+	compose up --detach --build --wait --wait-timeout 240 postgres coturn
+	compose build signaling-migrate >/dev/null
+	compose run --rm --no-deps signaling-migrate >/dev/null
+	compose up --detach --build --wait --wait-timeout 240 signaling
 
 	for network_name in "${project}_default" "${project}_database" "${project}_turn"; do
 		network_internal="$(docker network inspect --format '{{.Internal}}' "$network_name")"
@@ -218,7 +229,7 @@ verify_signaling_health() {
 verify_migrations() {
 	local migrations expected_migrations
 	require_project_ownership
-	migrations="$(compose exec -T postgres psql -U ra_acceptance -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
+	migrations="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
 	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql'
 	if [[ "$migrations" != "$expected_migrations" ]]; then
 		printf 'FAIL signaling migration records did not match the expected set\n' >&2
@@ -228,9 +239,46 @@ verify_migrations() {
 	printf 'PASS signaling migration records 001–003\n'
 }
 
+verify_runtime_database_permissions() {
+	local role_flags membership_count schema_create database_create role_insert role_update table_delete migration_schema_owner
+	require_project_ownership
+	role_flags="$(compose exec -T postgres psql -U ra_bootstrap -d postgres -At -F ':' -c "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolinherit FROM pg_roles WHERE rolname = 'ra_app'")"
+	if [[ "$role_flags" != 'f:f:f:f:f:f' ]]; then
+		printf 'FAIL signaling PostgreSQL role has cluster-level or inherited privileges\n' >&2
+		exit 1
+	fi
+	membership_count="$(compose exec -T postgres psql -U ra_bootstrap -d postgres -At -c "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'ra_app'")"
+	if [[ "$membership_count" != '0' ]]; then
+		printf 'FAIL signaling PostgreSQL role inherits another role\n' >&2
+		exit 1
+	fi
+	schema_create="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_schema_privilege('ra_app', 'public', 'CREATE')")"
+	database_create="$(compose exec -T postgres psql -U ra_bootstrap -d postgres -At -c "SELECT has_database_privilege('ra_app', 'ra_acceptance', 'CREATE')")"
+	role_insert="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_column_privilege('ra_app', 'public.users', 'role', 'INSERT')")"
+	role_update="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_column_privilege('ra_app', 'public.users', 'role', 'UPDATE')")"
+	table_delete="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT has_table_privilege('ra_app', 'public.users', 'DELETE')")"
+	migration_schema_owner="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'")"
+	if [[ "$schema_create" != false || "$database_create" != false || "$role_insert" != false || "$role_update" != false || "$table_delete" != false || "$migration_schema_owner" != 'ra_migrator' ]]; then
+		printf 'FAIL PostgreSQL runtime privileges or migration schema ownership exceed the least-privilege contract\n' >&2
+		exit 1
+	fi
+	if compose exec -T postgres psql -U ra_app -d ra_acceptance -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.runtime_must_not_create(id integer)' >/dev/null 2>&1; then
+		printf 'FAIL signaling PostgreSQL role created a table\n' >&2
+		exit 1
+	fi
+	compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 -c 'GRANT UPDATE (password_hash) ON public.users TO ra_app' >/dev/null
+	if compose run --rm --no-deps signaling >/dev/null 2>&1; then
+		printf 'FAIL signaling started while the runtime role had an unauthorized password_hash grant\n' >&2
+		exit 1
+	fi
+	compose run --rm --no-deps signaling-migrate >/dev/null
+	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
+	printf 'PASS signaling role is DML-only, cannot assign admin roles, and has no cluster role membership\n'
+}
+
 verify_persistent_api_data() {
 	local username email password fingerprint registration_payload registration_response access_token
-	local device_payload device_response device_id login_payload login_response login_access_token devices_response
+	local device_payload device_response device_id login_payload login_response login_access_token devices_response created_role
 	require_project_ownership
 
 	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
@@ -261,6 +309,11 @@ verify_persistent_api_data() {
 		printf 'FAIL signaling API device registration returned no device id\n' >&2
 		exit 1
 	fi
+	created_role="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c "SELECT role FROM users WHERE username = '$username'")"
+	if [[ "$created_role" != 'user' ]]; then
+		printf 'FAIL runtime account creation assigned a non-user database role\n' >&2
+		exit 1
+	fi
 
 	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
 
@@ -289,7 +342,7 @@ verify_persistent_api_data() {
 }
 
 verify_backup_restore() {
-	local username password fingerprint device_id recovery_database backup_path replacement_path postgres_password
+	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password
 	local database_exists restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 
@@ -297,8 +350,9 @@ verify_backup_restore() {
 	password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
 	fingerprint="$(sed -n 's/^ACCEPTANCE_DEVICE_FINGERPRINT=//p' "$environment_file")"
 	device_id="$(sed -n 's/^ACCEPTANCE_DEVICE_ID=//p' "$environment_file")"
-	postgres_password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$environment_file")"
-	if [[ -z "$username" || -z "$password" || -z "$fingerprint" || -z "$device_id" || -z "$postgres_password" ]]; then
+	migration_password="$(sed -n 's/^MIGRATION_DB_PASSWORD=//p' "$environment_file")"
+	signaling_password="$(sed -n 's/^SIGNALING_DB_PASSWORD=//p' "$environment_file")"
+	if [[ -z "$username" || -z "$password" || -z "$fingerprint" || -z "$device_id" || -z "$migration_password" || -z "$signaling_password" ]]; then
 		printf 'FAIL isolated backup/restore credentials were not prepared\n' >&2
 		exit 1
 	fi
@@ -311,13 +365,13 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	database_exists="$(compose exec -T postgres psql -X -U ra_acceptance -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = '$recovery_database'")"
+	database_exists="$(compose exec -T postgres psql -X -U ra_bootstrap -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = '$recovery_database'")"
 	if [[ -n "$database_exists" ]]; then
 		printf 'FAIL isolated recovery database already exists\n' >&2
 		exit 1
 	fi
 
-	if ! compose exec -T postgres pg_dump --no-owner --no-privileges -U ra_acceptance -d ra_acceptance >"$backup_path"; then
+	if ! compose exec -T postgres pg_dump --no-owner --no-privileges -U ra_bootstrap -d ra_acceptance >"$backup_path"; then
 		printf 'FAIL PostgreSQL backup command failed\n' >&2
 		exit 1
 	fi
@@ -327,16 +381,20 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	if ! compose exec -T postgres createdb -U ra_acceptance --maintenance-db=postgres "$recovery_database" >/dev/null; then
+	if ! compose exec -T postgres createdb -U ra_bootstrap --maintenance-db=postgres "$recovery_database" >/dev/null; then
 		printf 'FAIL isolated recovery database creation failed\n' >&2
 		exit 1
 	fi
-	if ! compose exec -T postgres psql -X -U ra_acceptance -d "$recovery_database" --set ON_ERROR_STOP=on --single-transaction <"$backup_path" >/dev/null 2>&1; then
+	if ! compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" --set ON_ERROR_STOP=on --single-transaction <"$backup_path" >/dev/null 2>&1; then
 		printf 'FAIL PostgreSQL restore into the empty recovery database failed\n' >&2
 		exit 1
 	fi
+	if ! compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null; then
+		printf 'FAIL recovery database roles and ownership could not be reconciled\n' >&2
+		exit 1
+	fi
 
-	restored_records="$(compose exec -T postgres psql -X -U ra_acceptance -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
+	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
 	if [[ "$restored_records" != '3:1:1' ]]; then
 		printf 'FAIL restored database did not contain the expected migrations, account and device\n' >&2
 		exit 1
@@ -345,8 +403,10 @@ verify_backup_restore() {
 	if ! while IFS= read -r line || [[ -n "$line" ]]; do
 		if [[ "$line" == POSTGRES_DB=* ]]; then
 			printf 'POSTGRES_DB=%s\n' "$recovery_database"
+		elif [[ "$line" == MIGRATION_DATABASE_URL=* ]]; then
+			printf 'MIGRATION_DATABASE_URL=postgres://ra_migrator:%s@postgres:5432/%s?sslmode=disable\n' "$migration_password" "$recovery_database"
 		elif [[ "$line" == DATABASE_URL=* ]]; then
-			printf 'DATABASE_URL=postgres://ra_acceptance:%s@postgres:5432/%s?sslmode=disable\n' "$postgres_password" "$recovery_database"
+			printf 'DATABASE_URL=postgres://ra_app:%s@postgres:5432/%s?sslmode=disable\n' "$signaling_password" "$recovery_database"
 		else
 			printf '%s\n' "$line"
 		fi
@@ -356,6 +416,7 @@ verify_backup_restore() {
 	fi
 	chmod 600 "$replacement_path"
 	mv -- "$replacement_path" "$environment_file"
+	compose run --rm --no-deps signaling-migrate >/dev/null
 	compose up --detach --force-recreate --no-deps --wait --wait-timeout 120 signaling >/dev/null
 
 	login_payload="$(jq -cn --arg username "$username" --arg password "$password" '{login:$username,password:$password}')"
@@ -472,12 +533,13 @@ start) start_services ;;
 verify-health) verify_service_health ;;
 verify-signaling-health) verify_signaling_health ;;
 verify-migrations) verify_migrations ;;
+verify-runtime-database-permissions) verify_runtime_database_permissions ;;
 verify-api-persistence) verify_persistent_api_data ;;
 verify-backup-restore) verify_backup_restore ;;
 recovery) verify_database_recovery ;;
 cleanup) cleanup ;;
 *)
-	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-api-persistence|verify-backup-restore|recovery|cleanup}\n' "$0" >&2
+	printf 'Usage: %s {setup|start|verify-health|verify-signaling-health|verify-migrations|verify-runtime-database-permissions|verify-api-persistence|verify-backup-restore|recovery|cleanup}\n' "$0" >&2
 	exit 2
 	;;
 esac

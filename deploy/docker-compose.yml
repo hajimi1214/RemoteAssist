@@ -6,13 +6,41 @@ services:
       POSTGRES_DB: "${POSTGRES_DB}"
       POSTGRES_USER: "${POSTGRES_USER}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      MIGRATION_DB_USER: "${MIGRATION_DB_USER}"
+      MIGRATION_DB_PASSWORD: "${MIGRATION_DB_PASSWORD}"
+      SIGNALING_DB_USER: "${SIGNALING_DB_USER}"
+      SIGNALING_DB_PASSWORD: "${SIGNALING_DB_PASSWORD}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./postgres/10-remoteassist-roles.sh:/docker-entrypoint-initdb.d/10-remoteassist-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 30s
       timeout: 5s
       retries: 5
+    networks:
+      - database
+
+  signaling-migrate:
+    build:
+      context: ../server
+    image: remoteassist-signaling:${REMOTEASSIST_VERSION:-local}
+    entrypoint: ["/signaling-migrate"]
+    profiles: ["maintenance"]
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 16
+    mem_limit: 256m
+    environment:
+      MIGRATION_DATABASE_URL: "${MIGRATION_DATABASE_URL}"
+      SIGNALING_DB_USER: "${SIGNALING_DB_USER}"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - database
 

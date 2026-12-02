@@ -1,9 +1,73 @@
 package identity
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"net/url"
+	"strings"
 	"testing"
 )
+
+func TestPostgresCreateUserDoesNotInsertRole(t *testing.T) {
+	capture := &execCapture{}
+	db := sql.OpenDB(execCaptureConnector{capture: capture})
+	t.Cleanup(func() { _ = db.Close() })
+
+	store := NewPostgresStore(db)
+	if err := store.CreateUser(context.Background(), User{
+		ID:           "user-id",
+		Username:     "example",
+		Email:        "example@example.test",
+		PasswordHash: "hash",
+		Role:         "admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(strings.ToLower(capture.query), "role") || strings.Contains(capture.query, "$8") {
+		t.Fatalf("CreateUser SQL permits setting an account role: %s", capture.query)
+	}
+	if len(capture.args) != 7 {
+		t.Fatalf("CreateUser passed %d SQL arguments, want 7", len(capture.args))
+	}
+	if capture.args[0].Value != "user-id" || capture.args[1].Value != "example" {
+		t.Fatalf("CreateUser passed unexpected arguments: %#v", capture.args)
+	}
+}
+
+type execCapture struct {
+	query string
+	args  []driver.NamedValue
+}
+
+type execCaptureConnector struct{ capture *execCapture }
+
+func (c execCaptureConnector) Connect(context.Context) (driver.Conn, error) {
+	return execCaptureConn{capture: c.capture}, nil
+}
+
+func (c execCaptureConnector) Driver() driver.Driver { return execCaptureDriver{capture: c.capture} }
+
+type execCaptureDriver struct{ capture *execCapture }
+
+func (d execCaptureDriver) Open(string) (driver.Conn, error) {
+	return execCaptureConn{capture: d.capture}, nil
+}
+
+type execCaptureConn struct{ capture *execCapture }
+
+func (execCaptureConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare unsupported")
+}
+func (execCaptureConn) Close() error              { return nil }
+func (execCaptureConn) Begin() (driver.Tx, error) { return nil, errors.New("transaction unsupported") }
+func (c execCaptureConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	c.capture.query = query
+	c.capture.args = append([]driver.NamedValue(nil), args...)
+	return driver.RowsAffected(1), nil
+}
 
 func TestWithDefaultPostgresConnectTimeout(t *testing.T) {
 	tests := []struct {

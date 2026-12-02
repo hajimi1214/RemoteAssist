@@ -145,17 +145,18 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          docker compose --project-name remoteassist-ci-config --env-file deploy/.env.example \
+          docker compose --profile maintenance --project-name remoteassist-ci-config --env-file deploy/.env.example \
             -f deploy/docker-compose.yml -f deploy/docker-compose.ci.yml config --format json |
             jq -e '
               .networks.default.internal == true and
               .networks.database.internal == true and
               .networks.turn.internal == true and
               ((.services.postgres.networks | keys) == ["database"]) and
+              ((.services."signaling-migrate".networks | keys) == ["database"]) and
               ((.services.signaling.networks | keys | sort) == ["database", "default"]) and
               ((.services.caddy.networks | keys) == ["default"]) and
               ((.services.coturn.networks | keys) == ["turn"]) and
-              ([.services.postgres.ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
+              ([.services.postgres.ports // [], .services."signaling-migrate".ports // [], .services.signaling.ports // [], .services.coturn.ports // []] | all(length == 0))
             ' >/dev/null
       - name: Prepare isolated Compose project
         run: bash scripts/test-compose-runtime.sh setup
@@ -167,6 +168,8 @@ jobs:
         run: bash scripts/test-compose-runtime.sh verify-signaling-health
       - name: Verify PostgreSQL migration records
         run: bash scripts/test-compose-runtime.sh verify-migrations
+      - name: Verify signaling PostgreSQL least-privilege role
+        run: bash scripts/test-compose-runtime.sh verify-runtime-database-permissions
       - name: Verify account and device persist across signaling recreation
         run: bash scripts/test-compose-runtime.sh verify-api-persistence
       - name: Verify PostgreSQL backup and restore against the API
