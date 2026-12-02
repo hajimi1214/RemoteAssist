@@ -2,7 +2,7 @@
 
 ![CI](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml/badge.svg?branch=main)
 
-RemoteAssist does not provide or require an author-operated public signaling or TURN service. Use it with a signaling service you operate, a trusted LAN test service, or a community service you have explicitly chosen. The desktop release does not silently select a third-party public server. See the [self-hosted deployment guide](docs/public-server-deployment.md) and [LAN test runbook](docs/lan-two-pc-runbook.md).
+RemoteAssist does not provide or require an author-operated public signaling or TURN service. Use it with a signaling service you operate or a trusted LAN test service. No community service is currently provided; if one becomes available, users will need to choose it explicitly. The desktop release does not silently select a third-party public server. See the [self-hosted deployment guide](docs/public-server-deployment.md) and [LAN test runbook](docs/lan-two-pc-runbook.md).
 
 Read the [Chinese project overview](README.zh-CN.md), [community guide](docs/community.md), [contribution guide](CONTRIBUTING.md), [support notes](SUPPORT.md), or [security policy](SECURITY.md). Report vulnerabilities through the [private reporting form](https://github.com/hajimi1214/RemoteAssist/security/advisories/new), not public Issues.
 

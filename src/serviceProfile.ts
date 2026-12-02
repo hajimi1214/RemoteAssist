@@ -43,7 +43,7 @@ export function serviceProfileLabel(profile: ServiceProfile): string {
   switch (profile) {
     case "local": return "本机开发服务";
     case "lan": return "局域网服务";
-    case "self-hosted": return "自建公网 HTTPS 服务";
+    case "self-hosted": return "公网 HTTPS 服务";
     case "unconfigured": return "尚未配置";
     case "invalid": return "地址无效或不安全";
   }
@@ -53,7 +53,7 @@ export function serviceProfileDescription(profile: ServiceProfile): string {
   switch (profile) {
     case "local": return "仅本机开发环境使用；手机或另一台电脑通常无法访问 localhost。";
     case "lan": return "面向同一局域网的自建服务。正式客户端要求 HTTPS 和受信任的 IP/主机名证书。";
-    case "self-hosted": return "根据公网 HTTPS 地址推断；请仅连接你自行部署或明确授权的服务。远端访问还需要网络与 TURN 配置。";
+    case "self-hosted": return "根据公网 HTTPS 地址推断，不代表验证了运营者身份；请仅连接你自行部署或明确授权的服务。远端访问还需要网络与 TURN 配置。";
     case "unconfigured": return "可填写本机开发、局域网或自建公网服务地址。";
     case "invalid": return "客户端只接受 HTTPS 服务；仅隔离 LAN 测试构建可用私有 IPv4 HTTP。";
   }
