@@ -429,3 +429,8 @@ try {
     if (!$testFailure) { throw }
   }
 }
+
+# GitHub's pwsh runner exits with the last native process status. The fixture
+# deliberately invokes a mock Go child that returns 37 in passing cases, so
+# report the fixture result rather than that expected child status.
+$global:LASTEXITCODE = 0
