@@ -71,6 +71,11 @@ export function App() {
   const viewRef=useRef(view); viewRef.current=view;
   const authRef = useRef(auth);
   authRef.current = auth;
+  const deviceRef = useRef(device);
+  deviceRef.current = device;
+  const deviceListRefreshEpoch = useRef(0);
+  const deviceListAppliedEpoch = useRef(0);
+  const deviceStatusAppliedEpoch = useRef(0);
 
   function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]);  setServiceStatus("Disconnected"); setView("My Devices"); }
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
@@ -106,7 +111,36 @@ export function App() {
       openingDevice.current=false;
     })();
   }
-  function refreshDevices(){if(!auth||!device)return;const owner=auth.user.id;void signaling.devices(auth.accessToken,device.id).then(list=>{if(authRef.current?.user.id===owner)setDevices(list);}).catch(err=>{if(authRef.current?.user.id===owner)setError(friendlyError(err));});}
+  function refreshDevices() {
+    if (!auth || !device) return;
+    const expectedAuth = auth;
+    const expectedDeviceId = device.id;
+    const requestEpoch = ++deviceListRefreshEpoch.current;
+    void Promise.allSettled([
+      signaling.heartbeat(auth.accessToken, device.id),
+      signaling.devices(auth.accessToken, device.id)
+    ]).then(results => {
+      if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
+      const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
+      if (requestEpoch > deviceStatusAppliedEpoch.current) {
+        deviceStatusAppliedEpoch.current = requestEpoch;
+        if (heartbeatDevice) {
+          setDevice(heartbeatDevice);
+          setServiceStatus("Connected");
+        } else {
+          setServiceStatus("Disconnected");
+        }
+      }
+      if (requestEpoch <= deviceListAppliedEpoch.current) return;
+      deviceListAppliedEpoch.current = requestEpoch;
+      if (results[1].status === "fulfilled") {
+        setDevices(results[1].value ?? []);
+      } else {
+        setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+        setError(friendlyError(results[1].reason));
+      }
+    });
+  }
   function navigate(next: View) {
     if (next === viewRef.current) return;
     guard(() => { if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);}else{setNotice("");}setView(next); });
@@ -141,6 +175,7 @@ export function App() {
   useEffect(() => {
     if (!authLoaded || !auth) return;
     let cancelled = false;
+    const bootstrapEpoch = ++deviceListRefreshEpoch.current;
     setUser(auth.user);
     setServiceStatus("Connecting");
     async function bootstrap() {
@@ -172,13 +207,32 @@ export function App() {
         if(!controllerOnly){try{localInfo.deviceName=await invoke<string>("local_device_name");}catch{}}
         const registered = await signaling.registerDevice(activeAuth.accessToken, localInfo);
         if (cancelled || authRef.current !== auth) return;
+        const registrationEpoch = ++deviceListRefreshEpoch.current;
+        deviceStatusAppliedEpoch.current = registrationEpoch;
         localStorage.setItem("remoteassist.deviceId", registered.id);
         setDevice(registered);
         setServiceStatus("Connected");
-        const listed = await signaling.devices(activeAuth.accessToken, registered.id);
-        if (!cancelled && authRef.current === auth) setDevices(listed);
+        const listRequestEpoch = ++deviceListRefreshEpoch.current;
+        try {
+          const listed = await signaling.devices(activeAuth.accessToken, registered.id);
+          if (cancelled || authRef.current !== auth || listRequestEpoch <= deviceListAppliedEpoch.current) return;
+          deviceListAppliedEpoch.current = listRequestEpoch;
+          setDevices(listed);
+        } catch {
+          if (!cancelled && authRef.current === auth && listRequestEpoch > deviceListAppliedEpoch.current) {
+            deviceListAppliedEpoch.current = listRequestEpoch;
+            setDevices(previous => devicesAfterListRefreshFailure(previous, registered));
+          }
+          if (!cancelled && authRef.current === auth && listRequestEpoch > deviceStatusAppliedEpoch.current) {
+            deviceStatusAppliedEpoch.current = listRequestEpoch;
+            setServiceStatus("Disconnected");
+          }
+        }
       } catch {
-        if (!cancelled) setServiceStatus("Disconnected");
+        if (!cancelled && authRef.current === auth && bootstrapEpoch > deviceStatusAppliedEpoch.current) {
+          deviceStatusAppliedEpoch.current = bootstrapEpoch;
+          setServiceStatus("Disconnected");
+        }
       }
     }
     void bootstrap();
@@ -192,12 +246,20 @@ export function App() {
     let cancelled = false;
     let timer: number;
     const poll = async () => {
+      const listRequestEpoch = ++deviceListRefreshEpoch.current;
       const results = await Promise.allSettled([signaling.heartbeat(auth.accessToken,device.id),signaling.devices(auth.accessToken,device.id)]);
-      if (cancelled || authRef.current !== auth) return;
+      if (cancelled || authRef.current !== auth || deviceRef.current?.id !== device.id) return;
       const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
-      if (heartbeatDevice) { setDevice(heartbeatDevice); setServiceStatus("Connected"); } else setServiceStatus("Disconnected");
-      if (results[1].status === "fulfilled") setDevices(results[1].value ?? []);
-      else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+      if (listRequestEpoch > deviceStatusAppliedEpoch.current) {
+        deviceStatusAppliedEpoch.current = listRequestEpoch;
+        if (heartbeatDevice) { setDevice(heartbeatDevice); setServiceStatus("Connected"); }
+        else setServiceStatus("Disconnected");
+      }
+      if (listRequestEpoch > deviceListAppliedEpoch.current) {
+        deviceListAppliedEpoch.current = listRequestEpoch;
+        if (results[1].status === "fulfilled") setDevices(results[1].value ?? []);
+        else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+      }
       timer = window.setTimeout(() => { void poll(); },12_000);
     };
     void poll();

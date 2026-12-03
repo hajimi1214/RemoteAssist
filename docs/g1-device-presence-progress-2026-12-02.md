@@ -22,3 +22,11 @@ The code, tests, and verification-matrix entry were included with the database r
 ## Remaining evidence
 
 The UI behavior is covered by helper tests and the hosted frontend job. A physical service-loss or device-offline presentation test remains unverified, as do the G1 two-PC video/input and public-network P2P/TURN acceptance gates.
+
+## 2026-12-03 manual-refresh follow-up
+
+The manual device refresh now requests a heartbeat and device list together. If the device-list request fails, a successful heartbeat keeps or inserts the local device as online while cached remote devices are marked offline. If the heartbeat also fails, all cached online devices are marked offline. The request error remains visible.
+
+Bootstrap, manual refresh and periodic polling can overlap. Each list request receives a monotonically increasing epoch, and a result is applied only if a newer request has not already completed. A newer pending request does not suppress an older completed response. This prevents a slow initial list response from restoring stale online flags after a newer request updates the cache.
+
+The frontend suite passes 155/155 and the production build passes after this change. Helper tests cover the cache state transitions and TypeScript checks cover the App integration. A physical service-loss or two-PC presentation test remains unverified.

@@ -2,6 +2,8 @@
 
 Date: 2026-11-28
 
+Historical implementation snapshot from 2026-11-28. The plain-SQL and psql backup/restore flow described below was superseded by PostgreSQL custom archives on 2026-12-03. Current operator instructions are in docs/database.md and docs/public-server-deployment.md.
+
 ## Scope reviewed
 
 The current Compose deployment contains digest-pinned PostgreSQL, signaling, Coturn and Caddy services. PostgreSQL has a container health check, the signaling service waits for database health and runs embedded migrations before accepting requests, and Caddy serves public HTTPS/WSS. The signaling service runs with one replica because active session state is in memory and restarts end sessions. Backup, restore and deployment configuration helpers are present.
