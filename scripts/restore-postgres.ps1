@@ -9,8 +9,9 @@ $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$envFile = Join-Path $root "deploy\.env"
-$composeFile = Join-Path $root "deploy\docker-compose.yml"
+$deployRoot = Join-Path $root "deploy"
+$envFile = Join-Path $deployRoot ".env"
+$composeFile = Join-Path $deployRoot "docker-compose.yml"
 $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
 
