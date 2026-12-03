@@ -213,7 +213,10 @@ export function App() {
         try {
           const listed = await signaling.devices(activeAuth.accessToken, registered.id);
           if (cancelled || authRef.current !== auth) return;
-          deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => setDevices(listed));
+          deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
+            setDevices(listed);
+            setServiceStatus("Connected");
+          });
         } catch {
           if (cancelled || authRef.current !== auth) return;
           deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
