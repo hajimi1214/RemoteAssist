@@ -488,11 +488,11 @@ verify_backup_restore() {
 		printf 'FAIL isolated backup/restore output path already exists\n' >&2
 		exit 1
 	fi
-	mkdir -m 700 -p -- "$wrapper_root/scripts" "$wrapper_root/deploy/postgres"
+	mkdir -m 700 -p -- "$wrapper_root/scripts" "$wrapper_root/deploy"
 	cp -- "$repo_root/scripts/backup-postgres.ps1" "$repo_root/scripts/restore-postgres.ps1" \
 		"$repo_root/scripts/postgres-maintenance.ps1" "$wrapper_root/scripts/"
-	cp -- "$compose_file" "$wrapper_root/deploy/docker-compose.yml"
-	cp -- "$repo_root/deploy/postgres/10-remoteassist-roles.sh" "$wrapper_root/deploy/postgres/10-remoteassist-roles.sh"
+	cp -a -- "$repo_root/deploy/." "$wrapper_root/deploy/"
+	cp -a -- "$repo_root/server" "$wrapper_root/server"
 	cp -- "$environment_file" "$wrapper_root/deploy/.env"
 	chmod 600 "$wrapper_root/deploy/.env"
 
