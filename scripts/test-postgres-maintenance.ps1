@@ -85,6 +85,7 @@ func main() {
         if len(os.Args) < 4 { os.Exit(64) }
         source, destination := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
         if strings.HasPrefix(source, "mock-postgres-container:") {
+            if mode == "backup-copy-missing" { return }
             archive, err := os.ReadFile(os.Getenv("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE"))
             if err != nil { os.Exit(74) }
             if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
@@ -108,7 +109,7 @@ func main() {
         require("REMOTEASSIST_TARGET_DATABASE=remoteassist_restore-v2", "role provisioning target database environment")
         return
     }
-    if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" {
+    if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" || mode == "backup-copy-missing" {
         require("BACKUP_DATABASE=remoteassist-backup-db", "backup database environment")
         arguments := strings.Join(os.Args[1:], "\n")
         if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password --format=custom --no-owner --no-acl --username=\"$POSTGRES_USER\" --file=\"$BACKUP_FILE\"") || strings.Contains(arguments, "--dbname") {
@@ -294,6 +295,13 @@ try {
     }
     Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     Write-Host "PASS pg_dump invocation uses the configured database without exposing its password in process arguments"
+
+    $missingCopyPath = Join-Path $fixtureDirectory "missing-copy-backup.dump"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-copy-missing"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $missingCopyPath } "custom archive copy did not create a local file"
+    $missingCopyPartialPath = Join-Path $fixtureDirectory (".{0}.{1}.partial" -f (Split-Path -Leaf $missingCopyPath),$PID)
+    if (Test-Path -LiteralPath $missingCopyPartialPath) { throw "Missing docker cp output left a partial backup file: $missingCopyPartialPath" }
+    Write-Host "PASS missing docker cp output is reported before file metadata is read"
 
     $preferredBackupPath = Join-Path $fixtureDirectory "docker-exe-preferred.dump"
     $env:PATH = "$fallbackRoot;$mockRoot;$previousPath"

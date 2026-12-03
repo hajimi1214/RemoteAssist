@@ -68,7 +68,11 @@ try {
     & $docker.Source cp "${containerId}:$containerDumpPath" $temporaryPath
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive from its container (exit code $exitCode)." }
-    if (!(Test-Path -LiteralPath $temporaryPath -PathType Leaf) -or (Get-Item -LiteralPath $temporaryPath).Length -lt 5) {
+    if (!(Test-Path -LiteralPath $temporaryPath -PathType Leaf)) {
+      throw "PostgreSQL custom archive copy did not create a local file: $temporaryPath"
+    }
+    $temporaryFile = Get-Item -LiteralPath $temporaryPath -Force
+    if ($temporaryFile.Length -lt 5) {
       throw "PostgreSQL backup produced an empty or truncated custom archive."
     }
     if (-not (Test-PostgreSqlCustomArchive $temporaryPath)) {
