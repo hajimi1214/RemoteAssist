@@ -27,6 +27,7 @@ import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
+import { getOrCreateDeviceFingerprint } from "./deviceFingerprint";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
@@ -199,7 +200,17 @@ export function App() {
         }
         if (cancelled) return;
         setUser(me);
-        const localInfo=localDeviceInfo();
+        let localInfo: Awaited<ReturnType<typeof localDeviceInfo>>;
+        try {
+          localInfo = await localDeviceInfo();
+        } catch {
+          if (cancelled || authRef.current !== auth) return;
+          deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => {
+            setServiceStatus("Disconnected");
+            setError("无法保存这台设备的稳定身份，设备尚未注册。请检查应用存储权限后重试。");
+          });
+          return;
+        }
         if(!controllerOnly){try{localInfo.deviceName=await invoke<string>("local_device_name");}catch{}}
         const registered = await signaling.registerDevice(activeAuth.accessToken, localInfo);
         if (cancelled || authRef.current !== auth) return;
@@ -677,12 +688,14 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
   return [auth, setAuth, loaded];
 }
 
-function localDeviceInfo() {
-  let fingerprint = localStorage.getItem("remoteassist.deviceFingerprint");
-  if (!fingerprint) {
-    fingerprint = crypto.randomUUID();
-    localStorage.setItem("remoteassist.deviceFingerprint", fingerprint);
-  }
+async function localDeviceInfo() {
+  const fingerprint = await getOrCreateDeviceFingerprint({
+    storage: {
+      getItem: (key: string) => window.localStorage.getItem(key),
+      setItem: (key: string, value: string) => window.localStorage.setItem(key, value)
+    },
+    persistFallback: existingFingerprint => invoke<string>("local_device_fingerprint", { existingFingerprint })
+  });
   return {
     deviceName: androidClient ? "Android 手机 / 平板" : navigator.userAgent.includes("Windows") ? "Windows PC" : "RemoteAssist Device",
     deviceFingerprint: fingerprint,

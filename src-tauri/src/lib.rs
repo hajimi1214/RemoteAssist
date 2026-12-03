@@ -1,11 +1,15 @@
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 use thiserror::Error;
+use uuid::Uuid;
 #[cfg(windows)]
 mod desktop_capture;
 
@@ -17,6 +21,7 @@ const MAX_EVENTS_PER_SECOND: usize = 120;
 const INPUT_LEASE: Duration = Duration::from_secs(8);
 const INITIAL_INPUT_LEASE: Duration = Duration::from_secs(30);
 const AUTH_CREDENTIAL_TARGET: &str = "com.remoteassist.desktop.auth";
+const DEVICE_FINGERPRINT_FILE: &str = "device-fingerprint";
 
 #[cfg(windows)]
 fn is_private_lan_ipv4(host: Option<&str>) -> bool {
@@ -33,6 +38,77 @@ fn is_private_lan_ipv4(host: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fingerprint_test_directory() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("remoteassist-device-id-test-{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn device_fingerprint_imports_existing_browser_identity_and_reuses_it() {
+        let directory = fingerprint_test_directory();
+        let existing = Uuid::new_v4().to_string();
+
+        let first = load_or_create_device_fingerprint(&directory, Some(&existing)).unwrap();
+        let second = load_or_create_device_fingerprint(&directory, None).unwrap();
+
+        assert_eq!(first, existing);
+        assert_eq!(second, existing);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn device_fingerprint_keeps_persisted_identity_over_later_browser_value() {
+        let directory = fingerprint_test_directory();
+        let original = load_or_create_device_fingerprint(&directory, None).unwrap();
+        let different = Uuid::new_v4().to_string();
+
+        let result = load_or_create_device_fingerprint(&directory, Some(&different)).unwrap();
+
+        assert_eq!(result, original);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn concurrent_device_fingerprint_creation_publishes_one_complete_identity() {
+        let directory = fingerprint_test_directory();
+        let workers = (0..16)
+            .map(|_| {
+                let directory = directory.clone();
+                std::thread::spawn(move || {
+                    let candidate = Uuid::new_v4().to_string();
+                    load_or_create_device_fingerprint(&directory, Some(&candidate)).unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        let results = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+
+        assert!(results.iter().all(|value| value == &results[0]));
+        assert!(valid_device_fingerprint(&results[0]));
+        assert_eq!(
+            fs::read_to_string(directory.join(DEVICE_FINGERPRINT_FILE)).unwrap(),
+            results[0]
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn corrupt_device_fingerprint_fails_closed_without_replacement() {
+        let directory = fingerprint_test_directory();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(DEVICE_FINGERPRINT_FILE);
+        fs::write(&path, "not-a-uuid").unwrap();
+        let candidate = Uuid::new_v4().to_string();
+
+        assert_eq!(
+            load_or_create_device_fingerprint(&directory, Some(&candidate)),
+            Err("device_identity_storage_unavailable".to_string())
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "not-a-uuid");
+        let _ = fs::remove_dir_all(directory);
+    }
 
     #[cfg(windows)]
     struct FailingReleaseAdapter;
@@ -954,6 +1030,78 @@ fn local_device_name() -> String {
     }
 }
 
+fn valid_device_fingerprint(value: &str) -> bool {
+    value.len() == 36 && Uuid::parse_str(value).is_ok()
+}
+
+fn read_device_fingerprint(path: &Path) -> Result<String, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| "device_identity_storage_unavailable")?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("device_identity_storage_unavailable".to_string());
+    }
+    let value = fs::read_to_string(path).map_err(|_| "device_identity_storage_unavailable")?;
+    if !valid_device_fingerprint(&value) {
+        return Err("device_identity_storage_unavailable".to_string());
+    }
+    Ok(value)
+}
+
+fn load_or_create_device_fingerprint(
+    directory: &Path,
+    existing_fingerprint: Option<&str>,
+) -> Result<String, String> {
+    fs::create_dir_all(directory).map_err(|_| "device_identity_storage_unavailable")?;
+    let destination = directory.join(DEVICE_FINGERPRINT_FILE);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return read_device_fingerprint(&destination),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("device_identity_storage_unavailable".to_string()),
+    }
+
+    let fingerprint = existing_fingerprint
+        .filter(|value| valid_device_fingerprint(value))
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let temporary = directory.join(format!(".device-fingerprint.{}.tmp", Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temporary)
+        .map_err(|_| "device_identity_storage_unavailable")?;
+    if file.write_all(fingerprint.as_bytes()).is_err() || file.sync_all().is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err("device_identity_storage_unavailable".to_string());
+    }
+    drop(file);
+
+    let result = match fs::hard_link(&temporary, &destination) {
+        Ok(()) => Ok(fingerprint),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            read_device_fingerprint(&destination)
+        }
+        Err(_) => Err("device_identity_storage_unavailable".to_string()),
+    };
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+#[tauri::command]
+fn local_device_fingerprint(
+    existing_fingerprint: Option<String>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let directory = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "device_identity_storage_unavailable")?;
+    load_or_create_device_fingerprint(&directory, existing_fingerprint.as_deref())
+}
+
 #[tauri::command]
 fn clear_direct_capture(request_id: String, state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(not(windows))]
@@ -1403,7 +1551,8 @@ pub fn run() {
             accept_code_capture,
             next_desktop_frame,
             clear_direct_capture,
-            local_device_name
+            local_device_name,
+            local_device_fingerprint
         ])
         .run(tauri::generate_context!())
         .expect("failed to run RemoteAssist");
