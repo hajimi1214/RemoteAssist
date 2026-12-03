@@ -166,12 +166,19 @@ Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True |
 
 The HTTPS signaling listener should bind to `$LanHostAddress` (or `0.0.0.0`), not only `127.0.0.1`; the optional download server uses TCP 8090. Review matching **Block** rules as well as **Allow** rules. Port ranges are shown as candidates and need manual checking for overlap with the test ports. If a required rule is absent, no blocking rule applies, and you administer this trusted Private network, open an elevated PowerShell session and add only the required port for the local subnet. Do not change the profile to Private merely to make the test pass.
 
+Use the same elevated PowerShell session for rule creation and cleanup. Start with an empty list and append a name only after this test creates its rule:
+
+```powershell
+$CreatedLanTestRules = @()
+```
+
 For HTTPS signaling on 8443, create this rule only if no suitable allow rule already exists:
 
 ```powershell
 New-NetFirewallRule -Name "RemoteAssistLanHttpsTest" -DisplayName "RemoteAssist LAN HTTPS test" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8443 `
-  -Profile Private -RemoteAddress LocalSubnet
+  -Profile Private -RemoteAddress LocalSubnet -ErrorAction Stop | Out-Null
+$CreatedLanTestRules += "RemoteAssistLanHttpsTest"
 ```
 
 Only when serving the certificate and installer on port 8090, create this additional rule if needed:
@@ -179,13 +186,16 @@ Only when serving the certificate and installer on port 8090, create this additi
 ```powershell
 New-NetFirewallRule -Name "RemoteAssistLanDownloadTest" -DisplayName "RemoteAssist LAN download test" `
   -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 `
-  -Profile Private -RemoteAddress LocalSubnet
+  -Profile Private -RemoteAddress LocalSubnet -ErrorAction Stop | Out-Null
+$CreatedLanTestRules += "RemoteAssistLanDownloadTest"
 ```
 
-Do not create a 8080 rule for normal HTTPS LAN use; that port is reserved for the insecure disposable test route. Remove whichever test rules you created when the LAN test ends:
+Do not create a 8080 rule for normal HTTPS LAN use; that port is reserved for the insecure disposable test route. When the LAN test ends, remove only rules recorded in the list:
 
 ```powershell
-Remove-NetFirewallRule -Name "RemoteAssistLanHttpsTest","RemoteAssistLanDownloadTest"
+if ($CreatedLanTestRules.Count -gt 0) {
+  Remove-NetFirewallRule -Name $CreatedLanTestRules
+}
 ```
 
 If the machine is managed or the active profile is Public, leave its profile and firewall policy unchanged and ask its administrator to authorize the narrow LAN rule.

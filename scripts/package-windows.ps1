@@ -16,8 +16,10 @@ $version = $tauriConfig.version
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
 $previousPath = $env:PATH
 $previousSignalingUrl = $env:VITE_SIGNALING_URL
+$previousLanTest = [Environment]::GetEnvironmentVariable("VITE_LAN_TEST", "Process")
 $env:PATH = "$cargoBin;$env:PATH"
 $env:VITE_SIGNALING_URL = $SignalingUrl
+$env:VITE_LAN_TEST = "false"
 $portable = Join-Path $root "src-tauri\target\release\remoteassist.exe"
 $installer = Join-Path $root ("src-tauri\target\release\bundle\nsis\RemoteAssist_{0}_x64-setup.exe" -f $version)
 
@@ -49,4 +51,9 @@ try {
   Pop-Location
   $env:PATH = $previousPath
   $env:VITE_SIGNALING_URL = $previousSignalingUrl
+  if ($null -eq $previousLanTest) {
+    Remove-Item Env:VITE_LAN_TEST -ErrorAction SilentlyContinue
+  } else {
+    $env:VITE_LAN_TEST = $previousLanTest
+  }
 }
