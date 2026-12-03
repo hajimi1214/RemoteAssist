@@ -564,6 +564,14 @@ verify_backup_restore() {
 			fi
 		done
 		tail -n 80 "$temporary_root/production-restore.log" >&2
+		if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+			{
+				printf '\n### Production restore wrapper failure (secrets redacted)\n\n'
+				printf '%s\n\n' 'The following sanitized wrapper output is attached for diagnosis:'
+				tail -n 80 "$temporary_root/production-restore.log"
+				printf '\n'
+			} >>"$GITHUB_STEP_SUMMARY"
+		fi
 		exit 1
 	fi
 	if compose exec -T postgres sh -c 'find /tmp -maxdepth 1 -type f -name "remoteassist-restore-*.dump" -print -quit | grep -q .' ; then
