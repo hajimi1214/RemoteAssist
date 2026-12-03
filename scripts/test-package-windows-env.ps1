@@ -9,21 +9,19 @@ if (!$resolvedTemporaryRoot.StartsWith($resolvedTempDirectory, [StringComparison
 }
 
 $capturePath = Join-Path $resolvedTemporaryRoot "lan-test-flag.txt"
-$mockCommandPath = Join-Path $resolvedTemporaryRoot "npm.cmd"
-$previousPath = [Environment]::GetEnvironmentVariable("PATH", "Process")
+$previousNpmCommand = Get-Item Function:\global:npm -ErrorAction SilentlyContinue
 $previousLanTest = [Environment]::GetEnvironmentVariable("VITE_LAN_TEST", "Process")
 $previousCapturePath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_PACKAGE_FLAG_CAPTURE", "Process")
 $previousSummaryPath = [Environment]::GetEnvironmentVariable("GITHUB_STEP_SUMMARY", "Process")
+$previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
 
 try {
   New-Item -ItemType Directory -Path $resolvedTemporaryRoot | Out-Null
-  @'
-@echo off
->"%REMOTEASSIST_TEST_PACKAGE_FLAG_CAPTURE%" echo %VITE_LAN_TEST%
-exit /b 17
-'@ | Set-Content -LiteralPath $mockCommandPath -Encoding ascii
+  Set-Item Function:\global:npm -Value {
+    Set-Content -LiteralPath $env:REMOTEASSIST_TEST_PACKAGE_FLAG_CAPTURE -Value $env:VITE_LAN_TEST -NoNewline
+    $global:LASTEXITCODE = 17
+  }
 
-  $env:PATH = "$resolvedTemporaryRoot;$previousPath"
   $env:REMOTEASSIST_TEST_PACKAGE_FLAG_CAPTURE = $capturePath
   Remove-Item Env:GITHUB_STEP_SUMMARY -ErrorAction SilentlyContinue
 
@@ -62,10 +60,15 @@ exit /b 17
     Write-Host "PASS normal Windows packaging disables LAN-test mode during the build and restores $($case.Name) state"
   }
 } finally {
-  [Environment]::SetEnvironmentVariable("PATH", $previousPath, "Process")
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_PACKAGE_FLAG_CAPTURE", $previousCapturePath, "Process")
   [Environment]::SetEnvironmentVariable("GITHUB_STEP_SUMMARY", $previousSummaryPath, "Process")
   [Environment]::SetEnvironmentVariable("VITE_LAN_TEST", $previousLanTest, "Process")
+  $global:LASTEXITCODE = $previousLastExitCode
+  if ($previousNpmCommand) {
+    Set-Item Function:\global:npm -Value $previousNpmCommand.ScriptBlock
+  } else {
+    Remove-Item Function:\global:npm -ErrorAction SilentlyContinue
+  }
   if (Test-Path -LiteralPath $resolvedTemporaryRoot) {
     Remove-Item -LiteralPath $resolvedTemporaryRoot -Recurse -Force
   }
