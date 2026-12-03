@@ -457,7 +457,7 @@ verify_persistent_api_data() {
 }
 
 verify_backup_restore() {
-	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password wrapper_root
+	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password wrapper_root postgres_password jwt_secret refresh_secret turn_secret
 	local database_exists restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 
@@ -467,6 +467,10 @@ verify_backup_restore() {
 	device_id="$(sed -n 's/^ACCEPTANCE_DEVICE_ID=//p' "$environment_file")"
 	migration_password="$(sed -n 's/^MIGRATION_DB_PASSWORD=//p' "$environment_file")"
 	signaling_password="$(sed -n 's/^SIGNALING_DB_PASSWORD=//p' "$environment_file")"
+	postgres_password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$environment_file")"
+	jwt_secret="$(sed -n 's/^JWT_SECRET=//p' "$environment_file")"
+	refresh_secret="$(sed -n 's/^REFRESH_TOKEN_SECRET=//p' "$environment_file")"
+	turn_secret="$(sed -n 's/^TURN_SECRET=//p' "$environment_file")"
 	if [[ -z "$username" || -z "$password" || -z "$fingerprint" || -z "$device_id" || -z "$migration_password" || -z "$signaling_password" ]]; then
 		printf 'FAIL isolated backup/restore credentials were not prepared\n' >&2
 		exit 1
@@ -552,6 +556,14 @@ verify_backup_restore() {
 		-File "$wrapper_root/scripts/restore-postgres.ps1" -InputFile "$backup_path" -DatabaseName "$recovery_database" \
 		>"$temporary_root/production-restore.log" 2>&1; then
 		printf 'FAIL production restore-postgres.ps1 failed in the isolated Compose project\n' >&2
+		local secret
+		for secret in "$postgres_password" "$migration_password" "$signaling_password" "$jwt_secret" "$refresh_secret" "$turn_secret" "$password"; do
+			if [[ -n "$secret" ]]; then
+				sed "s/$secret/[REDACTED]/g" "$temporary_root/production-restore.log" >"$temporary_root/production-restore.redacted.log"
+				mv -- "$temporary_root/production-restore.redacted.log" "$temporary_root/production-restore.log"
+			fi
+		done
+		tail -n 80 "$temporary_root/production-restore.log" >&2
 		exit 1
 	fi
 	if compose exec -T postgres sh -c 'find /tmp -maxdepth 1 -type f -name "remoteassist-restore-*.dump" -print -quit | grep -q .' ; then
