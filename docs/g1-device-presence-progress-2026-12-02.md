@@ -30,3 +30,9 @@ The manual device refresh now requests a heartbeat and device list together. If 
 Bootstrap, manual refresh and periodic polling can overlap. Each refresh receives a monotonically increasing epoch, and its heartbeat status and device list are committed together only if a newer request has not already completed. A newer pending request does not suppress an older completed response. This prevents a slow initial list response from restoring stale online flags or connection state after a newer request updates the cache. Persisting the returned device ID is best-effort because the authenticated session uses the server response directly.
 
 The frontend suite passes 158/158 and the production build passes after this change. Helper tests cover cache transitions and request completion order, and TypeScript checks cover the App integration. GitHub Actions run 47058974952 passed all 8 jobs after the update. A physical service-loss or two-PC presentation test remains unverified.
+
+## 2026-12-03 registration-cache follow-up
+
+If registration succeeds but saving the returned device ID to local storage fails, the app now retains the server-confirmed online state. This avoids treating an optional client-side cache write as a failed registration. GitHub Actions run 47064719582 for commit `b93ccfb` completed successfully with all 8 jobs. The user-provided `Get-Item` failure from run 47041034852 concerns an earlier PostgreSQL backup-wrapper revision. That wrapper now checks for the copied archive before reading its metadata, and the regression fixture covers a successful `docker cp` that creates no local file.
+
+Second-PC LAN behavior and public-network P2P/TURN acceptance remain unverified.
