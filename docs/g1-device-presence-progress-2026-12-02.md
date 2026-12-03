@@ -29,4 +29,4 @@ The manual device refresh now requests a heartbeat and device list together. If 
 
 Bootstrap, manual refresh and periodic polling can overlap. Each list request receives a monotonically increasing epoch, and a result is applied only if a newer request has not already completed. A newer pending request does not suppress an older completed response. This prevents a slow initial list response from restoring stale online flags after a newer request updates the cache.
 
-The frontend suite passes 158/158 and the production build passes after this change. Helper tests cover cache transitions and request completion order, and TypeScript checks cover the App integration. GitHub Actions run 47055611989 passed all 8 jobs after the update. A physical service-loss or two-PC presentation test remains unverified.
+The frontend suite passes 158/158 and the production build passes after this change. Helper tests cover cache transitions and request completion order, and TypeScript checks cover the App integration. GitHub Actions run 47058974952 passed all 8 jobs after the update. A physical service-loss or two-PC presentation test remains unverified.
