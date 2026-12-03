@@ -141,6 +141,7 @@ start_services() {
     .networks.default.internal == true and
     .networks.database.internal == true and
     .networks.turn.internal == true and
+    .services.postgres.healthcheck.start_period == "15s" and
     ((.services.postgres.networks | keys) == ["database"]) and
     ((.services."signaling-migrate".networks | keys) == ["database"]) and
     ((.services.signaling.networks | keys | sort) == ["database", "default"]) and
@@ -456,7 +457,7 @@ verify_persistent_api_data() {
 }
 
 verify_backup_restore() {
-	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password postgres_container
+	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password wrapper_root
 	local database_exists restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 
@@ -470,14 +471,26 @@ verify_backup_restore() {
 		printf 'FAIL isolated backup/restore credentials were not prepared\n' >&2
 		exit 1
 	fi
+	if ! command -v pwsh >/dev/null 2>&1; then
+		printf 'FAIL PowerShell 7 is required to run the production PostgreSQL wrappers\n' >&2
+		exit 1
+	fi
 
 	recovery_database=ra_acceptance_restore
 	backup_path="$temporary_root/acceptance-backup.dump"
 	replacement_path="$environment_file.restore"
+	wrapper_root="$temporary_root/production-wrapper"
 	if [[ -e "$backup_path" || -e "$replacement_path" ]]; then
 		printf 'FAIL isolated backup/restore output path already exists\n' >&2
 		exit 1
 	fi
+	mkdir -m 700 -p -- "$wrapper_root/scripts" "$wrapper_root/deploy/postgres"
+	cp -- "$repo_root/scripts/backup-postgres.ps1" "$repo_root/scripts/restore-postgres.ps1" \
+		"$repo_root/scripts/postgres-maintenance.ps1" "$wrapper_root/scripts/"
+	cp -- "$compose_file" "$wrapper_root/deploy/docker-compose.yml"
+	cp -- "$repo_root/deploy/postgres/10-remoteassist-roles.sh" "$wrapper_root/deploy/postgres/10-remoteassist-roles.sh"
+	cp -- "$environment_file" "$wrapper_root/deploy/.env"
+	chmod 600 "$wrapper_root/deploy/.env"
 
 	database_exists="$(compose exec -T postgres psql -X -U ra_bootstrap -d postgres -At -c "SELECT 1 FROM pg_database WHERE datname = '$recovery_database'")"
 	if [[ -n "$database_exists" ]]; then
@@ -485,8 +498,9 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	if ! compose exec -T postgres pg_dump --format=custom --no-owner --no-acl -U ra_bootstrap -d ra_acceptance >"$backup_path"; then
-		printf 'FAIL PostgreSQL backup command failed\n' >&2
+	if ! COMPOSE_PROJECT_NAME="$project" pwsh -NoLogo -NoProfile \
+		-File "$wrapper_root/scripts/backup-postgres.ps1" -Output "$backup_path"; then
+		printf 'FAIL production backup-postgres.ps1 failed in the isolated Compose project\n' >&2
 		exit 1
 	fi
 	if [[ ! -s "$backup_path" ]] || [[ "$(dd if="$backup_path" bs=1 count=5 2>/dev/null)" != 'PGDMP' ]]; then
@@ -534,17 +548,14 @@ verify_backup_restore() {
 		printf 'FAIL recovery database role/schema preparation failed\n' >&2
 		exit 1
 	fi
-	postgres_container="$(compose ps --quiet postgres)"
-	if [[ -z "$postgres_container" ]] || ! docker cp "$backup_path" "$postgres_container:/tmp/remoteassist-acceptance.dump" >/dev/null; then
-		printf 'FAIL custom archive could not be copied to the isolated PostgreSQL container\n' >&2
+	if ! COMPOSE_PROJECT_NAME="$project" pwsh -NoLogo -NoProfile \
+		-File "$wrapper_root/scripts/restore-postgres.ps1" -InputFile "$backup_path" -DatabaseName "$recovery_database" \
+		>"$temporary_root/production-restore.log" 2>&1; then
+		printf 'FAIL production restore-postgres.ps1 failed in the isolated Compose project\n' >&2
 		exit 1
 	fi
-	if ! compose exec -T -e "RESTORE_DATABASE=$recovery_database" postgres sh -c 'export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore --no-password --exit-on-error --single-transaction --no-owner --no-acl --username="$MIGRATION_DB_USER" --dbname="$RESTORE_DATABASE" /tmp/remoteassist-acceptance.dump' >/dev/null; then
-		printf 'FAIL custom archive restore into the empty recovery database failed\n' >&2
-		exit 1
-	fi
-	if ! compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null; then
-		printf 'FAIL recovery database runtime grants could not be reconciled after restore\n' >&2
+	if compose exec -T postgres sh -c 'find /tmp -maxdepth 1 -type f -name "remoteassist-restore-*.dump" -print -quit | grep -q .' ; then
+		printf 'FAIL production restore wrapper left a temporary archive in the PostgreSQL container\n' >&2
 		exit 1
 	fi
 	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
@@ -592,8 +603,7 @@ verify_backup_restore() {
 		exit 1
 	fi
 
-	printf 'PASS PostgreSQL custom archive restores migrations and API data through the restricted migration role\n'
-	compose exec -T postgres rm -f /tmp/remoteassist-acceptance.dump >/dev/null 2>&1 || true
+	printf 'PASS production PostgreSQL backup/restore wrappers preserve migrations and API data through the restricted migration role\n'
 }
 
 verify_database_recovery() {

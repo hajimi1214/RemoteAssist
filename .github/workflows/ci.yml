@@ -151,6 +151,7 @@ jobs:
               .networks.default.internal == true and
               .networks.database.internal == true and
               .networks.turn.internal == true and
+              .services.postgres.healthcheck.start_period == "15s" and
               ((.services.postgres.networks | keys) == ["database"]) and
               ((.services."signaling-migrate".networks | keys) == ["database"]) and
               ((.services.signaling.networks | keys | sort) == ["database", "default"]) and

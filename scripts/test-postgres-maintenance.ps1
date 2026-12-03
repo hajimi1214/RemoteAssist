@@ -261,9 +261,28 @@ try {
       "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist-backup-db?sslmode=disable"
     )
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $specialDatabaseSettings, [System.Text.UTF8Encoding]::new($false))
+    $noDockerPath = Join-Path $fixtureDirectory "no-docker-path"
+    New-Item -ItemType Directory -Force -Path $noDockerPath | Out-Null
+    $env:PATH = $noDockerPath
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $badOutputPath } "Docker CLI (docker.exe or docker) was not found"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $badInputPath } "Docker CLI (docker.exe or docker) was not found"
+    $env:PATH = $previousPath
+    Write-Host "PASS backup and restore report a clear error when neither Docker CLI name is available"
+
     $env:PATH = "$mockRoot;$previousPath"
     $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
     $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = $mockArchiveCache
+    $fallbackRoot = Join-Path $env:TEMP "remoteassist-docker-fallback-$PID"
+    if (Test-Path -LiteralPath $fallbackRoot) { throw "Refusing to overwrite an existing Docker fallback fixture: $fallbackRoot" }
+    New-Item -ItemType Directory -Force -Path $fallbackRoot | Out-Null
+    $fallbackCommandPath = Join-Path $fallbackRoot "docker.cmd"
+    $fallbackSentinelPath = Join-Path $fallbackRoot "fallback-invoked"
+    $fallbackCommand = @(
+      "@echo off",
+      "echo used>""$fallbackSentinelPath""",
+      "exit /b 0"
+    )
+    [System.IO.File]::WriteAllLines($fallbackCommandPath, $fallbackCommand, [System.Text.Encoding]::ASCII)
 
   $mockBackupPath = Join-Path $fixtureDirectory "docker-cli-backup.dump"
     if (Test-Path -LiteralPath $mockBackupPath) { throw "Preserving existing integration backup: $mockBackupPath" }
@@ -275,6 +294,23 @@ try {
     }
     Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     Write-Host "PASS pg_dump invocation uses the configured database without exposing its password in process arguments"
+
+    $preferredBackupPath = Join-Path $fixtureDirectory "docker-exe-preferred.dump"
+    $env:PATH = "$fallbackRoot;$mockRoot;$previousPath"
+    $specificDocker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $genericDocker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$specificDocker -or $specificDocker.Source -cne $mockExecutable -or !$genericDocker -or $genericDocker.Source -cne $fallbackCommandPath) {
+      throw "Could not isolate distinct docker.exe and docker candidates for the preference fixture."
+    }
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "PREFERRED_DOCKER_EXE"
+    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $preferredBackupPath
+    if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $preferredBackupPath) -or (Test-Path -LiteralPath $fallbackSentinelPath)) {
+      throw "Backup wrapper did not prefer docker.exe when both Docker CLI names were available."
+    }
+    Write-Host "PASS docker.exe is preferred when both Docker CLI names are available"
+
+    $env:PATH = "$mockRoot;$previousPath"
 
     $oldBackup = "old-backup-before-failed-pg-dump"
     [System.IO.File]::WriteAllText($mockBackupPath, $oldBackup, [System.Text.UTF8Encoding]::new($false))
@@ -401,8 +437,15 @@ try {
     )
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
+    $env:PATH = "$fallbackRoot;$mockRoot;$previousPath"
+    $specificDocker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $genericDocker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$specificDocker -or $specificDocker.Source -cne $mockExecutable -or !$genericDocker -or $genericDocker.Source -cne $fallbackCommandPath) {
+      throw "Could not isolate distinct docker.exe and docker candidates for the restore preference fixture."
+    }
     & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
-    if ($LASTEXITCODE -ne 0) { throw "Mock custom archive restore failed with exit $LASTEXITCODE." }
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $fallbackSentinelPath)) { throw "Restore wrapper did not prefer docker.exe when both Docker CLI names were available." }
+    $env:PATH = "$mockRoot;$previousPath"
     $restoreArguments = Get-Content -LiteralPath $mockArgumentsPath
     Assert-NoProcessSecrets -CommandLines $restoreArguments -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     if ($restoreArguments -notcontains "RESTORE_DATABASE=remoteassist_restore-v2" -or
@@ -462,6 +505,7 @@ try {
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", $previousDockerArchiveCache, "Process")
     Remove-Item -LiteralPath $temporaryDeployEnv -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fallbackRoot) { Remove-Item -LiteralPath $fallbackRoot -Recurse -Force }
   }
 
   Write-Host "PASS backup/restore preflight leaves existing backup files untouched"
