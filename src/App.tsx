@@ -204,7 +204,11 @@ export function App() {
         const registered = await signaling.registerDevice(activeAuth.accessToken, localInfo);
         if (cancelled || authRef.current !== auth) return;
         const registrationEpoch = deviceRefreshEpochs.current.beginRequest();
-        localStorage.setItem("remoteassist.deviceId", registered.id);
+        try {
+          localStorage.setItem("remoteassist.deviceId", registered.id);
+        } catch {
+          // This cached ID is not required for the authenticated device session.
+        }
         deviceRefreshEpochs.current.applyResult(registrationEpoch, () => {
           setDevice(registered);
           setServiceStatus("Connected");
