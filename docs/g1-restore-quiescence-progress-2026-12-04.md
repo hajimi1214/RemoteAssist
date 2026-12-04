@@ -23,6 +23,8 @@ The deployment guides now explain that the current active target requires a stop
 
 Hosted CI for this source change is pending.
 
+GitHub Actions run `47352031905` for commit `b3e7f96` passed all 8 jobs, including Windows deployment validation and isolated Compose.
+
 ## Commit
 
 Pending local commit.

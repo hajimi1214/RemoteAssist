@@ -20,7 +20,7 @@ Stored authentication blobs are now decoded through a helper that rejects NULL p
 - Tests exercise pointer/length combinations directly. They do not invoke or modify Windows Credential Manager entries.
 - No production credentials, `.100`, or `.101` were accessed.
 
-The actual Credential Manager behavior and packaged Tauri IPC path remain UNVERIFIED. Hosted CI for this source change is pending.
+GitHub Actions run `47352031905` for commit `b3e7f96` passed all 8 jobs, including Windows Rust tests and installer packaging. Actual Credential Manager behavior and packaged Tauri IPC failure injection remain UNVERIFIED.
 
 ## Commit
 
