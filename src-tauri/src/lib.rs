@@ -21,6 +21,7 @@ const MAX_EVENTS_PER_SECOND: usize = 120;
 const INPUT_LEASE: Duration = Duration::from_secs(8);
 const INITIAL_INPUT_LEASE: Duration = Duration::from_secs(30);
 const AUTH_CREDENTIAL_TARGET: &str = "com.remoteassist.desktop.auth";
+const MAX_STORED_AUTH_BYTES: usize = 5_000;
 const DEVICE_FINGERPRINT_FILE: &str = "device-fingerprint";
 
 #[cfg(windows)]
@@ -185,6 +186,45 @@ mod tests {
 
         assert_eq!(called_target.as_deref(), Some(target.as_str()));
         assert_eq!(result, Err("credential_store_delete_failed".to_string()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stored_auth_blob_rejects_null_empty_and_oversized_native_values() {
+        assert_eq!(
+            decode_stored_auth_blob(std::ptr::null(), 0),
+            Err("stored_auth_invalid_encoding".to_string())
+        );
+        assert_eq!(
+            decode_stored_auth_blob(std::ptr::null(), 1),
+            Err("stored_auth_invalid_encoding".to_string())
+        );
+        assert_eq!(
+            decode_stored_auth_blob(b"x".as_ptr(), 0),
+            Err("stored_auth_invalid_encoding".to_string())
+        );
+
+        let oversized = vec![b'x'; MAX_STORED_AUTH_BYTES + 1];
+        assert_eq!(
+            decode_stored_auth_blob(oversized.as_ptr(), oversized.len() as u32),
+            Err("stored_auth_invalid_encoding".to_string())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stored_auth_blob_decodes_valid_utf8_and_rejects_invalid_utf8() {
+        let valid = br#"{"accessToken":"test"}"#;
+        assert_eq!(
+            decode_stored_auth_blob(valid.as_ptr(), valid.len() as u32),
+            Ok(String::from_utf8(valid.to_vec()).unwrap())
+        );
+
+        let invalid = [0xff, 0xfe];
+        assert_eq!(
+            decode_stored_auth_blob(invalid.as_ptr(), invalid.len() as u32),
+            Err("stored_auth_invalid_encoding".to_string())
+        );
     }
 
     fn event(token: &str, ts: u64) -> InputEvent {
@@ -1327,10 +1367,7 @@ fn read_stored_auth() -> Result<Option<String>, String> {
         }
         let result = unsafe {
             let entry = &*credential;
-            let bytes =
-                std::slice::from_raw_parts(entry.CredentialBlob, entry.CredentialBlobSize as usize);
-            String::from_utf8(bytes.to_vec())
-                .map_err(|_| "stored_auth_invalid_encoding".to_string())
+            decode_stored_auth_blob(entry.CredentialBlob, entry.CredentialBlobSize)
         };
         unsafe { CredFree(credential.cast()) };
         return result.map(Some);
@@ -1339,9 +1376,20 @@ fn read_stored_auth() -> Result<Option<String>, String> {
     Err("secure_credential_store_unavailable".to_string())
 }
 
+#[cfg(windows)]
+fn decode_stored_auth_blob(blob: *const u8, length: u32) -> Result<String, String> {
+    let length = length as usize;
+    if blob.is_null() || length == 0 || length > MAX_STORED_AUTH_BYTES {
+        return Err("stored_auth_invalid_encoding".to_string());
+    }
+
+    let bytes = unsafe { std::slice::from_raw_parts(blob, length) };
+    String::from_utf8(bytes.to_vec()).map_err(|_| "stored_auth_invalid_encoding".to_string())
+}
+
 #[tauri::command]
 fn write_stored_auth(auth_state: String) -> Result<(), String> {
-    if auth_state.len() > 5_000 {
+    if auth_state.len() > MAX_STORED_AUTH_BYTES {
         return Err("stored_auth_too_large".to_string());
     }
     #[cfg(windows)]
