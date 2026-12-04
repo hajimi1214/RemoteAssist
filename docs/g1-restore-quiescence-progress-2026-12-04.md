@@ -21,10 +21,8 @@ The deployment guides now explain that the current active target requires a stop
 - `git diff --check` passed.
 - No Docker runtime, operator-owned database, `.100`, or `.101` was accessed.
 
-Hosted CI for this source change is pending.
-
 GitHub Actions run `47352031905` for commit `b3e7f96` passed all 8 jobs, including Windows deployment validation and isolated Compose.
 
 ## Commit
 
-Pending local commit.
+Source and tests are recorded in commit `b3e7f96ee442bb9a51d30dde9f6b746b77713eb2`.
