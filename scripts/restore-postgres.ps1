@@ -25,6 +25,8 @@ if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8
 	throw "DatabaseName must be a PostgreSQL database name, not a libpq connection string, and at most 63 UTF-8 bytes."
 }
 
+$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+
 $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
 if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Backup input must be a file: $inputPath" }
 if ((Get-Item -LiteralPath $inputPath).Length -eq 0) { throw "Backup input is empty: $inputPath" }
@@ -32,7 +34,17 @@ if (-not (Test-PostgreSqlCustomArchive $inputPath)) {
   throw "Backup input is not a PostgreSQL custom archive produced by backup-postgres.ps1. Plain-SQL restore input is not accepted."
 }
 
-$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+$signalingContainerId = (& $docker.Source @composeArguments ps --quiet signaling | Out-String).Trim()
+$signalingProbeExitCode = $LASTEXITCODE
+if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
+  if ($signalingProbeExitCode -ne 0) {
+    throw "Could not determine whether the Compose signaling service is running before restoring the active database (exit code $signalingProbeExitCode)."
+  }
+  if (![string]::IsNullOrWhiteSpace($signalingContainerId)) {
+    throw "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running. Stop signaling before restoring this database."
+  }
+}
+
 $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
 $containerId = $null
 try {

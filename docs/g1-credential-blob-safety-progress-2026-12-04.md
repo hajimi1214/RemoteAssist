@@ -24,4 +24,4 @@ The actual Credential Manager behavior and packaged Tauri IPC path remain UNVERI
 
 ## Commit
 
-Pending local commit.
+Source and tests are recorded in commit `d8f05bfe14548b4485d664d86e3791dd3146498e`.

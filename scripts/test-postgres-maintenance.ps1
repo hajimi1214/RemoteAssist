@@ -73,8 +73,14 @@ func main() {
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
     arguments := strings.Join(os.Args[1:], "\n")
     if strings.Contains(arguments, "RESTORE_EMPTY_QUERY=") {
-        require("RESTORE_DATABASE=remoteassist_restore-v2", "restore preflight database")
+        database := "remoteassist_restore-v2"
+        if mode == "restore-current-database" { database = "remoteassist" }
+        require("RESTORE_DATABASE=" + database, "restore preflight database")
         if mode == "restore-nonempty" { fmt.Fprintln(os.Stdout, "1") } else { fmt.Fprintln(os.Stdout, "0") }
+        return
+    }
+    if strings.Contains(arguments, "ps\n--quiet\nsignaling") {
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" { fmt.Fprintln(os.Stdout, "mock-signaling-container") }
         return
     }
     if strings.Contains(arguments, "ps\n--quiet\npostgres") {
@@ -106,7 +112,9 @@ func main() {
         return
     }
     if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
-        require("REMOTEASSIST_TARGET_DATABASE=remoteassist_restore-v2", "role provisioning target database environment")
+        database := "remoteassist_restore-v2"
+        if mode == "restore-current-database" { database = "remoteassist" }
+        require("REMOTEASSIST_TARGET_DATABASE=" + database, "role provisioning target database environment")
         return
     }
     if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" || mode == "backup-copy-missing" {
@@ -134,8 +142,10 @@ func main() {
         if archiveCache == "" || os.WriteFile(archiveCache, archive, 0600) != nil { os.Exit(74) }
         return
     }
-    if mode == "restore" || mode == "restore-failure" || mode == "restore-invalid-archive" {
-        require("RESTORE_DATABASE=remoteassist_restore-v2", "recovery database environment")
+    if mode == "restore" || mode == "restore-failure" || mode == "restore-invalid-archive" || mode == "restore-signaling-active" || mode == "restore-current-database" || mode == "restore-recovery-database-active" {
+        database := "remoteassist_restore-v2"
+        if mode == "restore-current-database" { database = "remoteassist" }
+        require("RESTORE_DATABASE=" + database, "restore database environment")
         require("RESTORE_USERNAME=remoteassist_migrator", "restricted restore role")
         arguments := strings.Join(os.Args[1:], "\n")
         if !strings.Contains(arguments, "export PGPASSWORD=\"$MIGRATION_DB_PASSWORD\"; exec pg_restore --no-password --exit-on-error --single-transaction --no-owner --no-acl --username=\"$RESTORE_USERNAME\" --dbname=\"$RESTORE_DATABASE\" \"$RESTORE_FILE\"") {
@@ -444,16 +454,62 @@ try {
       "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
     )
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
-    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-signaling-active"
+    $beforeActiveDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput } "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running"
+    $afterActiveDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    if (!$afterActiveDatabaseRestore.StartsWith($beforeActiveDatabaseRestore, [StringComparison]::Ordinal)) {
+      throw "Active-database restore rewrote earlier Docker audit arguments."
+    }
+    $activeDatabaseRestoreArguments = $afterActiveDatabaseRestore.Substring($beforeActiveDatabaseRestore.Length)
+    $activeDatabaseRestoreArguments = $activeDatabaseRestoreArguments.Replace("`r`n", "`n")
+    if (!$activeDatabaseRestoreArguments.Contains("ps`n--quiet`nsignaling") -or
+        $activeDatabaseRestoreArguments -match '(?m)^cp$' -or
+        $activeDatabaseRestoreArguments.Contains("10-remoteassist-roles.sh") -or
+        $activeDatabaseRestoreArguments.Contains("pg_restore --no-password")) {
+      throw "Active-database restore did not stop before archive copy, role provisioning or data restore."
+    }
+    Write-Host "PASS restoring the active signaling database is rejected before restore operations"
+
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-current-database"
+    $beforeStoppedDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput
+    if ($LASTEXITCODE -ne 0) { throw "Restore wrapper rejected the current database after signaling was stopped." }
+    $afterStoppedDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    if (!$afterStoppedDatabaseRestore.StartsWith($beforeStoppedDatabaseRestore, [StringComparison]::Ordinal)) {
+      throw "Stopped-signaling restore rewrote earlier Docker audit arguments."
+    }
+    $stoppedDatabaseRestoreArguments = $afterStoppedDatabaseRestore.Substring($beforeStoppedDatabaseRestore.Length).Replace("`r`n", "`n")
+    if (!$stoppedDatabaseRestoreArguments.Contains("ps`n--quiet`nsignaling") -or
+        !$stoppedDatabaseRestoreArguments.Contains("RESTORE_DATABASE=remoteassist") -or
+        !$stoppedDatabaseRestoreArguments.Contains("--single-transaction")) {
+      throw "Stopped-signaling restore did not proceed against the current database transactionally."
+    }
+    Write-Host "PASS current database restore proceeds after signaling has stopped"
+
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-recovery-database-active"
     $env:PATH = "$fallbackRoot;$mockRoot;$previousPath"
     $specificDocker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $genericDocker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!$specificDocker -or $specificDocker.Source -cne $mockExecutable -or !$genericDocker -or $genericDocker.Source -cne $fallbackCommandPath) {
       throw "Could not isolate distinct docker.exe and docker candidates for the restore preference fixture."
     }
+    $beforeRecoveryDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
     & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $fallbackSentinelPath)) { throw "Restore wrapper did not prefer docker.exe when both Docker CLI names were available." }
     $env:PATH = "$mockRoot;$previousPath"
+    $afterRecoveryDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
+    if (!$afterRecoveryDatabaseRestore.StartsWith($beforeRecoveryDatabaseRestore, [StringComparison]::Ordinal)) {
+      throw "Separate recovery database restore rewrote earlier Docker audit arguments."
+    }
+    $separateRecoveryArguments = $afterRecoveryDatabaseRestore.Substring($beforeRecoveryDatabaseRestore.Length)
+    $separateRecoveryArguments = $separateRecoveryArguments.Replace("`r`n", "`n")
+    $recoveryProbeWasLogged = $separateRecoveryArguments.Contains("ps`n--quiet`nsignaling")
+    $recoveryDatabaseWasLogged = $separateRecoveryArguments.Contains("RESTORE_DATABASE=remoteassist_restore-v2")
+    if (!$recoveryProbeWasLogged -or !$recoveryDatabaseWasLogged) {
+      throw "Restore wrapper did not allow an independent recovery database while probing the running signaling service."
+    }
+    Write-Host "PASS independent recovery database restores while signaling serves its configured database"
     $restoreArguments = Get-Content -LiteralPath $mockArgumentsPath
     Assert-NoProcessSecrets -CommandLines $restoreArguments -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     if ($restoreArguments -notcontains "RESTORE_DATABASE=remoteassist_restore-v2" -or
@@ -461,8 +517,8 @@ try {
       throw "Restore wrapper omitted the restricted migration role, requested database or custom-archive transaction flags."
     }
     $archiveValidationCommands = @($restoreArguments | Where-Object { $_ -like '*exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"*' })
-    if ($archiveValidationCommands.Count -ne 1) {
-      throw "Restore wrapper did not parse the archive contents before database changes."
+    if ($archiveValidationCommands.Count -ne 2) {
+      throw "Restore wrapper did not parse each archive before database changes."
     }
     if ($archiveValidationCommands[0].Contains("--dbname") -or
         $archiveValidationCommands[0].Contains("PGPASSWORD") -or
