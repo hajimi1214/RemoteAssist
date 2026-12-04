@@ -127,6 +127,7 @@ try {
     @{ Name = "unrestricted trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "unrestricted IPv6 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=::/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "broad public trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/1"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "broad IPv6 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=::/1"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
     @{ Name = "public IPv4 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=8.8.8.0/24"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
     @{ Name = "trusted proxy CIDR overlapping public IPv4"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0/11"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
     @{ Name = "trusted proxy CIDR spanning private and public IPv4"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=192.168.0.0/15"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },

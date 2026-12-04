@@ -453,6 +453,7 @@ func TestValidateAllowsPrivateTrustedProxyCIDRs(t *testing.T) {
 func TestValidateRejectsNonPrivateTrustedProxyCIDRs(t *testing.T) {
 	for _, value := range []string{
 		"0.0.0.0/1",
+		"::/1",
 		"8.8.8.0/24",
 		"172.16.0.0/11",
 		"192.168.0.0/15",

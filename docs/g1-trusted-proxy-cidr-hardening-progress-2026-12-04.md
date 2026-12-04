@@ -16,7 +16,7 @@ The deployment verifier and Go `Config.Validate` now require every trusted proxy
 
 ## Verification
 
-- `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1` passed. It accepts RFC1918/ULA ranges and rejects `0.0.0.0/1`, public IPv4, ranges spanning public space, global IPv6, IPv6 link-local, and mixed private/public entries.
+- `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1` passed. It accepts RFC1918/ULA ranges and rejects broad IPv4/IPv6 prefixes (`0.0.0.0/1`, `::/1`), public IPv4, ranges spanning public space, global IPv6, IPv6 link-local, and mixed private/public entries.
 - `go test ./...` passed across all server packages, including direct startup validation of public proxy ranges.
 - `go vet ./...` passed.
 - `go run ./cmd/signaling` with `TRUSTED_PROXY_CIDRS=8.8.8.0/24` exited 1 during configuration validation before initializing identity storage or starting a listener.
