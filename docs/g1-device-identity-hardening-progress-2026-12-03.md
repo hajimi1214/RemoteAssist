@@ -26,3 +26,9 @@ This follow-up closes three locally actionable G1 gaps found during the continua
 ## Remaining acceptance
 
 This work does not establish second-PC CA trust, two-PC video/input, public deployment, or real P2P/TURN media routing. The user previously declined tests against `.100` and `.101`, and neither address was accessed. A retained local Compose harness still awaits Docker Engine recovery so its project labels can be checked before cleanup.
+
+## 2026-12-04 pure-browser storage follow-up
+
+Pure browser builds now fall back to IndexedDB when localStorage cannot provide a stable identity. One read-write transaction loads the existing value or imports a valid browser candidate, and concurrent tabs converge on the committed value. The app waits for transaction completion before registering the device. An IndexedDB open, write, or transaction failure stops registration rather than returning an unpersisted fingerprint. Tauri builds continue to use the native app-local fingerprint file.
+
+The frontend suite passes 175/175 and `npm run build` passes. Unit tests cover IndexedDB reuse, import, creation, concurrent calls, unavailable/open failure, missing candidates, and quota failure. The current locally pushed change does not yet have a hosted Actions result.
