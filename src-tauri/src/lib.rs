@@ -190,6 +190,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn stored_auth_read_distinguishes_missing_credentials_from_native_failures() {
+        use windows::core::{Error, HRESULT};
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NOT_FOUND};
+
+        let missing = Error::from_hresult(HRESULT::from_win32(ERROR_NOT_FOUND.0));
+        let denied = Error::from_hresult(HRESULT::from_win32(ERROR_ACCESS_DENIED.0));
+
+        assert_eq!(normalize_credential_read_result(Ok(())), Ok(true));
+        assert_eq!(normalize_credential_read_result(Err(missing)), Ok(false));
+        assert_eq!(
+            normalize_credential_read_result(Err(denied)),
+            Err("credential_store_read_failed".to_string())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn stored_auth_blob_rejects_null_empty_and_oversized_native_values() {
         assert_eq!(
             decode_stored_auth_blob(std::ptr::null(), 0),
@@ -1350,20 +1367,19 @@ fn read_stored_auth() -> Result<Option<String>, String> {
         };
 
         let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
-        if unsafe {
+        let read_result = unsafe {
             CredReadW(
                 w!("com.remoteassist.desktop.auth"),
                 CRED_TYPE_GENERIC,
                 None,
                 &mut credential,
             )
-        }
-        .is_err()
-        {
+        };
+        if !normalize_credential_read_result(read_result)? {
             return Ok(None);
         }
         if credential.is_null() {
-            return Ok(None);
+            return Err("stored_auth_invalid_encoding".to_string());
         }
         let result = unsafe {
             let entry = &*credential;
@@ -1374,6 +1390,18 @@ fn read_stored_auth() -> Result<Option<String>, String> {
     }
     #[cfg(not(windows))]
     Err("secure_credential_store_unavailable".to_string())
+}
+
+#[cfg(windows)]
+fn normalize_credential_read_result(result: windows::core::Result<()>) -> Result<bool, String> {
+    use windows::core::HRESULT;
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(false),
+        Err(_) => Err("credential_store_read_failed".to_string()),
+    }
 }
 
 #[cfg(windows)]

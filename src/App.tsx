@@ -44,7 +44,7 @@ const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
 
 export function App() {
-  const [auth, setAuth, authLoaded] = useStoredAuth();
+  const [auth, setAuth, authLoaded, credentialRestoreError] = useStoredAuth();
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
@@ -347,6 +347,7 @@ export function App() {
           {signedIn && device && <span className="device-badge"><i />{device.deviceName}</span>}
         </div>
         {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>暂时无法连接服务器。已建立的协助不会自动重连。</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
+        {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
@@ -634,9 +635,10 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
 
 type StoredAuth = AuthResult;
 
-function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess?: boolean) => Promise<void>, boolean] {
+function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess?: boolean) => Promise<void>, boolean, string | null] {
   const [auth, setAuthState] = useState<StoredAuth | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const rememberRef = useRef(true);
   const generation = useRef(0);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
@@ -663,7 +665,9 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
           await storageQueue.current;
         }
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled) setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
+      })
       .finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
   }, []);
@@ -679,13 +683,14 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
     });
     storageQueue.current = pendingWrite.catch(() => undefined);
     if (requirePersistedStorageSuccess) {
-      await commitAfterPersistence(() => pendingWrite, () => setAuthState(next));
+      await commitAfterPersistence(() => pendingWrite, () => { setAuthState(next); setRestoreError(null); });
     } else {
       setAuthState(next);
       await storageQueue.current;
+      setRestoreError(null);
     }
   }
-  return [auth, setAuth, loaded];
+  return [auth, setAuth, loaded, restoreError];
 }
 
 async function localDeviceInfo() {
