@@ -1,4 +1,6 @@
 export const DEVICE_FINGERPRINT_STORAGE_KEY = "remoteassist.deviceFingerprint";
+const DEVICE_FINGERPRINT_DATABASE = "remoteassist-device-identity";
+const DEVICE_FINGERPRINT_STORE = "identities";
 
 export type DeviceFingerprintStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -9,7 +11,120 @@ export interface DeviceFingerprintOptions {
 }
 
 export function isValidDeviceFingerprint(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 255 && value.trim().length > 0;
+  return typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+}
+
+/** Resolve and commit a browser identity in one read-write transaction across tabs. */
+export async function getOrCreateIndexedDbFingerprint(
+  existingFingerprint: string | null,
+  candidateFingerprint: string | null,
+  indexedDb: IDBFactory | undefined = globalThis.indexedDB
+): Promise<string> {
+  if (!indexedDb) throw new Error("Browser persistent identity storage is unavailable.");
+
+  const db = await openFingerprintDatabase(indexedDb);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      let databaseValue: string | null = null;
+      let failure: Error | null = null;
+      let settled = false;
+      const finishWithError = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(error instanceof Error ? error : new Error("Browser persistent identity storage failed."));
+      };
+
+      let transaction: IDBTransaction;
+      try {
+        transaction = db.transaction(DEVICE_FINGERPRINT_STORE, "readwrite");
+      } catch (error) {
+        finishWithError(error);
+        return;
+      }
+
+      transaction.oncomplete = () => {
+        if (settled) return;
+        if (!databaseValue) {
+          finishWithError(failure ?? new Error("No persistent device identity is available."));
+          return;
+        }
+        settled = true;
+        resolve(databaseValue);
+      };
+      transaction.onerror = () => finishWithError(transaction.error);
+      transaction.onabort = () => finishWithError(failure ?? transaction.error);
+
+      try {
+        const store = transaction.objectStore(DEVICE_FINGERPRINT_STORE);
+        const request = store.get(DEVICE_FINGERPRINT_STORAGE_KEY);
+        request.onsuccess = () => {
+          const stored = request.result;
+          if (isValidDeviceFingerprint(stored)) {
+            databaseValue = stored;
+            return;
+          }
+
+          const valueToPersist = isValidDeviceFingerprint(existingFingerprint)
+            ? existingFingerprint
+            : isValidDeviceFingerprint(candidateFingerprint)
+              ? candidateFingerprint
+              : null;
+          if (!valueToPersist) {
+            failure = new Error("No persistent device identity is available.");
+            transaction.abort();
+            return;
+          }
+
+          databaseValue = valueToPersist;
+          store.put(valueToPersist, DEVICE_FINGERPRINT_STORAGE_KEY);
+        };
+        request.onerror = () => finishWithError(request.error);
+      } catch (error) {
+        try { transaction.abort(); } catch { /* The transaction may already be inactive. */ }
+        finishWithError(error);
+      }
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function openFingerprintDatabase(indexedDb: IDBFactory): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDb.open(DEVICE_FINGERPRINT_DATABASE, 1);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    let settled = false;
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(DEVICE_FINGERPRINT_STORE)) {
+        database.createObjectStore(DEVICE_FINGERPRINT_STORE);
+      }
+    };
+    request.onsuccess = () => {
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      settled = true;
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      reject(request.error ?? new Error("Browser persistent identity storage failed to open."));
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Browser persistent identity storage is blocked."));
+    };
+  });
 }
 
 function newFingerprint(generate: () => string): string {

@@ -4,7 +4,7 @@ import type { QualityMode } from "./qualityMode";
 import { androidClient, configuredServer, controllerOnly, nativeDesktop, secureCredentialStorage } from "./platform";
 import { MobileGuestPage, MobileHome, ServerDialog } from "./MobileHome";
 import type { MobileAction } from "./mobileInput";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
@@ -27,7 +27,7 @@ import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
-import { getOrCreateDeviceFingerprint } from "./deviceFingerprint";
+import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
@@ -694,7 +694,9 @@ async function localDeviceInfo() {
       getItem: (key: string) => window.localStorage.getItem(key),
       setItem: (key: string, value: string) => window.localStorage.setItem(key, value)
     },
-    persistFallback: existingFingerprint => invoke<string>("local_device_fingerprint", { existingFingerprint })
+    persistFallback: existingFingerprint => isTauri()
+      ? invoke<string>("local_device_fingerprint", { existingFingerprint })
+      : getOrCreateIndexedDbFingerprint(null, existingFingerprint)
   });
   return {
     deviceName: androidClient ? "Android 手机 / 平板" : navigator.userAgent.includes("Windows") ? "Windows PC" : "RemoteAssist Device",
