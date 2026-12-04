@@ -20,6 +20,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
+import { verifyServerAddressWritable } from "./serverAddressStorage";
 import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
@@ -364,7 +365,7 @@ export function App() {
         </>}
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
-      {serverOpen && <ServerDialog onClose={()=>setServerOpen(false)} onSave={url=>switchServerAfterAuthClear(stopNativeSessionBeforeServerSwitch,()=>signOut(true),()=>localStorage.setItem("remoteassist.serverURL",url),()=>window.location.reload())}/>}
+      {serverOpen && <ServerDialog onClose={()=>setServerOpen(false)} onSave={url=>switchServerAfterAuthClear(()=>verifyServerAddressWritable(window.localStorage,"remoteassist.serverURL",url),stopNativeSessionBeforeServerSwitch,()=>signOut(true),()=>localStorage.setItem("remoteassist.serverURL",url),()=>window.location.reload())}/>}
       {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>

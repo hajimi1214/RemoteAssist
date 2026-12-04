@@ -4,17 +4,23 @@
 
 The service-switch flow clears the saved Windows Credential Manager entry before saving a new server address. `useStoredAuth.setAuth(..., requirePersistedStorageSuccess=true)` previously called `setAuthState(null)` before awaiting the native deletion. If deletion failed, `signOut` restored only `authRef.current`, leaving React state as logged out while the old credentials and server URL remained.
 
+A production-preview smoke also showed that if `localStorage.setItem("remoteassist.serverURL", ...)` failed after credentials had already been removed, the previous URL remained but the user was signed out. This is a realistic partial-failure path when browser storage becomes unavailable during switching.
+
 ## Change
 
 For operations requiring durable credential cleanup, `useStoredAuth` now waits for the serialized credential operation to succeed before committing the new React auth state. A failure leaves the current UI auth state unchanged, allowing the caller to abort the service switch without showing a guest state. Ordinary sign-in/sign-out retains its existing optimistic UI behavior.
 
 The ordering invariant is isolated in `src/authPersistence.ts`. Tests verify that successful persistence precedes state commit and failed persistence never invokes the commit callback.
 
+The server switch now first writes the candidate URL to a unique, disposable localStorage probe key and removes it. A probe failure aborts before session teardown and credential deletion. Probe cleanup failure has a distinct error. After the probe, native session/input cleanup and durable auth deletion still precede the actual URL commit. If the final URL write fails after auth deletion, the dialog explains that the user must sign in again. Credential Manager and localStorage cannot form a single atomic transaction, so the late-failure message reports which operation already committed.
+
 ## Verification
 
-- `npm test`: 180 passed, 0 failed.
+- `npm test`: 185 passed, 0 failed.
 - `npm run build`: passed.
 - `npm run licenses:check`: passed, 557 components.
 - `git diff --check`: passed.
+- A production-preview storage-failure smoke denied writes to the temporary server URL probe key. The dialog stated that the URL and login state were unchanged, retained the old URL and left no probe key in storage.
+- `serverSwitch` tests confirm the probe runs before session teardown and credential removal, and that a late address-save failure does not reload silently.
 
 The current test environment has no installed packaged Tauri client, and native Credential Manager failure was not injected in a running application. The added regression covers the state-commit invariant, while hosted CI will verify the frontend and Windows build paths.

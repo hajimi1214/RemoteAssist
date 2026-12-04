@@ -6,13 +6,14 @@ test("server switching stops the active session before clearing authentication a
   const operations: string[] = [];
 
   await switchServerAfterAuthClear(
+    () => { operations.push("verify-address-storage"); },
     async () => { operations.push("stop-session"); },
     async () => { operations.push("clear-auth"); },
     () => { operations.push("save-address"); },
     () => { operations.push("reload"); },
   );
 
-  assert.deepEqual(operations, ["stop-session", "clear-auth", "save-address", "reload"]);
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session", "clear-auth", "save-address", "reload"]);
 });
 
 test("server switching does not clear authentication or save the new address before session teardown finishes", async () => {
@@ -21,6 +22,7 @@ test("server switching does not clear authentication or save the new address bef
   const teardown = new Promise<void>(resolve => { finishTeardown = resolve; });
 
   const switching = switchServerAfterAuthClear(
+    () => { operations.push("verify-address-storage"); },
     async () => { operations.push("stop-session-start"); await teardown; operations.push("stop-session-finished"); },
     async () => { operations.push("clear-auth"); },
     () => { operations.push("save-address"); },
@@ -28,11 +30,11 @@ test("server switching does not clear authentication or save the new address bef
   );
 
   await Promise.resolve();
-  assert.deepEqual(operations, ["stop-session-start"]);
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session-start"]);
   finishTeardown!();
   await switching;
 
-  assert.deepEqual(operations, ["stop-session-start", "stop-session-finished", "clear-auth", "save-address", "reload"]);
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session-start", "stop-session-finished", "clear-auth", "save-address", "reload"]);
 });
 
 test("server switching leaves authentication and address unchanged when session teardown fails", async () => {
@@ -40,6 +42,7 @@ test("server switching leaves authentication and address unchanged when session 
 
   await assert.rejects(
     switchServerAfterAuthClear(
+      () => { operations.push("verify-address-storage"); },
       async () => { operations.push("stop-session"); throw new Error("native_capture_clear_failed"); },
       async () => { operations.push("clear-auth"); },
       () => { operations.push("save-address"); },
@@ -48,7 +51,7 @@ test("server switching leaves authentication and address unchanged when session 
     /native_capture_clear_failed/,
   );
 
-  assert.deepEqual(operations, ["stop-session"]);
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session"]);
 });
 
 test("server switching leaves the saved address unchanged when authentication cannot be cleared", async () => {
@@ -56,6 +59,7 @@ test("server switching leaves the saved address unchanged when authentication ca
 
   await assert.rejects(
     switchServerAfterAuthClear(
+      () => { operations.push("verify-address-storage"); },
       async () => { operations.push("stop-session"); },
       async () => {
         operations.push("clear-auth");
@@ -67,7 +71,7 @@ test("server switching leaves the saved address unchanged when authentication ca
     /credential_store_clear_failed/,
   );
 
-  assert.deepEqual(operations, ["stop-session", "clear-auth"]);
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session", "clear-auth"]);
 });
 
 test("server switching preserves authentication and address when native input authorization cannot be cleared", async () => {
@@ -75,6 +79,7 @@ test("server switching preserves authentication and address when native input au
 
   await assert.rejects(
     switchServerAfterAuthClear(
+      () => { operations.push("verify-address-storage"); },
       () => stopNativeSessionsForServerSwitch(
         async () => {
           operations.push("clear-input-authorization");
@@ -90,5 +95,39 @@ test("server switching preserves authentication and address when native input au
     /native_capture_clear_failed/,
   );
 
-  assert.deepEqual(operations, ["clear-input-authorization"]);
+  assert.deepEqual(operations, ["verify-address-storage", "clear-input-authorization"]);
+});
+
+test("server address storage failure happens before session teardown or credential removal", async () => {
+  const operations: string[] = [];
+
+  await assert.rejects(
+    switchServerAfterAuthClear(
+      () => { operations.push("verify-address-storage"); throw new Error("server_address_storage_unavailable"); },
+      async () => { operations.push("stop-session"); },
+      async () => { operations.push("clear-auth"); },
+      () => { operations.push("save-address"); },
+      () => { operations.push("reload"); }
+    ),
+    /server_address_storage_unavailable/
+  );
+
+  assert.deepEqual(operations, ["verify-address-storage"]);
+});
+
+test("server address write failure after credential clearing does not reload and reports the committed phase", async () => {
+  const operations: string[] = [];
+
+  await assert.rejects(
+    switchServerAfterAuthClear(
+      () => { operations.push("verify-address-storage"); },
+      async () => { operations.push("stop-session"); },
+      async () => { operations.push("clear-auth"); },
+      () => { operations.push("save-address"); throw new Error("Storage became unavailable"); },
+      () => { operations.push("reload"); }
+    ),
+    /server_address_save_after_auth_clear_failed/
+  );
+
+  assert.deepEqual(operations, ["verify-address-storage", "stop-session", "clear-auth", "save-address"]);
 });
