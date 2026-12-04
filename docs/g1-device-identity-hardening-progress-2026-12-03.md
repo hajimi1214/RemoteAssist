@@ -36,3 +36,7 @@ The frontend suite passes 178/178 and `npm run build` passes. Unit tests cover I
 ## 2026-12-04 production frontend service-setting smoke
 
 A local `vite preview` session on `127.0.0.1` exercised the guest service-address dialog. Saving `https://assist.example.invalid` reloaded the page and preserved the address. The UI classified it as a public HTTPS service. HTTP and an HTTPS address with a path were rejected without changing the stored value. When `Storage.prototype.setItem` was injected to fail for `remoteassist.serverURL`, the dialog displayed its save error, retained the previous address and stayed open. No account was used, and the `.invalid` origin was never contacted. This validates the production frontend settings path, not the packaged Tauri runtime or native credential deletion path.
+
+## 2026-12-04 browser device-registration integration smoke
+
+A second production-preview smoke intercepted requests to a reserved `.invalid` signaling origin with an explicit mock account/device API. It denied both localStorage operations for `remoteassist.deviceFingerprint`. Login and `/me` succeeded through the mock; the App created a UUID through IndexedDB, sent one `/devices/register` request, stored the same fingerprint in IndexedDB, received a successful heartbeat, and rendered the local device online. A second run made `indexedDB.open` throw. Login still completed, the App showed the stable-identity persistence error, and the mock confirmed that `/devices/register` was never called. No real account, signaling service or remote origin was contacted.
