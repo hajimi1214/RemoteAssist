@@ -28,6 +28,7 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
+import { commitAfterPersistence } from "./authPersistence";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
@@ -669,7 +670,6 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
     generation.current++;
     if (remember != null) rememberRef.current = remember;
     const persist = !!next && rememberRef.current && secureCredentialStorage;
-    setAuthState(next);
     // Serialize credential writes so a slow save can never complete after logout deletion.
     const pendingWrite = storageQueue.current.then(async () => {
       if(!secureCredentialStorage)return;
@@ -678,8 +678,7 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
     });
     storageQueue.current = pendingWrite.catch(() => undefined);
     if (requirePersistedStorageSuccess) {
-      await pendingWrite;
-      setAuthState(next);
+      await commitAfterPersistence(() => pendingWrite, () => setAuthState(next));
     } else {
       setAuthState(next);
       await storageQueue.current;
