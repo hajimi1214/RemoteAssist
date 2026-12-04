@@ -1,0 +1,28 @@
+# G1 Device Identity and LAN Packaging Hardening — 2026-12-03
+
+## Scope
+
+This follow-up closes three locally actionable G1 gaps found during the continuation audit: ordinary Windows packaging could inherit the LAN debug opt-in, certificate-generation tests were absent from CI, and the two-PC runbook could remove pre-existing firewall rules with matching names. A separate device-registration review found that denied browser storage could prevent local-device registration entirely.
+
+## Changes
+
+- `scripts/package-windows.ps1` sets `VITE_LAN_TEST=false` while building a normal Release package and restores the caller's process value in `finally`. `scripts/test-package-windows-env.ps1` verifies inherited `true` and unset states, including the failing build path. The installer CI step deliberately injects `VITE_LAN_TEST=true` to exercise the normal package entry point under that inherited environment.
+- Windows `deployment-validation` installs Python 3.12.10 and the exact versions in `scripts/requirements-lan-cert.txt`, then runs `scripts/test_lan_test_cert.py`. Its four tests cover RFC1918 input, certificate identity and signatures, private-key ACL, CRL and validity metadata, refusal to overwrite existing trust material, and atomic publication cleanup.
+- The firewall instructions in `docs/lan-two-pc-runbook.md` track only names created during the current test session. Cleanup removes only those recorded names.
+- Device identity resolution preserves a valid existing localStorage value and coordinates it with a native Tauri app-local fingerprint file. The native command imports the existing UUID when it first creates that file. It writes to a unique temporary file and publishes via an atomic hard link, so concurrent launches use one complete identity. Existing persisted identity wins. Symlinks and corrupt files are rejected without replacement. When browser storage fails, the app uses this persistent native value. If no durable identity can be obtained, device registration stops and the UI displays an error instead of registering an ephemeral ID.
+
+## Verification
+
+- `npm test`: 168 passed, 0 failed.
+- `npm run build`: passed.
+- `cargo test --locked`: 34 passed, 0 failed, 1 desktop-only test ignored.
+- `cargo fmt --all -- --check`: passed.
+- `npm run licenses:check`: passed after refreshing the component inventory for the now-direct `uuid` dependency. The inventory continues to record `uuid` as `Apache-2.0 OR MIT`.
+- `scripts/test-package-windows-env.ps1`: both environment cases passed locally.
+- `scripts/test_lan_test_cert.py`: 4 tests passed locally.
+- Actionlint v1.7.7 and `git diff --check`: passed.
+- GitHub Actions run `47109916875` for commit `727c8d0`: all 8 jobs passed, including the Windows installer built with inherited `VITE_LAN_TEST=true`, certificate-generator tests, and isolated Compose validation.
+
+## Remaining acceptance
+
+This work does not establish second-PC CA trust, two-PC video/input, public deployment, or real P2P/TURN media routing. The user previously declined tests against `.100` and `.101`, and neither address was accessed. A retained local Compose harness still awaits Docker Engine recovery so its project labels can be checked before cleanup.
