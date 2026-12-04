@@ -168,6 +168,25 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn stored_auth_delete_reports_injected_native_failure_for_the_requested_target() {
+        use windows::core::{Error, HRESULT};
+        use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+        let target = format!("com.remoteassist.test.{}", Uuid::new_v4());
+        let denied = Error::from_hresult(HRESULT::from_win32(ERROR_ACCESS_DENIED.0));
+        let mut called_target = None;
+
+        let result = delete_credential_with(&target, |requested_target| {
+            called_target = Some(requested_target.to_string());
+            Err(denied)
+        });
+
+        assert_eq!(called_target.as_deref(), Some(target.as_str()));
+        assert_eq!(result, Err("credential_store_delete_failed".to_string()));
+    }
+
     fn event(token: &str, ts: u64) -> InputEvent {
         InputEvent {
             event_type: InputType::KeyDown,
@@ -1368,15 +1387,24 @@ fn normalize_credential_delete_result(result: windows::core::Result<()>) -> Resu
     }
 }
 
+#[cfg(windows)]
+fn delete_credential_with(
+    target: &str,
+    delete: impl FnOnce(&str) -> windows::core::Result<()>,
+) -> Result<(), String> {
+    normalize_credential_delete_result(delete(target))
+}
+
 #[tauri::command]
 fn delete_stored_auth() -> Result<(), String> {
     #[cfg(windows)]
     {
-        use windows::core::w;
+        use windows::core::PCWSTR;
         use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-        let result =
-            unsafe { CredDeleteW(w!("com.remoteassist.desktop.auth"), CRED_TYPE_GENERIC, None) };
-        return normalize_credential_delete_result(result);
+        return delete_credential_with(AUTH_CREDENTIAL_TARGET, |target| {
+            let target_name = target.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            unsafe { CredDeleteW(PCWSTR(target_name.as_ptr()), CRED_TYPE_GENERIC, None) }
+        });
     }
     #[cfg(not(windows))]
     Err("secure_credential_store_unavailable".to_string())

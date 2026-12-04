@@ -23,4 +23,4 @@ Hosted CI for this source change remains pending. Two-PC LAN installation, trust
 
 ## Commit
 
-Pending local commit.
+Source, tests, and evidence are recorded in commit `dbc784e6d1fb1b9a6f45235537e7329498f9b0c7`.
