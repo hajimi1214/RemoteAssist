@@ -22,5 +22,6 @@ The server switch now first writes the candidate URL to a unique, disposable loc
 - `git diff --check`: passed.
 - A production-preview storage-failure smoke denied writes to the temporary server URL probe key. The dialog stated that the URL and login state were unchanged, retained the old URL and left no probe key in storage.
 - `serverSwitch` tests confirm the probe runs before session teardown and credential removal, and that a late address-save failure does not reload silently.
+- GitHub Actions run `47266829314` for commit `6ccbd75` passed all 8 jobs, including the Windows installer and isolated Compose jobs.
 
 The current test environment has no installed packaged Tauri client, and native Credential Manager failure was not injected in a running application. The added regression covers the state-commit invariant, while hosted CI will verify the frontend and Windows build paths.
