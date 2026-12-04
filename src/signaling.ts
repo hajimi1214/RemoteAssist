@@ -1,5 +1,5 @@
 import { configuredServer, androidClient } from "./platform.ts";
-import { allowsLanHttp } from "./lanTest.ts";
+import { allowsLanHttp, allowsLocalDevelopmentHttp, developmentBuild } from "./lanTest.ts";
 export type SessionState =
   | "CREATED"
   | "WAITING_FOR_CONTROLLER"
@@ -65,7 +65,6 @@ export interface CodeControlSession {id:string;controllerToken:string;expiresAt:
 
 type ClientBuildEnv = { VITE_SIGNALING_URL?: string };
 const clientBuildEnv = (import.meta as ImportMeta & { env?: ClientBuildEnv }).env ?? {};
-const developmentBuild = import.meta.env?.DEV === true;
 const productionBuild = import.meta.env?.PROD === true;
 const defaultBaseURL = configuredServer() || clientBuildEnv.VITE_SIGNALING_URL || (developmentBuild && !androidClient ? "http://localhost:8080" : "");
 
@@ -214,7 +213,7 @@ export class SignalingClient {
     } catch {
       throw new Error("invalid_signaling_service_url");
     }
-    if (!(url.protocol === "https:" || (developmentBuild && url.protocol === "http:") || allowsLanHttp(url))) {
+    if (!(url.protocol === "https:" || allowsLocalDevelopmentHttp(url) || allowsLanHttp(url))) {
       throw new Error("signaling_service_requires_tls");
     }
     if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {

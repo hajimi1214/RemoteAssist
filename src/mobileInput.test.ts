@@ -44,6 +44,12 @@ test("Android service address cannot embed secrets, paths or insecure transport"
   assert.equal(normalizeServerAddress(" https://assist.example.com/ "),"https://assist.example.com");
   for(const s of ["http://example.com","https://user:pass@example.com","https://example.com/a","https://example.com/?token=a","https://example.com/#a"])assert.throws(()=>normalizeServerAddress(s));
 });
+test("development service address accepts local HTTP only in development mode",()=>{
+  assert.equal(normalizeServerAddress("http://localhost:8080",true),"http://localhost:8080");
+  assert.equal(normalizeServerAddress("http://127.0.0.1:8080",true),"http://127.0.0.1:8080");
+  for(const address of ["http://localhost:8080","http://assist.example.com","http://192.168.0.20:8080"])assert.throws(()=>normalizeServerAddress(address,false));
+  for(const address of ["http://assist.example.com","http://192.168.0.20:8080"])assert.throws(()=>normalizeServerAddress(address,true));
+});
 test("touchpad repositions relatively without jumping to a new finger contact",()=>{
   const t=new TouchpadController(1);t.setPointer({x:.4,y:.5});
   assert.deepEqual(t.down(p(1,10,10),false)[0].payload,{x:.4,y:.5,button:0});

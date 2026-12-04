@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { androidClient, configuredServer } from "./platform";
 import { normalizeServerAddress } from "./mobileInput";
-import { lanTestBuild } from "./lanTest";
+import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
@@ -23,8 +23,27 @@ export function MobileGuestPage({ page, onLogin, onServer }: { page: "My Devices
 export function ServerDialog({ onSave, onClose }: { onSave: (url: string) => Promise<void>; onClose: () => void }) {
   const [url,setURL]=useState(configuredServer());const [error,setError]=useState("");const [busy,setBusy]=useState(false);
   const profile = classifyServiceAddress(url);
-  const transportHelp=lanTestBuild?"局域网测试包可填写同一路由器内的私有 IP HTTP 地址，例如 http://192.168.0.100:8080。":"填写你信任的 HTTPS 服务地址，例如 https://assist.example.com。";
-  const validationError=lanTestBuild?"请输入有效的 HTTPS 地址，或局域网私有 IPv4 HTTP 根地址。":"请输入有效的 HTTPS 根地址，不包含账号、路径或参数。";
-  return <ModalFrame title="连接服务设置" onClose={onClose} className="server-dialog"><span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{lanTestBuild?"仅用于同一路由器的测试服务。":"填写手机和电脑都能访问的 RemoteAssist HTTPS 服务地址。跨网连接时可能需要中继服务。"}</p><div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div><form noValidate onSubmit={event=>{event.preventDefault();if(busy)return;let next:string;try{next=normalizeServerAddress(url);}catch{setError(validationError);return;}setBusy(true);void onSave(next).catch((error: unknown)=>{setError(error instanceof Error&&error.message==="server_address_storage_unavailable"?"无法保存服务地址，原服务和登录状态均未更改。":error instanceof Error&&error.message==="server_address_storage_probe_cleanup_failed"?"无法清理临时存储检查项，尚未退出登录。请检查服务地址存储后重试。":error instanceof Error&&error.message==="server_address_save_after_auth_clear_failed"?"登录凭据已清除，但服务地址未能保存。请检查浏览器存储后重新登录。":error instanceof Error&&error.message==="stored_auth_clear_failed"?"无法清除旧服务器登录凭据，服务地址未更改。":error instanceof Error&&error.message==="native_capture_clear_failed"?"无法确认旧会话已结束，服务地址未更改。请先停止远程访问后重试。":"保存失败，请重试。");setBusy(false);});}}>
+  const transportHelp = lanTestBuild && developmentBuild
+    ? "开发测试构建可填写本机 HTTP 地址，例如 http://localhost:8080，也可填写同一路由器内的私有 IPv4 HTTP 地址。"
+    : lanTestBuild
+      ? "局域网测试包可填写同一路由器内的私有 IPv4 HTTP 地址，例如 http://192.168.0.100:8080。"
+      : developmentBuild
+        ? "开发构建可填写本机 HTTP 地址，例如 http://localhost:8080；跨设备使用请配置受信任的 HTTPS 服务。"
+        : "填写你信任的 HTTPS 服务地址，例如 https://assist.example.com。";
+  const validationError = lanTestBuild && developmentBuild
+    ? "请输入 HTTPS 地址、本机 localhost HTTP 地址，或局域网私有 IPv4 HTTP 根地址。"
+    : lanTestBuild
+      ? "请输入有效的 HTTPS 地址，或局域网私有 IPv4 HTTP 根地址。"
+      : developmentBuild
+        ? "请输入有效的 HTTPS 根地址，或本机 localhost HTTP 根地址。"
+        : "请输入有效的 HTTPS 根地址，不包含账号、路径或参数。";
+  const serviceHelp = lanTestBuild && developmentBuild
+    ? "开发测试构建可连接本机服务或同一路由器内的测试服务。"
+    : lanTestBuild
+      ? "仅用于同一路由器的测试服务。"
+      : developmentBuild
+        ? "开发环境可使用本机服务；跨设备连接请使用 HTTPS。"
+        : "填写手机和电脑都能访问的 RemoteAssist HTTPS 服务地址。跨网连接时可能需要中继服务。";
+  return <ModalFrame title="连接服务设置" onClose={onClose} className="server-dialog"><span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p><div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div><form noValidate onSubmit={event=>{event.preventDefault();if(busy)return;let next:string;try{next=normalizeServerAddress(url);}catch{setError(validationError);return;}setBusy(true);void onSave(next).catch((error: unknown)=>{setError(error instanceof Error&&error.message==="server_address_storage_unavailable"?"无法保存服务地址，原服务和登录状态均未更改。":error instanceof Error&&error.message==="server_address_storage_probe_cleanup_failed"?"无法清理临时存储检查项，尚未退出登录。请检查服务地址存储后重试。":error instanceof Error&&error.message==="server_address_save_after_auth_clear_failed"?"登录凭据已清除，但服务地址未能保存。请检查浏览器存储后重新登录。":error instanceof Error&&error.message==="stored_auth_clear_failed"?"无法清除旧服务器登录凭据，服务地址未更改。":error instanceof Error&&error.message==="native_capture_clear_failed"?"无法确认旧会话已结束，服务地址未更改。请先停止远程访问后重试。":"保存失败，请重试。");setBusy(false);});}}>
     <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setURL(event.target.value);setError("");}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy}/><p className="field-hint">切换地址将退出当前账号，需要重新登录。这里仅保存服务地址。</p><button type="submit" className="primary-action wide-action" disabled={busy}>{busy?"正在保存…":"保存并重新载入"}</button></form></ModalFrame>;
 }
