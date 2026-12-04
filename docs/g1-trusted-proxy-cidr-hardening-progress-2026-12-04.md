@@ -23,7 +23,7 @@ The deployment verifier and Go `Config.Validate` now require every trusted proxy
 - `git diff --check` passed.
 - No Docker resources, production secrets, `.100`, or `.101` were accessed.
 
-GitHub Actions run `47334924707` for commit `153dd30` completed successfully with all 8 jobs, including server tests, Windows deployment validation, installer packaging and isolated Compose. Public deployment remains unverified.
+GitHub Actions run `47334924707` for commit `153dd30` completed successfully with all 8 jobs, including server tests, Windows deployment validation, installer packaging and isolated Compose. The additional `::/1` broad-IPv6 regression test passed locally, and run `47339550834` for commit `f00a0b6` passed all 8 jobs. Public deployment remains unverified.
 
 ## Commit
 
