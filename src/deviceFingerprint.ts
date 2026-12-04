@@ -18,7 +18,8 @@ export function isValidDeviceFingerprint(value: unknown): value is string {
 export async function getOrCreateIndexedDbFingerprint(
   existingFingerprint: string | null,
   candidateFingerprint: string | null,
-  indexedDb: IDBFactory | undefined = globalThis.indexedDB
+  indexedDb: IDBFactory | undefined = globalThis.indexedDB,
+  generateFingerprint: () => string = () => crypto.randomUUID()
 ): Promise<string> {
   if (!indexedDb) throw new Error("Browser persistent identity storage is unavailable.");
 
@@ -64,13 +65,18 @@ export async function getOrCreateIndexedDbFingerprint(
             return;
           }
 
-          const valueToPersist = isValidDeviceFingerprint(existingFingerprint)
-            ? existingFingerprint
-            : isValidDeviceFingerprint(candidateFingerprint)
-              ? candidateFingerprint
-              : null;
-          if (!valueToPersist) {
-            failure = new Error("No persistent device identity is available.");
+          let valueToPersist: string;
+          try {
+            valueToPersist = isValidDeviceFingerprint(existingFingerprint)
+              ? existingFingerprint
+              : isValidDeviceFingerprint(candidateFingerprint)
+                ? candidateFingerprint
+                : generateFingerprint();
+            if (!isValidDeviceFingerprint(valueToPersist)) {
+              throw new Error("Generated browser device identity is invalid.");
+            }
+          } catch (error) {
+            failure = error instanceof Error ? error : new Error("No persistent device identity is available.");
             transaction.abort();
             return;
           }

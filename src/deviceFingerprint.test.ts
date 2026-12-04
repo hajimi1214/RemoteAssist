@@ -192,6 +192,26 @@ test("a storage read failure asks durable storage to load the existing identity"
   assert.equal(values.get(DEVICE_FINGERPRINT_STORAGE_KEY), "00000000-0000-4000-8000-000000000005");
 });
 
+test("a storage read failure can create a durable IndexedDB identity", async () => {
+  const indexedDb = fakeIndexedDb();
+  const fingerprint = await getOrCreateDeviceFingerprint({
+    storage: {
+      getItem: () => { throw new Error("Storage denied"); },
+      setItem: () => { throw new Error("Storage remains denied"); }
+    },
+    generateFingerprint: () => assert.fail("The browser helper must not return a transient identity"),
+    persistFallback: existing => getOrCreateIndexedDbFingerprint(
+      existing,
+      null,
+      indexedDb.factory,
+      () => "00000000-0000-4000-8000-000000000015"
+    )
+  });
+
+  assert.equal(fingerprint, "00000000-0000-4000-8000-000000000015");
+  assert.equal(indexedDb.database?.closed, true);
+});
+
 test("a readable local identity remains usable when secondary persistence is unavailable", async () => {
   const values = new Map([[DEVICE_FINGERPRINT_STORAGE_KEY, "00000000-0000-4000-8000-000000000001"]]);
   const fingerprint = await getOrCreateDeviceFingerprint({
@@ -311,6 +331,20 @@ test("IndexedDB persists the candidate when no browser identity exists", async (
   assert.equal(fingerprint, "00000000-0000-4000-8000-000000000013");
 });
 
+test("IndexedDB generates and persists an identity only after confirming it has no stored value", async () => {
+  const indexedDb = fakeIndexedDb();
+  let generated = 0;
+  const fingerprint = await getOrCreateIndexedDbFingerprint(
+    null,
+    null,
+    indexedDb.factory,
+    () => { generated += 1; return "00000000-0000-4000-8000-000000000016"; }
+  );
+
+  assert.equal(fingerprint, "00000000-0000-4000-8000-000000000016");
+  assert.equal(generated, 1);
+});
+
 test("concurrent IndexedDB transactions converge on one fingerprint", async () => {
   const indexedDb = fakeIndexedDb();
   const results = await Promise.all([
@@ -321,6 +355,24 @@ test("concurrent IndexedDB transactions converge on one fingerprint", async () =
   assert.equal(results[0], results[1]);
 });
 
+test("concurrent empty IndexedDB transactions generate only the first durable identity", async () => {
+  const indexedDb = fakeIndexedDb();
+  let generated = 0;
+  const results = await Promise.all([
+    getOrCreateIndexedDbFingerprint(null, null, indexedDb.factory, () => {
+      generated += 1;
+      return "00000000-0000-4000-8000-000000000017";
+    }),
+    getOrCreateIndexedDbFingerprint(null, null, indexedDb.factory, () => {
+      generated += 1;
+      return "00000000-0000-4000-8000-000000000018";
+    })
+  ]);
+
+  assert.equal(results[0], results[1]);
+  assert.equal(generated, 1);
+});
+
 test("IndexedDB rejects when it is unavailable or cannot open", async () => {
   await assert.rejects(getOrCreateIndexedDbFingerprint(null, "candidate", undefined), /unavailable/);
   const indexedDb = fakeIndexedDb({ failOpen: true });
@@ -329,7 +381,10 @@ test("IndexedDB rejects when it is unavailable or cannot open", async () => {
 
 test("IndexedDB does not return an identity that it could not persist", async () => {
   const indexedDb = fakeIndexedDb();
-  await assert.rejects(getOrCreateIndexedDbFingerprint(null, null, indexedDb.factory), /No persistent device identity/);
+  await assert.rejects(
+    getOrCreateIndexedDbFingerprint(null, null, indexedDb.factory, () => { throw new Error("Web Crypto unavailable"); }),
+    /Web Crypto unavailable/
+  );
 });
 
 test("IndexedDB rejects when the identity write transaction fails", async () => {
