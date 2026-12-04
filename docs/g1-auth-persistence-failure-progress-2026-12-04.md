@@ -29,3 +29,7 @@ Task `G1-AUTH-02` adds a Windows-only Rust test that injects a native `ERROR_ACC
 - GitHub Actions run `47266829314` for commit `6ccbd75` passed all 8 jobs, including the Windows installer and isolated Compose jobs.
 
 The injected Rust test verifies the stored-auth deletion wrapper's target forwarding and error mapping. It does not invoke the Windows Credential Manager. The current test environment has no installed packaged Tauri client, and real Credential Manager failure behavior remains UNVERIFIED.
+
+## Commit
+
+Task `G1-AUTH-02` source and test are recorded in commit `4619fb6c34a9c655555ff617cc8e279b50f2146c`.
