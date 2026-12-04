@@ -167,6 +167,38 @@ $trustedProxyValue = [string]$values["TRUSTED_PROXY_CIDRS"]
 if ([string]::IsNullOrWhiteSpace($trustedProxyValue)) { $trustedProxyValue = "172.16.0.0/12" }
 $trustedProxyCidrs = @(($trustedProxyValue -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
 if ($trustedProxyCidrs.Count -eq 0) { throw "TRUSTED_PROXY_CIDRS must identify at least one exact proxy CIDR." }
+
+function Test-CidrContainedWithin {
+  param(
+    [byte[]]$AddressBytes,
+    [int]$PrefixLength,
+    [byte[]]$ParentAddressBytes,
+    [int]$ParentPrefixLength
+  )
+
+  if ($AddressBytes.Length -ne $ParentAddressBytes.Length -or $PrefixLength -lt $ParentPrefixLength) {
+    return $false
+  }
+
+  $wholeBytes = [int][Math]::Floor($ParentPrefixLength / 8)
+  for ($index = 0; $index -lt $wholeBytes; $index++) {
+    if ($AddressBytes[$index] -ne $ParentAddressBytes[$index]) { return $false }
+  }
+
+  $remainingBits = $ParentPrefixLength % 8
+  if ($remainingBits -eq 0) { return $true }
+
+  $mask = [byte]((255 -shl (8 - $remainingBits)) -band 255)
+  return (($AddressBytes[$wholeBytes] -band $mask) -eq ($ParentAddressBytes[$wholeBytes] -band $mask))
+}
+
+$privateProxyNetworks = @(
+  [pscustomobject]@{ Address = [Net.IPAddress]::Parse("10.0.0.0"); PrefixLength = 8 },
+  [pscustomobject]@{ Address = [Net.IPAddress]::Parse("172.16.0.0"); PrefixLength = 12 },
+  [pscustomobject]@{ Address = [Net.IPAddress]::Parse("192.168.0.0"); PrefixLength = 16 },
+  [pscustomobject]@{ Address = [Net.IPAddress]::Parse("fc00::"); PrefixLength = 7 }
+)
+
 foreach ($cidr in $trustedProxyCidrs) {
   $parts = $cidr.Split('/', 2)
   $address = $null
@@ -175,6 +207,20 @@ foreach ($cidr in $trustedProxyCidrs) {
       ![int]::TryParse($parts[1], [ref]$prefixLength) -or
       $prefixLength -lt 1 -or $prefixLength -gt ($address.GetAddressBytes().Length * 8)) {
     throw "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range."
+  }
+
+  $addressBytes = $address.GetAddressBytes()
+  $containedByPrivateProxyNetwork = $false
+  foreach ($privateProxyNetwork in $privateProxyNetworks) {
+    $parentAddressBytes = $privateProxyNetwork.Address.GetAddressBytes()
+    if (Test-CidrContainedWithin -AddressBytes $addressBytes -PrefixLength $prefixLength `
+        -ParentAddressBytes $parentAddressBytes -ParentPrefixLength $privateProxyNetwork.PrefixLength) {
+      $containedByPrivateProxyNetwork = $true
+      break
+    }
+  }
+  if (!$containedByPrivateProxyNetwork) {
+    throw "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks."
   }
 }
 

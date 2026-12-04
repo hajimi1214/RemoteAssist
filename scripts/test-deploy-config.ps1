@@ -54,6 +54,18 @@ try {
   }
   Write-Host "PASS valid synthetic deployment configuration"
 
+  $privateProxyFixture = @($fixture | ForEach-Object {
+    if ($_ -like "TRUSTED_PROXY_CIDRS=*") {
+      "TRUSTED_PROXY_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd12:3456:789a::/48"
+    } else {
+      $_
+    }
+  })
+  [System.IO.File]::WriteAllLines($envFile, $privateProxyFixture, [System.Text.UTF8Encoding]::new($false))
+  & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+  if ($LASTEXITCODE -ne 0) { throw "Private trusted proxy CIDRs failed validation (exit $LASTEXITCODE)." }
+  Write-Host "PASS RFC1918 and IPv6 unique-local trusted proxy CIDRs"
+
   $composeText = [System.IO.File]::ReadAllText((Join-Path $projectRoot "deploy\docker-compose.yml"))
   $hookMountPattern = '(?m)^[\t ]*- \./postgres/10-remoteassist-roles\.sh:/docker-entrypoint-initdb\.d/10-remoteassist-roles\.sh:ro\r?\n'
   $composeWithoutRoleHook = [regex]::Replace($composeText, $hookMountPattern, "", 1)
@@ -113,6 +125,14 @@ try {
     @{ Name = "empty TURN URL list entry"; Key = "TURN_URLS"; Line = "TURN_URLS=turn:lan-config-test.invalid:3478?transport=udp,"; Message = "TURN_URLS must contain comma-separated TURN URLs without empty entries" },
     @{ Name = "invalid trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
     @{ Name = "unrestricted trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
+    @{ Name = "unrestricted IPv6 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=::/0"; Message = "TRUSTED_PROXY_CIDRS contains an invalid or unrestricted CIDR range" },
+    @{ Name = "broad public trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=0.0.0.0/1"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "public IPv4 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=8.8.8.0/24"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "trusted proxy CIDR overlapping public IPv4"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0/11"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "trusted proxy CIDR spanning private and public IPv4"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=192.168.0.0/15"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "public IPv6 trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=2001:4860::/32"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "IPv6 link-local trusted proxy CIDR"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=fe80::/10"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
+    @{ Name = "mixed private and public trusted proxy CIDRs"; Key = "TRUSTED_PROXY_CIDRS"; Line = "TRUSTED_PROXY_CIDRS=172.16.0.0/12,8.8.8.0/24"; Message = "TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks" },
     @{ Name = "external database host"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@external-postgres:5432/remoteassist?sslmode=disable"; Message = "DATABASE_URL must target the Compose PostgreSQL service" },
     @{ Name = "database name omitted"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/?sslmode=disable"; Message = "DATABASE_URL must name a nonempty PostgreSQL database" },
     @{ Name = "connection-string-shaped database name"; Key = "DATABASE_URL"; Line = "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/host%3Devil?sslmode=disable"; Message = "DATABASE_URL must not name a libpq connection string" },

@@ -16,7 +16,7 @@
 - Refresh-token rotation atomically consumes the previous token, so concurrent replay can produce at most one replacement.
 - Windows desktop sign-ins are remembered by default in the Windows Credential Manager. Unchecking Remember sign in keeps tokens in memory only. Other controller platforms keep sign-ins for the current app run.
 - Login failures are IP rate-limited.
-- Proxy forwarding headers affect rate limits only when the proxy address is in `TRUSTED_PROXY_CIDRS`.
+- Proxy forwarding headers affect rate limits only when the proxy address is in `TRUSTED_PROXY_CIDRS`. Every configured range must be fully contained in RFC1918 IPv4 or IPv6 unique-local space, and both deployment verification and Go startup reject other ranges.
 - Logs do not record passwords or full tokens.
 - Production deployment must use HTTPS through Caddy.
 

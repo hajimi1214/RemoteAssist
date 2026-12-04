@@ -77,6 +77,11 @@ func FromEnv() Config {
 }
 
 func (c Config) Validate() error {
+	for _, cidr := range c.TrustedProxyCIDRs {
+		if !trustedProxyCIDRIsPrivate(cidr) {
+			return errors.New("TRUSTED_PROXY_CIDRS must be contained within RFC1918 IPv4 or IPv6 unique-local networks")
+		}
+	}
 	if c.JWTSecret != "" && c.RefreshTokenSecret != "" && c.JWTSecret == c.RefreshTokenSecret {
 		return errors.New("JWT_SECRET and REFRESH_TOKEN_SECRET must be different")
 	}
@@ -95,6 +100,48 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func trustedProxyCIDRIsPrivate(cidr *net.IPNet) bool {
+	if cidr == nil {
+		return false
+	}
+	prefixLength, addressBits := cidr.Mask.Size()
+	if prefixLength < 0 {
+		return false
+	}
+
+	if addressBits == 32 {
+		address := cidr.IP.To4()
+		if address == nil {
+			return false
+		}
+		privateNetworks := []struct {
+			address net.IP
+			prefix  int
+		}{
+			{address: net.IPv4(10, 0, 0, 0).To4(), prefix: 8},
+			{address: net.IPv4(172, 16, 0, 0).To4(), prefix: 12},
+			{address: net.IPv4(192, 168, 0, 0).To4(), prefix: 16},
+		}
+		for _, privateNetwork := range privateNetworks {
+			parent := &net.IPNet{IP: privateNetwork.address, Mask: net.CIDRMask(privateNetwork.prefix, 32)}
+			if prefixLength >= privateNetwork.prefix && parent.Contains(address) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if addressBits == 128 && prefixLength >= 7 {
+		address := cidr.IP.To16()
+		if address == nil || cidr.IP.To4() != nil {
+			return false
+		}
+		uniqueLocalNetwork := &net.IPNet{IP: net.ParseIP("fc00::"), Mask: net.CIDRMask(7, 128)}
+		return uniqueLocalNetwork.Contains(address)
+	}
+	return false
 }
 
 func turnURLsEnv() []string {

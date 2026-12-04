@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -425,6 +426,53 @@ func TestFromEnvParsesOnlyValidTrustedProxyCIDRs(t *testing.T) {
 	}
 	if !cfg.TrustedProxyCIDRs[0].Contains(net.ParseIP("172.16.5.10")) || !cfg.TrustedProxyCIDRs[1].Contains(net.ParseIP("10.2.3.4")) {
 		t.Fatalf("trusted proxy ranges were not parsed correctly: %#v", cfg.TrustedProxyCIDRs)
+	}
+}
+
+func TestFromEnvRejectsPublicTrustedProxyCIDRsDuringValidation(t *testing.T) {
+	t.Setenv("TRUSTED_PROXY_CIDRS", "8.8.8.0/24")
+	if err := FromEnv().Validate(); err == nil {
+		t.Fatal("public trusted proxy CIDR was accepted by startup validation")
+	}
+}
+
+func TestValidateAllowsPrivateTrustedProxyCIDRs(t *testing.T) {
+	var networks []*net.IPNet
+	for _, value := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd12:3456:789a::/48"} {
+		_, network, err := net.ParseCIDR(value)
+		if err != nil {
+			t.Fatalf("parse trusted proxy CIDR %q: %v", value, err)
+		}
+		networks = append(networks, network)
+	}
+	if err := (Config{TrustedProxyCIDRs: networks}).Validate(); err != nil {
+		t.Fatalf("private trusted proxy CIDRs were rejected: %v", err)
+	}
+}
+
+func TestValidateRejectsNonPrivateTrustedProxyCIDRs(t *testing.T) {
+	for _, value := range []string{
+		"0.0.0.0/1",
+		"8.8.8.0/24",
+		"172.16.0.0/11",
+		"192.168.0.0/15",
+		"2001:4860::/32",
+		"fe80::/10",
+		"172.16.0.0/12,8.8.8.0/24",
+	} {
+		t.Run(value, func(t *testing.T) {
+			var networks []*net.IPNet
+			for _, entry := range strings.Split(value, ",") {
+				_, network, err := net.ParseCIDR(entry)
+				if err != nil {
+					t.Fatalf("parse trusted proxy CIDR %q: %v", entry, err)
+				}
+				networks = append(networks, network)
+			}
+			if err := (Config{TrustedProxyCIDRs: networks}).Validate(); err == nil {
+				t.Fatalf("non-private trusted proxy CIDRs %q were accepted", value)
+			}
+		})
 	}
 }
 
