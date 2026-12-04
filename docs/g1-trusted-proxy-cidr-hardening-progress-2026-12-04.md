@@ -27,4 +27,4 @@ Hosted CI for this source change is pending. Public deployment remains unverifie
 
 ## Commit
 
-Pending local commit.
+Source and tests are recorded in commit `518dd1ced2db816e60268ae5c4c887edbe242cbd`.
