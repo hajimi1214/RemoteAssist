@@ -35,10 +35,12 @@ class FakeTransaction {
   private aborted = false;
   private readonly records: Map<string, unknown>;
   private readonly enqueue: (run: () => void) => void;
+  private readonly failPut: boolean;
 
-  constructor(records: Map<string, unknown>, enqueue: (run: () => void) => void) {
+  constructor(records: Map<string, unknown>, enqueue: (run: () => void) => void, failPut: boolean) {
     this.records = records;
     this.enqueue = enqueue;
+    this.failPut = failPut;
   }
 
   objectStore() {
@@ -55,6 +57,13 @@ class FakeTransaction {
       put: (value: unknown, key: string) => {
         const request = new FakeRequest<string>();
         this.operations.push(() => {
+          if (this.failPut) {
+            const error = new DOMException("Storage quota exceeded", "QuotaExceededError");
+            this.error = error;
+            this.aborted = true;
+            request.fail(error);
+            return;
+          }
           this.records.set(key, value);
           request.result = key;
           request.success();
@@ -87,6 +96,11 @@ class FakeDatabase {
   closed = false;
   private readonly stores = new Map<string, Map<string, unknown>>();
   private queue = Promise.resolve();
+  private readonly failPut: boolean;
+
+  constructor(failPut: boolean) {
+    this.failPut = failPut;
+  }
 
   createObjectStore(name: string) {
     this.stores.set(name, new Map());
@@ -103,13 +117,13 @@ class FakeDatabase {
           resolve();
         });
       }));
-    });
+    }, this.failPut);
   }
 
   close() { this.closed = true; }
 }
 
-function fakeIndexedDb(options: { failOpen?: boolean } = {}) {
+function fakeIndexedDb(options: { failOpen?: boolean; failPut?: boolean } = {}) {
   let database: FakeDatabase | null = null;
   const factory = {
     open: () => {
@@ -120,7 +134,7 @@ function fakeIndexedDb(options: { failOpen?: boolean } = {}) {
           return;
         }
         if (!database) {
-          database = new FakeDatabase();
+          database = new FakeDatabase(options.failPut ?? false);
           request.result = database;
           request.onupgradeneeded?.({} as IDBVersionChangeEvent);
         }
@@ -316,4 +330,12 @@ test("IndexedDB rejects when it is unavailable or cannot open", async () => {
 test("IndexedDB does not return an identity that it could not persist", async () => {
   const indexedDb = fakeIndexedDb();
   await assert.rejects(getOrCreateIndexedDbFingerprint(null, null, indexedDb.factory), /No persistent device identity/);
+});
+
+test("IndexedDB rejects when the identity write transaction fails", async () => {
+  const indexedDb = fakeIndexedDb({ failPut: true });
+  await assert.rejects(
+    getOrCreateIndexedDbFingerprint(null, "00000000-0000-4000-8000-000000000014", indexedDb.factory),
+    /Storage quota exceeded/
+  );
 });
