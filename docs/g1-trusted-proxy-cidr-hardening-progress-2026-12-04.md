@@ -27,4 +27,4 @@ GitHub Actions run `47334924707` for commit `153dd30` completed successfully wit
 
 ## Commit
 
-Source and tests are recorded in commit `518dd1ced2db816e60268ae5c4c887edbe242cbd`.
+Source and core fixtures are recorded in commit `518dd1ced2db816e60268ae5c4c887edbe242cbd`; an additional broad IPv6 regression case is in commit `36036a99c4f1ab3eb62ee87022848096cfc9dc91`.
