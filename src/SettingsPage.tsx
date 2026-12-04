@@ -8,7 +8,7 @@ import type { usePreferences } from "./preferences";
 import { getPreferenceStorageState, readPreference, subscribePreferenceStorage, writePreference } from "./preferenceStore";
 import { readQualityPreference } from "./qualityMode";
 import type { QualityMode } from "./qualityMode";
-import { androidClient, nativeDesktop } from "./platform";
+import { androidClient, configuredServer, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
 import { classifyServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import type { View } from "./ux";
@@ -82,7 +82,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
-  const rawServiceURL = signaling.serviceURL();
+  const rawServiceURL = (() => { try { return signaling.serviceURL(); } catch { return configuredServer(); } })();
   const serviceURL = (() => { try { return new URL(rawServiceURL).origin; } catch { return "尚未配置"; } })();
   const serviceProfile = classifyServiceAddress(rawServiceURL);
   const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "服务在线" : serviceStatus === "Connecting" ? "正在连接…" : "暂时无法连接";
