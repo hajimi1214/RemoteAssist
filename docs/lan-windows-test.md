@@ -24,10 +24,13 @@ $LanHostAddress = Read-Host "输入当前分配给这台电脑的私有 IPv4 地
 
 ```powershell
 .\scripts\package-windows-lan.ps1 -Address $LanHostAddress
+$TauriConfig = Get-Content -LiteralPath ".\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+$InstallerName = "RemoteAssist_{0}_x64-setup.exe" -f $TauriConfig.version
+Write-Output "Download URL is http://${LanHostAddress}:8090/$InstallerName"
 python -m http.server 8090 --bind $LanHostAddress --directory .\.local\lan-test-download
 ```
 
-第二台电脑浏览器下载 `http://<LAN 主机地址>:8090/RemoteAssist_0.15.1-alpha_x64-setup.exe`。测试包只允许它连接所选 `LAN 主机地址:8080`，服务地址不能被改成其他 HTTP 主机。
+第二台电脑浏览器使用主机输出的下载 URL。安装包文件名来自 `src-tauri\tauri.conf.json` 的当前版本。测试包只允许它连接所选 `LAN 主机地址:8080`，服务地址不能被改成其他 HTTP 主机。
 
 ## 账号
 

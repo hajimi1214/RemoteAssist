@@ -97,28 +97,32 @@ New-Item -ItemType Directory -Force "$LanCertDir\public" | Out-Null
 Copy-Item .\.local\lan-certs\$LanHostAddress\ca.cert.cer "$LanCertDir\public\ca.cert.cer"
 Copy-Item .\.local\lan-certs\$LanHostAddress\manifest.json "$LanCertDir\public\manifest.json"
 Copy-Item .\.local\lan-certs\$LanHostAddress\lan-ca.crl "$LanCertDir\public\lan-ca.crl"
-$InstallerPath = ".\src-tauri\target\release\bundle\nsis\RemoteAssist_0.15.1-alpha_x64-setup.exe"
-$PublicInstallerPath = "$LanCertDir\public\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+$TauriConfig = Get-Content -LiteralPath ".\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+$InstallerName = "RemoteAssist_{0}_x64-setup.exe" -f $TauriConfig.version
+$InstallerPath = Join-Path ".\src-tauri\target\release\bundle\nsis" $InstallerName
+$PublicInstallerPath = Join-Path "$LanCertDir\public" $InstallerName
 Copy-Item $InstallerPath $PublicInstallerPath
 $InstallerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash
 Set-Content -LiteralPath "$PublicInstallerPath.sha256" -Value $InstallerHash -Encoding ascii -NoNewline
 Write-Output "Installer SHA-256 (share separately): $InstallerHash"
+Write-Output "Installer download URL is http://${LanHostAddress}:8090/$InstallerName"
 python -m http.server 8090 --bind $LanHostAddress --directory "$LanCertDir\public"
 ```
 
 The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, installer and its checksum. It does not carry account credentials, tokens, screen data, or signaling traffic. The `.sha256` file helps detect download corruption, but because it comes from the same HTTP server it does not authenticate the publisher. Compare the installer hash with the value shared separately over a trusted channel. The signaling endpoint remains HTTPS/WSS.
 
-The temporary installer download URL is:
+On the second PC, use the download URL printed by the host. Its filename is derived from the version in `src-tauri\tauri.conf.json`:
 
 ```text
-http://<host-address>:8090/RemoteAssist_0.15.1-alpha_x64-setup.exe
+http://<host-address>:8090/RemoteAssist_<version>_x64-setup.exe
 ```
 
 After downloading on the second PC, compare the file with the hash the host shared separately (for example, in person or through an authenticated private channel):
 
 ```powershell
 $ExpectedInstallerSha256 = "<replace with the 64-character SHA-256 from the host>"
-$DownloadedInstaller = ".\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+$InstallerName = Read-Host "Enter the installer filename printed by the host"
+$DownloadedInstaller = Join-Path "." $InstallerName
 $ActualInstallerSha256 = (Get-FileHash -LiteralPath $DownloadedInstaller -Algorithm SHA256).Hash
 if ($ActualInstallerSha256 -cne $ExpectedInstallerSha256.Trim()) {
   throw "Installer SHA-256 mismatch; do not run this file."
