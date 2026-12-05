@@ -10,6 +10,54 @@ export type CredentialPersistenceDependencies = {
   removeLegacy: () => void;
 };
 
+export type StoredAuthPayloadResolution<T> =
+  | { kind: "none" }
+  | { kind: "valid"; auth: T; source: "native" | "legacy" }
+  | { kind: "invalid"; source: "native" | "legacy"; warn: boolean };
+
+export function isCurrentCredentialRead(
+  startedGeneration: number,
+  currentGeneration: number,
+  cancelled: boolean
+): boolean {
+  return !cancelled && startedGeneration === currentGeneration;
+}
+
+export function chooseStoredAuthPayload<T>(
+  nativeRaw: string | null,
+  readLegacy: () => string | null
+): StoredAuthPayloadResolution<T> {
+  const source = nativeRaw === null ? "legacy" : "native";
+  const raw = nativeRaw === null ? readLegacy() : nativeRaw;
+  if (raw === null) return { kind: "none" };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "invalid", source, warn: true };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { kind: "invalid", source, warn: true };
+  }
+
+  const candidate = parsed as {
+    remember?: unknown;
+    user?: { id?: unknown };
+    accessToken?: unknown;
+    refreshToken?: unknown;
+  };
+  if (candidate.remember === false) return { kind: "invalid", source, warn: false };
+  if (typeof candidate.user?.id !== "string" || !candidate.user.id ||
+      typeof candidate.accessToken !== "string" || typeof candidate.refreshToken !== "string") {
+    return { kind: "invalid", source, warn: true };
+  }
+
+  const { remember: _remember, ...auth } = candidate as Record<string, unknown>;
+  return { kind: "valid", auth: auth as T, source };
+}
+
 export function enqueueCredentialOperation(
   queue: Promise<void>,
   operation: () => Promise<void>

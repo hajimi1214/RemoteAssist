@@ -30,11 +30,13 @@ import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
+  chooseStoredAuthPayload,
   commitAfterPersistence,
   credentialPersistenceFailureMessage,
   enqueueCredentialOperation,
   executeCredentialPersistenceAction,
-  settleCredentialOperation
+  settleCredentialOperation,
+  isCurrentCredentialRead
 } from "./authPersistence";
 import type { CredentialPersistenceAction } from "./authPersistence";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
@@ -692,65 +694,47 @@ function useStoredAuth(): [
     const started = generation.current;
     void invoke<string | null>("read_stored_auth")
       .then(async raw => {
-        if (cancelled || generation.current !== started) return;
-        if (raw !== null) {
-          const parsed = JSON.parse(raw) as StoredAuth & { remember?: boolean };
-          if (!parsed.user?.id || typeof parsed.accessToken !== "string" || typeof parsed.refreshToken !== "string") {
-            setRestoreError("无法恢复此设备上保存的登录状态。请主动重新登录。");
-            return;
-          }
-          const { remember: _remember, ...secureAuth } = parsed;
-          rememberRef.current = true;
-          setAuthState(secureAuth);
-          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
-          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
-          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
-          return;
-        }
-
-        let legacy: string | null;
+        if (!isCurrentCredentialRead(started, generation.current, cancelled)) return;
+        let resolution: ReturnType<typeof chooseStoredAuthPayload<StoredAuth>>;
         try {
-          legacy = localStorage.getItem("remoteassist.auth");
+          resolution = chooseStoredAuthPayload<StoredAuth>(raw, () => localStorage.getItem("remoteassist.auth"));
         } catch {
           setRestoreError("无法读取此设备上旧版保存的登录状态。请检查本机存储，或主动重新登录。");
           return;
         }
-        if (!legacy) return;
 
-        let parsed: StoredAuth & { remember?: boolean };
-        try {
-          parsed = JSON.parse(legacy) as StoredAuth & { remember?: boolean };
-        } catch {
-          setRestoreError("此设备上旧版保存的登录状态无法读取。请主动重新登录。");
+        if (resolution.kind === "none") return;
+        if (resolution.kind === "invalid") {
+          if (resolution.warn) {
+            setRestoreError(resolution.source === "native"
+              ? "无法恢复此设备上保存的登录状态。请主动重新登录。"
+              : "此设备上旧版保存的登录状态无效。请主动重新登录。");
+          }
           const action: CredentialPersistenceAction = { kind: "remove-legacy" };
           const pending = enqueueAction(action, () => !cancelled && generation.current === started);
           await settleAction(action, () => pending, () => !cancelled && generation.current === started);
           return;
         }
 
-        if (parsed.remember === false || !parsed.user?.id || typeof parsed.accessToken !== "string" || typeof parsed.refreshToken !== "string") {
-          if (parsed.remember !== false) setRestoreError("此设备上旧版保存的登录状态无效。请主动重新登录。");
-          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
-          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
-          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
-          return;
-        }
-
-        const { remember: _remember, ...secureAuth } = parsed;
         rememberRef.current = true;
-        setAuthState(secureAuth);
-        const action: CredentialPersistenceAction = { kind: "migrate", authState: JSON.stringify(secureAuth) };
+        setAuthState(resolution.auth);
+        const action: CredentialPersistenceAction = resolution.source === "legacy"
+          ? { kind: "migrate", authState: JSON.stringify(resolution.auth) }
+          : { kind: "remove-legacy" };
         const pending = enqueueAction(action, () => !cancelled && generation.current === started);
         await settleAction(action, () => pending, () => !cancelled && generation.current === started);
       })
       .catch(() => {
-        if (!cancelled) setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
+        if (isCurrentCredentialRead(started, generation.current, cancelled)) {
+          setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
+        }
       })
       .finally(() => { if (!cancelled) setLoaded(true); });
     return () => { cancelled = true; };
   }, []);
   async function setAuth(next: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess = false) {
     const request = ++generation.current;
+    setPersistenceIssue(null);
     if (remember != null) rememberRef.current = remember;
     const persist = !!next && rememberRef.current && secureCredentialStorage;
     setRestoreError(null);
