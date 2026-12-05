@@ -25,7 +25,7 @@ Ordinary Windows credential writes and deletes were caught by the storage queue,
 - Node tests use injected persistence callbacks for write and delete failures, retry success, migration ordering, preserved legacy values, and queue ordering. They do not use Credential Manager.
 - No Docker runtime, `.100`, or `.101` was accessed.
 
-The rendered Tauri warning state and real Windows Credential Manager failure behavior remain UNVERIFIED. Hosted CI is pending for this change.
+The rendered Tauri warning state and real Windows Credential Manager failure behavior remain UNVERIFIED. GitHub Actions run `47495040213` passed all 8 jobs.
 
 ## Commit
 
