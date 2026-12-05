@@ -24,4 +24,4 @@ A malformed or structurally invalid Windows credential prevented startup from ch
 - Tests use synthetic payloads and injected persistence callbacks. They do not read or modify Windows Credential Manager.
 - No Docker runtime, `.100`, or `.101` was accessed.
 
-Hosted CI and packaged Tauri/WebView presentation remain pending or unverified.
+GitHub Actions run `47497963935` passed all 8 jobs. Packaged Tauri/WebView presentation remains unverified.
