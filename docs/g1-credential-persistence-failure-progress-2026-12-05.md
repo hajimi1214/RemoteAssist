@@ -29,4 +29,4 @@ The rendered Tauri warning state and real Windows Credential Manager failure beh
 
 ## Commit
 
-Commit `b8c91ac` was pushed to `codex/g1-lan-self-hosting-continuation`. GitHub Actions run `47495040213` was still in progress when this report was updated.
+Commit `b8c91ac` was pushed to `codex/g1-lan-self-hosting-continuation`. GitHub Actions run `47495040213` completed successfully with all 8 jobs, including Windows tests, installer packaging, isolated Compose, and deployment validation.
