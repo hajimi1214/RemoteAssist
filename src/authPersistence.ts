@@ -1,3 +1,85 @@
+export type CredentialPersistenceAction =
+  | { kind: "write"; authState: string }
+  | { kind: "migrate"; authState: string }
+  | { kind: "delete" }
+  | { kind: "remove-legacy" };
+
+export type CredentialPersistenceDependencies = {
+  write: (authState: string) => Promise<void>;
+  delete: () => Promise<void>;
+  removeLegacy: () => void;
+};
+
+export function enqueueCredentialOperation(
+  queue: Promise<void>,
+  operation: () => Promise<void>
+): { pending: Promise<void>; queue: Promise<void> } {
+  const pending = queue.then(operation);
+  return { pending, queue: pending.catch(() => undefined) };
+}
+
+export async function executeCredentialPersistenceAction(
+  action: CredentialPersistenceAction,
+  dependencies: CredentialPersistenceDependencies
+): Promise<void> {
+  if (action.kind === "remove-legacy") {
+    try {
+      dependencies.removeLegacy();
+    } catch {
+      throw new Error("legacy_auth_cleanup_failed");
+    }
+    return;
+  }
+
+  if (action.kind === "write" || action.kind === "migrate") {
+    await dependencies.write(action.authState);
+  } else if (action.kind === "delete") {
+    await dependencies.delete();
+  }
+
+  try {
+    dependencies.removeLegacy();
+  } catch {
+    throw new Error("legacy_auth_cleanup_failed");
+  }
+}
+
+export function credentialPersistenceFailureMessage(
+  action: CredentialPersistenceAction,
+  error: unknown
+): string {
+  if (error instanceof Error && error.message === "legacy_auth_cleanup_failed") {
+    return "凭据操作已完成，但旧版本地登录副本未能删除。请重试本机凭据清理。";
+  }
+  if (action.kind === "delete") {
+    return "无法删除此设备上保存的登录凭据。应用重启时仍可能恢复之前的登录状态，请重试。";
+  }
+  if (action.kind === "migrate") {
+    return "无法将旧登录状态迁移到 Windows 凭据管理器。旧版本地凭据仍保留，当前会话可以继续使用，请重试。";
+  }
+  if (action.kind === "remove-legacy") {
+    return "无法删除旧版本地登录副本。该副本仍保留在此设备上，请重试清理。";
+  }
+  return "登录已在本次运行中生效，但无法更新 Windows 凭据管理器。关闭应用后可能恢复之前保存的登录状态，或要求重新登录。请重试。";
+}
+
+export async function settleCredentialOperation(
+  operation: () => Promise<void>,
+  onSuccess: () => void,
+  onFailure: (error: unknown) => void,
+  requireSuccess = false
+): Promise<boolean> {
+  try {
+    await operation();
+    onSuccess();
+    return true;
+  } catch (error) {
+    onFailure(error);
+    if (requireSuccess) throw error;
+    return false;
+  }
+}
+
 export async function commitAfterPersistence(
   persist: () => Promise<void>,
   commit: () => void

@@ -29,7 +29,14 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
-import { commitAfterPersistence } from "./authPersistence";
+import {
+  commitAfterPersistence,
+  credentialPersistenceFailureMessage,
+  enqueueCredentialOperation,
+  executeCredentialPersistenceAction,
+  settleCredentialOperation
+} from "./authPersistence";
+import type { CredentialPersistenceAction } from "./authPersistence";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
@@ -44,7 +51,7 @@ const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
 
 export function App() {
-  const [auth, setAuth, authLoaded, credentialRestoreError] = useStoredAuth();
+  const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence] = useStoredAuth();
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
@@ -286,13 +293,10 @@ export function App() {
   async function signOut(requirePersistedStorageSuccess = false) {
     const current = auth;
     authRef.current=null;
-    let credentialRemovalFailed = false;
+    let credentialsCleared = false;
     try {
-      await setAuth(null, undefined, requirePersistedStorageSuccess);
+      credentialsCleared = await setAuth(null, undefined, requirePersistedStorageSuccess);
     } catch {
-      credentialRemovalFailed = true;
-    }
-    if (credentialRemovalFailed && requirePersistedStorageSuccess) {
       authRef.current = current;
       throw new Error("stored_auth_clear_failed");
     }
@@ -302,9 +306,8 @@ export function App() {
     setDevice(null);
     setDevices([]);
     setView("My Devices");
-    setNotice("已退出登录，可以继续浏览。"); setError(""); setServiceStatus("Disconnected");
+    setNotice(credentialsCleared ? "已退出登录，可以继续浏览。" : "已退出登录，但本机保存的登录凭据尚未删除。请查看提示并重试。"); setError(""); setServiceStatus("Disconnected");
     if (current) await signaling.logout(current.refreshToken).catch(() => undefined);
-    if (credentialRemovalFailed) throw new Error("stored_auth_clear_failed");
   }
 
   async function stopNativeSessionBeforeServerSwitch() {
@@ -338,7 +341,7 @@ export function App() {
           ))}
         </nav>
         <div className="nav-actions">
-          {signedIn ? <><span className={`service-pill ${serviceStatus === "Connected" ? "is-online" : ""}`} role="status"><i />{serviceStatus==="Connected"?"服务在线":serviceStatus==="Connecting"?"正在连接":"服务离线"}</span><span className="user-chip" title={user!.username} aria-label={`当前账号 ${user!.username}`}>{user!.username.slice(0, 1).toUpperCase()}</span><button className="link-button" onClick={() => guard(()=>{void signOut();})}>退出登录</button></> : <><span className="guest-badge"><Icon name="monitor"/>{authLoaded ? "自由浏览" : "恢复登录中…"}</span><button className="primary-action nav-login" disabled={!authLoaded} onClick={() => requestLogin()}>登录<Icon name="arrow"/></button></>}
+          {signedIn ? <><span className={`service-pill ${serviceStatus === "Connected" ? "is-online" : ""}`} role="status"><i />{serviceStatus==="Connected"?"服务在线":serviceStatus==="Connecting"?"正在连接":"服务离线"}</span><span className="user-chip" title={user!.username} aria-label={`当前账号 ${user!.username}`}>{user!.username.slice(0, 1).toUpperCase()}</span><button className="link-button" onClick={() => guard(()=>{void signOut().catch(()=>setError("退出登录未能完成，请重试。"));})}>退出登录</button></> : <><span className="guest-badge"><Icon name="monitor"/>{authLoaded ? "自由浏览" : "恢复登录中…"}</span><button className="primary-action nav-login" disabled={!authLoaded} onClick={() => requestLogin()}>登录<Icon name="arrow"/></button></>}
         </div>
       </header>
       <section className="workspace" id="workspace">
@@ -348,6 +351,7 @@ export function App() {
         </div>
         {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>暂时无法连接服务器。已建立的协助不会自动重连。</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
+        {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
@@ -635,13 +639,53 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
 
 type StoredAuth = AuthResult;
 
-function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess?: boolean) => Promise<void>, boolean, string | null] {
+function useStoredAuth(): [
+  StoredAuth | null,
+  (auth: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess?: boolean) => Promise<boolean>,
+  boolean,
+  string | null,
+  string | null,
+  () => Promise<boolean>
+] {
   const [auth, setAuthState] = useState<StoredAuth | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [persistenceIssue, setPersistenceIssue] = useState<string | null>(null);
   const rememberRef = useRef(true);
   const generation = useRef(0);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
+  const latestAction = useRef<CredentialPersistenceAction | null>(null);
+
+  function enqueueAction(action: CredentialPersistenceAction, shouldRun: () => boolean = () => true) {
+    latestAction.current = action;
+    const scheduled = enqueueCredentialOperation(storageQueue.current, async () => {
+      if (!shouldRun()) return;
+      await executeCredentialPersistenceAction(action, {
+        write: authState => invoke<void>("write_stored_auth", { authState }),
+        delete: () => invoke<void>("delete_stored_auth"),
+        removeLegacy: () => localStorage.removeItem("remoteassist.auth")
+      });
+    });
+    storageQueue.current = scheduled.queue;
+    return scheduled.pending;
+  }
+
+  function settleAction(
+    action: CredentialPersistenceAction,
+    operation: () => Promise<void>,
+    shouldUpdate: () => boolean,
+    requireSuccess = false
+  ) {
+    return settleCredentialOperation(
+      operation,
+      () => { if (shouldUpdate()) setPersistenceIssue(null); },
+      error => {
+        if (shouldUpdate()) setPersistenceIssue(credentialPersistenceFailureMessage(action, error));
+      },
+      requireSuccess
+    );
+  }
+
   useEffect(() => {
     if (!secureCredentialStorage) { setLoaded(true); return; }
     let cancelled = false;
@@ -649,21 +693,55 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
     void invoke<string | null>("read_stored_auth")
       .then(async raw => {
         if (cancelled || generation.current !== started) return;
-        const legacy = localStorage.getItem("remoteassist.auth");
-        localStorage.removeItem("remoteassist.auth");
-        const saved = raw ?? legacy;
-        if (!saved) return;
-        const parsed = JSON.parse(saved) as StoredAuth & { remember?: boolean };
-        if (parsed.remember === false) return;
-        if (!parsed.user?.id || typeof parsed.accessToken !== "string" || typeof parsed.refreshToken !== "string") return;
-        const { remember: _remember, ...secureAuth } = parsed;
-        setAuthState(secureAuth);
-        if (!raw) {
-          storageQueue.current = storageQueue.current.then(async () => {
-            if (!cancelled && generation.current === started) await invoke("write_stored_auth", { authState: JSON.stringify(secureAuth) });
-          }).catch(() => undefined);
-          await storageQueue.current;
+        if (raw !== null) {
+          const parsed = JSON.parse(raw) as StoredAuth & { remember?: boolean };
+          if (!parsed.user?.id || typeof parsed.accessToken !== "string" || typeof parsed.refreshToken !== "string") {
+            setRestoreError("无法恢复此设备上保存的登录状态。请主动重新登录。");
+            return;
+          }
+          const { remember: _remember, ...secureAuth } = parsed;
+          rememberRef.current = true;
+          setAuthState(secureAuth);
+          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
+          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
+          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
+          return;
         }
+
+        let legacy: string | null;
+        try {
+          legacy = localStorage.getItem("remoteassist.auth");
+        } catch {
+          setRestoreError("无法读取此设备上旧版保存的登录状态。请检查本机存储，或主动重新登录。");
+          return;
+        }
+        if (!legacy) return;
+
+        let parsed: StoredAuth & { remember?: boolean };
+        try {
+          parsed = JSON.parse(legacy) as StoredAuth & { remember?: boolean };
+        } catch {
+          setRestoreError("此设备上旧版保存的登录状态无法读取。请主动重新登录。");
+          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
+          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
+          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
+          return;
+        }
+
+        if (parsed.remember === false || !parsed.user?.id || typeof parsed.accessToken !== "string" || typeof parsed.refreshToken !== "string") {
+          if (parsed.remember !== false) setRestoreError("此设备上旧版保存的登录状态无效。请主动重新登录。");
+          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
+          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
+          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
+          return;
+        }
+
+        const { remember: _remember, ...secureAuth } = parsed;
+        rememberRef.current = true;
+        setAuthState(secureAuth);
+        const action: CredentialPersistenceAction = { kind: "migrate", authState: JSON.stringify(secureAuth) };
+        const pending = enqueueAction(action, () => !cancelled && generation.current === started);
+        await settleAction(action, () => pending, () => !cancelled && generation.current === started);
       })
       .catch(() => {
         if (!cancelled) setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
@@ -672,25 +750,45 @@ function useStoredAuth(): [StoredAuth | null, (auth: StoredAuth | null, remember
     return () => { cancelled = true; };
   }, []);
   async function setAuth(next: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess = false) {
-    generation.current++;
+    const request = ++generation.current;
     if (remember != null) rememberRef.current = remember;
     const persist = !!next && rememberRef.current && secureCredentialStorage;
-    // Serialize credential writes so a slow save can never complete after logout deletion.
-    const pendingWrite = storageQueue.current.then(async () => {
-      if(!secureCredentialStorage)return;
-      if (persist) await invoke("write_stored_auth", { authState: JSON.stringify(next) });
-      else await invoke("delete_stored_auth");
-    });
-    storageQueue.current = pendingWrite.catch(() => undefined);
-    if (requirePersistedStorageSuccess) {
-      await commitAfterPersistence(() => pendingWrite, () => { setAuthState(next); setRestoreError(null); });
-    } else {
+    setRestoreError(null);
+    if (!secureCredentialStorage) {
       setAuthState(next);
-      await storageQueue.current;
-      setRestoreError(null);
+      setPersistenceIssue(null);
+      return true;
     }
+
+    const action: CredentialPersistenceAction = persist
+      ? { kind: "write", authState: JSON.stringify(next) }
+      : { kind: "delete" };
+    const pendingWrite = enqueueAction(action);
+    if (requirePersistedStorageSuccess) {
+      return settleAction(
+        action,
+        () => commitAfterPersistence(() => pendingWrite, () => setAuthState(next)),
+        () => generation.current === request,
+        true
+      );
+    }
+
+    setAuthState(next);
+    return settleAction(action, () => pendingWrite, () => generation.current === request);
   }
-  return [auth, setAuth, loaded, restoreError];
+
+  async function retryCredentialPersistence() {
+    const action = latestAction.current;
+    if (!action || !persistenceIssue || !secureCredentialStorage) return true;
+    const request = ++generation.current;
+    const pending = enqueueAction(action);
+    return settleAction(
+      action,
+      () => pending,
+      () => generation.current === request
+    );
+  }
+  return [auth, setAuth, loaded, restoreError, persistenceIssue, retryCredentialPersistence];
 }
 
 async function localDeviceInfo() {
