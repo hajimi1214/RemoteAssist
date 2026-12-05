@@ -23,5 +23,6 @@ A malformed or structurally invalid Windows credential prevented startup from ch
 - `git diff --check`: passed.
 - Tests use synthetic payloads and injected persistence callbacks. They do not read or modify Windows Credential Manager.
 - No Docker runtime, `.100`, or `.101` was accessed.
+- Playwright production-preview UI smoke with mocked Tauri detection and IPC: `read_stored_auth` returned malformed JSON while browser localStorage contained a synthetic legacy user/token. The UI stayed in guest mode, showed the native restore error and legacy-cleanup retry warning, and did not display the legacy user. The first mocked `removeItem` raised `SecurityError`; after clicking “重试本机凭据操作”, the cleanup warning disappeared and `remoteassist.auth` was removed. Calls were limited to window-initialization IPC and `read_stored_auth`.
 
-GitHub Actions run `47497963935` passed all 8 jobs. Packaged Tauri/WebView presentation remains unverified.
+GitHub Actions run `47497963935` passed all 8 jobs. This smoke verifies the production frontend with mocked Tauri behavior. Packaged WebView presentation and real Tauri, Credential Manager, and native IPC behavior remain unverified.
