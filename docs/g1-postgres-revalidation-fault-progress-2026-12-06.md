@@ -2,7 +2,7 @@
 
 ## Task record
 
-`G1-WS-03` extends the [cooperative revalidation deadline evidence](g1-session-revalidation-deadline-progress-2026-12-06.md) to an actual PostgreSQL lock wait and actual loopback WebSockets. This is G1 reliability verification. It does not start G2 or change production code, query frequency, driver, authorization or native capture/input policy.
+`G1-WS-03` extends the [cooperative revalidation deadline evidence](g1-session-revalidation-deadline-progress-2026-12-06.md) to an actual PostgreSQL lock wait and actual loopback WebSockets. Implementation commit: `b74a7f8fe41b7567b41fe7323072c8aab48b431b`; the preceding cooperative-store real-WebSocket regression is `f91d3dc6c3f5c02cffcdd2a84c091d1e49a621b9`. This is G1 reliability verification. It does not start G2 or change production code, query frequency, driver, authorization or native capture/input policy.
 
 Files:
 
@@ -40,7 +40,7 @@ The runner builds a static Linux/amd64 test binary and uses one PostgreSQL 16 Al
 
 Cleanup checks the exact container's ownership label and full ID before removal. It removes only that container and known files in its own marked temporary directory. It does not prune images or act on unrelated Docker resources. Cleanup failures remain failures and retain the private recovery directory. Native Docker and panic output are withheld; CI emits only allowlisted static test phases and result headers. The runner verifies that the exact compiled test exists, passes and contains no skipped subtests.
 
-## Verification at implementation time
+## Local verification
 
 | Check | Result | Scope |
 |---|---|---|
@@ -52,9 +52,30 @@ Cleanup checks the exact container's ownership label and full ID before removal.
 | Runner `bash -n` and actionlint v1.7.7 | PASS | Bash syntax through Ubuntu WSL and GitHub Actions configuration; ShellCheck is not installed |
 | Linux/amd64 static cross-compilation | PASS | ELF64/x86-64 header verified; the actual Linux binary lists the exact test through WSL |
 | Eleven mocked Docker lifecycle and trace controls | PASS | Success, exit propagation, missing test, skip/missing-phase rejection, foreign ownership, cleanup failure, create failure, bounded/redacted diagnostics and inherited xtrace suppression; these use a mock CLI, not PostgreSQL |
-| Actual isolated PostgreSQL execution | NOT VERIFIED locally; hosted CI pending | Docker CLI exists on this host, but its engine pipe is unavailable; no daemon was started |
+| Actual isolated PostgreSQL execution on this Windows host | NOT VERIFIED locally | Docker CLI exists on this host, but its engine pipe is unavailable; no daemon was started. Hosted execution is recorded separately below |
 
-`git diff --check`, new-file whitespace checks and Go formatting pass. No local database, trust store, firewall policy or second PC was changed for this test. Hosted CI must execute the isolated test before real PostgreSQL behavior can be marked PASS.
+`git diff --check`, new-file whitespace checks and Go formatting pass. No local database, trust store, firewall policy or second PC was changed for this test.
+
+## Hosted CI evidence
+
+**PASS — required isolated PostgreSQL runner in the server job.** GitHub Actions run [47627984950](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950) completed successfully for exact commit `b74a7f8fe41b7567b41fe7323072c8aab48b431b`. An agent verified that full SHA and the succeeded conclusion on all eight job pages; the coordinating agent independently checked the aggregate and server page, including the new step name. The committed workflow runs `Verify direct WebSocket revalidation against isolated PostgreSQL` without a conditional or `continue-on-error`. The runner requires the exact test to exist, return success, contain no skipped subtests and reach both recovery markers; its cleanup must also succeed.
+
+| Job | Conclusion | Duration |
+|---|---|---|
+| [frontend](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737155) | succeeded | 14s |
+| [server](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737062) | succeeded | 1m14s |
+| [component-inventory](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737063) | succeeded | 16s |
+| [rust-audit](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737089) | succeeded | 3m49s |
+| [desktop-windows](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737212) | succeeded | 4m00s |
+| [windows-installer](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737109) | succeeded | 8m15s |
+| [compose](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013736944) | succeeded | 1m40s |
+| [deployment-validation](https://github.com/hajimi1214/RemoteAssist/actions/runs/47627984950/job/146013737146) | succeeded | 1m28s |
+
+This establishes automated evidence for the actual PostgreSQL table-lock scenarios and real-loopback writer/socket cleanup through the mandatory runner's pass gates. Public job pages require sign-in to view logs, so individual phase output, PostgreSQL assertion durations and raw test/container logs were not directly inspected. No per-phase timing is claimed. This run also covers the preceding cooperative-store real-WebSocket regression and all six production fixes. Subsequent documentation-only commits are not part of this run.
+
+The component-inventory job no longer shows the earlier missing-`go.sum` cache warning. The installer job still warns that the pinned `upload-artifact` action's Node20 runtime is forced to Node24; the job succeeded. No action-version upgrade or Release was performed as part of this verification.
+
+The documentation follow-up updates nine Markdown files. Local validation passed all 75 relative file links and `git diff --check`; an independent review matched the CI table against the confirmed job records and checked that local, hosted and outstanding fault/device scopes remain distinct. No production or test source changed after the verified source commit as part of this documentation follow-up.
 
 ## Limits and remaining acceptance
 

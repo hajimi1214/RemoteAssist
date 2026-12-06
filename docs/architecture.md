@@ -17,6 +17,8 @@ Compose attaches Caddy and signaling to the proxy network. PostgreSQL shares a s
 
 Direct-session WebSocket authentication and active revalidation share the same identity check. Its user/device reads receive one two-second child context, honoring earlier parent cancellation; errors or cancellation invalidate the session through the existing capability/peer cleanup path. This is a cooperative query budget, not a hard network termination guarantee. The periodic state check and PostgreSQL driver's cancellation behavior affect observed shutdown time; see the [G1 revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md).
 
+An isolated hosted regression uses the production PostgreSQL store and actual loopback WebSockets to cover responsive `users`/`devices` table-lock waits, both writer exits and capability/peer/socket cleanup before unlock, followed by query recovery. It does not cover an established-connection network blackhole or native capture/input cleanup; see the [PostgreSQL fault-test evidence](g1-postgres-revalidation-fault-progress-2026-12-06.md).
+
 RemoteAssist has three parts:
 
 - A Tauri v2 desktop client with React UI and Rust commands.
