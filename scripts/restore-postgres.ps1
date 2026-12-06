@@ -26,6 +26,8 @@ if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8
 }
 
 $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+$compose = Read-ComposeConfiguration $docker.Source $composeArguments
+Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 
 $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
 if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Backup input must be a file: $inputPath" }

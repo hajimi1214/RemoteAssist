@@ -20,6 +20,9 @@ $databaseTarget = Get-ComposePostgresTarget $envFile
 if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
   throw "Backup only targets the configured POSTGRES_DB. DATABASE_URL points elsewhere."
 }
+$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+$compose = Read-ComposeConfiguration $docker.Source $composeArguments
+Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 
 $outputPath = [System.IO.Path]::GetFullPath($Output)
 $outputDirectory = Split-Path -Parent $outputPath
@@ -50,7 +53,7 @@ try {
   if (Test-Path -LiteralPath $temporaryPath) { throw "Temporary backup path already exists: $temporaryPath" }
 
   $containerDumpPath = "/tmp/remoteassist-backup-$PID-$([Guid]::NewGuid().ToString('N')).dump"
-  $containerId = (& $docker.Source compose --env-file $envFile -f $composeFile ps --quiet postgres | Out-String).Trim()
+  $containerId = (& $docker.Source @composeArguments ps --quiet postgres | Out-String).Trim()
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) {
     throw "Could not locate the Compose PostgreSQL container for the backup archive."

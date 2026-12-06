@@ -282,9 +282,9 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 
 # Inspect the effective config in memory: Compose environment overrides must not
 # silently point the advertised EIP/UDP range somewhere other than the verified file.
-$rendered = docker compose --project-directory (Join-Path $root "deploy") --profile maintenance --env-file $EnvFile -f $composeFile config --format json 2>$null
-if ($LASTEXITCODE -ne 0) { throw "Docker Compose validation failed (exit $LASTEXITCODE)." }
-try { $compose = ($rendered -join "`n") | ConvertFrom-Json } catch { throw "Could not read rendered Docker Compose configuration." }
+$composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"), "--env-file", $EnvFile, "-f", $composeFile)
+$compose = Read-ComposeConfiguration "docker" $composeArguments
+Assert-ComposeDatabaseSettings $compose $values
 $postgresRoleHookTarget = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"
 $postgresRoleHookSource = [System.IO.Path]::GetFullPath((Join-Path $root "deploy\postgres\10-remoteassist-roles.sh"))
 $postgresRoleHookMounts = @($compose.services.postgres.volumes | Where-Object {
@@ -329,17 +329,7 @@ $expectedArgs = @(
 foreach ($arg in $expectedArgs) {
   if ($arg -cnotin $turn.command) { throw "Coturn arguments do not match the verified deployment settings. Check Compose overrides." }
 }
-if ([string]$compose.services.postgres.environment.POSTGRES_DB -cne [string]$values["POSTGRES_DB"] -or
-    [string]$compose.services.postgres.environment.POSTGRES_USER -cne [string]$values["POSTGRES_USER"] -or
-    [string]$compose.services.postgres.environment.POSTGRES_PASSWORD -cne [string]$values["POSTGRES_PASSWORD"] -or
-    [string]$compose.services.postgres.environment.MIGRATION_DB_USER -cne [string]$values["MIGRATION_DB_USER"] -or
-    [string]$compose.services.postgres.environment.MIGRATION_DB_PASSWORD -cne [string]$values["MIGRATION_DB_PASSWORD"] -or
-    [string]$compose.services.postgres.environment.SIGNALING_DB_USER -cne [string]$values["SIGNALING_DB_USER"] -or
-    [string]$compose.services.postgres.environment.SIGNALING_DB_PASSWORD -cne [string]$values["SIGNALING_DB_PASSWORD"]) {
-  throw "Effective PostgreSQL initialization settings differ from the deployment env file. Check Compose overrides."
-}
 $expectedSignalingSettings = @{
-  "DATABASE_URL" = [string]$values["DATABASE_URL"]
   "JWT_SECRET" = [string]$values["JWT_SECRET"]
   "REFRESH_TOKEN_SECRET" = [string]$values["REFRESH_TOKEN_SECRET"]
   "PUBLIC_BASE_URL" = [string]$values["PUBLIC_BASE_URL"]
@@ -370,17 +360,6 @@ foreach ($name in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "MIGRATION_DAT
   }
 }
 $migrationService = $compose.services.'signaling-migrate'
-$expectedMigrationSettings = @{
-  "MIGRATION_DATABASE_URL" = [string]$values["MIGRATION_DATABASE_URL"]
-  "SIGNALING_DB_USER" = [string]$values["SIGNALING_DB_USER"]
-}
-foreach ($name in $expectedMigrationSettings.Keys) {
-  $property = $migrationService.environment.PSObject.Properties[$name]
-  $actual = if ($property) { [string]$property.Value } else { "" }
-  if ($actual -cne $expectedMigrationSettings[$name]) {
-    throw "Effective migration setting '$name' differs from the deployment env file. Check Compose overrides."
-  }
-}
 foreach ($name in @("POSTGRES_PASSWORD", "DATABASE_URL", "SIGNALING_DB_PASSWORD", "MIGRATION_DB_PASSWORD")) {
   if ($migrationService.environment.PSObject.Properties[$name]) {
     throw "The one-shot migration service must not receive bootstrap or runtime connection credentials."

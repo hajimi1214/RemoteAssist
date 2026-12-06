@@ -8,6 +8,60 @@ function Read-DeploymentSettings([string]$Path) {
   return $settings
 }
 
+function Read-ComposeConfiguration([string]$DockerPath, [string[]]$ComposeArguments) {
+  # Keep credential-bearing rendered output in memory, including on native or
+  # JSON errors. Use the caller's exact project/env/file selection for validation.
+  $PSNativeCommandUseErrorActionPreference = $false
+  $rendered = & $DockerPath @ComposeArguments --profile maintenance config --format json 2>$null
+  $composeExitCode = $LASTEXITCODE
+  if ($composeExitCode -ne 0) { throw "Docker Compose validation failed (exit $composeExitCode)." }
+  try {
+    $configuration = ($rendered -join "`n") | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    return ,$configuration
+  } catch {
+    throw "Could not read rendered Docker Compose configuration."
+  }
+}
+
+function Get-ComposeExactProperty([object]$Value, [string]$Name) {
+  if ($null -eq $Value -or $Value.GetType() -ne [System.Management.Automation.PSCustomObject]) { return $null }
+  # PowerShell member access and the Properties indexer ignore case, unlike
+  # Compose service names and Linux environment variable names.
+  foreach ($property in $Value.PSObject.Properties) {
+    if ($property.Name -ceq $Name) { return $property }
+  }
+  return $null
+}
+
+function Assert-ComposeDatabaseSettings([object]$Compose, [hashtable]$Settings) {
+  $services = Get-ComposeExactProperty $Compose "services"
+  if (!$services -or $null -eq $services.Value -or $services.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+    throw "Rendered Docker Compose configuration must contain database service environments."
+  }
+  $serviceSettings = @(
+    @{ Service = "postgres"; Names = @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD") },
+    @{ Service = "signaling"; Names = @("DATABASE_URL") },
+    @{ Service = "signaling-migrate"; Names = @("MIGRATION_DATABASE_URL", "SIGNALING_DB_USER") }
+  )
+  foreach ($check in $serviceSettings) {
+    $service = Get-ComposeExactProperty $services.Value $check.Service
+    $environment = if ($service) { Get-ComposeExactProperty $service.Value "environment" } else { $null }
+    if (!$environment -or $null -eq $environment.Value -or $environment.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+      throw "Rendered Docker Compose configuration must contain database service environments."
+    }
+    foreach ($name in $check.Names) {
+      $property = Get-ComposeExactProperty $environment.Value $name
+      if (!$property -or $property.Value -isnot [string] -or $property.Value -cne [string]$Settings[$name]) {
+        if ($check.Service -eq "postgres") {
+          throw "Effective PostgreSQL initialization settings differ from the deployment env file. Check Compose overrides."
+        }
+        $label = if ($check.Service -eq "signaling") { "signaling" } else { "migration" }
+        throw "Effective $label setting '$name' differs from the deployment env file. Check Compose overrides."
+      }
+    }
+  }
+}
+
 function Assert-ComposePostgresUrlOptions([Uri]$DatabaseUri, [string]$Setting) {
   # System.Uri normalizes dot segments, while Go net/url (used by lib/pq)
   # preserves them. Reject paths that would select different databases.

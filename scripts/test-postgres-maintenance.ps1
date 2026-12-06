@@ -10,9 +10,10 @@ $mockArchiveCache = Join-Path $fixtureDirectory "mock-postgres-archive.dump"
 $backupPath = Join-Path $fixtureDirectory "valid-backup.dump"
 $badInputPath = Join-Path $fixtureDirectory "invalid-backup.dump"
 $badOutputPath = Join-Path $fixtureDirectory "preserved-backup.sql"
-$postgresPassword = "test-only-password"
-$migrationPassword = "test-only-migration-password"
-$signalingPassword = "test-only-signaling-password"
+$fixturePasswordSuffix = [Guid]::NewGuid().ToString("N")
+$postgresPassword = "synthetic-postgres-$fixturePasswordSuffix"
+$migrationPassword = "synthetic-migration-$fixturePasswordSuffix"
+$signalingPassword = "synthetic-signaling-$fixturePasswordSuffix"
 if (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf) {
   throw "Refusing to modify an existing deployment env file: $temporaryDeployEnv"
 }
@@ -47,6 +48,7 @@ $mockDockerSource = @'
 package main
 
 import (
+    "encoding/json"
     "fmt"
     "os"
     "strings"
@@ -72,6 +74,84 @@ func main() {
     }
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
     arguments := strings.Join(os.Args[1:], "\n")
+    if strings.Contains(arguments, "config\n--format\njson") {
+        require("--profile", "maintenance profile option")
+        require("maintenance", "maintenance profile")
+        var envFile string
+        for index, argument := range os.Args[1:] {
+            if argument == "--env-file" && index + 2 < len(os.Args) { envFile = os.Args[index+2] }
+        }
+        contents, err := os.ReadFile(envFile)
+        if err != nil { os.Exit(74) }
+        settings := map[string]string{}
+        for _, line := range strings.Split(string(contents), "\n") {
+            parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
+            if len(parts) == 2 { settings[parts[0]] = parts[1] }
+        }
+        effective := func(name string) string {
+            if value, present := os.LookupEnv(name); present { return value }
+            return settings[name]
+        }
+        postgres := map[string]any{}
+        for _, name := range []string{"POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD"} {
+            postgres[name] = effective(name)
+        }
+        signaling := map[string]any{"DATABASE_URL": effective("DATABASE_URL")}
+        migration := map[string]any{"MIGRATION_DATABASE_URL": effective("MIGRATION_DATABASE_URL"), "SIGNALING_DB_USER": effective("SIGNALING_DB_USER")}
+        services := map[string]any{
+            "postgres": map[string]any{"environment": postgres},
+            "signaling": map[string]any{"environment": signaling},
+            "signaling-migrate": map[string]any{"environment": migration},
+        }
+        var config any = map[string]any{"services": services}
+        wrap := func(value any) any {
+            if strings.Contains(mode, "multi-array") { return []any{value, value} }
+            if strings.Contains(mode, "nested-array") { return []any{[]any{value}} }
+            return []any{value}
+        }
+        switch mode {
+        case "config-failure":
+            fmt.Fprintln(os.Stdout, "synthetic-sensitive-config-marker")
+            fmt.Fprintln(os.Stderr, "synthetic-sensitive-config-marker")
+            os.Exit(12)
+        case "config-invalid-json":
+            fmt.Fprintln(os.Stdout, "synthetic-sensitive-config-marker invalid-json")
+            return
+        case "config-null": config = nil
+        case "config-array", "config-multi-array", "config-nested-array": config = wrap(config)
+        case "config-services-array", "config-services-multi-array", "config-services-nested-array": config = map[string]any{"services": wrap(services)}
+        case "config-service-array", "config-service-multi-array", "config-service-nested-array": services["signaling"] = wrap(services["signaling"])
+        case "config-environment-array", "config-environment-multi-array", "config-environment-nested-array": services["signaling"] = map[string]any{"environment": wrap(signaling)}
+        case "config-missing-services": config = map[string]any{}
+        case "config-missing-postgres": delete(services, "postgres")
+        case "config-missing-migration": delete(services, "signaling-migrate")
+        case "config-invalid-environment": services["signaling"] = map[string]any{"environment": []string{"DATABASE_URL=" + effective("DATABASE_URL")}}
+        case "config-missing-database-url": delete(signaling, "DATABASE_URL")
+        case "config-nonstring-database-url": signaling["DATABASE_URL"] = []string{effective("DATABASE_URL")}
+        case "config-missing-password": delete(postgres, "POSTGRES_PASSWORD")
+        case "config-case-services": config = map[string]any{"Services": services}
+        case "config-case-service-postgres": services["POSTGRES"] = services["postgres"]; delete(services, "postgres")
+        case "config-case-service-signaling": services["SIGNALING"] = services["signaling"]; delete(services, "signaling")
+        case "config-case-service-migration": services["SIGNALING-MIGRATE"] = services["signaling-migrate"]; delete(services, "signaling-migrate")
+        case "config-case-environment-postgres": services["postgres"] = map[string]any{"Environment": postgres}
+        case "config-case-environment-signaling": services["signaling"] = map[string]any{"Environment": signaling}
+        case "config-case-environment-migration": services["signaling-migrate"] = map[string]any{"Environment": migration}
+        default:
+            for prefix, environment := range map[string]map[string]any{
+                "config-case-postgres-": postgres,
+                "config-case-signaling-": signaling,
+                "config-case-migration-": migration,
+            } {
+                if strings.HasPrefix(mode, prefix) {
+                    name := strings.TrimPrefix(mode, prefix)
+                    environment[strings.ToLower(name)] = environment[name]
+                    delete(environment, name)
+                }
+            }
+        }
+        if json.NewEncoder(os.Stdout).Encode(config) != nil { os.Exit(74) }
+        return
+    }
     if strings.Contains(arguments, "RESTORE_EMPTY_QUERY=") {
         database := "remoteassist_restore-v2"
         if mode == "restore-current-database" { database = "remoteassist" }
@@ -249,7 +329,7 @@ try {
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithWrongUser, [System.Text.UTF8Encoding]::new($false))
   Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL user must match SIGNALING_DB_USER"
 
-  $settingsWithWrongPassword = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:wrong-password@postgres:5432/remoteassist")
+  $settingsWithWrongPassword = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], $validSettings[5], $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$($signalingPassword)-wrong@postgres:5432/remoteassist")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithWrongPassword, [System.Text.UTF8Encoding]::new($false))
   Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "DATABASE_URL credentials must match SIGNALING_DB_USER and SIGNALING_DB_PASSWORD"
 
@@ -289,6 +369,8 @@ try {
   $previousArgumentsPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", "Process")
   $previousDockerBackupSentinel = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", "Process")
   $previousDockerArchiveCache = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", "Process")
+  $previousComposeEnvironment = @{}
+  $fallbackRoot = $null
   try {
     Push-Location $mockRoot
     try {
@@ -321,6 +403,107 @@ try {
     $env:PATH = "$mockRoot;$previousPath"
     $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
     $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = $mockArchiveCache
+    foreach ($line in $validSettings) {
+      $name = ($line -split '=', 2)[0]
+      $previousComposeEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+      Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+    }
+
+    function Assert-MaintenanceConfigurationRejected([string]$Name, [string]$ExpectedMessage, [string]$Mode = "") {
+      $newOutputDirectory = Join-Path $fixtureDirectory "rejected-config-output"
+      foreach ($operation in @("backup", "backup-new-output", "restore", "restore-missing-input")) {
+        $env:REMOTEASSIST_TEST_DOCKER_MODE = if ($Mode) { $Mode } elseif ($operation.StartsWith("backup")) { "backup" } else { "restore" }
+        $beforeArguments = if (Test-Path -LiteralPath $mockArgumentsPath) { Get-Content -LiteralPath $mockArgumentsPath -Raw } else { "" }
+        $beforeBackup = Get-Content -LiteralPath $badOutputPath -Raw
+        $failure = @{ Caught = $false; Message = "" }
+        $output = @(& {
+          try {
+            if ($operation.StartsWith("backup")) {
+              $requestedOutput = if ($operation -eq "backup-new-output") { Join-Path $newOutputDirectory "backup.dump" } else { $badOutputPath }
+              & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $requestedOutput
+            } else {
+              $requestedInput = if ($operation -eq "restore-missing-input") { Join-Path $fixtureDirectory "missing-restore.dump" } else { $backupPath }
+              & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $requestedInput -DatabaseName "remoteassist_restore-v2"
+            }
+          } catch {
+            $failure.Caught = $true
+            $failure.Message = $_.Exception.Message
+            Write-Output $_.Exception.Message
+          }
+        } *>&1)
+        Assert-NoProcessSecrets -CommandLines @($output | ForEach-Object { [string]$_ }) -Secrets @(
+          $postgresPassword, $migrationPassword, $signalingPassword,
+          "synthetic-sensitive-config-marker", "postgres://", "postgresql://"
+        )
+        if (!$failure.Caught -or !$failure.Message.Contains($ExpectedMessage, [StringComparison]::Ordinal)) {
+          throw "$operation did not reject effective Compose $Name before maintenance. Received: $($failure.Message)"
+        }
+        if ((Get-Content -LiteralPath $badOutputPath -Raw) -cne $beforeBackup -or
+            (Test-Path -LiteralPath $newOutputDirectory) -or
+            (Test-Path -LiteralPath (Join-Path $fixtureDirectory ".$((Split-Path -Leaf $badOutputPath)).lock"))) {
+          throw "$operation changed backup output or created its lock before rejecting $Name."
+        }
+        $afterArguments = Get-Content -LiteralPath $mockArgumentsPath -Raw
+        $newArguments = $afterArguments.Substring($beforeArguments.Length).Replace("`r`n", "`n")
+        if (!$newArguments.Contains("config`n--format`njson") -or $newArguments -match '(?m)^(ps|exec|cp)$') {
+          throw "$operation reached a container operation before rejecting $Name."
+        }
+      }
+      Write-Host "PASS backup and restore reject $Name before output or database operations with sanitized diagnostics"
+    }
+
+    foreach ($name in @("DATABASE_URL", "MIGRATION_DATABASE_URL", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD")) {
+      try {
+        $override = if ($name -eq "DATABASE_URL") { "postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable" }
+          elseif ($name -eq "MIGRATION_DATABASE_URL") { "postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable" }
+          else { "synthetic-sensitive-config-marker" }
+        [Environment]::SetEnvironmentVariable($name, $override, "Process")
+        $message = if ($name -eq "DATABASE_URL") { "Effective signaling setting 'DATABASE_URL' differs" }
+          elseif ($name -eq "MIGRATION_DATABASE_URL") { "Effective migration setting 'MIGRATION_DATABASE_URL' differs" }
+          else { "Effective PostgreSQL initialization settings differ" }
+        Assert-MaintenanceConfigurationRejected "$name override" $message
+      } finally {
+        Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+      }
+    }
+    foreach ($layer in @("", "services-", "service-", "environment-")) {
+      foreach ($shape in @("", "multi-", "nested-")) {
+        $mode = "config-$layer${shape}array"
+        Assert-MaintenanceConfigurationRejected $mode "Rendered Docker Compose configuration" $mode
+      }
+    }
+    foreach ($case in @(
+      @{ Mode = "config-failure"; Message = "Docker Compose validation failed (exit 12)." },
+      @{ Mode = "config-invalid-json"; Message = "Could not read rendered Docker Compose configuration." },
+      @{ Mode = "config-null"; Message = "Rendered Docker Compose configuration" },
+      @{ Mode = "config-missing-services"; Message = "Rendered Docker Compose configuration" },
+      @{ Mode = "config-missing-postgres"; Message = "Rendered Docker Compose configuration" },
+      @{ Mode = "config-missing-migration"; Message = "Rendered Docker Compose configuration" },
+      @{ Mode = "config-invalid-environment"; Message = "Rendered Docker Compose configuration" },
+      @{ Mode = "config-missing-database-url"; Message = "Effective signaling setting 'DATABASE_URL' differs" },
+      @{ Mode = "config-nonstring-database-url"; Message = "Effective signaling setting 'DATABASE_URL' differs" },
+      @{ Mode = "config-missing-password"; Message = "Effective PostgreSQL initialization settings differ" }
+    )) {
+      Assert-MaintenanceConfigurationRejected $case.Mode $case.Message $case.Mode
+    }
+    foreach ($mode in @(
+      "config-case-services",
+      "config-case-service-postgres", "config-case-service-signaling", "config-case-service-migration",
+      "config-case-environment-postgres", "config-case-environment-signaling", "config-case-environment-migration"
+    )) {
+      Assert-MaintenanceConfigurationRejected $mode "Rendered Docker Compose configuration" $mode
+    }
+    foreach ($name in @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD")) {
+      $mode = "config-case-postgres-$name"
+      Assert-MaintenanceConfigurationRejected $mode "Effective PostgreSQL initialization settings differ" $mode
+    }
+    $mode = "config-case-signaling-DATABASE_URL"
+    Assert-MaintenanceConfigurationRejected $mode "Effective signaling setting 'DATABASE_URL' differs" $mode
+    foreach ($name in @("MIGRATION_DATABASE_URL", "SIGNALING_DB_USER")) {
+      $mode = "config-case-migration-$name"
+      Assert-MaintenanceConfigurationRejected $mode "Effective migration setting '$name' differs" $mode
+    }
+
     $fallbackRoot = Join-Path $env:TEMP "remoteassist-docker-fallback-$PID"
     if (Test-Path -LiteralPath $fallbackRoot) { throw "Refusing to overwrite an existing Docker fallback fixture: $fallbackRoot" }
     New-Item -ItemType Directory -Force -Path $fallbackRoot | Out-Null
@@ -476,8 +659,9 @@ try {
     $maliciousPlainSql = Join-Path $fixtureDirectory "malicious-restore.sql"
     [System.IO.File]::WriteAllText($maliciousPlainSql, "-- PostgreSQL database dump`n\! touch /tmp/restore-command-ran", [System.Text.UTF8Encoding]::new($false))
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $maliciousPlainSql -DatabaseName "remoteassist_restore-v2" } "Plain-SQL restore input is not accepted"
-    if ((Get-Content -LiteralPath $mockArgumentsPath -Raw) -ne $argumentsBeforeInvalidDatabase) {
-      throw "Untrusted plain-SQL restore input reached Docker."
+    $plainSqlArguments = (Get-Content -LiteralPath $mockArgumentsPath -Raw).Substring($argumentsBeforeInvalidDatabase.Length).Replace("`r`n", "`n")
+    if (!$plainSqlArguments.Contains("config`n--format`njson") -or $plainSqlArguments -match '(?m)^(ps|exec|cp)$') {
+      throw "Untrusted plain-SQL restore input reached a container operation instead of only read-only configuration validation."
     }
 
     $restoreSettings = @(
@@ -620,8 +804,15 @@ try {
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", $previousArgumentsPath, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", $previousDockerArchiveCache, "Process")
+    foreach ($name in $previousComposeEnvironment.Keys) {
+      if ($null -eq $previousComposeEnvironment[$name]) {
+        Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+      } else {
+        [Environment]::SetEnvironmentVariable($name, $previousComposeEnvironment[$name], "Process")
+      }
+    }
     Remove-Item -LiteralPath $temporaryDeployEnv -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $fallbackRoot) { Remove-Item -LiteralPath $fallbackRoot -Recurse -Force }
+    if ($fallbackRoot -and (Test-Path -LiteralPath $fallbackRoot)) { Remove-Item -LiteralPath $fallbackRoot -Recurse -Force }
   }
 
   Write-Host "PASS backup/restore preflight leaves existing backup files untouched"
