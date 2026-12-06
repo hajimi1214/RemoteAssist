@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AuthResult } from "./signaling.ts";
 import {
   commitAfterPersistence,
   chooseStoredAuthPayload,
@@ -9,6 +10,15 @@ import {
   isCurrentCredentialRead,
   settleCredentialOperation
 } from "./authPersistence.ts";
+
+function savedAuth(): AuthResult {
+  return {
+    user: { id: "synthetic-user", username: "synthetic-user", email: "synthetic@example.invalid", role: "user" },
+    accessToken: "synthetic-access",
+    refreshToken: "synthetic-refresh",
+    expiresAt: "2020-01-01T00:00:00Z"
+  };
+}
 
 test("persisted auth state is committed only after credential storage succeeds", async () => {
   const operations: string[] = [];
@@ -164,11 +174,11 @@ test("credential operations stay ordered after a failed operation", async () => 
 });
 
 test("invalid native auth fails closed without reading legacy auth and schedules legacy cleanup", async () => {
-  let legacyValue: string | null = JSON.stringify({ user: { id: "old-user" }, accessToken: "old-access", refreshToken: "old-refresh" });
+  let legacyValue: string | null = JSON.stringify(savedAuth());
   let legacyReads = 0;
   let cleanupAttempts = 0;
   let persistenceIssue: string | null = null;
-  const resolution = chooseStoredAuthPayload<{ user: { id: string } }>("{invalid-json", () => {
+  const resolution = chooseStoredAuthPayload<AuthResult>("{invalid-json", () => {
     legacyReads += 1;
     return legacyValue;
   });
@@ -207,11 +217,11 @@ test("invalid native auth fails closed without reading legacy auth and schedules
 
 test("invalid native auth shape does not fall back to a valid legacy payload", () => {
   let legacyReads = 0;
-  const resolution = chooseStoredAuthPayload<{ user: { id: string }; accessToken: string; refreshToken: string }>(
-    JSON.stringify({ user: { id: "native-user" }, accessToken: 7, refreshToken: "native-refresh" }),
+  const resolution = chooseStoredAuthPayload<AuthResult>(
+    JSON.stringify({ ...savedAuth(), accessToken: 7 }),
     () => {
       legacyReads += 1;
-      return JSON.stringify({ user: { id: "legacy-user" }, accessToken: "legacy-access", refreshToken: "legacy-refresh" });
+      return JSON.stringify(savedAuth());
     }
   );
 
@@ -221,22 +231,90 @@ test("invalid native auth shape does not fall back to a valid legacy payload", (
 
 test("missing native auth reads and validates the legacy payload lazily", () => {
   let legacyReads = 0;
-  const resolution = chooseStoredAuthPayload<{ user: { id: string }; accessToken: string; refreshToken: string }>(null, () => {
+  const auth = savedAuth();
+  const resolution = chooseStoredAuthPayload<AuthResult>(null, () => {
     legacyReads += 1;
     return JSON.stringify({
-      user: { id: "legacy-user" },
-      accessToken: "legacy-access",
-      refreshToken: "legacy-refresh",
+      ...auth,
       remember: true
     });
   });
 
   assert.deepEqual(resolution, {
     kind: "valid",
-    auth: { user: { id: "legacy-user" }, accessToken: "legacy-access", refreshToken: "legacy-refresh" },
+    auth,
     source: "legacy"
   });
   assert.equal(legacyReads, 1);
+});
+
+test("saved auth rejects missing, null, or non-string usernames before rendering", () => {
+  for (const username of [undefined, null, 7, {}, [], ""]) {
+    const auth = savedAuth();
+    const raw = JSON.stringify({ ...auth, user: { ...auth.user, username } });
+    let legacyReads = 0;
+    const native = chooseStoredAuthPayload<AuthResult>(raw, () => {
+      legacyReads += 1;
+      return JSON.stringify(auth);
+    });
+
+    assert.deepEqual(native, { kind: "invalid", source: "native", warn: true });
+    assert.equal(legacyReads, 0);
+    assert.deepEqual(chooseStoredAuthPayload<AuthResult>(null, () => raw), {
+      kind: "invalid", source: "legacy", warn: true
+    });
+  }
+});
+
+test("saved auth validates user fields and token metadata for native and legacy storage", () => {
+  const auth = savedAuth();
+  const invalidUsers = [
+    undefined, null, [], "user", { id: auth.user.id },
+    { ...auth.user, id: "" }, { ...auth.user, id: 7 },
+    { ...auth.user, email: undefined }, { ...auth.user, email: {} },
+    { ...auth.user, role: undefined }, { ...auth.user, role: "owner" }
+  ];
+  const invalidPayloads = [
+    ...invalidUsers.map(user => ({ ...auth, user })),
+    ...[undefined, null, 7, ""].map(accessToken => ({ ...auth, accessToken })),
+    ...[undefined, null, 7, ""].map(refreshToken => ({ ...auth, refreshToken })),
+    ...[undefined, null, 7, {}, "", "not-a-date"].map(expiresAt => ({ ...auth, expiresAt }))
+  ];
+  for (const payload of invalidPayloads) {
+    const raw = JSON.stringify(payload);
+    assert.deepEqual(chooseStoredAuthPayload<AuthResult>(raw, () => null), {
+      kind: "invalid", source: "native", warn: true
+    });
+    assert.deepEqual(chooseStoredAuthPayload<AuthResult>(null, () => raw), {
+      kind: "invalid", source: "legacy", warn: true
+    });
+  }
+});
+
+test("valid saved auth preserves opaque tokens and expired dates for normal refresh", () => {
+  for (const role of ["user", "admin"] as const) {
+    const auth = savedAuth();
+    auth.user.role = role;
+    auth.accessToken = "opaque.access+value/=";
+    auth.refreshToken = "opaque refresh value";
+    const resolution = chooseStoredAuthPayload<AuthResult>(JSON.stringify(auth), () => {
+      throw new Error("Native auth must not read legacy storage.");
+    });
+    assert.deepEqual(resolution, { kind: "valid", auth, source: "native" });
+    if (resolution.kind === "valid") {
+      assert.equal(resolution.auth.user.username.slice(0, 1).toUpperCase(), "S");
+    }
+  }
+});
+
+test("saved auth still honors an explicit disabled remember flag without a warning", () => {
+  const raw = JSON.stringify({ ...savedAuth(), remember: false });
+  assert.deepEqual(chooseStoredAuthPayload<AuthResult>(raw, () => null), {
+    kind: "invalid", source: "native", warn: false
+  });
+  assert.deepEqual(chooseStoredAuthPayload<AuthResult>(null, () => raw), {
+    kind: "invalid", source: "legacy", warn: false
+  });
 });
 
 test("a native credential read rejection arriving after login cannot overwrite current state", () => {

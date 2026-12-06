@@ -44,13 +44,21 @@ export function chooseStoredAuthPayload<T>(
 
   const candidate = parsed as {
     remember?: unknown;
-    user?: { id?: unknown };
+    user?: { id?: unknown; username?: unknown; email?: unknown; role?: unknown };
     accessToken?: unknown;
     refreshToken?: unknown;
+    expiresAt?: unknown;
   };
   if (candidate.remember === false) return { kind: "invalid", source, warn: false };
-  if (typeof candidate.user?.id !== "string" || !candidate.user.id ||
-      typeof candidate.accessToken !== "string" || typeof candidate.refreshToken !== "string") {
+  const user = candidate.user;
+  if (!user || typeof user !== "object" || Array.isArray(user) ||
+      typeof user.id !== "string" || !user.id ||
+      typeof user.username !== "string" || !user.username ||
+      typeof user.email !== "string" ||
+      (user.role !== "user" && user.role !== "admin") ||
+      typeof candidate.accessToken !== "string" || !candidate.accessToken ||
+      typeof candidate.refreshToken !== "string" || !candidate.refreshToken ||
+      typeof candidate.expiresAt !== "string" || !Number.isFinite(Date.parse(candidate.expiresAt))) {
     return { kind: "invalid", source, warn: true };
   }
 
