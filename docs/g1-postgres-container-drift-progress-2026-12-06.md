@@ -30,9 +30,11 @@ Matching configuration continues through the mocked backup and restore paths. Th
 | `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1` | **PASS** | Synthetic deployment configuration and real Compose configuration rendering; no services or database were started. |
 | PowerShell AST parser for six maintenance/deployment scripts | **PASS** | `postgres-maintenance.ps1`, backup/restore wrappers, maintenance/deployment fixtures, and deployment verifier. |
 | `git diff --check` | **PASS** | Working diff at the local verification point. |
-| GitHub Actions for this change | **PENDING** | No hosted run has yet verified a pushed source commit containing this task. |
+| [GitHub Actions run 47654134585](https://github.com/hajimi1214/RemoteAssist/actions/runs/47654134585) | **PASS — Success, 8/8 jobs** | Exact source commit `67731869df347a0096384b66e43a1164f54d1336`. The visible run summary lists `frontend`, `server`, `component-inventory`, `rust-audit`, `desktop-windows`, `windows-installer`, `compose`, and `deployment-validation` as completed. Detailed step logs require sign-in and were not inspected, so no additional per-step CI claims are made. |
 
 No real Docker service or PostgreSQL database was started for this task, and no deployment credentials or operator data were read.
+
+The public run summary displayed one workflow warning: `actions/upload-artifact` declares Node.js 20, which GitHub is deprecating, so the runner forced Node.js 24. The run still completed successfully; the warning is recorded for future workflow maintenance and was not part of this task's source changes.
 
 ## Limits and operational requirement
 
