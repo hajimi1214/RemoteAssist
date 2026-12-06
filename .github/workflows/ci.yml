@@ -200,6 +200,13 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-postgres-maintenance.ps1
         shell: pwsh
+      - name: Prepare server dependencies for the offline migration fixture
+        run: go mod download
+        working-directory: server
+        shell: pwsh
+      - name: Verify migration failure propagation without a database
+        run: .\scripts\test-migrate-db.ps1
+        shell: pwsh
       - run: .\scripts\test-package-windows-env.ps1
         shell: pwsh
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
