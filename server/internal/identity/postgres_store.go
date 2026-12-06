@@ -23,14 +23,30 @@ func (s *PostgresStore) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
+// PostgreSQL drivers can include the complete URL or option values in errors.
+// Keep those details out of startup logs while preserving cause inspection.
+type postgresConnectionError struct {
+	message string
+	cause   error
+}
+
+func (e *postgresConnectionError) Error() string { return e.message }
+func (e *postgresConnectionError) Unwrap() error { return e.cause }
+
 func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
 	db, err := sql.Open("postgres", withDefaultPostgresConnectTimeout(databaseURL))
 	if err != nil {
-		return nil, err
+		return nil, &postgresConnectionError{
+			message: "PostgreSQL connection configuration is invalid; check the connection URL and driver options",
+			cause:   err,
+		}
 	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, &postgresConnectionError{
+			message: "PostgreSQL connection failed; check the connection URL, server availability, credentials and TLS settings",
+			cause:   err,
+		}
 	}
 	return db, nil
 }
