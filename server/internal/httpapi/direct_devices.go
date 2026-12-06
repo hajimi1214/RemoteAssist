@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"remoteassist/server/internal/identity"
 	"remoteassist/server/internal/session"
@@ -118,8 +119,10 @@ func (s *Server) directSessionLive(ctx context.Context, current *session.Session
 	if current.OwnerUserID == "" {
 		return true
 	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	_, _, err := s.identity.LiveDevicePair(ctx, current.OwnerUserID, current.HostDeviceID, current.ControllerDeviceID)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		s.invalidateDirect(current)
 		return false
 	}
