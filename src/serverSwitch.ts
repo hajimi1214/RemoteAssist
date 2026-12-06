@@ -4,6 +4,8 @@ export async function switchServerAfterAuthClear(
   clearAuth: () => Promise<void>,
   saveServerAddress: () => void,
   reload: () => void,
+  verifyAuthCleared: () => void = () => {},
+  verifyAuthBeforeClear: () => void = () => {},
 ): Promise<void> {
   try {
     verifyAddressWritable();
@@ -12,7 +14,9 @@ export async function switchServerAfterAuthClear(
     throw new Error("server_address_storage_unavailable");
   }
   await stopActiveSession();
+  verifyAuthBeforeClear();
   await clearAuth();
+  verifyAuthCleared();
   try {
     saveServerAddress();
   } catch {

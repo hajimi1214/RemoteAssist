@@ -30,6 +30,7 @@ import { devicesAfterListRefreshFailure } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
+  AuthStateGuard,
   chooseStoredAuthPayload,
   commitAfterPersistence,
   credentialPersistenceFailureMessage,
@@ -53,7 +54,7 @@ const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
 
 export function App() {
-  const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence] = useStoredAuth();
+  const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
@@ -82,8 +83,6 @@ export function App() {
   const journal=useSessionJournal(auth?.user.id);
   const directHost=useDirectHost(auth,device,signaling,!assistHostActive);
   const viewRef=useRef(view); viewRef.current=view;
-  const authRef = useRef(auth);
-  authRef.current = auth;
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const deviceRefreshEpochs = useRef(new DeviceRefreshEpochs());
@@ -294,13 +293,16 @@ export function App() {
 
   async function signOut(requirePersistedStorageSuccess = false) {
     const current = auth;
-    authRef.current=null;
+    const identityGeneration = authRef.identityGeneration;
     let credentialsCleared = false;
     try {
       credentialsCleared = await setAuth(null, undefined, requirePersistedStorageSuccess);
     } catch {
-      authRef.current = current;
       throw new Error("stored_auth_clear_failed");
+    }
+    if (authRef.identityGeneration !== identityGeneration) {
+      if (requirePersistedStorageSuccess) throw new Error("stored_auth_clear_failed");
+      return;
     }
     setTargetDevice(null);
     setAssistCode(null);
@@ -310,6 +312,30 @@ export function App() {
     setView("My Devices");
     setNotice(credentialsCleared ? "已退出登录，可以继续浏览。" : "已退出登录，但本机保存的登录凭据尚未删除。请查看提示并重试。"); setError(""); setServiceStatus("Disconnected");
     if (current) await signaling.logout(current.refreshToken).catch(() => undefined);
+    if (requirePersistedStorageSuccess && authRef.identityGeneration !== identityGeneration) {
+      throw new Error("stored_auth_clear_failed");
+    }
+  }
+
+  async function changeServer(url: string) {
+    const identityGeneration = authRef.identityGeneration;
+    await switchServerAfterAuthClear(
+      () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
+      stopNativeSessionBeforeServerSwitch,
+      () => signOut(true),
+      () => localStorage.setItem("remoteassist.serverURL", url),
+      () => window.location.reload(),
+      () => {
+        if (authRef.current !== null || authRef.identityGeneration !== identityGeneration) {
+          throw new Error("stored_auth_clear_failed");
+        }
+      },
+      () => {
+        if (authRef.identityGeneration !== identityGeneration) {
+          throw new Error("stored_auth_clear_failed");
+        }
+      }
+    );
   }
 
   async function stopNativeSessionBeforeServerSwitch() {
@@ -372,7 +398,7 @@ export function App() {
         </>}
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
-      {serverOpen && <ServerDialog onClose={()=>setServerOpen(false)} onSave={url=>switchServerAfterAuthClear(()=>verifyServerAddressWritable(window.localStorage,"remoteassist.serverURL",url),stopNativeSessionBeforeServerSwitch,()=>signOut(true),()=>localStorage.setItem("remoteassist.serverURL",url),()=>window.location.reload())}/>}
+      {serverOpen && <ServerDialog onClose={()=>setServerOpen(false)} onSave={changeServer}/>}
       {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
@@ -647,9 +673,11 @@ function useStoredAuth(): [
   boolean,
   string | null,
   string | null,
-  () => Promise<boolean>
+  () => Promise<boolean>,
+  AuthStateGuard<StoredAuth>
 ] {
   const [auth, setAuthState] = useState<StoredAuth | null>(null);
+  const authRef = useRef(new AuthStateGuard<StoredAuth>(null)).current;
   const [loaded, setLoaded] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [persistenceIssue, setPersistenceIssue] = useState<string | null>(null);
@@ -658,15 +686,15 @@ function useStoredAuth(): [
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
   const latestAction = useRef<CredentialPersistenceAction | null>(null);
 
-  function enqueueAction(action: CredentialPersistenceAction, shouldRun: () => boolean = () => true) {
+  function enqueueAction(action: CredentialPersistenceAction, shouldRun: () => boolean = () => true, onSuccess: () => void = () => {}) {
     latestAction.current = action;
     const scheduled = enqueueCredentialOperation(storageQueue.current, async () => {
       if (!shouldRun()) return;
-      await executeCredentialPersistenceAction(action, {
+      await commitAfterPersistence(() => executeCredentialPersistenceAction(action, {
         write: authState => invoke<void>("write_stored_auth", { authState }),
         delete: () => invoke<void>("delete_stored_auth"),
         removeLegacy: () => localStorage.removeItem("remoteassist.auth")
-      });
+      }), onSuccess);
     });
     storageQueue.current = scheduled.queue;
     return scheduled.pending;
@@ -717,6 +745,7 @@ function useStoredAuth(): [
         }
 
         rememberRef.current = true;
+        authRef.commit(authRef.begin(resolution.auth), resolution.auth);
         setAuthState(resolution.auth);
         const action: CredentialPersistenceAction = resolution.source === "legacy"
           ? { kind: "migrate", authState: JSON.stringify(resolution.auth) }
@@ -733,13 +762,18 @@ function useStoredAuth(): [
     return () => { cancelled = true; };
   }, []);
   async function setAuth(next: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess = false) {
+    const stateRequest = authRef.begin(next);
     const request = ++generation.current;
+    const commitState = () => {
+      if (!authRef.commit(stateRequest, next)) throw new Error("stored_auth_operation_superseded");
+      setAuthState(next);
+    };
     setPersistenceIssue(null);
     if (remember != null) rememberRef.current = remember;
     const persist = !!next && rememberRef.current && secureCredentialStorage;
     setRestoreError(null);
     if (!secureCredentialStorage) {
-      setAuthState(next);
+      commitState();
       setPersistenceIssue(null);
       return true;
     }
@@ -747,17 +781,20 @@ function useStoredAuth(): [
     const action: CredentialPersistenceAction = persist
       ? { kind: "write", authState: JSON.stringify(next) }
       : { kind: "delete" };
-    const pendingWrite = enqueueAction(action);
+    const pendingWrite = enqueueAction(action, () => true, requirePersistedStorageSuccess ? commitState : () => {});
     if (requirePersistedStorageSuccess) {
       return settleAction(
         action,
-        () => commitAfterPersistence(() => pendingWrite, () => setAuthState(next)),
+        async () => {
+          try { await pendingWrite; }
+          catch (error) { authRef.rollback(stateRequest); throw error; }
+        },
         () => generation.current === request,
         true
       );
     }
 
-    setAuthState(next);
+    commitState();
     return settleAction(action, () => pendingWrite, () => generation.current === request);
   }
 
@@ -772,7 +809,7 @@ function useStoredAuth(): [
       () => generation.current === request
     );
   }
-  return [auth, setAuth, loaded, restoreError, persistenceIssue, retryCredentialPersistence];
+  return [auth, setAuth, loaded, restoreError, persistenceIssue, retryCredentialPersistence, authRef];
 }
 
 async function localDeviceInfo() {

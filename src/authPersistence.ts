@@ -10,6 +10,42 @@ export type CredentialPersistenceDependencies = {
   removeLegacy: () => void;
 };
 
+export class AuthStateGuard<T> {
+  current: T | null;
+  identityGeneration = 0;
+  private committed: T | null;
+  private desired: T | null;
+  private revision = 0;
+  private committedRevision = 0;
+
+  constructor(auth: T | null) {
+    this.current = this.committed = this.desired = auth;
+  }
+
+  begin(next: T | null): number {
+    // Update the asynchronous scope synchronously, independently of React renders.
+    this.current = this.desired = next;
+    if (next !== null) this.identityGeneration += 1;
+    return ++this.revision;
+  }
+
+  commit(revision: number, next: T | null): boolean {
+    // Consecutive clears may share a successful guest state, but an older clear
+    // must never replace a newer committed login, even after another clear starts.
+    if (revision <= this.committedRevision ||
+        (revision !== this.revision && (next !== null || this.desired !== null))) return false;
+    this.committed = next;
+    this.committedRevision = revision;
+    if (revision === this.revision) this.current = next;
+    return true;
+  }
+
+  rollback(revision: number): void {
+    if (revision !== this.revision) return;
+    this.current = this.desired = this.committed;
+  }
+}
+
 export type StoredAuthPayloadResolution<T> =
   | { kind: "none" }
   | { kind: "valid"; auth: T; source: "native" | "legacy" }

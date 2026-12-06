@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AuthResult } from "./signaling.ts";
 import {
+  AuthStateGuard,
   commitAfterPersistence,
   chooseStoredAuthPayload,
   credentialPersistenceFailureMessage,
@@ -19,6 +20,120 @@ function savedAuth(): AuthResult {
     expiresAt: "2020-01-01T00:00:00Z"
   };
 }
+
+test("starting strict clearing invalidates the old asynchronous scope immediately", () => {
+  const original = savedAuth();
+  const guard = new AuthStateGuard(original);
+  guard.begin(null);
+  assert.equal(guard.current, null);
+});
+
+test("a delayed refresh cannot queue a write behind the pending strict delete", async () => {
+  const original = savedAuth();
+  const guard = new AuthStateGuard(original);
+  const expected = guard.current;
+  let releaseDelete!: () => void;
+  const deletion = new Promise<void>(resolve => { releaseDelete = resolve; });
+  let stored: AuthResult | null = original;
+  let writes = 0;
+  const request = guard.begin(null);
+  const clearing = enqueueCredentialOperation(Promise.resolve(), async () => {
+    await commitAfterPersistence(async () => { await deletion; stored = null; }, () => {
+      assert.equal(guard.commit(request, null), true);
+    });
+  });
+  let queue = clearing.queue;
+  await Promise.resolve().then(() => {
+    if (guard.current !== expected) return;
+    queue = enqueueCredentialOperation(queue, async () => {
+      stored = { ...original, accessToken: "synthetic-refresh-result-token" };
+      writes += 1;
+    }).queue;
+  });
+  releaseDelete();
+  await queue;
+  assert.equal(writes, 0);
+  assert.equal(stored, null);
+});
+
+test("failed strict clearing restores the same account scope", () => {
+  const original = savedAuth();
+  const guard = new AuthStateGuard(original);
+  const request = guard.begin(null);
+  guard.rollback(request);
+  assert.equal(guard.current, original);
+});
+
+test("an older clear failure cannot unblock a newer pending sign-out", () => {
+  const original = savedAuth();
+  const guard = new AuthStateGuard(original);
+  const earlier = guard.begin(null);
+  const latest = guard.begin(null);
+  guard.rollback(earlier);
+  assert.equal(guard.current, null);
+  guard.rollback(latest);
+  assert.equal(guard.current, original);
+});
+
+test("an old clear cannot replace a new login or roll it back on failure", () => {
+  const original = savedAuth();
+  const next = { ...original, accessToken: "synthetic-next-login" };
+  const guard = new AuthStateGuard(original);
+  const clearing = guard.begin(null);
+  const login = guard.begin(next);
+  assert.equal(guard.commit(login, next), true);
+  assert.equal(guard.commit(clearing, null), false);
+  guard.rollback(clearing);
+  assert.equal(guard.current, next);
+});
+
+test("ordinary auth rotation commits immediately and advances the identity epoch", () => {
+  const original = savedAuth();
+  const rotated = { ...original, accessToken: "synthetic-rotated-access-token" };
+  const guard = new AuthStateGuard(original);
+  const before = guard.identityGeneration;
+  const request = guard.begin(rotated);
+  assert.equal(guard.commit(request, rotated), true);
+  assert.equal(guard.current, rotated);
+  assert.equal(guard.identityGeneration, before + 1);
+  guard.begin(null);
+  assert.equal(guard.identityGeneration, before + 1);
+});
+
+test("an earlier successful clear is committed before a later queued clear can fail", async () => {
+  const original = savedAuth();
+  const guard = new AuthStateGuard(original);
+  const first = guard.begin(null);
+  const second = guard.begin(null);
+  let queuedState: AuthResult | null = original;
+  const success = enqueueCredentialOperation(Promise.resolve(), () => commitAfterPersistence(
+    async () => {},
+    () => {
+      assert.equal(guard.commit(first, null), true);
+      queuedState = null;
+    }
+  ));
+  const failure = enqueueCredentialOperation(success.queue, async () => {
+    assert.equal(queuedState, null);
+    throw new Error("synthetic-second-clear-failure");
+  });
+  await assert.rejects(failure.pending, /synthetic-second-clear-failure/);
+  guard.rollback(second);
+  assert.equal(guard.current, null);
+});
+
+test("clear-login-clear ABA cannot erase the newer committed rollback baseline", () => {
+  const original = savedAuth();
+  const next = { ...original, accessToken: "synthetic-next-login" };
+  const guard = new AuthStateGuard(original);
+  const first = guard.begin(null);
+  const login = guard.begin(next);
+  assert.equal(guard.commit(login, next), true);
+  const latest = guard.begin(null);
+  assert.equal(guard.commit(first, null), false);
+  guard.rollback(latest);
+  assert.equal(guard.current, next);
+});
 
 test("persisted auth state is committed only after credential storage succeeds", async () => {
   const operations: string[] = [];
