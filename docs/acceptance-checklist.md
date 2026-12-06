@@ -1,28 +1,34 @@
 # Acceptance Checklist
 
-- Desktop frontend build: PASS
-- Tauri Rust check: PASS
-- Portable Windows EXE package: PASS
-- NSIS installer package: PASS
-- Go service build: PASS
-- Go unit tests: PASS
-- Authentication API tests: PASS
-- Device API tests: PASS
-- Migration structure tests: PASS
-- Docker Compose config validation: PASS
-- Argon2id password hashing: PASS
-- Refresh token hash and revocation tests: PASS
-- Automatic current-device registration UI flow: PASS
-- Device list, note, heartbeat, and unbind APIs: PASS
-- Same-account online device selection and direct connection UI: PASS
-- Native host validates exact account/device/session before capture and input: PASS
-- Direct sessions do not generate or request a connection code: PASS
-- Direct-session input is accepted only after server activation: PASS
-- Input rejected after disconnect or expired session: PASS
-- WebRTC video path implemented: PASS
-- DataChannel input path implemented: PASS
-- P2P and TURN configuration implemented: PASS
-- Live PostgreSQL migration against temporary Docker database: PASS
-- Install on second Windows PC: NOT VERIFIED
-- LAN dual-machine test: NOT VERIFIED
-- Public server deployment test: NOT VERIFIED
+Status snapshot: 2026-12-06, G1 continuation branch. `AUTOMATED` means tests or a synthetic/local integration cover the behavior; it does not prove operation between independent physical computers. `VERIFIED` applies only to the stated runtime and scope. See the [verification matrix](verification-matrix.md) for detailed evidence and limits.
+
+## Stage status
+
+| Stage | Status | Evidence |
+|---|---|---|
+| G0 — source audit and open-source foundations | **PASS — accepted** | [Current-source review](g0-current-source-review-2026-11-30.md) |
+| G1 — trusted LAN use and self-hosting | **IN PROGRESS** | Deployment, database recovery and client hardening have automated and limited single-host evidence. The physical two-Windows gate and public-network evidence below remain open. See [roadmap](../PLANS.md) and [G1 progress](g1-progress-2026-11-30.md). |
+| G2 — end-to-end performance measurement and optimization | **NOT STARTED** | G1 has not passed its acceptance gate; see the [roadmap](../PLANS.md). |
+
+## Evidence available
+
+| Area | Status | Evidence and scope |
+|---|---|---|
+| Frontend, Go signaling and native regression suites; production frontend build | **AUTOMATED** | Current-source test coverage and its limits are summarized in the [verification matrix](verification-matrix.md). A successful build or test suite is not physical-device acceptance. |
+| Saved authentication and server-switch race handling | **AUTOMATED** | Frontend tests pass 216/216, the production build passes, and mocked production-preview scenarios cover stale refresh, strict credential-delete failure, and new login during pending teardown/logout/deletion. Windows Credential Manager and packaged WebView behavior remain unverified. See the [auth race report](g1-auth-clear-switch-race-progress-2026-12-06.md). |
+| Compose database configuration and maintenance wrappers | **AUTOMATED** | Synthetic Compose rendering and Docker mocks check effective settings and reject configuration faults before maintenance side effects. The regression matrix covers 48 faults across four backup/restore entry conditions (192 rejection assertions). This does not inspect historical environment values in already-running containers or run a database for this task. See the [maintenance configuration report](g1-maintenance-effective-config-progress-2026-12-06.md). |
+| Isolated self-host Compose startup, migrations, role separation, database backup/restore and recovery | **VERIFIED, isolated test environments** | Disposable local Compose and hosted CI evidence cover service health, API persistence, a dedicated recovery database and simulated existing-volume role upgrade. No operator-owned production database was used. See the [role-separation report](g1-postgres-role-separation-progress-2026-12-02.md), [archive report](g1-postgres-archive-hardening-progress-2026-12-03.md), and [verification matrix](verification-matrix.md). |
+| LAN HTTPS and installed Windows client on the test host | **VERIFIED, one host only** | Local Schannel validation, sign-in and device registration were observed on the test host. This does not verify a peer PC, media/input or a peer-selected network route. See [G1 progress](g1-progress-2026-11-30.md) and [LAN HTTPS progress](g1-lan-https-progress.md). |
+| Session identity revalidation and PostgreSQL lock-wait cleanup | **AUTOMATED** | Cooperative-store, loopback-socket and isolated PostgreSQL table-lock regressions are covered by tests and hosted CI. Established-connection network-blackhole timing and native cleanup remain unverified. See the [revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md) and [PostgreSQL fault-test report](g1-postgres-revalidation-fault-progress-2026-12-06.md). |
+
+## Acceptance still required
+
+| Gate | Status | Evidence or next step |
+|---|---|---|
+| Install and launch the current Windows client on a second Windows 10/11 PC | **NOT VERIFIED** | Follow the [two-Windows LAN runbook](lan-two-pc-runbook.md); record the exact build and checksum. |
+| Peer-side CA trust and HTTPS/WSS reachability; two-PC authorization, video, mouse/keyboard, disconnect and recovery | **NOT VERIFIED** | Complete both same-account and one-time-code flows in the [runbook](lan-two-pc-runbook.md), and record results against the [verification matrix](verification-matrix.md). |
+| Selected direct P2P route and public TURN relay on an external network | **NOT VERIFIED** | The client has automated route-label coverage, but public P2P/TURN operation needs operator-controlled external infrastructure. See [known limitations](known-limitations.md) and [public deployment guide](public-server-deployment.md). |
+| Public self-host deployment, public DNS/TLS and firewall reachability | **NOT VERIFIED** | These require an operator-controlled deployment and network. See the [public deployment guide](public-server-deployment.md). |
+| Real Windows Credential Manager and packaged WebView auth recovery | **NOT VERIFIED** | The recent race regressions use mocked storage/IPC; see the [auth race report](g1-auth-clear-switch-race-progress-2026-12-06.md). |
+
+Do not mark G1 complete or begin G2 until its documented gates are accepted. Do not infer real-device or public-network results from automated tests, local single-host checks, or isolated Compose runs.
