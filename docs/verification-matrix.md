@@ -4,7 +4,8 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Direct-session identity-query budget and cleanup | AUTOMATED | Source `4868051` shares one two-second child context across user/device reads, preserves earlier parent cancellation and rejects late success after cancellation. Focused/full Go tests, vet and independent review pass. Gated memory stores and peers without sockets verify both capability clears and peer/send-channel cleanup. Real PostgreSQL stalls, exact blackhole timing, actual socket/writer completion and native cleanup are UNVERIFIED. Hosted CI for this follow-up is pending; preceding run `47618442501` does not cover it. |
+| Direct-session identity-query budget and cleanup | AUTOMATED | Source `4868051` shares one two-second child context across user/device reads, preserves earlier parent cancellation and rejects late success after cancellation. Focused/full Go tests, vet and independent review pass. All eight jobs passed in run `47621311764` for containing commit `88d0537`, including server/race. Gated-store tests cover both identity stages and capability/peer cleanup. |
+| WebSocket writer completion after cooperative identity timeout | AUTOMATED; real loopback sockets | Additional host/controller WebSockets block both periodic queries in a cooperative store, then require both query cancellations, both `writerDone` channels, capability invalidation, closed send channels and actual socket closure. Focused/full Go tests, vet and independent review pass; the pre-fix overlay fails as expected. This test postdates run `47621311764`. Real PostgreSQL stalls, exact blackhole timing and native cleanup remain UNVERIFIED. |
 
 See the [session-revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md) for commands and driver limitations.
 

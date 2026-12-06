@@ -2,7 +2,9 @@
 
 ## G1 direct-session revalidation follow-up — 2026-12-06
 
-**PASS — scoped implementation and independent review.** Commit `4868051` adds one shared two-second child context to direct-session ownership reads. Earlier parent deadlines remain effective, the child is released on return, and canceled checks cannot accept a late success. Existing invalidation clears both capabilities and in-memory peers; the code-session bypass and native input/capture policy are unchanged. Focused/full Go tests and vet pass. Tests use cooperative memory stores and simulated peers; they do not prove actual WebSocket writer completion, native cleanup or a hard two-second PostgreSQL blackhole bound. Hosted CI for this follow-up is pending. Details: [revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md).
+**PASS — scoped implementation and independent review.** Commit `4868051` adds one shared two-second child context to direct-session ownership reads. Earlier parent deadlines remain effective, the child is released on return, and canceled checks cannot accept a late success. Existing invalidation clears both capabilities and in-memory peers; the code-session bypass and native input/capture policy are unchanged. Focused/full Go tests and vet pass. CI run `47621311764` for containing commit `88d0537` passed all eight jobs, including server/race.
+
+**PASS — additional real-loopback regression and independent review.** Actual host/controller WebSockets use a cooperative gated identity store. Both query deadlines must expire; both writers must finish, both capabilities must become invalid, both roles/send channels must close and both sockets must close. Focused/full Go tests and vet pass; a pre-fix negative control fails as expected and cleans up. This test postdates that CI run. Real PostgreSQL faults, native cleanup and a hard two-second database-blackhole bound remain **NOT VERIFIED**. Details: [revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md).
 
 ## G1 scoped review — 2026-12-06
 
