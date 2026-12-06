@@ -8,6 +8,38 @@ function Read-DeploymentSettings([string]$Path) {
   return $settings
 }
 
+function Assert-ComposePostgresUrlOptions([Uri]$DatabaseUri, [string]$Setting) {
+  # System.Uri normalizes dot segments, while Go net/url (used by lib/pq)
+  # preserves them. Reject paths that would select different databases.
+  $urlParts = [regex]::Match($DatabaseUri.OriginalString, '\A(?:postgres|postgresql)://[^/?#]*(?<path>[^?#]*)(?:\?(?<query>[^#]*))?\z')
+  $rawPath = $urlParts.Groups["path"].Value
+  if (!$urlParts.Success -or !$rawPath.StartsWith("/") -or $rawPath.StartsWith("//") -or
+      $rawPath -match '%(?![0-9A-Fa-f]{2})' -or
+      [Uri]::UnescapeDataString($rawPath) -cne [Uri]::UnescapeDataString($DatabaseUri.AbsolutePath)) {
+    throw "$Setting must use a canonical PostgreSQL database URL path without fragments or multiple leading slashes."
+  }
+
+  # lib/pq also accepts authority, credential and database options in the
+  # query. Keep those exclusively in the already-validated URL components.
+  $query = $urlParts.Groups["query"].Value
+  if ($query.Length -eq 0) { return }
+  $supportedOptions = @(
+    "sslmode", "sslcert", "sslkey", "sslrootcert", "sslinline", "sslsni", "connect_timeout",
+    "application_name", "fallback_application_name"
+  )
+  $seenOptions = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($entry in $query.Split('&')) {
+    $parts = $entry.Split('=', 2)
+    if ($parts.Count -ne 2 -or $entry.Contains(';') -or $entry -match '%(?![0-9A-Fa-f]{2})') {
+      throw "$Setting query options must be unique supported non-routing settings."
+    }
+    $name = [Uri]::UnescapeDataString($parts[0].Replace('+', ' '))
+    if ($name -cnotin $supportedOptions -or !$seenOptions.Add($name)) {
+      throw "$Setting query options must be unique supported non-routing settings."
+    }
+  }
+}
+
 function Get-ComposePostgresTarget([string]$EnvFile) {
   $settings = Read-DeploymentSettings $EnvFile
   $databaseUri = $null
@@ -18,6 +50,7 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
   if ($databaseUri.Host -cne "postgres" -or ($databaseUri.Port -ne -1 -and $databaseUri.Port -ne 5432)) {
     throw "DATABASE_URL must target the PostgreSQL service on the private Compose network."
   }
+  Assert-ComposePostgresUrlOptions $databaseUri "DATABASE_URL"
 
   $databaseName = [Uri]::UnescapeDataString($databaseUri.AbsolutePath.TrimStart('/'))
   $postgresDatabase = [string]$settings["POSTGRES_DB"]
@@ -47,6 +80,7 @@ function Get-ComposePostgresTarget([string]$EnvFile) {
       ($migrationUri.Port -ne -1 -and $migrationUri.Port -ne 5432)) {
     throw "MIGRATION_DATABASE_URL must target the Compose PostgreSQL service."
   }
+  Assert-ComposePostgresUrlOptions $migrationUri "MIGRATION_DATABASE_URL"
   $migrationUserInfoParts = $migrationUri.UserInfo.Split(':', 2)
   if ($migrationUserInfoParts.Count -ne 2 -or
       [Uri]::UnescapeDataString($migrationUserInfoParts[0]) -cne [string]$settings["MIGRATION_DB_USER"] -or

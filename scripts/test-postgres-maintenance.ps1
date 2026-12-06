@@ -180,6 +180,44 @@ try {
   }
   Write-Host "PASS DATABASE_URL selects the matching Compose PostgreSQL target"
 
+  foreach ($query in @(
+    "dbname=zz_unexpected_database", "%64bname=zz_unexpected_database",
+    "host=zz-unexpected.invalid", "%68ost=zz-unexpected.invalid", "hostaddr=127.0.0.1", "port=6543",
+    "user=zz_unexpected_role", "password=zz_test_only_value", "service=unexpected", "servicefile=unexpected",
+    "options=-csearch_path%3Dunexpected", "sslmode=disable&sslmode=require", "sslmode=disable&%73slmode=require",
+    "connect_timeout=1&connect_timeout=2", "SSLmode=disable", "sslmode", "sslmode=disable;host=unexpected",
+    "sslmode=disable&&connect_timeout=2", "sslmode=disable&", "%GG=unexpected"
+  )) {
+    foreach ($setting in @("DATABASE_URL", "MIGRATION_DATABASE_URL")) {
+      $queryOverrideSettings = @($validSettings | ForEach-Object {
+        if ($_ -like "$setting=*") { ($_ -split '\?', 2)[0] + "?" + $query } else { $_ }
+      })
+      [System.IO.File]::WriteAllLines($deploymentEnvPath, $queryOverrideSettings, [System.Text.UTF8Encoding]::new($false))
+      Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "$setting query options must be unique supported non-routing settings"
+    }
+  }
+  Write-Host "PASS PostgreSQL query routing, credential overrides and ambiguous options are rejected"
+
+  foreach ($databasePath in @("ignored/../remoteassist", "%2E/remoteassist", "/remoteassist")) {
+    foreach ($setting in @("DATABASE_URL", "MIGRATION_DATABASE_URL")) {
+      $noncanonicalSettings = @($validSettings | ForEach-Object {
+        if ($_ -like "$setting=*") { [regex]::Replace($_, '/remoteassist\?', "/$databasePath`?") } else { $_ }
+      })
+      [System.IO.File]::WriteAllLines($deploymentEnvPath, $noncanonicalSettings, [System.Text.UTF8Encoding]::new($false))
+      Assert-ThrowsContaining { Get-ComposePostgresTarget $deploymentEnvPath } "$setting must use a canonical PostgreSQL database URL path"
+    }
+  }
+  Write-Host "PASS PostgreSQL paths that disagree with Go URL parsing are rejected"
+
+  $supportedQuery = "sslmode=verify-full&connect_timeout=7&sslcert=%2Ftls%2Fclient.crt&sslkey=%2Ftls%2Fclient.key&sslrootcert=%2Ftls%2Fca.crt&sslinline=false&sslsni=1&application_name=remoteassist+test&fallback_application_name=remoteassist"
+  $tlsOptionSettings = @($validSettings | ForEach-Object {
+    if ($_ -match '^(DATABASE_URL|MIGRATION_DATABASE_URL)=') { ($_ -split '\?', 2)[0] + "?" + $supportedQuery } else { $_ }
+  })
+  [System.IO.File]::WriteAllLines($deploymentEnvPath, $tlsOptionSettings, [System.Text.UTF8Encoding]::new($false))
+  $tlsOptionTarget = Get-ComposePostgresTarget $deploymentEnvPath
+  if ($tlsOptionTarget.DatabaseName -cne "remoteassist") { throw "Supported TLS options changed the maintenance database target." }
+  Write-Host "PASS supported PostgreSQL TLS, timeout and application-name options preserve the selected target"
+
   $settingsWithRecoveryDatabase = @($validSettings[0], $validSettings[1], $validSettings[2], $validSettings[3], $validSettings[4], "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable", $validSettings[6], $validSettings[7], "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist_restore-v2?sslmode=disable")
   [System.IO.File]::WriteAllLines($deploymentEnvPath, $settingsWithRecoveryDatabase, [System.Text.UTF8Encoding]::new($false))
   $recoveryTarget = Get-ComposePostgresTarget $deploymentEnvPath
@@ -453,6 +491,20 @@ try {
       "SIGNALING_DB_PASSWORD=$signalingPassword",
       "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
     )
+    foreach ($setting in @("DATABASE_URL", "MIGRATION_DATABASE_URL")) {
+      $unsafeRestoreSettings = @($restoreSettings | ForEach-Object {
+        if ($_ -like "$setting=*") { $_ + "&dbname=zz_active_database" } else { $_ }
+      })
+      [System.IO.File]::WriteAllLines($temporaryDeployEnv, $unsafeRestoreSettings, [System.Text.UTF8Encoding]::new($false))
+      $beforeUnsafeQuery = Get-Content -LiteralPath $mockArgumentsPath -Raw
+      Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "zz_active_database" } "$setting query options must be unique supported non-routing settings"
+      Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $badOutputPath } "$setting query options must be unique supported non-routing settings"
+      if ((Get-Content -LiteralPath $mockArgumentsPath -Raw) -cne $beforeUnsafeQuery) {
+        throw "Unsafe PostgreSQL URL query reached Docker before backup/restore target validation."
+      }
+    }
+    Write-Host "PASS PostgreSQL query target overrides are rejected before backup, signaling probes or restore operations"
+
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-signaling-active"
     $beforeActiveDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw

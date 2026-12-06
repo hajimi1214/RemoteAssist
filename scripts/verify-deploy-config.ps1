@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   $EnvFile = Join-Path $root "deploy\.env"
@@ -101,6 +102,7 @@ function Get-VerifiedDatabaseTarget([string]$Setting, [string]$ExpectedUser, [st
   if ($uri.Host -cne "postgres" -or ($uri.Port -ne -1 -and $uri.Port -ne 5432)) {
     throw "$Setting must target the Compose PostgreSQL service."
   }
+  Assert-ComposePostgresUrlOptions $uri $Setting
   $parts = $uri.UserInfo.Split(':', 2)
   if ($parts.Count -ne 2 -or [Uri]::UnescapeDataString($parts[0]) -cne $ExpectedUser -or
       [Uri]::UnescapeDataString($parts[1]) -cne $ExpectedPassword) {

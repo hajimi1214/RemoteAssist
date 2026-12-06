@@ -101,6 +101,58 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Separate empty recovery database configuration failed (exit $LASTEXITCODE)." }
   Write-Host "PASS separate recovery database configuration"
 
+  foreach ($query in @(
+    "dbname=zz_unexpected_database", "%64bname=zz_unexpected_database",
+    "host=zz-unexpected.invalid", "%68ost=zz-unexpected.invalid", "hostaddr=127.0.0.1", "port=6543",
+    "user=zz_unexpected_role", "password=zz_test_only_value", "service=unexpected", "servicefile=unexpected",
+    "options=-csearch_path%3Dunexpected", "sslmode=disable&sslmode=require", "sslmode=disable&%73slmode=require",
+    "connect_timeout=1&connect_timeout=2", "SSLmode=disable", "sslmode", "sslmode=disable;host=unexpected",
+    "sslmode=disable&&connect_timeout=2", "sslmode=disable&", "%GG=unexpected"
+  )) {
+    foreach ($setting in @("DATABASE_URL", "MIGRATION_DATABASE_URL")) {
+      $queryOverrideFixture = @($fixture | ForEach-Object {
+        if ($_ -like "$setting=*") { ($_ -split '\?', 2)[0] + "?" + $query } else { $_ }
+      })
+      [System.IO.File]::WriteAllLines($envFile, $queryOverrideFixture, [System.Text.UTF8Encoding]::new($false))
+      $queryRejected = $false
+      try {
+        & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+      } catch {
+        $queryRejected = $_.Exception.Message -like "*$setting query options must be unique supported non-routing settings*"
+        if (!$queryRejected) { throw }
+      }
+      if (!$queryRejected) { throw "$setting accepted an unsafe PostgreSQL query option." }
+    }
+  }
+  Write-Host "PASS PostgreSQL query routing, credential overrides and ambiguous options are rejected"
+
+  foreach ($databasePath in @("ignored/../remoteassist", "%2E/remoteassist", "/remoteassist")) {
+    foreach ($setting in @("DATABASE_URL", "MIGRATION_DATABASE_URL")) {
+      $noncanonicalFixture = @($fixture | ForEach-Object {
+        if ($_ -like "$setting=*") { [regex]::Replace($_, '/remoteassist\?', "/$databasePath`?") } else { $_ }
+      })
+      [System.IO.File]::WriteAllLines($envFile, $noncanonicalFixture, [System.Text.UTF8Encoding]::new($false))
+      $pathRejected = $false
+      try {
+        & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+      } catch {
+        $pathRejected = $_.Exception.Message -like "*$setting must use a canonical PostgreSQL database URL path*"
+        if (!$pathRejected) { throw }
+      }
+      if (!$pathRejected) { throw "$setting accepted a PostgreSQL URL path that differs from Go parsing." }
+    }
+  }
+  Write-Host "PASS PostgreSQL paths that disagree with Go URL parsing are rejected"
+
+  $supportedQuery = "sslmode=verify-full&connect_timeout=7&sslcert=%2Ftls%2Fclient.crt&sslkey=%2Ftls%2Fclient.key&sslrootcert=%2Ftls%2Fca.crt&sslinline=false&sslsni=1&application_name=remoteassist+test&fallback_application_name=remoteassist"
+  $tlsOptionFixture = @($fixture | ForEach-Object {
+    if ($_ -match '^(DATABASE_URL|MIGRATION_DATABASE_URL)=') { ($_ -split '\?', 2)[0] + "?" + $supportedQuery } else { $_ }
+  })
+  [System.IO.File]::WriteAllLines($envFile, $tlsOptionFixture, [System.Text.UTF8Encoding]::new($false))
+  & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+  if ($LASTEXITCODE -ne 0) { throw "Supported PostgreSQL TLS, timeout or application-name options failed deployment validation." }
+  Write-Host "PASS supported PostgreSQL TLS, timeout and application-name options pass deployment validation"
+
   $defaultUdpFixture = @($fixture | Where-Object { $_ -notmatch '^TURN_URLS=' }) + "TURN_URLS=turn:lan-config-test.invalid:3478"
   [System.IO.File]::WriteAllLines($envFile, $defaultUdpFixture, [System.Text.UTF8Encoding]::new($false))
   & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
