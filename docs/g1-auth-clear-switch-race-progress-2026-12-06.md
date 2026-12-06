@@ -4,7 +4,7 @@
 
 `G1-AUTH-08` 修复严格清除登录凭据期间，旧异步刷新结果因 React 重渲染重新获得有效身份引用、随后写回旧凭据的问题。
 
-本记录以 `735c4e8` 为基线，记录涉及 `src/App.tsx`、`src/authPersistence.ts`、`src/authPersistence.test.ts`、`src/serverSwitch.ts` 和 `src/serverSwitch.test.ts` 的实现与验证。
+本记录以 `735c4e8` 为基线，记录涉及 `src/App.tsx`、`src/authPersistence.ts`、`src/authPersistence.test.ts`、`src/serverSwitch.ts` 和 `src/serverSwitch.test.ts` 的实现与验证。实现提交为 `f7281b83dbc1db852d7a27e7d16b0c0b40e09e31`。
 
 G1 仍在进行中。以下本地证据不替代两台物理 Windows 设备的验收，也不构成 G2、公开部署或 Release 验收。
 
@@ -34,6 +34,7 @@ G1 仍在进行中。以下本地证据不替代两台物理 Windows 设备的�
 |---|---|---|
 | `npm test`（包括 teardown 窗口回归后的最终运行） | **PASS — 216/216，0 失败、0 跳过** | 完整前端 Node 测试套件，包含 8 个新增 guard/持久化时序测试，以及服务切换检查测试和 3 个 teardown 窗口测试 |
 | `npm run build` | **PASS** — TypeScript 检查与 Vite 8.3.8 生产构建 | 开发代理对加入入口身份检查后的代码重新构建 |
+| GitHub Actions run `47646484806` | **PASS — 8/8 jobs** | 最终工作流 HEAD 为 `f7281b83dbc1db852d7a27e7d16b0c0b40e09e31`；前端、服务端、组件清单、Rust 审计、Windows 桌面、Windows 安装包、Compose 和部署验证均显示成功。公开页面显示总体状态和作业结果；详细步骤日志需登录，本记录不据此声称未观察的单步结果 |
 | 生产构建浏览器原始竞态，旧实现 | **EXPECTED FAIL** — `lateWrites=1`、`oldStateAtNewService=6`、`storedStatePresent=true` | 控制删除与刷新完成顺序，确认旧实现可在删除后恢复旧服务凭据 |
 | 同一生产构建浏览器场景，修复后 | **PASS** — `lateWrites=0`、`oldStateAtNewService=0`、`storedStatePresent=false` | 原竞态时序下，没有旧刷新结果排入删除后的持久化写入，也没有向新服务模拟路由发送旧身份 |
 | 构建后重跑原始竞态脚本 | **PASS** — `node .local/g1-client-refresh-switch-review-20261206/repro.mjs` | 再次确认 `0/0/false`，脚本观测到的 8 个服务请求均由本地 Playwright 路由处理 |

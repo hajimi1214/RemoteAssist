@@ -2,7 +2,7 @@
 
 ## Task record and baseline
 
-Task `G1-OPS-CONFIG-01` closes a disagreement between PostgreSQL maintenance target selection and effective Docker Compose configuration. Base source: `735c4e8` on `codex/g1-lan-self-hosting-continuation`.
+Task `G1-OPS-CONFIG-01` closes a disagreement between PostgreSQL maintenance target selection and effective Docker Compose configuration. Base source: `735c4e8` on `codex/g1-lan-self-hosting-continuation`. Implementation commit: `6f91614b2c77f6429347cda46384a8388b498f76`.
 
 The implementation changes five scripts listed below. Concurrent frontend work was kept as a separate task. G1 acceptance is unchanged; this task adds no G2 work or release action.
 
@@ -79,6 +79,7 @@ Local environment on 2026-12-06: Windows, PowerShell 7.7.0, PATH-selected Go 1.2
 | `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1` | PASS, exit 0 | Real Compose configuration rendering with synthetic env files, including recovery-database configuration and existing deployment policy regressions. |
 | PowerShell parser check of the five changed scripts | PASS | Independent syntax verification. |
 | `git diff --check` | PASS | Whitespace and patch checks. |
+| GitHub Actions run `47646484806` | PASS, all eight jobs | Exact final source commit `f7281b83dbc1db852d7a27e7d16b0c0b40e09e31` includes this maintenance commit. The overall run and every job state show success, including Compose and deployment validation. Public detailed step logs require sign-in, so no additional phase-level CI claims are made here. |
 
 An independent reviewer read the five-script diff, checked valid and invalid structures in memory, and repeated both complete script fixtures successfully against the final implementation. It also independently confirmed that a correctly cased configuration is accepted and a `database_url` spelling is rejected. The review identified singleton-array handling, the type-accelerator distinction, and PowerShell's case-insensitive property lookup; all three were corrected before final acceptance. SHA-256 checks confirmed the five scripts stayed unchanged across the independent full-fixture runs. The reviewer reported no unresolved blocker within this task's scope.
 
