@@ -51,7 +51,7 @@ Local environment: Windows, Node 24.14.1, PowerShell 7.7.0. The installed Go bin
 
 Local Go tests did not run the race detector (`CGO_ENABLED=0`). The hosted server job is responsible for race verification. Rust/native code and dependencies were not changed in this batch.
 
-Hosted CI for the containing revision is pending at the time of this report's first commit. The workflow now downloads server modules before running the deliberately offline migration regression, so a cold setup-go dependency cache is supported.
+GitHub Actions run `47618442501` completed successfully for containing commit `b72533ce2f9364f3a75b12483917eb613b81c2c5` in 6m54s. All eight jobs succeeded: frontend, server, component-inventory, rust-audit, desktop-windows, windows-installer, compose and deployment-validation. The server workflow includes `go test -race ./...`; the isolated Compose job and unsigned installer generation also passed. Anonymous job pages expose conclusions but not individual step logs, so no per-step log text is quoted. The workflow downloads server modules before running the deliberately offline migration regression, supporting a cold setup-go dependency cache.
 
 ## Database URL policy and parser evidence
 

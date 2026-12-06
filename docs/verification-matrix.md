@@ -10,7 +10,7 @@
 | Database startup error privacy | AUTOMATED; synthetic wrapper failure smoke | Malformed URL/driver option/timeout tests verify normal formatting, log and slog do not echo connection secrets. Cause comparison remains supported. No real credentials/database used. |
 | Migration wrapper failure status | AUTOMATED | Offline fixture verifies normal invocation, dot sourcing, nonzero child-process exit and caller-state cleanup. CI prepares module dependencies first and selects Go through PATH. |
 
-Per-task commits, full commands, parser evidence and pending hosted CI are recorded in the [G1 recovery report](g1-recovery-and-request-boundaries-progress-2026-12-06.md). Earlier dated results below retain their original scope.
+GitHub Actions run `47618442501` for containing commit `b72533ce2f9364f3a75b12483917eb613b81c2c5` passed all eight jobs, including server/race, isolated Compose and unsigned Windows installer generation. Per-task commits, full commands and parser evidence are recorded in the [G1 recovery report](g1-recovery-and-request-boundaries-progress-2026-12-06.md). Earlier dated results below retain their original scope.
 
 This matrix describes evidence from the current source and current-machine checks. `VERIFIED` means a direct runtime check of the named scope. `AUTOMATED` means regression tests or a synthetic loopback cover the behavior, without proving it on a second physical endpoint. `IMPLEMENTED` means the code exists but the behavior is not sufficiently exercised. `UNVERIFIED` means the environment or evidence is missing. `UNSUPPORTED` means the product does not provide the capability.
 
