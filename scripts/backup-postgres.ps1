@@ -23,6 +23,8 @@ if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
 $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
 $compose = Read-ComposeConfiguration $docker.Source $composeArguments
 Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
+$runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
+$containerId = $runtimeTargets.PostgresContainerId
 
 $outputPath = [System.IO.Path]::GetFullPath($Output)
 $outputDirectory = Split-Path -Parent $outputPath
@@ -53,14 +55,8 @@ try {
   if (Test-Path -LiteralPath $temporaryPath) { throw "Temporary backup path already exists: $temporaryPath" }
 
   $containerDumpPath = "/tmp/remoteassist-backup-$PID-$([Guid]::NewGuid().ToString('N')).dump"
-  $containerId = (& $docker.Source @composeArguments ps --quiet postgres | Out-String).Trim()
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) {
-    throw "Could not locate the Compose PostgreSQL container for the backup archive."
-  }
   $arguments = @(
-    "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "-e", "BACKUP_FILE=$containerDumpPath", "postgres", "sh", "-c",
+    "exec", "-e", "BACKUP_DATABASE=$($databaseTarget.DatabaseName)", "-e", "BACKUP_FILE=$containerDumpPath", $containerId, "sh", "-c",
     'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$BACKUP_DATABASE"; exec pg_dump --no-password --format=custom --no-owner --no-acl --username="$POSTGRES_USER" --file="$BACKUP_FILE"'
   )
 
@@ -82,8 +78,7 @@ try {
       throw "PostgreSQL backup output did not contain the expected custom-archive signature."
     }
     $listArguments = @(
-      "compose", "--env-file", $envFile, "-f", $composeFile,
-      "exec", "-T", "-e", "BACKUP_FILE=$containerDumpPath", "postgres", "sh", "-c",
+      "exec", "-e", "BACKUP_FILE=$containerDumpPath", $containerId, "sh", "-c",
       'exec pg_restore --list "$BACKUP_FILE" >/dev/null'
     )
     & $docker.Source @listArguments

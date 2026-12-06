@@ -6,6 +6,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 
 - Keep stale refreshes and superseded sign-out operations from restoring old credentials or completing a service switch after a newer login.
 - Compare the current effective Compose database configuration with the selected env file before backup and restore, including exact service and environment-key spelling.
+- Compare the running PostgreSQL/signaling container database environment with the validated Compose render before maintenance, and bind PostgreSQL operations to the inspected container ID.
 - Reject incomplete saved account data before rendering the restored session, keeping recovery and explicit sign-in available.
 - Reject trailing JSON documents, garbage and oversized suffixes before applying API changes.
 - Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.

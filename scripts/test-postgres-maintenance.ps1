@@ -10,6 +10,8 @@ $mockArchiveCache = Join-Path $fixtureDirectory "mock-postgres-archive.dump"
 $backupPath = Join-Path $fixtureDirectory "valid-backup.dump"
 $badInputPath = Join-Path $fixtureDirectory "invalid-backup.dump"
 $badOutputPath = Join-Path $fixtureDirectory "preserved-backup.sql"
+$mockPostgresId = ("0" * 63) + "1"
+$mockSignalingId = "1" * 64
 $fixturePasswordSuffix = [Guid]::NewGuid().ToString("N")
 $postgresPassword = "synthetic-postgres-$fixturePasswordSuffix"
 $migrationPassword = "synthetic-migration-$fixturePasswordSuffix"
@@ -44,6 +46,67 @@ function Assert-NoProcessSecrets([string[]]$CommandLines, [string[]]$Secrets) {
   }
 }
 
+function Read-DockerMockEvents([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+  $events = [System.Collections.Generic.List[object]]::new()
+  foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $events.Add((ConvertFrom-Json -InputObject $line -AsHashtable -ErrorAction Stop))
+  }
+  return $events.ToArray()
+}
+
+function Assert-OnlyMaintenancePreflight([object[]]$Events) {
+  foreach ($event in $Events) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    if ($arguments.Count -eq 0) { throw "Docker mock recorded an empty command." }
+    if ($arguments[0] -ceq "compose") {
+      if ($arguments -contains "config") {
+        if ($arguments -notcontains "--profile" -or $arguments -notcontains "maintenance" -or
+            $arguments -notcontains "--format" -or $arguments -notcontains "json") {
+          throw "Maintenance drift preflight used an unexpected Compose config command."
+        }
+        continue
+      }
+      $psIndex = [Array]::IndexOf($arguments, "ps")
+      if ($psIndex -lt 0 -or $arguments.Count -le ($psIndex + 3) -or
+          $arguments[$psIndex + 1] -cne "--all" -or $arguments[$psIndex + 2] -cne "--quiet" -or
+          $arguments[$psIndex + 3] -cnotin @("postgres", "signaling")) {
+        throw "Maintenance drift rejection ran a Docker Compose operation beyond the read-only container preflight."
+      }
+      continue
+    }
+    if ($arguments[0] -ceq "inspect") {
+      if ($arguments -notcontains "--type" -or $arguments -notcontains "container" -or
+          $arguments -notcontains "--format" -or $arguments[-1] -notmatch '\A[0-9a-fA-F]{64}\z' -or
+          $arguments -notcontains "{{.State.Status}}" -and $arguments -notcontains "{{json .Config.Env}}") {
+        throw "Maintenance drift preflight used an unexpected docker inspect command."
+      }
+      continue
+    }
+    throw "Maintenance drift rejection invoked a Docker command before its read-only preflight completed."
+  }
+}
+
+function Assert-PostgresOperationsPinned([object[]]$Events, [string]$ExpectedContainerId) {
+  foreach ($event in $Events) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    if ($arguments.Count -eq 0) { continue }
+    if ($arguments[0] -ceq "compose" -and $arguments -contains "exec") {
+      throw "PostgreSQL maintenance re-resolved a Compose service instead of using the inspected container ID."
+    }
+    if ($arguments[0] -ceq "exec" -and $arguments -notcontains $ExpectedContainerId) {
+      throw "A PostgreSQL docker exec operation did not use the inspected container ID."
+    }
+    if ($arguments[0] -ceq "cp") {
+      $containerEndpoint = @($arguments | Where-Object { $_.StartsWith($ExpectedContainerId + ":", [StringComparison]::Ordinal) })
+      if ($containerEndpoint.Count -ne 1) {
+        throw "A PostgreSQL docker cp operation did not use the inspected container ID."
+      }
+    }
+  }
+}
+
 $mockDockerSource = @'
 package main
 
@@ -53,6 +116,13 @@ import (
     "os"
     "strings"
     "time"
+)
+
+var (
+    mockPostgresID = strings.Repeat("0", 63) + "1"
+    mockPostgresID2 = strings.Repeat("0", 63) + "2"
+    mockSignalingID = strings.Repeat("1", 64)
+    mockSignalingID2 = strings.Repeat("2", 64)
 )
 
 func require(value, label string) {
@@ -65,11 +135,32 @@ func require(value, label string) {
     os.Exit(64)
 }
 
+func readFixtureSettings() map[string]string {
+    values := map[string]string{}
+    envPath := os.Getenv("REMOTEASSIST_TEST_DEPLOYMENT_ENV")
+    contents, err := os.ReadFile(envPath)
+    if err != nil { os.Exit(74) }
+    for _, line := range strings.Split(string(contents), "\n") {
+        parts := strings.SplitN(strings.TrimSpace(line), "=", 2)
+        if len(parts) == 2 { values[parts[0]] = strings.Trim(parts[1], "\r\"'") }
+    }
+    for name := range values {
+        if value, present := os.LookupEnv(name); present { values[name] = value }
+    }
+    return values
+}
+
 func main() {
     if logPath := os.Getenv("REMOTEASSIST_TEST_DOCKER_ARGS"); logPath != "" {
         file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
         if err != nil { os.Exit(74) }
         if _, err := fmt.Fprintln(file, strings.Join(os.Args[1:], "\n")); err != nil { file.Close(); os.Exit(74) }
+        file.Close()
+    }
+    if eventPath := os.Getenv("REMOTEASSIST_TEST_DOCKER_EVENTS"); eventPath != "" {
+        file, err := os.OpenFile(eventPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+        if err != nil { os.Exit(74) }
+        if err := json.NewEncoder(file).Encode(map[string]any{"args": os.Args[1:]}); err != nil { file.Close(); os.Exit(74) }
         file.Close()
     }
     mode := os.Getenv("REMOTEASSIST_TEST_DOCKER_MODE")
@@ -154,23 +245,116 @@ func main() {
     }
     if strings.Contains(arguments, "RESTORE_EMPTY_QUERY=") {
         database := "remoteassist_restore-v2"
-        if mode == "restore-current-database" { database = "remoteassist" }
+        if mode == "restore-current-database" || mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" { database = "remoteassist" }
         require("RESTORE_DATABASE=" + database, "restore preflight database")
         if mode == "restore-nonempty" { fmt.Fprintln(os.Stdout, "1") } else { fmt.Fprintln(os.Stdout, "0") }
         return
     }
+    if strings.Contains(arguments, "ps\n--all\n--quiet\nsignaling") {
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" ||
+            mode == "drift-signaling-url" || strings.HasPrefix(mode, "drift-signaling-") && mode != "drift-signaling-absent" {
+            if mode == "drift-signaling-multiple" {
+                fmt.Fprintln(os.Stdout, mockSignalingID)
+                fmt.Fprintln(os.Stdout, mockSignalingID2)
+            } else {
+                fmt.Fprintln(os.Stdout, mockSignalingID)
+            }
+        } else if mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" {
+            fmt.Fprintln(os.Stdout, mockSignalingID)
+        }
+        return
+    }
+    if strings.Contains(arguments, "ps\n--all\n--quiet\npostgres") {
+        if mode == "drift-postgres-missing" { return }
+        fmt.Fprintln(os.Stdout, mockPostgresID)
+        if mode == "drift-postgres-multiple" { fmt.Fprintln(os.Stdout, mockPostgresID2) }
+        return
+    }
+    if len(os.Args) > 1 && os.Args[1] == "inspect" {
+        format := ""
+        containerID := ""
+        for index, argument := range os.Args[1:] {
+            if argument == "--format" && index+2 < len(os.Args) { format = os.Args[index+2] }
+            if len(argument) == 64 && strings.Trim(argument, "0123456789abcdefABCDEF") == "" { containerID = argument }
+        }
+        if containerID == "" { os.Exit(64) }
+        isSignaling := containerID == mockSignalingID || containerID == mockSignalingID2
+        if format == "{{.State.Status}}" {
+            if mode == "drift-inspect-status-failure" && !isSignaling {
+                fmt.Fprintf(os.Stderr, "inspect status failure %s %s\n", os.Getenv("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER"), "postgres://synthetic.invalid")
+                os.Exit(12)
+            }
+            status := "running"
+            if isSignaling {
+                switch mode {
+                case "drift-signaling-exited", "restore-current-database-signal-exited": status = "exited"
+                case "drift-signaling-dead", "restore-current-database-signal-dead": status = "dead"
+                case "drift-signaling-paused": status = "paused"
+                case "drift-signaling-restarting": status = "restarting"
+                case "drift-signaling-created": status = "created"
+                case "drift-signaling-removing": status = "removing"
+                }
+            } else {
+                switch mode {
+                case "drift-postgres-paused": status = "paused"
+                case "drift-postgres-exited": status = "exited"
+                }
+            }
+            fmt.Fprintln(os.Stdout, status)
+            return
+        }
+        if format == "{{json .Config.Env}}" {
+            if mode == "drift-inspect-env-failure" && !isSignaling {
+                fmt.Fprintf(os.Stderr, "inspect environment failure %s %s\n", os.Getenv("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER"), "postgres://synthetic.invalid")
+                os.Exit(13)
+            }
+            if mode == "drift-inspect-invalid-json" && !isSignaling {
+                fmt.Fprintf(os.Stdout, "not-json-%s-postgres://synthetic.invalid\n", os.Getenv("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER"))
+                return
+            }
+            if mode == "drift-inspect-empty-env" && !isSignaling {
+                fmt.Fprintln(os.Stdout, "[]")
+                return
+            }
+            settings := readFixtureSettings()
+            names := []string{"POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD"}
+            if isSignaling { names = []string{"DATABASE_URL"} }
+            values := []string{}
+            for _, name := range names {
+                if (mode == "drift-inspect-missing-field" || mode == "drift-inspect-wrong-case" || mode == "drift-inspect-duplicate-field") && !isSignaling && name == "POSTGRES_DB" {
+                    switch mode {
+                    case "drift-inspect-missing-field": continue
+                    case "drift-inspect-wrong-case": name = "postgres_db"
+                    case "drift-inspect-duplicate-field": values = append(values, "POSTGRES_DB="+settings["POSTGRES_DB"]+"-stale")
+                    }
+                }
+                value := settings[name]
+                if strings.HasPrefix(mode, "drift-postgres-field-") && !isSignaling && name == strings.TrimPrefix(mode, "drift-postgres-field-") {
+                    value += "-stale"
+                }
+                if mode == "drift-signaling-url" && isSignaling && name == "DATABASE_URL" { value += "-stale" }
+                values = append(values, name+"="+value)
+                if mode == "drift-inspect-duplicate-field" && !isSignaling && name == "POSTGRES_DB" {
+                    values = append(values, "POSTGRES_DB="+settings["POSTGRES_DB"])
+                }
+            }
+            if json.NewEncoder(os.Stdout).Encode(values) != nil { os.Exit(74) }
+            return
+        }
+        os.Exit(64)
+    }
     if strings.Contains(arguments, "ps\n--quiet\nsignaling") {
-        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" { fmt.Fprintln(os.Stdout, "mock-signaling-container") }
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" { fmt.Fprintln(os.Stdout, mockSignalingID) }
         return
     }
     if strings.Contains(arguments, "ps\n--quiet\npostgres") {
-        fmt.Fprintln(os.Stdout, "mock-postgres-container")
+        fmt.Fprintln(os.Stdout, mockPostgresID)
         return
     }
     if len(os.Args) > 1 && os.Args[1] == "cp" {
         if len(os.Args) < 4 { os.Exit(64) }
         source, destination := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
-        if strings.HasPrefix(source, "mock-postgres-container:") {
+        if strings.HasPrefix(source, mockPostgresID+":") {
             if mode == "backup-copy-missing" { return }
             archive, err := os.ReadFile(os.Getenv("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE"))
             if err != nil { os.Exit(74) }
@@ -193,12 +377,12 @@ func main() {
     }
     if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
         database := "remoteassist_restore-v2"
-        if mode == "restore-current-database" { database = "remoteassist" }
+        if mode == "restore-current-database" || mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" { database = "remoteassist" }
         require("REMOTEASSIST_TARGET_DATABASE=" + database, "role provisioning target database environment")
         return
     }
     if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" || mode == "backup-copy-missing" {
-        require("BACKUP_DATABASE=remoteassist-backup-db", "backup database environment")
+        require("BACKUP_DATABASE="+readFixtureSettings()["POSTGRES_DB"], "backup database environment")
         arguments := strings.Join(os.Args[1:], "\n")
         if !strings.Contains(arguments, "export PGPASSWORD=\"$POSTGRES_PASSWORD\"; export PGDATABASE=\"$BACKUP_DATABASE\"; exec pg_dump --no-password --format=custom --no-owner --no-acl --username=\"$POSTGRES_USER\" --file=\"$BACKUP_FILE\"") || strings.Contains(arguments, "--dbname") {
             fmt.Fprintln(os.Stderr, "mock Docker missing custom archive pg_dump configuration")
@@ -222,9 +406,9 @@ func main() {
         if archiveCache == "" || os.WriteFile(archiveCache, archive, 0600) != nil { os.Exit(74) }
         return
     }
-    if mode == "restore" || mode == "restore-failure" || mode == "restore-invalid-archive" || mode == "restore-signaling-active" || mode == "restore-current-database" || mode == "restore-recovery-database-active" {
+    if mode == "restore" || mode == "restore-failure" || mode == "restore-invalid-archive" || mode == "restore-signaling-active" || mode == "restore-current-database" || mode == "restore-recovery-database-active" || mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" {
         database := "remoteassist_restore-v2"
-        if mode == "restore-current-database" { database = "remoteassist" }
+        if mode == "restore-current-database" || mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" { database = "remoteassist" }
         require("RESTORE_DATABASE=" + database, "restore database environment")
         require("RESTORE_USERNAME=remoteassist_migrator", "restricted restore role")
         arguments := strings.Join(os.Args[1:], "\n")
@@ -361,12 +545,16 @@ try {
   $mockSource = Join-Path $mockRoot "main.go"
   $mockExecutable = Join-Path $mockRoot "docker.exe"
   $mockArgumentsPath = Join-Path $mockRoot "docker-args.log"
+  $mockEventsPath = Join-Path $mockRoot "docker-events.jsonl"
   New-Item -ItemType Directory -Force -Path $mockRoot | Out-Null
   [System.IO.File]::WriteAllText($mockSource, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
 
   $previousPath = $env:PATH
   $previousMode = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", "Process")
   $previousArgumentsPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", "Process")
+  $previousEventsPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_EVENTS", "Process")
+  $previousFixtureEnvPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DEPLOYMENT_ENV", "Process")
+  $previousDockerSecretMarker = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER", "Process")
   $previousDockerBackupSentinel = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", "Process")
   $previousDockerArchiveCache = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", "Process")
   $previousComposeEnvironment = @{}
@@ -402,6 +590,9 @@ try {
 
     $env:PATH = "$mockRoot;$previousPath"
     $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
+    $env:REMOTEASSIST_TEST_DOCKER_EVENTS = $mockEventsPath
+    $env:REMOTEASSIST_TEST_DEPLOYMENT_ENV = $temporaryDeployEnv
+    $env:REMOTEASSIST_TEST_DOCKER_SECRET_MARKER = $postgresPassword
     $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = $mockArchiveCache
     foreach ($line in $validSettings) {
       $name = ($line -split '=', 2)[0]
@@ -658,11 +849,18 @@ try {
     }
     $maliciousPlainSql = Join-Path $fixtureDirectory "malicious-restore.sql"
     [System.IO.File]::WriteAllText($maliciousPlainSql, "-- PostgreSQL database dump`n\! touch /tmp/restore-command-ran", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $maliciousPlainSql -DatabaseName "remoteassist_restore-v2" } "Plain-SQL restore input is not accepted"
     $plainSqlArguments = (Get-Content -LiteralPath $mockArgumentsPath -Raw).Substring($argumentsBeforeInvalidDatabase.Length).Replace("`r`n", "`n")
-    if (!$plainSqlArguments.Contains("config`n--format`njson") -or $plainSqlArguments -match '(?m)^(ps|exec|cp)$') {
-      throw "Untrusted plain-SQL restore input reached a container operation instead of only read-only configuration validation."
+    if (!$plainSqlArguments.Contains("config`n--format`njson") -or
+        !$plainSqlArguments.Contains("ps`n--all`n--quiet`npostgres") -or
+        $plainSqlArguments -match '(?m)^(exec|cp)$' -or
+        $plainSqlArguments.Contains("RESTORE_EMPTY_QUERY=") -or
+        $plainSqlArguments.Contains("pg_restore") -or
+        $plainSqlArguments.Contains("10-remoteassist-roles.sh")) {
+      throw "Untrusted plain-SQL restore input reached a PostgreSQL operation instead of only read-only configuration and container preflight."
     }
+    Assert-OnlyMaintenancePreflight @(Read-DockerMockEvents $mockEventsPath)
 
     $restoreSettings = @(
       "POSTGRES_USER=remoteassist_admin",
@@ -690,6 +888,120 @@ try {
     Write-Host "PASS PostgreSQL query target overrides are rejected before backup, signaling probes or restore operations"
 
     [System.IO.File]::WriteAllLines($temporaryDeployEnv, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
+
+    $driftCases = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD")) {
+      $driftCases.Add(@{
+        Name = "PostgreSQL $name drift"
+        Mode = "drift-postgres-field-$name"
+        Message = "Running Compose postgres container database settings differ"
+      })
+    }
+    $driftCases.Add(@{ Name = "PostgreSQL container missing"; Mode = "drift-postgres-missing"; Message = "exactly one running Compose postgres container" })
+    $driftCases.Add(@{ Name = "multiple PostgreSQL containers"; Mode = "drift-postgres-multiple"; Message = "exactly one running Compose postgres container" })
+    $driftCases.Add(@{ Name = "stopped PostgreSQL container"; Mode = "drift-postgres-exited"; Message = "exactly one running Compose postgres container" })
+    $driftCases.Add(@{ Name = "paused PostgreSQL container"; Mode = "drift-postgres-paused"; Message = "state that cannot be verified safely" })
+    $driftCases.Add(@{ Name = "signaling DATABASE_URL drift"; Mode = "drift-signaling-url"; Message = "Running Compose signaling container database settings differ" })
+    $driftCases.Add(@{ Name = "multiple signaling containers"; Mode = "drift-signaling-multiple"; Message = "multiple running Compose signaling containers" })
+    foreach ($state in @("paused", "restarting", "created", "removing")) {
+      $driftCases.Add(@{ Name = "signaling $state container"; Mode = "drift-signaling-$state"; Message = "state that cannot be verified safely" })
+    }
+    $driftCases.Add(@{ Name = "PostgreSQL state inspect failure"; Mode = "drift-inspect-status-failure"; Message = "Could not inspect Compose postgres container state" })
+    $driftCases.Add(@{ Name = "PostgreSQL environment inspect failure"; Mode = "drift-inspect-env-failure"; Message = "Could not inspect Compose postgres container configuration" })
+    $driftCases.Add(@{ Name = "invalid container environment JSON"; Mode = "drift-inspect-invalid-json"; Message = "Could not read Compose postgres container configuration safely" })
+    $driftCases.Add(@{ Name = "empty container environment"; Mode = "drift-inspect-empty-env"; Message = "Running Compose postgres container database settings differ" })
+    $driftCases.Add(@{ Name = "missing container environment field"; Mode = "drift-inspect-missing-field"; Message = "Running Compose postgres container database settings differ" })
+    $driftCases.Add(@{ Name = "wrong-case container environment field"; Mode = "drift-inspect-wrong-case"; Message = "Running Compose postgres container database settings differ" })
+    $driftCases.Add(@{ Name = "duplicate container environment field"; Mode = "drift-inspect-duplicate-field"; Message = "Could not read Compose postgres container configuration safely" })
+
+    function Assert-MaintenanceRuntimeDriftRejected([hashtable]$Case) {
+      $backupDirectory = Join-Path $fixtureDirectory ("drift-output-{0}" -f $Case.Mode)
+      $backupOutput = Join-Path $backupDirectory "backup.dump"
+      $restoreDirectory = Join-Path $fixtureDirectory ("drift-input-{0}" -f $Case.Mode)
+      $missingInput = Join-Path $restoreDirectory "missing.dump"
+      if ((Test-Path -LiteralPath $backupDirectory) -or (Test-Path -LiteralPath $restoreDirectory)) {
+        throw "Refusing to reuse a runtime-drift fixture path for $($Case.Name)."
+      }
+
+      foreach ($operation in @("backup", "restore")) {
+        [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+        $env:REMOTEASSIST_TEST_DOCKER_MODE = $Case.Mode
+        $failure = @{ Caught = $false; Message = "" }
+        $output = @(& {
+          try {
+            if ($operation -eq "backup") {
+              & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $backupOutput
+            } else {
+              & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $missingInput -DatabaseName "remoteassist_restore-v2"
+            }
+          } catch {
+            $failure.Caught = $true
+            $failure.Message = $_.Exception.Message
+            Write-Output $_.Exception.Message
+          }
+        } *>&1)
+        Assert-NoProcessSecrets -CommandLines @($output | ForEach-Object { [string]$_ }) -Secrets @(
+          $postgresPassword, $migrationPassword, $signalingPassword, "postgres://", "postgresql://",
+          "not-json-", "inspect environment failure", "inspect status failure"
+        )
+        if (!$failure.Caught -or $failure.Message.IndexOf([string]$Case.Message, [StringComparison]::Ordinal) -lt 0) {
+          throw "$operation did not fail closed for $($Case.Name). Received: $($failure.Message)"
+        }
+        $events = @(Read-DockerMockEvents $mockEventsPath)
+        Assert-OnlyMaintenancePreflight $events
+        $eventArguments = @($events | ForEach-Object { @($_.args | ForEach-Object { [string]$_ }) })
+        Assert-NoProcessSecrets -CommandLines $eventArguments -Secrets @($postgresPassword, $migrationPassword, $signalingPassword, "postgres://", "postgresql://")
+        if ($operation -eq "backup") {
+          if ((Test-Path -LiteralPath $backupDirectory) -or (Test-Path -LiteralPath $backupOutput) -or
+              (Test-Path -LiteralPath (Join-Path $backupDirectory ".backup.dump.lock"))) {
+            throw "Backup created output or a lock before rejecting $($Case.Name)."
+          }
+        } elseif (Test-Path -LiteralPath $restoreDirectory) {
+          throw "Restore created or resolved its missing input directory before rejecting $($Case.Name)."
+        }
+      }
+    }
+
+    foreach ($driftCase in $driftCases) {
+      Assert-MaintenanceRuntimeDriftRejected $driftCase
+    }
+
+    $preservedDriftBackupPath = Join-Path $fixtureDirectory "drift-preserved-backup.dump"
+    $preservedDriftBackup = "existing-synthetic-backup"
+    [System.IO.File]::WriteAllText($preservedDriftBackupPath, $preservedDriftBackup, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "drift-postgres-field-POSTGRES_DB"
+    $preservedDriftFailure = @{ Caught = $false; Message = "" }
+    $preservedDriftOutput = @(& {
+      try {
+        & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $preservedDriftBackupPath
+      } catch {
+        $preservedDriftFailure.Caught = $true
+        $preservedDriftFailure.Message = $_.Exception.Message
+        Write-Output $_.Exception.Message
+      }
+    } *>&1)
+    if (!$preservedDriftFailure.Caught -or
+        $preservedDriftFailure.Message -notlike "*Running Compose postgres container database settings differ*" -or
+        (Get-Content -LiteralPath $preservedDriftBackupPath -Raw) -cne $preservedDriftBackup -or
+        (Test-Path -LiteralPath (Join-Path $fixtureDirectory ".drift-preserved-backup.dump.lock"))) {
+      throw "A PostgreSQL config drift changed the prior backup or created its lock."
+    }
+    Assert-NoProcessSecrets -CommandLines @($preservedDriftOutput | ForEach-Object { [string]$_ }) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword, "postgres://", "postgresql://")
+    Assert-OnlyMaintenancePreflight @(Read-DockerMockEvents $mockEventsPath)
+    Write-Host "PASS runtime container drift fails before backup/restore side effects with sanitized diagnostics"
+
+    $pinnedBackupPath = Join-Path $fixtureDirectory "inspected-container-backup.dump"
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "INSPECTED_CONTAINER"
+    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $pinnedBackupPath
+    if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $pinnedBackupPath)) {
+      throw "Backup did not continue when running container configuration matched Compose."
+    }
+    Assert-PostgresOperationsPinned @(Read-DockerMockEvents $mockEventsPath) $mockPostgresId
+    Write-Host "PASS matching container configuration permits backup with every exec/copy bound to the inspected ID"
+
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-signaling-active"
     $beforeActiveDatabaseRestore = Get-Content -LiteralPath $mockArgumentsPath -Raw
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput } "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running"
@@ -699,7 +1011,7 @@ try {
     }
     $activeDatabaseRestoreArguments = $afterActiveDatabaseRestore.Substring($beforeActiveDatabaseRestore.Length)
     $activeDatabaseRestoreArguments = $activeDatabaseRestoreArguments.Replace("`r`n", "`n")
-    if (!$activeDatabaseRestoreArguments.Contains("ps`n--quiet`nsignaling") -or
+    if (!$activeDatabaseRestoreArguments.Contains("ps`n--all`n--quiet`nsignaling") -or
         $activeDatabaseRestoreArguments -match '(?m)^cp$' -or
         $activeDatabaseRestoreArguments.Contains("10-remoteassist-roles.sh") -or
         $activeDatabaseRestoreArguments.Contains("pg_restore --no-password")) {
@@ -716,12 +1028,35 @@ try {
       throw "Stopped-signaling restore rewrote earlier Docker audit arguments."
     }
     $stoppedDatabaseRestoreArguments = $afterStoppedDatabaseRestore.Substring($beforeStoppedDatabaseRestore.Length).Replace("`r`n", "`n")
-    if (!$stoppedDatabaseRestoreArguments.Contains("ps`n--quiet`nsignaling") -or
+    if (!$stoppedDatabaseRestoreArguments.Contains("ps`n--all`n--quiet`nsignaling") -or
         !$stoppedDatabaseRestoreArguments.Contains("RESTORE_DATABASE=remoteassist") -or
         !$stoppedDatabaseRestoreArguments.Contains("--single-transaction")) {
       throw "Stopped-signaling restore did not proceed against the current database transactionally."
     }
+    Assert-PostgresOperationsPinned @(Read-DockerMockEvents $mockEventsPath) $mockPostgresId
     Write-Host "PASS current database restore proceeds after signaling has stopped"
+
+    foreach ($stoppedStatus in @("exited", "dead")) {
+      $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-current-database-signal-$stoppedStatus"
+      [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist"
+      if ($LASTEXITCODE -ne 0) { throw "Restore rejected a signaling service in the safe '$stoppedStatus' stopped state." }
+      $stoppedStatusEvents = @(Read-DockerMockEvents $mockEventsPath)
+      Assert-PostgresOperationsPinned $stoppedStatusEvents $mockPostgresId
+      $archiveValidationEvents = @($stoppedStatusEvents | Where-Object {
+        $_.args -contains 'exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"'
+      })
+      if ($archiveValidationEvents.Count -ne 1) {
+        throw "Restore did not validate exactly one archive for the '$stoppedStatus' signaling state."
+      }
+      $signalingEnvironmentInspects = @($stoppedStatusEvents | Where-Object {
+        $_.args[-1] -ceq $mockSignalingId -and $_.args -contains "{{json .Config.Env}}"
+      })
+      if ($signalingEnvironmentInspects.Count -ne 0) {
+        throw "Restore read historical signaling credentials while the '$stoppedStatus' container was stopped."
+      }
+    }
+    Write-Host "PASS exited/dead signaling containers count as stopped and their historical environments are not read"
 
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-recovery-database-active"
     $env:PATH = "$fallbackRoot;$mockRoot;$previousPath"
@@ -740,7 +1075,7 @@ try {
     }
     $separateRecoveryArguments = $afterRecoveryDatabaseRestore.Substring($beforeRecoveryDatabaseRestore.Length)
     $separateRecoveryArguments = $separateRecoveryArguments.Replace("`r`n", "`n")
-    $recoveryProbeWasLogged = $separateRecoveryArguments.Contains("ps`n--quiet`nsignaling")
+    $recoveryProbeWasLogged = $separateRecoveryArguments.Contains("ps`n--all`n--quiet`nsignaling")
     $recoveryDatabaseWasLogged = $separateRecoveryArguments.Contains("RESTORE_DATABASE=remoteassist_restore-v2")
     if (!$recoveryProbeWasLogged -or !$recoveryDatabaseWasLogged) {
       throw "Restore wrapper did not allow an independent recovery database while probing the running signaling service."
@@ -753,8 +1088,8 @@ try {
       throw "Restore wrapper omitted the restricted migration role, requested database or custom-archive transaction flags."
     }
     $archiveValidationCommands = @($restoreArguments | Where-Object { $_ -like '*exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"*' })
-    if ($archiveValidationCommands.Count -ne 2) {
-      throw "Restore wrapper did not parse each archive before database changes."
+    if ($archiveValidationCommands.Count -ne 4) {
+      throw "Restore wrapper did not validate all four successful current, exited/dead, and independent-database archives before changes."
     }
     if ($archiveValidationCommands[0].Contains("--dbname") -or
         $archiveValidationCommands[0].Contains("PGPASSWORD") -or
@@ -802,6 +1137,9 @@ try {
     $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", $previousMode, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_ARGS", $previousArgumentsPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_EVENTS", $previousEventsPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DEPLOYMENT_ENV", $previousFixtureEnvPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER", $previousDockerSecretMarker, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", $previousDockerArchiveCache, "Process")
     foreach ($name in $previousComposeEnvironment.Keys) {

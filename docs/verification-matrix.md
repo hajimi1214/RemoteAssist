@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-06 PostgreSQL runtime-container configuration drift
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Backup/restore target matches the running Compose database containers | AUTOMATED; Docker CLI mock | The wrappers require exactly one running PostgreSQL container, compare its seven database-related environment values and any running signaling container's `DATABASE_URL` with the validated Compose render, and bind all later PostgreSQL `exec`/`cp`/cleanup operations to the inspected ID. The local maintenance fixture retains the existing 48 × 4 configuration rejection checks and adds 24 drift fault modes through both backup and restore, plus matching-config, stopped-signaling, and ID-pinning success paths. The deployment fixture and PowerShell parser pass. GitHub Actions is PENDING for a pushed commit containing this task. No real Docker service/database was started; initialized-volume contents and actual stale-container behavior remain NOT VERIFIED. The signaling status check is a one-time snapshot, not a cross-process lock. See the [runtime container drift report](g1-postgres-container-drift-progress-2026-12-06.md). |
+
 ## 2026-12-06 G1 auth cleanup and service-switch races
 
 | Area | Status | Evidence and limits |
@@ -10,7 +16,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Backup/restore target matches the current Compose render | AUTOMATED; mock maintenance fixture and real Compose config rendering | The wrappers compare the selected env file with the maintenance-profile render before creating backup output/lock, resolving restore input, probing signaling, copying an archive or running database commands. Service and environment JSON keys require exact case. The mock rejects 48 fault cases at four entry points (192 assertions), and both maintenance and deployment configuration fixtures pass. Compose rendering uses synthetic values and does not run containers or a database. GitHub Actions run `47646484806` for final source `f7281b8` passed all eight jobs, including Compose and deployment validation. This check does not inspect historical configuration in already-running containers. No actual backup/restore was performed for this change. See the [maintenance configuration report](g1-maintenance-effective-config-progress-2026-12-06.md). |
+| Backup/restore target matches the current Compose render | AUTOMATED; mock maintenance fixture and real Compose config rendering | The wrappers compare the selected env file with the maintenance-profile render before creating backup output/lock, resolving restore input, probing signaling, copying an archive or running database commands. Service and environment JSON keys require exact case. The mock rejects 48 fault cases at four entry points (192 assertions), and both maintenance and deployment configuration fixtures pass. Compose rendering uses synthetic values and does not run containers or a database. GitHub Actions run `47646484806` for final source `f7281b8` passed all eight jobs, including Compose and deployment validation. The separate [container-drift follow-up](g1-postgres-container-drift-progress-2026-12-06.md) now checks running container environments. No actual backup/restore was performed for this task. See the [maintenance configuration report](g1-maintenance-effective-config-progress-2026-12-06.md). |
 
 ## 2026-12-06 direct-session revalidation follow-up
 

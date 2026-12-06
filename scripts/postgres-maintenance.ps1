@@ -28,30 +28,47 @@ function Get-ComposeExactProperty([object]$Value, [string]$Name) {
   # PowerShell member access and the Properties indexer ignore case, unlike
   # Compose service names and Linux environment variable names.
   foreach ($property in $Value.PSObject.Properties) {
-    if ($property.Name -ceq $Name) { return $property }
+    if ([string]::Equals([string]$property.Name, $Name, [System.StringComparison]::Ordinal)) { return $property }
   }
   return $null
 }
 
-function Assert-ComposeDatabaseSettings([object]$Compose, [hashtable]$Settings) {
+function Get-ComposeDatabaseEnvironment([object]$Compose, [string]$ServiceName, [string[]]$Names, [switch]$AllowMissing) {
   $services = Get-ComposeExactProperty $Compose "services"
   if (!$services -or $null -eq $services.Value -or $services.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
     throw "Rendered Docker Compose configuration must contain database service environments."
   }
+  $service = Get-ComposeExactProperty $services.Value $ServiceName
+  $environment = if ($service) { Get-ComposeExactProperty $service.Value "environment" } else { $null }
+  if (!$environment -or $null -eq $environment.Value -or $environment.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
+    throw "Rendered Docker Compose configuration must contain database service environments."
+  }
+
+  $values = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::Ordinal)
+  foreach ($name in $Names) {
+    $property = Get-ComposeExactProperty $environment.Value $name
+    if (!$property -or $property.Value -isnot [string]) {
+      if ($AllowMissing) {
+        $values.Add($name, $null)
+        continue
+      }
+      throw "Rendered Docker Compose configuration must contain database service environments."
+    }
+    $values.Add($name, [string]$property.Value)
+  }
+  return ,$values
+}
+
+function Assert-ComposeDatabaseSettings([object]$Compose, [hashtable]$Settings) {
   $serviceSettings = @(
     @{ Service = "postgres"; Names = @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD") },
     @{ Service = "signaling"; Names = @("DATABASE_URL") },
     @{ Service = "signaling-migrate"; Names = @("MIGRATION_DATABASE_URL", "SIGNALING_DB_USER") }
   )
   foreach ($check in $serviceSettings) {
-    $service = Get-ComposeExactProperty $services.Value $check.Service
-    $environment = if ($service) { Get-ComposeExactProperty $service.Value "environment" } else { $null }
-    if (!$environment -or $null -eq $environment.Value -or $environment.Value.GetType() -ne [System.Management.Automation.PSCustomObject]) {
-      throw "Rendered Docker Compose configuration must contain database service environments."
-    }
+    $values = Get-ComposeDatabaseEnvironment $Compose $check.Service $check.Names -AllowMissing
     foreach ($name in $check.Names) {
-      $property = Get-ComposeExactProperty $environment.Value $name
-      if (!$property -or $property.Value -isnot [string] -or $property.Value -cne [string]$Settings[$name]) {
+      if (![string]::Equals($values[$name], [string]$Settings[$name], [System.StringComparison]::Ordinal)) {
         if ($check.Service -eq "postgres") {
           throw "Effective PostgreSQL initialization settings differ from the deployment env file. Check Compose overrides."
         }
@@ -59,6 +76,109 @@ function Assert-ComposeDatabaseSettings([object]$Compose, [hashtable]$Settings) 
         throw "Effective $label setting '$name' differs from the deployment env file. Check Compose overrides."
       }
     }
+  }
+}
+
+function Get-ComposeServiceContainerIds([string]$DockerPath, [string[]]$ComposeArguments, [string]$ServiceName) {
+  if ($ServiceName -cnotin @("postgres", "signaling")) { throw "Unsupported Compose database service." }
+  $PSNativeCommandUseErrorActionPreference = $false
+  $output = & $DockerPath @ComposeArguments ps --all --quiet $ServiceName 2>$null
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "Could not list Compose $ServiceName service containers (exit $exitCode)." }
+
+  $ids = [System.Collections.Generic.List[string]]::new()
+  $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  foreach ($line in @($output)) {
+    $id = ([string]$line).Trim()
+    if ([string]::IsNullOrWhiteSpace($id)) { continue }
+    if ($id -cnotmatch '\A[0-9a-fA-F]{64}\z' -or !$seenIds.Add($id)) {
+      throw "Could not identify the Compose $ServiceName service container safely."
+    }
+    $ids.Add($id)
+  }
+  return $ids.ToArray()
+}
+
+function Get-DockerContainerStatus([string]$DockerPath, [string]$ContainerId, [string]$ServiceName) {
+  $PSNativeCommandUseErrorActionPreference = $false
+  $output = & $DockerPath inspect --type container --format '{{.State.Status}}' $ContainerId 2>$null
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "Could not inspect Compose $ServiceName container state." }
+  $status = (@($output) -join "`n").Trim()
+  if ($status -cnotin @("running", "exited", "dead")) {
+    throw "Compose $ServiceName container is in a state that cannot be verified safely."
+  }
+  return $status
+}
+
+function Get-DockerContainerEnvironment([string]$DockerPath, [string]$ContainerId, [string]$ServiceName) {
+  $PSNativeCommandUseErrorActionPreference = $false
+  $output = & $DockerPath inspect --type container --format '{{json .Config.Env}}' $ContainerId 2>$null
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "Could not inspect Compose $ServiceName container configuration." }
+
+  try {
+    $json = (@($output) -join "`n").Trim()
+    $entries = $json | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    if ($null -eq $entries -or $entries -isnot [System.Array]) { throw "Invalid environment structure." }
+    $environment = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::Ordinal)
+    foreach ($entry in $entries) {
+      if ($entry -isnot [string]) { throw "Invalid environment entry." }
+      $separator = $entry.IndexOf('=')
+      if ($separator -le 0) { throw "Invalid environment entry." }
+      $name = $entry.Substring(0, $separator)
+      if ($environment.ContainsKey($name)) { throw "Duplicate environment entry." }
+      $environment.Add($name, $entry.Substring($separator + 1))
+    }
+    return ,$environment
+  } catch {
+    throw "Could not read Compose $ServiceName container configuration safely."
+  }
+}
+
+function Get-ComposeServiceContainerSnapshots([string]$DockerPath, [string[]]$ComposeArguments, [string]$ServiceName) {
+  $snapshots = [System.Collections.Generic.List[object]]::new()
+  foreach ($containerId in @(Get-ComposeServiceContainerIds $DockerPath $ComposeArguments $ServiceName)) {
+    $status = Get-DockerContainerStatus $DockerPath $containerId $ServiceName
+    $snapshots.Add([pscustomobject]@{ ContainerId = $containerId; Status = $status })
+  }
+  return $snapshots.ToArray()
+}
+
+function Assert-ContainerDatabaseEnvironment([string]$DockerPath, [string]$ContainerId, [string]$ServiceName, [System.Collections.Generic.Dictionary[string,string]]$Expected) {
+  $actual = Get-DockerContainerEnvironment $DockerPath $ContainerId $ServiceName
+  foreach ($name in $Expected.Keys) {
+    if (!$actual.ContainsKey($name) -or ![string]::Equals($actual[$name], $Expected[$name], [System.StringComparison]::Ordinal)) {
+      throw "Running Compose $ServiceName container database settings differ from the current Compose configuration."
+    }
+  }
+}
+
+function Assert-ComposeRuntimeDatabaseSettings([string]$DockerPath, [string[]]$ComposeArguments, [object]$Compose) {
+  $postgresNames = @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD")
+  $postgresExpected = Get-ComposeDatabaseEnvironment $Compose "postgres" $postgresNames
+  $signalingExpected = Get-ComposeDatabaseEnvironment $Compose "signaling" @("DATABASE_URL")
+
+  $postgresSnapshots = @(Get-ComposeServiceContainerSnapshots $DockerPath $ComposeArguments "postgres")
+  $runningPostgres = @($postgresSnapshots | Where-Object { $_.Status -ceq "running" })
+  if ($runningPostgres.Count -ne 1) {
+    throw "PostgreSQL maintenance requires exactly one running Compose postgres container."
+  }
+  Assert-ContainerDatabaseEnvironment $DockerPath $runningPostgres[0].ContainerId "postgres" $postgresExpected
+
+  $signalingSnapshots = @(Get-ComposeServiceContainerSnapshots $DockerPath $ComposeArguments "signaling")
+  $runningSignaling = @($signalingSnapshots | Where-Object { $_.Status -ceq "running" })
+  if ($runningSignaling.Count -gt 1) {
+    throw "PostgreSQL maintenance cannot validate multiple running Compose signaling containers."
+  }
+  if ($runningSignaling.Count -eq 1) {
+    Assert-ContainerDatabaseEnvironment $DockerPath $runningSignaling[0].ContainerId "signaling" $signalingExpected
+  }
+
+  return [pscustomobject]@{
+    PostgresContainerId = $runningPostgres[0].ContainerId
+    SignalingContainerId = if ($runningSignaling.Count -eq 1) { $runningSignaling[0].ContainerId } else { $null }
+    HasRunningSignaling = ($runningSignaling.Count -eq 1)
   }
 }
 

@@ -28,6 +28,8 @@ if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8
 $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
 $compose = Read-ComposeConfiguration $docker.Source $composeArguments
 Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
+$runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
+$containerId = $runtimeTargets.PostgresContainerId
 
 $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
 if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Backup input must be a file: $inputPath" }
@@ -36,30 +38,20 @@ if (-not (Test-PostgreSqlCustomArchive $inputPath)) {
   throw "Backup input is not a PostgreSQL custom archive produced by backup-postgres.ps1. Plain-SQL restore input is not accepted."
 }
 
-$signalingContainerId = (& $docker.Source @composeArguments ps --quiet signaling | Out-String).Trim()
-$signalingProbeExitCode = $LASTEXITCODE
 if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
-  if ($signalingProbeExitCode -ne 0) {
-    throw "Could not determine whether the Compose signaling service is running before restoring the active database (exit code $signalingProbeExitCode)."
-  }
-  if (![string]::IsNullOrWhiteSpace($signalingContainerId)) {
+  if ($runtimeTargets.HasRunningSignaling) {
     throw "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running. Stop signaling before restoring this database."
   }
 }
 
 $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
-$containerId = $null
 try {
-  $containerId = (& $docker.Source @composeArguments ps --quiet postgres | Out-String).Trim()
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($containerId)) { throw "Could not locate the Compose PostgreSQL container for restore." }
   & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive into its container (exit code $exitCode)." }
 
   $archiveValidationArguments = @(
-    "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "RESTORE_FILE=$containerArchivePath", "postgres", "sh", "-c",
+    "exec", "-e", "RESTORE_FILE=$containerArchivePath", $containerId, "sh", "-c",
     'exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"'
   )
   & $docker.Source @archiveValidationArguments
@@ -68,8 +60,7 @@ try {
 
   $emptyDatabaseQuery = "SELECT (SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n') + (SELECT count(*) FROM pg_largeobject_metadata) + (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$')"
   $preflightArguments = @(
-    "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "RESTORE_DATABASE=$DatabaseName", "-e", "RESTORE_EMPTY_QUERY=$emptyDatabaseQuery", "postgres", "sh", "-c",
+    "exec", "-e", "RESTORE_DATABASE=$DatabaseName", "-e", "RESTORE_EMPTY_QUERY=$emptyDatabaseQuery", $containerId, "sh", "-c",
     'export PGPASSWORD="$POSTGRES_PASSWORD"; export PGDATABASE="$RESTORE_DATABASE"; exec psql --no-psqlrc --tuples-only --no-align --username="$POSTGRES_USER" --command="$RESTORE_EMPTY_QUERY"'
   )
   $emptyObjects = (& $docker.Source @preflightArguments | Out-String).Trim()
@@ -77,20 +68,19 @@ try {
   if ($exitCode -ne 0) { throw "Restore target database is missing or could not be checked (exit code $exitCode)." }
   if ($emptyObjects -cne "0") { throw "Restore target must be an empty, dedicated RemoteAssist database; no data was changed." }
 
-  & $docker.Source @composeArguments exec -T -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" -e "REMOTEASSIST_REQUIRE_EMPTY=1" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
+  & $docker.Source exec -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" -e "REMOTEASSIST_REQUIRE_EMPTY=1" $containerId sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "Could not prepare restricted restore roles and schema (exit code $exitCode)." }
 
   $restoreArguments = @(
-    "compose", "--env-file", $envFile, "-f", $composeFile,
-    "exec", "-T", "-e", "RESTORE_DATABASE=$DatabaseName", "-e", "RESTORE_USERNAME=$($databaseTarget.MigrationUserName)", "-e", "RESTORE_FILE=$containerArchivePath", "postgres", "sh", "-c",
+    "exec", "-e", "RESTORE_DATABASE=$DatabaseName", "-e", "RESTORE_USERNAME=$($databaseTarget.MigrationUserName)", "-e", "RESTORE_FILE=$containerArchivePath", $containerId, "sh", "-c",
     'export PGPASSWORD="$MIGRATION_DB_PASSWORD"; exec pg_restore --no-password --exit-on-error --single-transaction --no-owner --no-acl --username="$RESTORE_USERNAME" --dbname="$RESTORE_DATABASE" "$RESTORE_FILE"'
   )
   & $docker.Source @restoreArguments
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "PostgreSQL archive restore failed and its transaction was rolled back (exit code $exitCode)." }
 
-  & $docker.Source @composeArguments exec -T -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
+  & $docker.Source exec -e "REMOTEASSIST_TARGET_DATABASE=$DatabaseName" $containerId sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "PostgreSQL data was restored, but role ownership and grants were not reconciled (exit code $exitCode). Rerun the role provisioning step for this database." }
   Write-Host "PostgreSQL custom archive restored from $inputPath"
