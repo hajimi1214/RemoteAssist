@@ -15,6 +15,8 @@ flowchart LR
 
 Compose attaches Caddy and signaling to the proxy network. PostgreSQL shares a separate internal-only network with signaling, so Caddy has no direct network path to the database. Coturn uses a separate relay network.
 
+Direct-session WebSocket authentication and active revalidation share the same identity check. Its user/device reads receive one two-second child context, honoring earlier parent cancellation; errors or cancellation invalidate the session through the existing capability/peer cleanup path. This is a cooperative query budget, not a hard network termination guarantee. The periodic state check and PostgreSQL driver's cancellation behavior affect observed shutdown time; see the [G1 revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md).
+
 RemoteAssist has three parts:
 
 - A Tauri v2 desktop client with React UI and Rust commands.

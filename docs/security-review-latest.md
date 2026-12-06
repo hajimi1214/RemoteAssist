@@ -1,5 +1,9 @@
 # Security review — connection and input boundaries
 
+## G1 direct-session revalidation follow-up — 2026-12-06
+
+**PASS — scoped implementation and independent review.** Commit `4868051` adds one shared two-second child context to direct-session ownership reads. Earlier parent deadlines remain effective, the child is released on return, and canceled checks cannot accept a late success. Existing invalidation clears both capabilities and in-memory peers; the code-session bypass and native input/capture policy are unchanged. Focused/full Go tests and vet pass. Tests use cooperative memory stores and simulated peers; they do not prove actual WebSocket writer completion, native cleanup or a hard two-second PostgreSQL blackhole bound. Hosted CI for this follow-up is pending. Details: [revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md).
+
 ## G1 scoped review — 2026-12-06
 
 Reviewed the five changes in the [G1 recovery and request-boundary report](g1-recovery-and-request-boundaries-progress-2026-12-06.md), with three parallel reviews and separate cross-review. This update is scoped to those diffs; older findings and evidence below remain dated.
@@ -14,7 +18,7 @@ Reviewed the five changes in the [G1 recovery and request-boundary report](g1-re
 | Hidden operation, silent install, autostart, shell execution, input authorization or expired-session handling changes | PASS, scoped diff review | These changes introduce no such features and do not modify native capture/input authorization or session-token policy. The local migration runner remains an operator-invoked development/maintenance command. |
 | Real Credential Manager, physical Windows pair, long-duration recovery and public-network security acceptance | NOT VERIFIED | No new local physical-device, native IPC, database runtime or public infrastructure evidence in this batch. Hosted run `47618442501` passed all eight jobs, including the isolated Compose job; this is separate from production or physical-device acceptance. |
 
-Separate reliability observation: active WebSocket liveness database queries use `context.Background()` without their own deadline. It remains unmodified and needs bounded-failure evaluation before long-duration service-loss acceptance.
+At the five-fix review revision, active WebSocket identity queries lacked a deadline. The follow-up above adds a cooperative deadline; established-database-blackhole and physical cleanup timing still need separate verification before long-duration service-loss acceptance.
 
 Reviewed 2026-11-25 against the local engineering branch. The product has two session-creation paths: owner-authenticated **My Devices** direct sessions and authenticated, single-use eight-digit **Remote Assist** code sessions. This source review does not constitute a penetration test.
 

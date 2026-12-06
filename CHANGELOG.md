@@ -8,6 +8,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Reject trailing JSON documents, garbage and oversized suffixes before applying API changes.
 - Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.
 - Keep database connection details out of normal startup errors/logs and propagate migration command failures to PowerShell callers and CI.
+- Apply a shared cooperative deadline to direct-session identity revalidation and reject successful results that arrive after cancellation.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

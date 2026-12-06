@@ -67,4 +67,5 @@ The review used the pinned `github.com/lib/pq@v1.10.9` source: `url.go:52–66` 
 - **NOT VERIFIED in this batch:** containers, live migrations/backup/restore, production operator data, public P2P, TURN peer forwarding or public deployment. Earlier dated evidence remains separate.
 - The startup error wrapper protects normal error formatting/logging. Original causes remain available for programmatic `errors.Is/As`; callers must not log or serialize unwrapped connection details.
 - Separate unmodified reliability observation: WebSocket liveness revalidation currently uses database calls with `context.Background()`. A bounded context and failure-injection test should be evaluated before long-duration service-loss acceptance.
+- Subsequent source commit `4868051` addresses that observation with a cooperative shared deadline and gated-store tests. See the separate [follow-up report](g1-session-revalidation-deadline-progress-2026-12-06.md); it does not establish a hard database-network or physical cleanup bound.
 - G1 remains in progress. No G2 implementation or performance claim was added, and no GitHub Release was published.

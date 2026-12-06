@@ -1,5 +1,13 @@
 # Verification Matrix
 
+## 2026-12-06 direct-session revalidation follow-up
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Direct-session identity-query budget and cleanup | AUTOMATED | Source `4868051` shares one two-second child context across user/device reads, preserves earlier parent cancellation and rejects late success after cancellation. Focused/full Go tests, vet and independent review pass. Gated memory stores and peers without sockets verify both capability clears and peer/send-channel cleanup. Real PostgreSQL stalls, exact blackhole timing, actual socket/writer completion and native cleanup are UNVERIFIED. Hosted CI for this follow-up is pending; preceding run `47618442501` does not cover it. |
+
+See the [session-revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md) for commands and driver limitations.
+
 ## 2026-12-06 G1 recovery and request-boundary update
 
 | Area | Status | Evidence and limits |

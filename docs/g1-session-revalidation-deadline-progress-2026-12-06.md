@@ -1,0 +1,55 @@
+# G1 direct-session identity revalidation deadline — 2026-12-06
+
+## Task record
+
+`G1-WS-01` addresses the database-query reliability observation recorded in the earlier [G1 recovery report](g1-recovery-and-request-boundaries-progress-2026-12-06.md). Source commit: `4868051e0b039485352f0370aba56394e51a3467` on `codex/g1-lan-self-hosting-continuation`.
+
+Changed files: `server/internal/httpapi/direct_devices.go` and new `server/internal/httpapi/direct_revalidation_test.go`. One agent implemented the change; another independently reviewed the final diff. Integration review and the focused regression were also completed by the coordinating agent.
+
+G1 remains in progress. This is a signaling reliability change, separate from the G2 database-query load measurement and optimization work.
+
+## Finding
+
+The first WebSocket authentication frame, read pump and periodic write-pump state check all call `directSessionLive`. Its `LiveDevicePair` call reads the owning user and device list. Active pumps passed `context.Background()` without a query deadline. The five-second first-frame read deadline and ordinary socket read/write deadlines do not bound database queries. PostgreSQL `connect_timeout` bounds connection establishment, not an established query.
+
+A blocked query can prevent the pump from processing its other events. If both pumps are waiting on database calls, socket deadlines alone do not finish those goroutines. Shutdown's existing hard socket-close fallback is separate from completion of the database calls or writer goroutine.
+
+## Change
+
+- `directSessionLive` creates one two-second child context for the whole direct-session identity check, sharing the budget across both identity reads and preserving any earlier parent deadline.
+- The child context is canceled when the check returns.
+- Either an identity error or a canceled/expired context after return rejects the check. A store that returns a late success after cancellation cannot keep the session authorized.
+- The existing invalidation path disconnects the session, clears both capability tokens, removes both peer roles and closes their send channels.
+- The owner-empty code-session bypass remains unchanged. No query caching, query-frequency change, input authorization change or transport redesign was introduced.
+
+## Verification
+
+**PASS — regression-first evidence.** Before the change, the new tests observed missing/shared-child deadlines and acceptance of a late successful result after cancellation. After the change, tests cover:
+
+- The same bounded context reaches both `GetUserByID` and `ListDevices`.
+- An earlier parent deadline is retained; returning cancels the child without canceling the parent.
+- A cooperative block in either identity-read stage observes deadline expiration, and failed revalidation clears both session capabilities and both in-memory peers/send channels.
+- Parent cancellation and a late nil-error result both fail closed.
+- Healthy revalidation retains authorization, and code-session behavior is unchanged.
+
+| Check | Result | Scope |
+|---|---|---|
+| `go test ./internal/httpapi -run '^TestDirectSessionRevalidation' -count=1` | PASS; coordinating-agent run reported 2.241s | Focused memory/gated-store regressions |
+| `go test ./...` from `server` | PASS; HTTP API package reported 5.671s | Complete Go server suite |
+| `go vet ./...` from `server` | PASS | Go static checks |
+| `git diff --check` | PASS | Changed source/tests |
+| Independent final code/test review | PASS | Deadline sharing, cancellation, authorization cleanup, synchronization and fixture cleanup |
+
+Local verification used Windows with Go 1.26.11 under automatic module toolchain selection. `CGO_ENABLED=0`; local race testing was not run. Hosted CI for this follow-up is pending at the time of this report's first commit. The preceding five-fix batch passed all eight jobs in run `47618442501`; that run predates this follow-up and does not verify it.
+
+## Limits and operator impact
+
+The two seconds are a cooperative identity-query budget. A transient identity error or exceeded budget invalidates the direct session rather than trusting stale ownership. The write pump can wait up to approximately one additional second for its periodic check to start. The first authentication frame has its separate read allowance. This is not a promise that every disconnect completes within exactly two seconds.
+
+The pinned `github.com/lib/pq@v1.10.9` cancellation implementation in `conn_go18.go` sends a separate PostgreSQL cancellation request; it does not guarantee a hard interruption of the original established socket under a fully blackholed network. The tests use a context-aware gated memory store and peers without sockets. They establish application policy and in-memory cleanup, not a hard PostgreSQL/network termination bound or actual WebSocket writer completion under a database blackhole.
+
+**NOT VERIFIED:** an established PostgreSQL connection blackhole, real database-outage timing, real peer socket shutdown/writer completion under that fault, installed Tauri/native input or capture, two physical Windows PCs, public P2P/TURN or long-duration recovery. No real database, physical input, screen capture or production infrastructure was accessed for the new focused regressions. Existing loopback tests in the complete server suite retain their own scope.
+
+## Remaining acceptance
+
+Use an isolated deployment to measure an established database connection stall and record session/socket/writer/native cleanup separately. Keep the driver limitation visible until that evidence exists. Complete the physical two-Windows G1 runbook before stage acceptance; do not promote this unit evidence to device or public-network verification. No Release was published and G2 has not started.
