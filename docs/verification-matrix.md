@@ -1,5 +1,17 @@
 # Verification Matrix
 
+## 2026-12-06 G1 recovery and request-boundary update
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Complete saved-auth shape | AUTOMATED; mocked-Tauri production-preview check | Frontend tests pass 203/203 and production build passes. Five Chrome scenarios cover missing/null/numeric usernames, invalid expiry and legacy invalid shape; each preserves guest recovery, explicit sign-in and cleanup without page errors or service requests. Real Credential Manager and packaged WebView remain UNVERIFIED. |
+| Complete JSON request validation | AUTOMATED | Eight endpoint regressions enforce one bounded JSON document before mutation and preserve session/capability on rejection. Go tests/vet pass. Local race testing was not run. |
+| Compose PostgreSQL URL target agreement | AUTOMATED | Both expanded fixtures pass; runtime/migration query overrides and PowerShell/Go path disagreements are rejected. Backup/restore mocks verify failure before Docker or signaling probes. Compose rendering is not live database validation. |
+| Database startup error privacy | AUTOMATED; synthetic wrapper failure smoke | Malformed URL/driver option/timeout tests verify normal formatting, log and slog do not echo connection secrets. Cause comparison remains supported. No real credentials/database used. |
+| Migration wrapper failure status | AUTOMATED | Offline fixture verifies normal invocation, dot sourcing, nonzero child-process exit and caller-state cleanup. CI prepares module dependencies first and selects Go through PATH. |
+
+Per-task commits, full commands, parser evidence and pending hosted CI are recorded in the [G1 recovery report](g1-recovery-and-request-boundaries-progress-2026-12-06.md). Earlier dated results below retain their original scope.
+
 This matrix describes evidence from the current source and current-machine checks. `VERIFIED` means a direct runtime check of the named scope. `AUTOMATED` means regression tests or a synthetic loopback cover the behavior, without proving it on a second physical endpoint. `IMPLEMENTED` means the code exists but the behavior is not sufficiently exercised. `UNVERIFIED` means the environment or evidence is missing. `UNSUPPORTED` means the product does not provide the capability.
 
 | Area | Status | Evidence and scope |

@@ -5,7 +5,7 @@ RemoteAssist is being developed as an open-source remote desktop platform that p
 ## Current source
 
 - Application version: `0.15.1-alpha`
-- GitHub `main` rechecked on 2026-11-30: `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`
+- GitHub `main` rechecked on 2026-12-06: `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`
 - G0 accepted on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`
 - Current G1 branch: `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit and merged with the prior `codex/g1-lan-self-hosting` history
 - G0 refresh report: [`current-source review`](docs/g0-current-source-review-2026-11-30.md). The earlier [`G0 audit`](docs/g0-open-source-audit.md) remains the historical report.
@@ -24,6 +24,8 @@ Complete and review each stage before starting the next one. Each stage needs a 
 | G5 | Public project docs, CI/release automation, signed-or-clearly-unsigned artifacts, contributor workflow and community support process | NOT STARTED as a formal stage. Public docs and CI groundwork predate the stage gate. | Enter after G4 acceptance. Then complete an independent new-user installation, deployment and contribution walkthrough |
 
 ## Source-review debt queued for its stage
+
+- **G1 — recovery and request boundaries.** Five fixes and their local evidence are recorded in the [2026-12-06 report](docs/g1-recovery-and-request-boundaries-progress-2026-12-06.md). G1 still awaits physical two-Windows acceptance. WebSocket database liveness queries without a deadline remain a separate reliability observation to evaluate; no long-duration service-loss result is claimed.
 
 - **G2 — Signaling database load.** Active direct-session WebSocket messages revalidate the session through `LiveDevicePair`, which reads the user and device list from the identity store. The connection state loop repeats the check every second. Measure query rate, latency, and connection-pool impact under concurrent sessions before optimizing or making scale claims. See `server/internal/httpapi/server.go` and `server/internal/identity/service.go`.
 - **G4 — Refresh-token rotation failure path.** Refresh currently consumes the old token before issuing and storing its replacement. If replacement storage fails, the old token is already consumed and the user must sign in again. Add failure-injection coverage and review the desired recovery behavior before security and stability acceptance. See `server/internal/identity/service.go`.

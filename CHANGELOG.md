@@ -2,6 +2,14 @@
 
 This file records user-visible changes. Versions remain alpha unless a release record explicitly says otherwise.
 
+## Unreleased — G1 hardening
+
+- Reject incomplete saved account data before rendering the restored session, keeping recovery and explicit sign-in available.
+- Reject trailing JSON documents, garbage and oversized suffixes before applying API changes.
+- Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.
+- Keep database connection details out of normal startup errors/logs and propagate migration command failures to PowerShell callers and CI.
+- Physical two-Windows and public-network acceptance remain pending; no new Release is published.
+
 ## 0.15.1-alpha
 
 - Added a five-section settings center with search, precise mouse-sensitivity entry, confirmed preference reset, and visible save outcomes.

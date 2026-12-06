@@ -1,5 +1,21 @@
 # Security review — connection and input boundaries
 
+## G1 scoped review — 2026-12-06
+
+Reviewed the five changes in the [G1 recovery and request-boundary report](g1-recovery-and-request-boundaries-progress-2026-12-06.md), with three parallel reviews and separate cross-review. This update is scoped to those diffs; older findings and evidence below remain dated.
+
+| Gate | Result | Evidence |
+|---|---|---|
+| Saved-auth recovery cannot restore incomplete runtime data or fall back around invalid native data | PASS | Complete User/AuthResult validation; 17 focused tests, 203 frontend tests, build and five mocked-Tauri production-preview scenarios. |
+| Request bounds and schema validation occur before state changes | PASS | Second JSON decode must reach EOF on the same 64 KiB-limited reader; eight endpoint cases preserve session/capability after rejected bodies. Existing WebSocket limits are unchanged. |
+| Backup/restore targets agree with accepted Compose URLs | PASS | Shared decoded-query/path guard; full deployment and maintenance fixtures; mock assertions reject overrides before Docker/signaling probes. |
+| Normal database startup logs omit credential-bearing driver errors | PASS | Shared OpenPostgres wrapper; synthetic URL/configuration/timeout tests across error formatting, standard logging and slog; real wrapper failure smoke with synthetic data. Original causes remain available for programmatic comparison and must not be logged after unwrapping. |
+| Failed migration is reported as failure | PASS | Offline invocation/dot-source/process-exit fixture, directory/environment cleanup, PATH-selected Go and CI dependency preparation. |
+| Hidden operation, silent install, autostart, shell execution, input authorization or expired-session handling changes | PASS, scoped diff review | These changes introduce no such features and do not modify native capture/input authorization or session-token policy. The local migration runner remains an operator-invoked development/maintenance command. |
+| Real Credential Manager, physical Windows pair, long-duration recovery and public-network security acceptance | NOT VERIFIED | No new physical-device, native IPC, database runtime or public infrastructure evidence in this batch. Hosted CI for the containing revision is pending. |
+
+Separate reliability observation: active WebSocket liveness database queries use `context.Background()` without their own deadline. It remains unmodified and needs bounded-failure evaluation before long-duration service-loss acceptance.
+
 Reviewed 2026-11-25 against the local engineering branch. The product has two session-creation paths: owner-authenticated **My Devices** direct sessions and authenticated, single-use eight-digit **Remote Assist** code sessions. This source review does not constitute a penetration test.
 
 ## PASS — reviewed and tested

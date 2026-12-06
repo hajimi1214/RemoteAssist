@@ -46,6 +46,10 @@ The migration role and runtime role must already exist and be distinct from the 
 
 Deployment database names must not contain `=` or start with `postgres://` or `postgresql://`. libpq treats those values as connection strings during PostgreSQL initialization, so the deployment verifier rejects them.
 
+For Compose verification and maintenance, URL authority/path must be the sole source of host, port, credentials and database selection. Query names are case-sensitive and may appear once after decoding: `sslmode`, `sslcert`, `sslkey`, `sslrootcert`, `sslinline`, `sslsni`, `connect_timeout`, `application_name`, and `fallback_application_name`. Other options, query overrides, duplicates, malformed/empty fields, fragments and paths normalized differently by PowerShell and Go are rejected before backup/restore operations. This policy does not narrow the Go driver's general DSN support; it keeps maintenance target selection consistent with the service. TLS values and certificate files still require normal driver/runtime validation.
+
+The standalone migration wrapper throws when Go exits unsuccessfully and restores the caller's directory. It uses Go selected on PATH, falling back to the default Windows installation directory. Database initialization errors in both migration and signaling startup use safe stage-specific guidance instead of printing the connection URL or driver option values. See the [G1 recovery report](g1-recovery-and-request-boundaries-progress-2026-12-06.md) for regression evidence and scope.
+
 ## Backup
 
 ```powershell
