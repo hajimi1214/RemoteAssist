@@ -1,5 +1,9 @@
 # Security review — connection and input boundaries
 
+## G1 serde_json advisory patch — 2026-12-07
+
+**PASS — local advisory scan, Rust regressions, independent review and exact-source hosted CI.** Source `c26bf178be9f83119389496ec0ee6f3128a65398` updates only the locked `serde_json` version/checksum (`1.0.154` to `1.0.157`) and its generated component-inventory version. The original version matches `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`, reported December 6 and issued December 7; both specify `>=1.0.157` as patched. Two earlier documentation-source CI runs each failed only `rust-audit`. Their detailed logs were not read; the package/advisory diagnosis comes from a local reproduction with the same `cargo-audit 0.23.0` version. The patched local scan reports zero vulnerability advisories against database revision `c3bc49d6e15567a54597cb9be2abb292001b7f6e`, while retaining four default-allowed warnings for `chrono`, `proc-macro-error`, `glib` and yanked `pin-project-lite`. Rust fmt/check/test (40 passed, one existing capture smoke ignored), the 557-entry component check and independent review pass. Exact-source CI run `47791346946` succeeds in 8m28s with all eight jobs passing, including Rust audit and the installer; detailed raw job logs were not read. No ignore rule or audit threshold changed. These results do not establish a project-specific exploit path, packaged authentication or physical-device acceptance. See the [patch report](g1-serde-json-security-patch-progress-2026-12-07.md) for exact commands, warnings, current unsigned package checksums and hosted evidence.
+
 ## G1 native credential round-trip review — 2026-12-07
 
 **PASS — scoped independent source review, local native API regression and hosted CI.** Source `b1288b12c3b7d6a395bab17c41faa5d41dc913d1` preserves the three Tauri auth command signatures and fixed production target. The extracted target helpers are private, Windows-only and absent from IPC registration. Native error mapping, blob-size/UTF-8 checks, `CredFree`, persistence settings and the existing post-write buffer fill remain intact. Independent review found no blocking, advisory or style findings; its reviewed `lib.rs` hash matches the committed source.
@@ -90,7 +94,7 @@ Regression coverage is in `connectionSecurityConfig.test.ts`, `signaling.test.ts
 ## Dependency advisory follow-up
 
 - Go `govulncheck ./...` on Go 1.26.11 reported no reachable vulnerabilities after upgrading the vulnerable Go toolchain and dependencies. The local Go Race suite also passed.
-- RustSec audit reports zero vulnerabilities after upgrading `url`, `cookie`, and `rustix`. It continues to report informational advisories for transitive `chrono`/`proc-macro-error` maintenance status and GTK `glib` soundness. The GTK package is outside the Windows target graph, and the Windows-target audit reports zero vulnerabilities.
+- The earlier `url`, `cookie` and `rustix` upgrades are historical dependency work. The [2026-12-07 serde_json patch report](g1-serde-json-security-patch-progress-2026-12-07.md) records the newer scan: zero vulnerability advisories and four retained warnings, including a yanked `pin-project-lite` version. The dated November 28 scan below retains its original database and target scope.
 
 ## Dependency advisory refresh — 2026-11-28
 

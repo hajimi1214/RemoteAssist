@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 serde_json advisory patch
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Locked Rust JSON dependency advisory remediation | **PASS — local audit, Rust regressions, independent review and exact-source CI** | Source `c26bf178be9f83119389496ec0ee6f3128a65398` updates only `serde_json 1.0.154` to `1.0.157` and the generated component version, addressing `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` without changing an audit threshold or adding ignores. Local `cargo-audit 0.23.0` reports zero vulnerability advisories against 1,626 entries at database revision `c3bc49d6e15567a54597cb9be2abb292001b7f6e`; four default-allowed warnings remain. Rust fmt/check/test pass (40 passed, one existing capture smoke ignored), the 557-entry component check passes, and independent review repeats audit/inventory checks with no findings. Exact-source run `47791346946` succeeds with 8/8 jobs in 8m28s; audit job `146534075149` and installer job `146534075225` pass. Earlier documentation-source runs `47787058386` and `47787999867` each failed only `rust-audit`; detailed raw logs were not read, and the advisory diagnosis comes from local reproduction. The rebuilt local unsigned package has separate SHA/size/signature preparation evidence. Packaged authentication, installation, physical two-Windows and public-network gates remain unverified. See the [patch report](g1-serde-json-security-patch-progress-2026-12-07.md). |
+
 ## 2026-12-07 PostgreSQL real-container drift rejection
 
 | Area | Status | Evidence and limits |
@@ -139,7 +145,7 @@ This matrix describes evidence from the current source and current-machine check
 | Go race detector | VERIFIED, local Windows | Fresh `go test -race -count=1 ./...` passed across all Go packages with Go 1.26.11, `CGO_ENABLED=1` and a temporary LLVM-MinGW compiler kept outside the repository. |
 | Go module checksums | VERIFIED | `go mod verify` reports all cached modules verified. |
 | npm dependency audit | VERIFIED | `npm audit` reported 0 vulnerabilities. |
-| Go/Rust advisory scan | VERIFIED, current local lockfiles | `govulncheck ./...` reports no reachable Go vulnerabilities on Go 1.26.11. Cargo audit reports zero Rust vulnerabilities after updating `url`, `cookie` and `rustix`; three informational advisories remain for two transitive unmaintained crates and GTK `glib` soundness outside the Windows target. |
+| Go/Rust advisory scan | AUTOMATED; dated advisory results | The earlier `govulncheck ./...` result reports no reachable Go vulnerabilities on Go 1.26.11; this Rust-only patch does not rerun it. The [2026-12-07 Rust scan](g1-serde-json-security-patch-progress-2026-12-07.md), after updating locked `serde_json` to `1.0.157`, reports zero vulnerability advisories and four default-allowed warnings: two unmaintained packages, `glib` soundness and yanked `pin-project-lite`. Advisory coverage is bounded by the recorded database revision. |
 | CI security and deployment gates | AUTOMATED, hosted workflow pass | `.github/workflows/ci.yml` includes pinned Go/Rust advisory scans, LAN certificate tests and isolated Compose backup/restore/API recovery. GitHub Actions run 47247023075 passed all 8 jobs for 2a88f24, including IndexedDB transaction and failure coverage. Run 47044664769 also passed all 8 jobs, including production wrapper recovery and scoped cleanup. Actionlint v1.7.7 passes locally. Hosted CI does not establish physical-device or public-network acceptance. |
 
 No test result in this matrix implies that physical input-to-photon latency, panel scanout, 4K60 gameplay or public relay capacity was measured.
