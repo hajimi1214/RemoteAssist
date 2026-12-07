@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 effective client service address
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Service address and category reflect the current signaling instance | AUTOMATED; local frontend/browser tests and hosted CI | Source `3d17e00e4a96a3429f60b9e8434aa07756565ccd` binds the mobile home, guest page, settings card and address dialog to the existing signaling instance. Missing and invalid selections remain distinct; invalid raw URLs are not echoed or replaced by another server. The frontend suite passes 228/228, the production build passes, and the independent browser script passes 17/17 scenarios, including override priority, instance snapshots and signed-in cancellation without storage writes, logout or reload. All service HTTP/WebSocket traffic is intercepted. Hosted CI run `47758394631` passed all eight jobs for this exact source; the optional browser script is not a CI step. Credential Manager, packaged WebView and physical/network acceptance remain unverified. See the [effective-address report](g1-client-effective-url-progress-2026-12-07.md). |
+
 ## 2026-12-06 PostgreSQL runtime-container configuration drift
 
 | Area | Status | Evidence and limits |
