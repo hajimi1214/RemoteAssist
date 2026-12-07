@@ -19,11 +19,14 @@ import (
 )
 
 const (
-	sigtermHelperEnv       = "REMOTEASSIST_SIGTERM_TEST_HELPER"
-	sigtermStartupTimeout  = 10 * time.Second
-	sigtermSocketTimeout   = 8 * time.Second
-	sigtermProcessTimeout  = 15 * time.Second
-	sigtermCleanupTimeout  = 5 * time.Second
+	sigtermHelperEnv      = "REMOTEASSIST_SIGTERM_TEST_HELPER"
+	sigtermStartupTimeout = 10 * time.Second
+	sigtermSocketTimeout  = 8 * time.Second
+	sigtermProcessTimeout = 15 * time.Second
+	sigtermCleanupTimeout = 5 * time.Second
+)
+
+var (
 	sigtermSyntheticSecret = "sigterm-test-signing-secret-01" + strings.Repeat("j", 40)
 	sigtermRefreshSecret   = "sigterm-test-refresh-secret-02" + strings.Repeat("r", 40)
 )
