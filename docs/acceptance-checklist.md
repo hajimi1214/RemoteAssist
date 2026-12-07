@@ -1,6 +1,6 @@
 # Acceptance Checklist
 
-Status snapshot: 2026-12-06, G1 continuation branch. `AUTOMATED` means tests or a synthetic/local integration cover the behavior; it does not prove operation between independent physical computers. `VERIFIED` applies only to the stated runtime and scope. See the [verification matrix](verification-matrix.md) for detailed evidence and limits.
+Status snapshot: 2026-12-07, G1 continuation branch. `AUTOMATED` means tests or a synthetic/local integration cover the behavior; it does not prove operation between independent physical computers. `VERIFIED` applies only to the stated runtime and scope. See the [verification matrix](verification-matrix.md) for detailed evidence and limits.
 
 ## Stage status
 
@@ -22,6 +22,8 @@ Status snapshot: 2026-12-06, G1 continuation branch. `AUTOMATED` means tests or 
 | Session identity revalidation and PostgreSQL lock-wait cleanup | **AUTOMATED** | Cooperative-store, loopback-socket and isolated PostgreSQL table-lock regressions are covered by tests and hosted CI. Established-connection network-blackhole timing and native cleanup remain unverified. See the [revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md) and [PostgreSQL fault-test report](g1-postgres-revalidation-fault-progress-2026-12-06.md). |
 | Real signaling process SIGTERM handling | **AUTOMATED** | Hosted Linux CI runs an isolated real-main subprocess with synthetic accounts, loopback sockets and in-memory identity storage. Both ready peers receive WebSocket close code `1001`, and the process exits successfully. This does not satisfy deployed restart, native/UI recovery or the physical two-Windows gate. See the [SIGTERM report](g1-signaling-sigterm-progress-2026-12-06.md). |
 | Real signaling process rejects an occupied listener | **AUTOMATED, Linux server job** | An isolated real-main child fails with exit code `1` and fixed log markers while a parent holds its loopback port. Server job `146360869352` passed for source `08c5197b3199c2ba46b7503bc8a1a7f801fa00d6`; full run `47737498640` completed successfully with all eight jobs passing. This is one startup-failure path and does not satisfy deployment or physical-device gates. See the [bind-failure report](g1-signaling-bind-failure-progress-2026-12-06.md). |
+| Real signaling process rejects a database startup handshake failure | **AUTOMATED** | A controlled loopback database endpoint accepts and closes the connection; the real main exits `1`, emits no fallback/start markers and redacts synthetic connection details. Source `a10224fb96af1e1fe0e07c1152c1e30497ba227f`, run `47741059194`: 8/8 jobs passed. No live PostgreSQL or deployed startup is established. See the [database-startup report](g1-signaling-database-startup-failure-progress-2026-12-07.md). |
+| Real signaling process HTTPS/WSS startup and TLS rejection | **AUTOMATED** | A temporary private CA and non-CA loopback leaf support verified HTTPS/WSS, dual-peer ready and SIGTERM close code `1001` with exit `0`; missing-key and SAN-mismatch inputs exit `1`. Source `73526b6a5c624077d4f4cf93f136e15f33f82114`, run `47742621308`: 8/8 jobs passed. System trust is unchanged; two-PC, deployment and client recovery gates remain open. See the [TLS-main report](g1-signaling-tls-main-progress-2026-12-07.md). |
 
 ## Acceptance still required
 
