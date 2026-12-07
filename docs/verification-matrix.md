@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 PostgreSQL established-connection blackhole baseline
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| WebSocket writer termination during two-path database network loss | **FAIL — automated actual PostgreSQL baseline** | Test-only source `ff02115a34f7bcbb86abc6196e495fd7a7d5e0a9`, run `47804457536`, server job `146578632260`: mandatory PostgreSQL step 8 fails. Its public strict verdict reports 0 writers closed, 2 established pairs affected and 2 runtime connections in use with fault enabled, 0 forwarded bytes and 0 proxy closes before verdict. Two blocked new connections supplied actual CancelRequest headers. Both writers therefore miss the shared eight-second guard under the intended fault; later capability/peer/socket assertions are not established as passing. Local controls, race and review pass but cannot replace this real FAIL. Raw detailed logs and recovery/cleanup markers were not independently read; no production fix or aggregate CI success is claimed. See the [blackhole baseline report](g1-postgres-blackhole-baseline-progress-2026-12-07.md). |
+
 ## 2026-12-07 hosted Release startup probe
 
 | Area | Status | Evidence and limits |
@@ -54,7 +60,7 @@
 |---|---|---|
 | Direct-session identity-query budget and cleanup | AUTOMATED | Source `4868051` shares one two-second child context across user/device reads, preserves earlier parent cancellation and rejects late success after cancellation. Focused/full Go tests, vet and independent review pass. All eight jobs passed in run `47627984950` for containing commit `b74a7f8`, including server/race. Gated-store tests cover both identity stages and capability/peer cleanup. |
 | WebSocket writer completion after cooperative identity timeout | AUTOMATED; real loopback sockets | Regression `f91d3dc` blocks both periodic queries in a cooperative store, then requires both query cancellations, both `writerDone` channels, capability invalidation, closed send channels and actual socket closure. Focused/full Go tests, vet and independent review pass; the pre-fix overlay fails as expected. Covered by successful run `47627984950` for `b74a7f8`. |
-| PostgreSQL lock-wait revalidation and recovery | AUTOMATED; actual isolated PostgreSQL and loopback WebSockets | Production migrations and `PostgresStore` with a restricted read-only role; both peer queries must visibly wait on `users` or `devices` locks. Before unlock, require both writers, capabilities, roles/send channels and sockets cleaned up, queries gone and the lock still held; then require `LiveDevicePair` recovery. Run `47627984950` for `b74a7f8` passed the server job with a mandatory no-skip runner and both recovery markers required. Individual phase logs require sign-in and were not directly read. Network blackhole timing and native cleanup remain UNVERIFIED. See the [PostgreSQL fault-test report](g1-postgres-revalidation-fault-progress-2026-12-06.md). |
+| PostgreSQL lock-wait revalidation and recovery | AUTOMATED; actual isolated PostgreSQL and loopback WebSockets | Production migrations and `PostgresStore` with a restricted read-only role; both peer queries must visibly wait on `users` or `devices` locks. Before unlock, require both writers, capabilities, roles/send channels and sockets cleaned up, queries gone and the lock still held; then require `LiveDevicePair` recovery. Run `47627984950` for `b74a7f8` passed the server job with a mandatory no-skip runner and both recovery markers required. Individual phase logs require sign-in and were not directly read. The separate [established-connection blackhole baseline](g1-postgres-blackhole-baseline-progress-2026-12-07.md) now records a FAIL; this responsive-lock PASS does not cover that fault. Native cleanup timing remains UNVERIFIED. See the [PostgreSQL fault-test report](g1-postgres-revalidation-fault-progress-2026-12-06.md). |
 
 See the [session-revalidation report](g1-session-revalidation-deadline-progress-2026-12-06.md) for commands and driver limitations.
 
