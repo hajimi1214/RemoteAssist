@@ -521,6 +521,188 @@ verify_backup_restore() {
 		printf 'FAIL isolated empty database was not recognized as empty by restore preflight\n' >&2
 		exit 1
 	fi
+
+	# Keep the original startup settings: this phase later switches the runner env
+	# to the restored database without recreating PostgreSQL.
+	local drift_baseline_file="$wrapper_root/deploy/.env.baseline" drift_baseline_settings drift_wrapper_settings
+	local drift_postgres_id drift_signaling_id drift_docker drift_wrapper_docker
+	wrapper_compose() {
+		docker compose --project-name "$project" --env-file "$wrapper_root/deploy/.env" \
+			-f "$wrapper_root/deploy/docker-compose.yml" "$@"
+	}
+	drift_database_settings() {
+		jq -ceS '{
+			postgres: (.services.postgres.environment | {POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD,
+				MIGRATION_DB_USER, MIGRATION_DB_PASSWORD, SIGNALING_DB_USER, SIGNALING_DB_PASSWORD}),
+			signaling: (.services.signaling.environment | {DATABASE_URL}),
+			"signaling-migrate": (.services."signaling-migrate".environment | {MIGRATION_DATABASE_URL, SIGNALING_DB_USER})
+		} | select([.[][]] | all(type == "string" and length > 0))' 2>/dev/null
+	}
+	assert_drift_runtime_baseline() {
+		local service runner_id wrapper_id pinned_id names expected actual
+		if ! cmp -s -- "$environment_file" "$drift_baseline_file"; then
+			printf 'FAIL real-container drift runner baseline changed\n' >&2
+			exit 1
+		fi
+		for service in postgres signaling; do
+			pinned_id="$drift_postgres_id"
+			[[ "$service" != signaling ]] || pinned_id="$drift_signaling_id"
+			if ! runner_id="$(compose ps --all --quiet "$service" 2>/dev/null)" ||
+				! wrapper_id="$(wrapper_compose ps --all --quiet "$service" 2>/dev/null)" ||
+				[[ ! "$runner_id" =~ ^[0-9a-f]{64}$ || "$runner_id" != "$wrapper_id" || "$runner_id" != "$pinned_id" ]]; then
+				printf 'FAIL real-container drift service selection changed\n' >&2
+				exit 1
+			fi
+			names="$(jq -c --arg service "$service" '.[$service] | keys' <<<"$drift_baseline_settings")"
+			expected="$(jq -cS --arg service "$service" '.[$service]' <<<"$drift_baseline_settings")"
+			if ! actual="$(docker inspect --type container "$runner_id" 2>/dev/null | jq -ceS \
+				--arg project "$project" --arg service "$service" --argjson names "$names" '
+				select(length == 1) | .[0] |
+				select(.State.Status == "running" and .Config.Labels["com.docker.compose.project"] == $project
+					and .Config.Labels["com.docker.compose.service"] == $service) |
+				.Config.Env | select(type == "array") | map(capture("^(?<key>[^=]+)=(?<value>.*)$")) |
+				select(length == (map(.key) | unique | length)) | from_entries |
+				with_entries(select(.key as $name | $names | index($name)))' 2>/dev/null)" || [[ "$actual" != "$expected" ]]; then
+				printf 'FAIL real-container drift startup environment or running state changed\n' >&2
+				exit 1
+			fi
+		done
+	}
+	snapshot_drift_state() {
+		local target source container_files checksum
+		target="$(docker exec "$drift_postgres_id" psql -X -v ON_ERROR_STOP=1 -U ra_bootstrap -d "$recovery_database" -At -c "
+			SELECT json_build_array(
+				(SELECT json_build_array(oid, datname, datdba, datacl, shobj_description(oid, 'pg_database')) FROM pg_database WHERE datname = current_database()),
+				(SELECT json_build_array(oid, nspowner, nspacl, obj_description(oid, 'pg_namespace')) FROM pg_namespace WHERE nspname = 'public'),
+				(SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n'),
+				(SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$'),
+				(SELECT count(*) FROM pg_largeobject_metadata))" 2>/dev/null)" || return 1
+		source="$(docker exec "$drift_postgres_id" psql -X -v ON_ERROR_STOP=1 -U ra_bootstrap -d ra_acceptance -At -c "
+			SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' ||
+				(SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint') || ':' ||
+				(SELECT md5(COALESCE(jsonb_agg(to_jsonb(u) ORDER BY u.id)::text, '[]')) FROM users u WHERE username = '$username') || ':' ||
+				(SELECT md5(COALESCE(jsonb_agg(to_jsonb(d) ORDER BY d.id)::text, '[]')) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')" 2>/dev/null)" || return 1
+		container_files="$(docker exec "$drift_postgres_id" find /tmp -maxdepth 1 -type f \
+			\( -name 'remoteassist-backup-*.dump' -o -name 'remoteassist-restore-*.dump' \) -print 2>/dev/null | LC_ALL=C sort)" || return 1
+		checksum="$(sha256sum -- "$backup_path")" || return 1
+		[[ -n "$target" && "$source" == 3:1:1:* ]] || return 1
+		printf '%s\n' "$target" "$source" "$container_files" "$checksum"
+	}
+	assert_drift_backup_paths_absent() {
+		local path
+		for path in "$drift_output_directory" "$drift_output_path" "$drift_output_directory/.backup.dump.lock"; do
+			if [[ -e "$path" || -L "$path" ]]; then
+				printf 'FAIL rejected real-container drift backup changed an output path\n' >&2
+				exit 1
+			fi
+		done
+		if compgen -G "$drift_output_directory/.backup.dump.*.partial" >/dev/null; then
+			printf 'FAIL rejected real-container drift backup left a partial file\n' >&2
+			exit 1
+		fi
+	}
+	run_container_drift_case() (
+		local service="$1" operation="$2" key value line expected_settings rendered_settings before after wrapper_output wrapper_status secret
+		local drift_output_directory="$temporary_root/drift-$1-$2" drift_output_path="$temporary_root/drift-$1-$2/backup.dump"
+		# A failing assertion must still restore the staged env byte for byte.
+		trap 'wrapper_status=$?; if ! cp -- "$drift_baseline_file" "$wrapper_root/deploy/.env" || ! cmp -s -- "$drift_baseline_file" "$wrapper_root/deploy/.env"; then printf "FAIL real-container drift env restoration failed\n" >&2; exit 1; fi; exit "$wrapper_status"' EXIT
+		cp -- "$drift_baseline_file" "$wrapper_root/deploy/.env"
+		assert_drift_runtime_baseline
+		if ! before="$(snapshot_drift_state)"; then
+			printf 'FAIL real-container drift baseline state could not be checked\n' >&2
+			exit 1
+		fi
+		case "$service" in
+		postgres) key=POSTGRES_PASSWORD; value="$(openssl rand -hex 32)" ;;
+		signaling) key=DATABASE_URL; value="$(sed -n 's/^DATABASE_URL=//p' "$drift_baseline_file")&application_name=g1_container_drift" ;;
+		*) exit 1 ;;
+		esac
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			if [[ "$line" == "$key="* ]]; then printf '%s=%s\n' "$key" "$value"; else printf '%s\n' "$line"; fi
+		done <"$drift_baseline_file" >"$wrapper_root/deploy/.env"
+		expected_settings="$(jq -cS --arg service "$service" --arg key "$key" --arg value "$value" '.[$service][$key] = $value' <<<"$drift_baseline_settings")"
+		if [[ "$value" == "$(sed -n "s/^$key=//p" "$drift_baseline_file")" || "$(grep -c "^$key=" "$drift_baseline_file")" != 1 ]] ||
+			! cmp -s <(sed "/^$key=/d" "$drift_baseline_file") <(sed "/^$key=/d" "$wrapper_root/deploy/.env") ||
+			! rendered_settings="$(wrapper_compose --profile maintenance config --format json 2>/dev/null | drift_database_settings)" ||
+			[[ "$rendered_settings" != "$expected_settings" ]]; then
+			printf 'FAIL real-container drift fixture did not change only its valid staged setting\n' >&2
+			exit 1
+		fi
+		assert_drift_runtime_baseline
+		case "$operation" in
+		backup) assert_drift_backup_paths_absent ;;
+		restore) drift_output_path="$backup_path" ;;
+		*) exit 1 ;;
+		esac
+		# Emit only the exception message into memory; default PowerShell formatting
+		# can wrap the diagnostic and include source lines or other context.
+		if wrapper_output="$(COMPOSE_PROJECT_NAME="$project" G1_DRIFT_ROOT="$wrapper_root" G1_DRIFT_OPERATION="$operation" \
+			G1_DRIFT_PATH="$drift_output_path" G1_DRIFT_DATABASE="$recovery_database" pwsh -NoLogo -NoProfile -NonInteractive -Command '
+			$ErrorActionPreference = "Stop"
+			$parameters = if ($env:G1_DRIFT_OPERATION -ceq "backup") { @{ Output = $env:G1_DRIFT_PATH } }
+				else { @{ InputFile = $env:G1_DRIFT_PATH; DatabaseName = $env:G1_DRIFT_DATABASE } }
+			try { & (Join-Path $env:G1_DRIFT_ROOT "scripts/$($env:G1_DRIFT_OPERATION)-postgres.ps1") @parameters; exit 0 }
+			catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }' 2>&1)"; then wrapper_status=0; else wrapper_status=$?; fi
+		for secret in "$postgres_password" "$migration_password" "$signaling_password" "$jwt_secret" "$refresh_secret" "$turn_secret" "$password" "$value"; do
+			if [[ -n "$secret" && "$wrapper_output" == *"$secret"* ]]; then
+				printf 'FAIL real-container drift wrapper output contained a sensitive setting\n' >&2
+				exit 1
+			fi
+		done
+		if [[ "$wrapper_status" == 0 || "$wrapper_output" != "Running Compose $service container database settings differ from the current Compose configuration." ]]; then
+			printf 'FAIL real-container %s drift did not reject %s with the required diagnostic\n' "$service" "$operation" >&2
+			exit 1
+		fi
+		assert_drift_runtime_baseline
+		if ! after="$(snapshot_drift_state)" || [[ "$after" != "$before" ]]; then
+			printf 'FAIL rejected real-container drift wrapper changed an observed database, archive or container temporary-file snapshot\n' >&2
+			exit 1
+		fi
+		[[ "$operation" != backup ]] || assert_drift_backup_paths_absent
+		cp -- "$drift_baseline_file" "$wrapper_root/deploy/.env"
+		cmp -s -- "$drift_baseline_file" "$wrapper_root/deploy/.env"
+		if [[ "$operation" == backup ]]; then
+			printf 'PASS real-container %s drift rejected backup; output path unchanged\n' "$service"
+		else
+			printf 'PASS real-container %s drift rejected restore; database snapshots unchanged\n' "$service"
+		fi
+	)
+
+	if ! cmp -s -- "$environment_file" "$wrapper_root/deploy/.env"; then
+		printf 'FAIL real-container drift staged baseline differs from the runner env\n' >&2
+		exit 1
+	fi
+	cp -- "$environment_file" "$drift_baseline_file"
+	drift_docker="$(type -P docker)"
+	if ! drift_wrapper_docker="$(pwsh -NoLogo -NoProfile -NonInteractive -Command '
+		$d = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+		if (!$d) { $d = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+		if (!$d) { exit 1 }; [Console]::Write($d.Source)' 2>/dev/null)" ||
+		[[ "$(type -t docker)" != file || "$(readlink -f "$drift_docker")" != "$(readlink -f "$drift_wrapper_docker")" ||
+			"$(dd if="$drift_docker" bs=1 count=4 2>/dev/null)" != $'\x7fELF' ]]; then
+		printf 'FAIL real-container drift requires the same native Docker CLI in Bash and PowerShell\n' >&2
+		exit 1
+	fi
+	if ! drift_baseline_settings="$(compose --profile maintenance config --format json 2>/dev/null | drift_database_settings)" ||
+		! drift_wrapper_settings="$(wrapper_compose --profile maintenance config --format json 2>/dev/null | drift_database_settings)" ||
+		[[ "$drift_baseline_settings" != "$drift_wrapper_settings" ]] ||
+		! drift_postgres_id="$(compose ps --all --quiet postgres 2>/dev/null)" ||
+		! drift_signaling_id="$(compose ps --all --quiet signaling 2>/dev/null)"; then
+		printf 'FAIL real-container drift baseline render or service selection failed\n' >&2
+		exit 1
+	fi
+	assert_drift_runtime_baseline
+	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 \
+		-c "COMMENT ON DATABASE \"$recovery_database\" IS 'g1_container_drift'" >/dev/null
+	run_container_drift_case postgres backup
+	run_container_drift_case postgres restore
+	run_container_drift_case signaling backup
+	run_container_drift_case signaling restore
+	cmp -s -- "$environment_file" "$wrapper_root/deploy/.env"
+	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 \
+		-c "COMMENT ON DATABASE \"$recovery_database\" IS NULL" >/dev/null
+	# These equal snapshots describe persistent state, not zero exec/cp calls or
+	# proof that no database connection was attempted. Continue the matching control.
 	compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -v ON_ERROR_STOP=1 -c 'CREATE COLLATION public.restore_guard FROM pg_catalog."C"' >/dev/null
 	preflight_object_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n'")"
 	if [[ "$preflight_object_count" == 0 ]] || compose exec -T -e "REMOTEASSIST_TARGET_DATABASE=$recovery_database" -e REMOTEASSIST_REQUIRE_EMPTY=1 postgres sh /docker-entrypoint-initdb.d/10-remoteassist-roles.sh >/dev/null 2>&1; then
