@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 PostgreSQL real-container drift rejection
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Backup/restore rejection of representative running-container configuration drift | **PASS — automated hosted isolated Compose gate** | Source `f4323e6c128d25a20dc31d931c05e7f8ac459a54` adds two real-container fixtures to the existing `verify-backup-restore` phase: a synthetic `POSTGRES_PASSWORD` change and a permitted `DATABASE_URL` `application_name` change, each exercised through backup and restore. The reviewed harness requires each wrapper to exit nonzero with its exact service drift diagnostic, checks the staged render against the change, pins real Compose/inspect observations to the original running service IDs/startup environment, compares selected database/source/archive/tmp/output state before and after, then continues through the existing matching restore/API/recovery and cleanup steps. The script SHA256 reviewed was `166DAF4AC9BB3E965326590056F6BFEA76DF8C7D11B30D18E1931A686606A7B9`; independent review found no findings. Local `bash -n`, `git diff --check`, embedded PowerShell parser, static/jq checks and the full existing `test-postgres-maintenance.ps1` mock suite passed. GitHub Actions run `47772305801` completed successfully in 11m06s with 8/8 jobs passing for the exact source; Compose job `146471379570` succeeded, and its public page lists backup/restore against API, signaling recovery and cleanup steps. Detailed logs require sign-in, so the four individual PASS marker lines were not independently read; the gate conclusion follows from the exact SHA, successful Compose job and required committed assertions. Snapshot equality does not establish zero `exec`/`cp` or no attempted database connection, and the test does not validate initialized-volume historical state or a Compose-wide lock. See the [real-container drift report](g1-postgres-real-container-drift-progress-2026-12-07.md). |
+
 ## 2026-12-07 native Windows credential round trip
 
 | Area | Status | Evidence and limits |
