@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyLibpqProvenance } from "./verify-libpq-provenance.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outputPath = resolve(repositoryRoot, "docs/third-party-components.csv");
@@ -103,26 +104,45 @@ const directGo = new Set([
   "github.com/lib/pq",
   "golang.org/x/crypto"
 ]);
+const goManifest = JSON.parse(run("go", ["mod", "edit", "-json"], resolve(repositoryRoot, "server")));
+const replacements = goManifest.Replace ?? [];
+if (replacements.length !== 1 || replacements[0].Old?.Path !== "github.com/lib/pq" ||
+    replacements[0].Old?.Version || replacements[0].New?.Path !== "./third_party/libpq" ||
+    replacements[0].New?.Version) {
+  throw new Error("Go module replacements differ from the single reviewed local lib/pq patch.");
+}
 const goModules = run(
   "go",
-  ["list", "-m", "-f", "{{.Path}}|{{.Version}}", "all"],
+  ["list", "-m", "-f", "{{.Path}}|{{.Version}}{{if .Replace}}|{{.Replace.Path}}|{{.Replace.Version}}{{end}}", "all"],
   resolve(repositoryRoot, "server")
 );
 
+const pqProvenance = verifyLibpqProvenance();
+let foundPatchedPQ = false;
 for (const line of goModules.trim().split(/\r?\n/)) {
-  const [module, version] = line.split("|");
+  const [module, version, replacementPath, replacementVersion] = line.split("|");
   if (!version || module === "remoteassist/server") continue;
+  const patchedPQ = module === pqProvenance.modulePath &&
+    version === pqProvenance.upstreamVersion && replacementPath === "./third_party/libpq" && !replacementVersion;
+  if ((replacementPath || replacementVersion) && !patchedPQ) {
+    throw new Error(`Unreviewed Go module replacement: ${module}@${version}`);
+  }
+  if (module === pqProvenance.modulePath && !patchedPQ) {
+    throw new Error("The reviewed local lib/pq replacement is missing from the Go module graph.");
+  }
+  foundPatchedPQ ||= patchedPQ;
   addRow(
     rows,
     "Go module",
     module,
-    version,
+    patchedPQ ? `${version} + ${pqProvenance.patchId}` : version,
     directGo.has(module) ? "direct" : "transitive",
-    goLicenseByModule.get(module),
-    "signaling service or database/auth dependency",
-    "go.mod/go.sum plus upstream module license metadata"
+    patchedPQ ? "MIT AND Apache-2.0" : goLicenseByModule.get(module),
+    patchedPQ ? "PostgreSQL driver with local bounded-cancellation hook; minimum Go 1.21" : "signaling service or database/auth dependency",
+    patchedPQ ? "server/third_party/libpq-provenance/{README.md,upstream.json,patch.json,bounded-cancel.patch}; upstream LICENSE.md (MIT), local additions Apache-2.0" : "go.mod/go.sum plus upstream module license metadata"
   );
 }
+if (!foundPatchedPQ) throw new Error("The reviewed local lib/pq replacement was not inventoried.");
 
 const containerImageMetadata = new Map([
   ["golang:1.26.11-alpine", { scope: "build stage", use: "Go build toolchain and Alpine userland" }],

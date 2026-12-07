@@ -63,6 +63,9 @@ WHERE d.datname = current_database() AND d.datname = $1`, dbName).Scan(&emptyOwn
 		t.Fatal("could not apply production migrations to the isolated database")
 	}
 	t.Log("postgres-revalidation-phase=database-ready")
+	t.Run("driver-compatibility", func(t *testing.T) {
+		testPostgresDriverCompatibility(t, admin)
+	})
 
 	for _, table := range []string{"users", "devices"} {
 		t.Run(table, func(t *testing.T) {

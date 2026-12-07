@@ -1,0 +1,8 @@
+# Keep the official module snapshot byte-identical with its module ZIP.
+/server/third_party/libpq/** -text
+/server/third_party/libpq/go.mod text eol=lf
+/server/third_party/libpq/cancellation_context.go text eol=lf
+/server/third_party/libpq/cancellation_context_test.go text eol=lf
+/server/third_party/libpq-provenance/** text eol=lf
+/scripts/verify-libpq-provenance.mjs text eol=lf
+/scripts/test-libpq-cancellation.mjs text eol=lf

@@ -12,6 +12,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.
 - Keep database connection details out of normal startup errors/logs and propagate migration command failures to PowerShell callers and CI.
 - Apply a shared cooperative deadline to direct-session identity revalidation and reject successful results that arrive after cancellation.
+- Add a single-owner PostgreSQL cancellation candidate with one bounded pq CancelRequest attempt, terminal primary-socket disposal, and explicit source-provenance and nested-module race checks. Final local automated checks, genuine-pq COPY protocol-peer cases and independent source/test review pass on 2026-12-08; exact-commit PostgreSQL and deployment acceptance remain pending. See the [candidate report](docs/g1-postgres-bounded-cancel-progress-2026-12-07.md).
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

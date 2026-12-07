@@ -121,10 +121,10 @@ print_test_diagnostics() {
 	local line marker count=0
 	while IFS= read -r line; do
 		[[ "$count" -lt 32 ]] || break
-		if [[ "$line" =~ ^[[:space:]]*(postgres_revalidation_integration_test|postgres_blackhole_integration_test)[.]go:[0-9]+:\ (postgres-revalidation-phase=[a-z-]+)$ ]]; then
+		if [[ "$line" =~ ^[[:space:]]*(postgres_revalidation_integration_test|postgres_blackhole_integration_test|postgres_driver_compatibility_integration_test)[.]go:[0-9]+:\ (postgres-revalidation-phase=[a-z-]+)$ ]]; then
 			marker="${BASH_REMATCH[2]}"
 			case "$marker" in
-			postgres-revalidation-phase=database-ready | \
+			postgres-revalidation-phase=database-ready | postgres-revalidation-phase=driver-compatibility-ready | \
 			postgres-revalidation-phase=users-role-ready | postgres-revalidation-phase=devices-role-ready | \
 			postgres-revalidation-phase=users-peers-ready | postgres-revalidation-phase=devices-peers-ready | \
 			postgres-revalidation-phase=users-lock-held | postgres-revalidation-phase=devices-lock-held | \
@@ -152,7 +152,7 @@ print_test_diagnostics() {
 				fi
 				count=$((count + 1))
 			fi
-		elif [[ "$line" =~ ^[[:space:]]*---\ (PASS|FAIL|SKIP):\ TestPostgresDirectWebSocketRevalidationDeadline(/(users|devices|blackhole))?\ \([0-9.]+s\)$ ]]; then
+		elif [[ "$line" =~ ^[[:space:]]*---\ (PASS|FAIL|SKIP):\ TestPostgresDirectWebSocketRevalidationDeadline(/(driver-compatibility|users|devices|blackhole))?\ \([0-9.]+s\)$ ]]; then
 			printf '%s\n' "$line"
 			count=$((count + 1))
 		fi
@@ -171,8 +171,12 @@ fi
 if ! grep -Eq "^--- PASS: $test_name \\([0-9.]+s\\)\$" "$temporary_root/test.output" || grep -Fq -- '--- SKIP:' "$temporary_root/test.output" ||
 	! grep -Fq 'postgres-revalidation-phase=users-recovered' "$temporary_root/test.output" ||
 	! grep -Fq 'postgres-revalidation-phase=devices-recovered' "$temporary_root/test.output" ||
+	! grep -Eq "^[[:space:]]*--- PASS: $test_name/driver-compatibility \\([0-9.]+s\\)\$" "$temporary_root/test.output" ||
 	! grep -Eq "^[[:space:]]*--- PASS: $test_name/blackhole \\([0-9.]+s\\)\$" "$temporary_root/test.output"; then
 	fail 'isolated PostgreSQL revalidation test did not complete without skips'
+fi
+if ! grep -Eq '^[[:space:]]*postgres_driver_compatibility_integration_test[.]go:[0-9]+: postgres-revalidation-phase=driver-compatibility-ready$' "$temporary_root/test.output"; then
+	fail 'isolated PostgreSQL revalidation test is missing fixed phase driver-compatibility-ready'
 fi
 for phase in blackhole-role-ready blackhole-peers-ready blackhole-enabled \
 	blackhole-two-existing-pairs-affected blackhole-writers-closed blackhole-runtime-released blackhole-recovered; do

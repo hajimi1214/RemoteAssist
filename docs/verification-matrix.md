@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 bounded PostgreSQL cancellation candidate
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Single-owner cancellation, bounded pq hook and source provenance | **AUTOMATED — local candidate; real PostgreSQL NOT VERIFIED** | Pre-commit candidate based on `7940fd59fb4b0fc51558408f642da62897a972dd`: final 2026-12-08 identity focused 46 top-level/94 leaf tests, race ×5 230/470 and genuine-pq COPY affected race ×5 5/15 pass without skips or data races. Unchanged pq focused 11/43 and race ×5 55/215 passed on 2026-12-07. Final 2026-12-08 parent race passes five test-bearing packages with 358 test-pass completions and only the explicit actual-PostgreSQL opt-in skipped; final vet and independent source/test review pass. Prior unchanged-source vulnerability scan, Windows/Linux builds, offline provenance controls and 557-entry inventory pass. Patch SHA-256 `85679f64263fbb514aa98a3514559ea4b9290192c512d485f6dc75840ffcad02`. Exact-commit CI, Docker and the unchanged users/devices-before-unlock, eight-second blackhole and recovery gate remain unverified. Controlled COPY peers have the observation limits recorded in the [candidate report](g1-postgres-bounded-cancel-progress-2026-12-07.md); these passes do not replace the failed historical baseline below or establish remote nonexecution, physical-device or public-network behavior. |
+
 ## 2026-12-07 PostgreSQL established-connection blackhole baseline
 
 | Area | Status | Evidence and limits |

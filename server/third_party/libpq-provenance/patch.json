@@ -1,0 +1,22 @@
+{
+  "patchId": "remoteassist-bounded-cancel-1",
+  "upstreamVersion": "v1.10.9",
+  "minimumGoVersion": "1.21",
+  "license": "MIT AND Apache-2.0",
+  "changedFiles": {
+    "cancellation_context.go": {
+      "upstreamSha256": null,
+      "patchedSha256": "e3f80cae117fc2f794f6ddde847422dad95267718dac4e6e096ad2500f76469e"
+    },
+    "cancellation_context_test.go": {
+      "upstreamSha256": null,
+      "patchedSha256": "b69868eb189be3b29e4371063fdefa43027c29add1e5ebecd14536a06858875d"
+    },
+    "go.mod": {
+      "upstreamSha256": "94c1488688b2b9822a96e1375e32002a652cc1aee71520f6bfa87bec8eb79c06",
+      "patchedSha256": "95aa0cfe3f3fa5821805cccfd885595eb862e91a3beb802da86dc15714c1d229"
+    }
+  },
+  "patchFile": "bounded-cancel.patch",
+  "patchSha256": "85679f64263fbb514aa98a3514559ea4b9290192c512d485f6dc75840ffcad02"
+}

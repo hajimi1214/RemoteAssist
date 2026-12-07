@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
 type PostgresStore struct {
@@ -34,13 +32,14 @@ func (e *postgresConnectionError) Error() string { return e.message }
 func (e *postgresConnectionError) Unwrap() error { return e.cause }
 
 func OpenPostgres(ctx context.Context, databaseURL string) (*sql.DB, error) {
-	db, err := sql.Open("postgres", withDefaultPostgresConnectTimeout(databaseURL))
+	connector, err := newPostgresConnector(withDefaultPostgresConnectTimeout(databaseURL))
 	if err != nil {
 		return nil, &postgresConnectionError{
 			message: "PostgreSQL connection configuration is invalid; check the connection URL and driver options",
 			cause:   err,
 		}
 	}
+	db := sql.OpenDB(connector)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, &postgresConnectionError{
