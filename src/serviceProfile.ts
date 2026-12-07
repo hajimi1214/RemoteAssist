@@ -2,6 +2,17 @@ import { allowsLanHttp, allowsLocalDevelopmentHttp, developmentBuild, isLoopback
 
 export type ServiceProfile = "unconfigured" | "local" | "lan" | "self-hosted" | "invalid";
 
+export function readServiceAddress(signaling: { serviceURL(): string }): { address: string; profile: ServiceProfile } {
+  try {
+    const address = signaling.serviceURL();
+    return { address, profile: classifyServiceAddress(address) };
+  } catch (error) {
+    // Display the current client's choice; a storage fallback could describe a
+    // different server, and an invalid raw URL can contain credentials.
+    return { address: "", profile: error instanceof Error && error.message === "signaling_service_not_configured" ? "unconfigured" : "invalid" };
+  }
+}
+
 function isIPv4LinkLocal(host: string): boolean {
   const octets = host.split(".");
   if (octets.length !== 4 || octets.some(part => !/^\d{1,3}$/.test(part))) return false;

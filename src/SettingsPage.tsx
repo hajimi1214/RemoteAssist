@@ -8,9 +8,9 @@ import type { usePreferences } from "./preferences";
 import { getPreferenceStorageState, readPreference, subscribePreferenceStorage, writePreference } from "./preferenceStore";
 import { readQualityPreference } from "./qualityMode";
 import type { QualityMode } from "./qualityMode";
-import { androidClient, configuredServer, nativeDesktop } from "./platform";
+import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
-import { classifyServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
+import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -82,9 +82,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
-  const rawServiceURL = (() => { try { return signaling.serviceURL(); } catch { return configuredServer(); } })();
-  const serviceURL = (() => { try { return new URL(rawServiceURL).origin; } catch { return "尚未配置"; } })();
-  const serviceProfile = classifyServiceAddress(rawServiceURL);
+  const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
   const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "服务在线" : serviceStatus === "Connecting" ? "正在连接…" : "暂时无法连接";
 
   useEffect(() => {
@@ -183,7 +181,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
 
         {section === "connection" && <>
           <Panel icon="grid" title="连接服务" description="手机、平板和电脑需要使用同一个服务地址。">
-            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
+            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL || serviceProfileLabel(serviceProfile)}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
             <Note>{serviceProfileDescription(serviceProfile)} 社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。切换服务将退出当前账号并重新载入，请先结束正在进行的远程连接。</Note>
           </Panel>
           <Panel icon="shield" title="连接与隐私" description="访问状态保持可见，电脑端可随时暂停远程访问。">

@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile.ts";
+import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile.ts";
+
+test("reads the selected client address once for both its display and profile", () => {
+  let reads = 0;
+  const signaling = { serviceURL: () => { reads++; return "https://192.168.0.20:8443"; } };
+  assert.deepEqual(readServiceAddress(signaling), { address: "https://192.168.0.20:8443", profile: "lan" });
+  assert.equal(reads, 1);
+});
+
+test("service address display distinguishes missing configuration and fails closed on other reader errors", () => {
+  assert.deepEqual(readServiceAddress({ serviceURL: () => { throw new Error("signaling_service_not_configured"); } }), { address: "", profile: "unconfigured" });
+  for (const error of [new Error("invalid_signaling_service_url"), new Error("unexpected-reader-error"), "untyped-reader-error"]) {
+    assert.deepEqual(readServiceAddress({ serviceURL: () => { throw error; } }), { address: "", profile: "invalid" });
+  }
+});
 
 test("derives local, LAN, and self-hosted service profiles from the saved address", () => {
   assert.equal(classifyServiceAddress("http://localhost:8080", false), "invalid");
