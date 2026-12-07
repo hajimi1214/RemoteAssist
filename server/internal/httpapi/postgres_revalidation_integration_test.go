@@ -26,8 +26,8 @@ import (
 
 // This test is intended only for the disposable, network-isolated PostgreSQL
 // runner. It never accepts a general database URL or a non-loopback endpoint.
-// PostgreSQL remains responsive while its table lock blocks the actual identity
-// queries; this does not simulate an established-connection network blackhole.
+// The lock cases keep PostgreSQL responsive. The separate blackhole case drops
+// established runtime traffic and new cancellation connections inside the fixture.
 func TestPostgresDirectWebSocketRevalidationDeadline(t *testing.T) {
 	if os.Getenv("REMOTEASSIST_POSTGRES_REVALIDATION_TEST") != "1" {
 		t.Skip("requires the isolated PostgreSQL revalidation runner")
@@ -69,6 +69,9 @@ WHERE d.datname = current_database() AND d.datname = $1`, dbName).Scan(&emptyOwn
 			testPostgresDirectWebSocketRevalidation(t, admin, dbName, table)
 		})
 	}
+	t.Run("blackhole", func(t *testing.T) {
+		testPostgresDirectWebSocketBlackhole(t, admin, dbName)
+	})
 }
 
 func testPostgresDirectWebSocketRevalidation(t *testing.T, admin *sql.DB, dbName, table string) {

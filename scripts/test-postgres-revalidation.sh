@@ -116,13 +116,13 @@ if ! selected_test="$(docker container exec --user postgres "$container_name" /r
 fi
 
 # Panic text, SQL errors and arbitrary native output can contain credentials.
-# Emit only fixed phase markers and strictly shaped test headers, at most 24 lines.
+# Emit only fixed markers/counters and strictly shaped test headers, at most 32 lines.
 print_test_diagnostics() {
 	local line marker count=0
 	while IFS= read -r line; do
-		[[ "$count" -lt 24 ]] || break
-		if [[ "$line" =~ postgres_revalidation_integration_test[.]go:[0-9]+:\ (postgres-revalidation-phase=[a-z-]+)$ ]]; then
-			marker="${BASH_REMATCH[1]}"
+		[[ "$count" -lt 32 ]] || break
+		if [[ "$line" =~ ^[[:space:]]*(postgres_revalidation_integration_test|postgres_blackhole_integration_test)[.]go:[0-9]+:\ (postgres-revalidation-phase=[a-z-]+)$ ]]; then
+			marker="${BASH_REMATCH[2]}"
 			case "$marker" in
 			postgres-revalidation-phase=database-ready | \
 			postgres-revalidation-phase=users-role-ready | postgres-revalidation-phase=devices-role-ready | \
@@ -131,12 +131,28 @@ print_test_diagnostics() {
 			postgres-revalidation-phase=users-queries-blocked | postgres-revalidation-phase=devices-queries-blocked | \
 			postgres-revalidation-phase=users-writers-closed | postgres-revalidation-phase=devices-writers-closed | \
 			postgres-revalidation-phase=users-queries-cancelled | postgres-revalidation-phase=devices-queries-cancelled | \
-			postgres-revalidation-phase=users-recovered | postgres-revalidation-phase=devices-recovered)
+			postgres-revalidation-phase=users-recovered | postgres-revalidation-phase=devices-recovered | \
+			postgres-revalidation-phase=blackhole-role-ready | postgres-revalidation-phase=blackhole-peers-ready | \
+			postgres-revalidation-phase=blackhole-enabled | postgres-revalidation-phase=blackhole-two-existing-pairs-affected | \
+			postgres-revalidation-phase=blackhole-writers-closed | postgres-revalidation-phase=blackhole-runtime-released | \
+			postgres-revalidation-phase=blackhole-recovered)
 				printf '%s\n' "$marker"
 				count=$((count + 1))
 				;;
 			esac
-		elif [[ "$line" =~ ^[[:space:]]*---\ (PASS|FAIL|SKIP):\ TestPostgresDirectWebSocketRevalidationDeadline(/(users|devices))?\ \([0-9.]+s\)$ ]]; then
+		elif [[ "$line" =~ ^[[:space:]]*postgres_blackhole_integration_test[.]go:[0-9]+:\ (postgres-revalidation-blackhole-verdict=writersClosed:[0-2],affectedPairs:[0-2],runtimeInUse:[0-9]+,faultEnabled:(true|false),forwardedAfterFault:[0-9]+,proxyClosesBeforeVerdict:[0-9]+,newConnectionsBlocked:[0-9]+,cancelRequestsBlocked:[0-9]+,reason:[0-9])$ ]]; then
+			marker="${BASH_REMATCH[1]}"
+			printf '%s\n' "$marker"
+			count=$((count + 1))
+			if [[ "${GITHUB_ACTIONS:-}" == true && "$count" -lt 32 ]]; then
+				if [[ "$marker" == *,reason:0 ]]; then
+					printf '::notice title=PostgreSQL blackhole verdict::%s\n' "$marker"
+				else
+					printf '::error title=PostgreSQL blackhole verdict::%s\n' "$marker"
+				fi
+				count=$((count + 1))
+			fi
+		elif [[ "$line" =~ ^[[:space:]]*---\ (PASS|FAIL|SKIP):\ TestPostgresDirectWebSocketRevalidationDeadline(/(users|devices|blackhole))?\ \([0-9.]+s\)$ ]]; then
 			printf '%s\n' "$line"
 			count=$((count + 1))
 		fi
@@ -154,7 +170,14 @@ if [[ "$test_status" -ne 0 ]]; then
 fi
 if ! grep -Eq "^--- PASS: $test_name \\([0-9.]+s\\)\$" "$temporary_root/test.output" || grep -Fq -- '--- SKIP:' "$temporary_root/test.output" ||
 	! grep -Fq 'postgres-revalidation-phase=users-recovered' "$temporary_root/test.output" ||
-	! grep -Fq 'postgres-revalidation-phase=devices-recovered' "$temporary_root/test.output"; then
+	! grep -Fq 'postgres-revalidation-phase=devices-recovered' "$temporary_root/test.output" ||
+	! grep -Eq "^[[:space:]]*--- PASS: $test_name/blackhole \\([0-9.]+s\\)\$" "$temporary_root/test.output"; then
 	fail 'isolated PostgreSQL revalidation test did not complete without skips'
 fi
+for phase in blackhole-role-ready blackhole-peers-ready blackhole-enabled \
+	blackhole-two-existing-pairs-affected blackhole-writers-closed blackhole-runtime-released blackhole-recovered; do
+	if ! grep -Eq "^[[:space:]]*postgres_blackhole_integration_test[.]go:[0-9]+: postgres-revalidation-phase=$phase\$" "$temporary_root/test.output"; then
+		fail "isolated PostgreSQL revalidation test is missing fixed phase $phase"
+	fi
+done
 printf 'PASS isolated PostgreSQL revalidation test executed without skips\n'
