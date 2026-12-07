@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 native Windows credential round trip
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Windows Credential API read/write/replace/delete on isolated synthetic targets | AUTOMATED; local Windows native API tests and hosted CI | Source `b1288b12c3b7d6a395bab17c41faa5d41dc913d1` keeps the three Tauri auth commands on their fixed production target and extracts private Windows-only target helpers. Two independent targeted runs each pass 2/2 with zero ignored tests through actual `CredReadW`, `CredWriteW` and `CredDeleteW`, using fresh UUID test targets only. They cover short opaque UTF-8 including Unicode, replacement, oversize rejection preserving the prior value, deletion/absence/idempotence, and cleanup after caught stack unwinding. The independent full Rust suite passes 40 tests with the one existing `primary_display_capture_smoke` ignored; independent fmt and developer-side check pass. Hosted run `47765576896` completed successfully with all eight jobs passing for this exact source. Normal and unwind cleanup are checked; best-effort Drop cleanup does not establish cleanup after abort, forced kill or power loss. Frontend JSON serialization, actual native access-denied/store failures, packaged WebView login recovery/logout/restart/server switching, two-PC and public-network acceptance remain unverified. See the [native credential report](g1-native-credential-roundtrip-progress-2026-12-07.md). |
+
 ## 2026-12-07 effective client service address
 
 | Area | Status | Evidence and limits |
