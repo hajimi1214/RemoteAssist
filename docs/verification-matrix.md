@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-07 hosted Release startup probe
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Visible portable Release startup and normal root-process exit | **AUTOMATED — hosted Base PASS; independent static checks PASS** | Source `3a526377278561281c34b65978eac7912a66eb8d`: exact-source run `47795866331` succeeds with 8/8 jobs in 10m00s. Installer job `146549311718` publicly shows successful mandatory startup and evidence-upload steps plus the fixed Base PASS notice. Independent review has no blocking findings; parser, extracted C# compilation, diff checks and 13 static acceptance cases pass. This covers a continuously visible fixed-title main window and normal root exit `0` only. Safe JSON contents and raw detailed logs were not read; installation, page content, authentication, complete descendant teardown, physical two-Windows and public-network gates remain unverified. See the [startup report](g1-hosted-release-startup-progress-2026-12-07.md). |
+
 ## 2026-12-07 serde_json advisory patch
 
 | Area | Status | Evidence and limits |
