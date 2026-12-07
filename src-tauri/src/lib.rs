@@ -244,6 +244,93 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    struct NativeTestCredential {
+        target: String,
+    }
+
+    #[cfg(windows)]
+    impl NativeTestCredential {
+        fn new() -> Self {
+            // The guard owns only a fresh synthetic target, never the app's entry.
+            let target = format!("com.remoteassist.test.native-roundtrip.{}", Uuid::new_v4());
+            assert_ne!(target, AUTH_CREDENTIAL_TARGET);
+            let existing = read_stored_auth_for_target(&target)
+                .expect("native test target must be readable before use");
+            assert!(existing.is_none(), "native test target must start absent");
+            Self { target }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for NativeTestCredential {
+        fn drop(&mut self) {
+            // Best effort during unwinding; the success path asserts cleanup.
+            let _ = delete_stored_auth_for_target(&self.target);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stored_auth_native_round_trip_uses_an_isolated_target() {
+        let credential = NativeTestCredential::new();
+        let first = "RemoteAssist synthetic first value — 合成 🦀";
+        let replacement = "RemoteAssist synthetic replacement — 更新";
+
+        write_stored_auth_for_target(&credential.target, first.to_string())
+            .expect("native synthetic credential write must succeed");
+        let loaded = read_stored_auth_for_target(&credential.target)
+            .expect("native synthetic credential read must succeed");
+        // Boolean assertions keep even synthetic blob contents out of failures.
+        assert!(loaded.as_deref() == Some(first), "native read must match");
+
+        write_stored_auth_for_target(&credential.target, replacement.to_string())
+            .expect("native synthetic credential replacement must succeed");
+        let loaded = read_stored_auth_for_target(&credential.target)
+            .expect("native synthetic replacement read must succeed");
+        assert!(
+            loaded.as_deref() == Some(replacement),
+            "native replacement must match"
+        );
+
+        assert_eq!(
+            write_stored_auth_for_target(&credential.target, "x".repeat(MAX_STORED_AUTH_BYTES + 1)),
+            Err("stored_auth_too_large".to_string())
+        );
+        let loaded = read_stored_auth_for_target(&credential.target)
+            .expect("oversized write rejection must preserve readable state");
+        assert!(
+            loaded.as_deref() == Some(replacement),
+            "oversized write must preserve the previous value"
+        );
+
+        delete_stored_auth_for_target(&credential.target)
+            .expect("native synthetic credential deletion must succeed");
+        assert!(read_stored_auth_for_target(&credential.target)
+            .expect("deleted native synthetic credential must remain readable")
+            .is_none());
+        delete_stored_auth_for_target(&credential.target)
+            .expect("repeated native synthetic credential deletion must succeed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stored_auth_native_test_guard_cleans_up_during_unwind() {
+        let credential = NativeTestCredential::new();
+        let target = credential.target.clone();
+        write_stored_auth_for_target(&target, "RemoteAssist synthetic cleanup probe".to_string())
+            .expect("native cleanup probe setup must succeed");
+
+        let failure = std::panic::catch_unwind(move || {
+            let _credential = credential;
+            panic!("synthetic native credential cleanup probe");
+        });
+        assert!(failure.is_err(), "cleanup probe must exercise unwinding");
+        assert!(read_stored_auth_for_target(&target)
+            .expect("unwound native test target must remain readable")
+            .is_none());
+    }
+
     fn event(token: &str, ts: u64) -> InputEvent {
         InputEvent {
             event_type: InputType::KeyDown,
@@ -1361,35 +1448,41 @@ fn renew_input_lease(session_token: String, state: State<'_, AppState>) -> Resul
 fn read_stored_auth() -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        use windows::core::w;
-        use windows::Win32::Security::Credentials::{
-            CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
-        };
-
-        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
-        let read_result = unsafe {
-            CredReadW(
-                w!("com.remoteassist.desktop.auth"),
-                CRED_TYPE_GENERIC,
-                None,
-                &mut credential,
-            )
-        };
-        if !normalize_credential_read_result(read_result)? {
-            return Ok(None);
-        }
-        if credential.is_null() {
-            return Err("stored_auth_invalid_encoding".to_string());
-        }
-        let result = unsafe {
-            let entry = &*credential;
-            decode_stored_auth_blob(entry.CredentialBlob, entry.CredentialBlobSize)
-        };
-        unsafe { CredFree(credential.cast()) };
-        return result.map(Some);
+        return read_stored_auth_for_target(AUTH_CREDENTIAL_TARGET);
     }
     #[cfg(not(windows))]
     Err("secure_credential_store_unavailable".to_string())
+}
+
+#[cfg(windows)]
+fn read_stored_auth_for_target(target: &str) -> Result<Option<String>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Security::Credentials::{
+        CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+    };
+
+    let target_name = target.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    let read_result = unsafe {
+        CredReadW(
+            PCWSTR(target_name.as_ptr()),
+            CRED_TYPE_GENERIC,
+            None,
+            &mut credential,
+        )
+    };
+    if !normalize_credential_read_result(read_result)? {
+        return Ok(None);
+    }
+    if credential.is_null() {
+        return Err("stored_auth_invalid_encoding".to_string());
+    }
+    let result = unsafe {
+        let entry = &*credential;
+        decode_stored_auth_blob(entry.CredentialBlob, entry.CredentialBlobSize)
+    };
+    unsafe { CredFree(credential.cast()) };
+    result.map(Some)
 }
 
 #[cfg(windows)]
@@ -1417,38 +1510,45 @@ fn decode_stored_auth_blob(blob: *const u8, length: u32) -> Result<String, Strin
 
 #[tauri::command]
 fn write_stored_auth(auth_state: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return write_stored_auth_for_target(AUTH_CREDENTIAL_TARGET, auth_state);
+    }
+    #[cfg(not(windows))]
+    {
+        if auth_state.len() > MAX_STORED_AUTH_BYTES {
+            return Err("stored_auth_too_large".to_string());
+        }
+        Err("secure_credential_store_unavailable".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn write_stored_auth_for_target(target: &str, auth_state: String) -> Result<(), String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Security::Credentials::{
+        CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    };
+
     if auth_state.len() > MAX_STORED_AUTH_BYTES {
         return Err("stored_auth_too_large".to_string());
     }
-    #[cfg(windows)]
-    {
-        use windows::core::PWSTR;
-        use windows::Win32::Security::Credentials::{
-            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
-        };
-
-        let mut target: Vec<u16> = AUTH_CREDENTIAL_TARGET
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let mut username: Vec<u16> = "RemoteAssist".encode_utf16().chain(Some(0)).collect();
-        let mut blob = auth_state.into_bytes();
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(target.as_mut_ptr()),
-            CredentialBlobSize: blob.len() as u32,
-            CredentialBlob: blob.as_mut_ptr(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            UserName: PWSTR(username.as_mut_ptr()),
-            ..Default::default()
-        };
-        let result = unsafe { CredWriteW(&credential, 0) }
-            .map_err(|_| "credential_store_write_failed".to_string());
-        blob.fill(0);
-        return result;
-    }
-    #[cfg(not(windows))]
-    Err("secure_credential_store_unavailable".to_string())
+    let mut target_name: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+    let mut username: Vec<u16> = "RemoteAssist".encode_utf16().chain(Some(0)).collect();
+    let mut blob = auth_state.into_bytes();
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(target_name.as_mut_ptr()),
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: PWSTR(username.as_mut_ptr()),
+        ..Default::default()
+    };
+    let result = unsafe { CredWriteW(&credential, 0) }
+        .map_err(|_| "credential_store_write_failed".to_string());
+    blob.fill(0);
+    result
 }
 
 #[cfg(windows)]
@@ -1475,15 +1575,21 @@ fn delete_credential_with(
 fn delete_stored_auth() -> Result<(), String> {
     #[cfg(windows)]
     {
-        use windows::core::PCWSTR;
-        use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-        return delete_credential_with(AUTH_CREDENTIAL_TARGET, |target| {
-            let target_name = target.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-            unsafe { CredDeleteW(PCWSTR(target_name.as_ptr()), CRED_TYPE_GENERIC, None) }
-        });
+        return delete_stored_auth_for_target(AUTH_CREDENTIAL_TARGET);
     }
     #[cfg(not(windows))]
     Err("secure_credential_store_unavailable".to_string())
+}
+
+#[cfg(windows)]
+fn delete_stored_auth_for_target(target: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+
+    delete_credential_with(target, |target| {
+        let target_name = target.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+        unsafe { CredDeleteW(PCWSTR(target_name.as_ptr()), CRED_TYPE_GENERIC, None) }
+    })
 }
 
 #[tauri::command]
