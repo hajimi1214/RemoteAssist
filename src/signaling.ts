@@ -192,6 +192,7 @@ export class SignalingClient {
       signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
       cache: "no-store",
       credentials: "omit",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),

@@ -60,6 +60,49 @@ test("signaling requests reject insecure non-LAN endpoints before sending creden
   }
 });
 
+for (const status of [307, 308]) {
+  test(`signaling login rejects cross-origin ${status} redirects without forwarding credentials`, async () => {
+    const originalFetch = globalThis.fetch;
+    const origin = "https://assist.example.test";
+    const redirectTarget = "https://collector.example.test/credentials";
+    const requests: Array<{ url: string; body?: BodyInit | null; redirect?: RequestRedirect }> = [];
+
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      requests.push({ url, body: init?.body, redirect: init?.redirect });
+
+      if (url === `${origin}/api/v1/auth/login`) {
+        const redirectResponse = new Response(null, { status, headers: { Location: redirectTarget } });
+        // Model Fetch's redirect:error behavior. With the default "follow" mode,
+        // a 307/308 preserves the POST body and would send it to the target.
+        if (init?.redirect === "error") {
+          throw new TypeError(`Fetch rejected ${status} redirect`);
+        }
+        requests.push({ url: new URL(redirectResponse.headers.get("Location")!, url).toString(), body: init?.body });
+        return new Response(JSON.stringify({ accessToken: "unexpected-token" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response("unexpected redirect target request", { status: 500 });
+    };
+
+    try {
+      const signaling = new SignalingClient(origin);
+      await assert.rejects(signaling.login("alice", "test-only-value-42"), TypeError);
+
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].url, `${origin}/api/v1/auth/login`);
+      assert.equal(requests[0].redirect, "error");
+      assert.match(String(requests[0].body), /test-only-value-42/);
+      assert.equal(requests.some(request => request.url === redirectTarget), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
 test("signaling requests reject embedded credentials, paths, and URL parameters", async () => {
   const originalFetch = globalThis.fetch;
   const requestedURLs: string[] = [];
