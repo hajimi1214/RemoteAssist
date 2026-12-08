@@ -154,6 +154,185 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn capture_approval_rejects_redirects_without_forwarding_bearer_auth() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::thread;
+        use std::time::Instant;
+
+        struct Request {
+            line: String,
+            authorization: Option<String>,
+            body: Vec<u8>,
+        }
+
+        fn read_request(stream: TcpStream) -> std::io::Result<Request> {
+            let mut reader = BufReader::new(stream);
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(2)))?;
+
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let request_line = line.trim_end().to_string();
+            let mut authorization = None;
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line)?;
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("authorization") {
+                        authorization = Some(value.trim().to_string());
+                    }
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap_or(0);
+                    }
+                }
+            }
+
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body)?;
+            Ok(Request {
+                line: request_line,
+                authorization,
+                body,
+            })
+        }
+
+        fn respond_redirect(mut stream: TcpStream, status: u16, target: &str) {
+            write!(
+                stream,
+                "HTTP/1.1 {status} Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.flush().unwrap();
+        }
+
+        fn serve_source(
+            listener: TcpListener,
+            status: u16,
+            target: String,
+        ) -> thread::JoinHandle<std::io::Result<Vec<Request>>> {
+            thread::spawn(move || {
+                listener.set_nonblocking(true)?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut requests = Vec::new();
+                while requests.is_empty() && Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            requests.push(read_request(stream.try_clone()?)?);
+                            respond_redirect(stream, status, &target);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                if requests.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "source request was not received",
+                    ));
+                }
+
+                let observation_deadline = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < observation_deadline {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            requests.push(read_request(stream.try_clone()?)?);
+                            respond_redirect(stream, status, &target);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(requests)
+            })
+        }
+
+        fn watch_target(
+            listener: TcpListener,
+        ) -> thread::JoinHandle<std::io::Result<Option<Request>>> {
+            thread::spawn(move || {
+                listener.set_nonblocking(true)?;
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let request = read_request(stream.try_clone()?)?;
+                            let mut stream = stream;
+                            stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                            )?;
+                            stream.flush()?;
+                            return Ok(Some(request));
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(None)
+            })
+        }
+
+        for status in [307, 308] {
+            let source_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let source_address = source_listener.local_addr().unwrap();
+            let target_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let target_address = target_listener.local_addr().unwrap();
+            let target_url = format!("http://{target_address}/collect");
+            let source_url =
+                reqwest::Url::parse(&format!("http://{source_address}/approve")).unwrap();
+            let body = serde_json::json!({"testMarker": "redirect-policy-regression"});
+            let token = Uuid::new_v4().to_string();
+            let source = serve_source(source_listener, status, target_url);
+            let target = watch_target(target_listener);
+            let client = capture_approval_client(true).unwrap();
+
+            let result = tauri::async_runtime::block_on(send_capture_approval(
+                &client,
+                source_url,
+                &body,
+                Some(&token),
+            ));
+            assert!(
+                matches!(result, Err(ref error) if error == "capture_approval_denied"),
+                "status {status} should be rejected by production status handling"
+            );
+
+            let source_requests = source.join().unwrap().unwrap();
+            let target_request = target.join().unwrap().unwrap();
+            assert_eq!(
+                source_requests.len(),
+                1,
+                "source should receive one request"
+            );
+            assert_eq!(source_requests[0].line, "POST /approve HTTP/1.1");
+            assert_eq!(
+                source_requests[0].authorization.as_deref(),
+                Some(format!("Bearer {token}").as_str())
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&source_requests[0].body).unwrap(),
+                body
+            );
+            assert!(
+                target_request.is_none(),
+                "redirect target must receive no request"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn deleting_missing_credential_is_success_but_other_errors_are_reported() {
         use windows::core::{Error, HRESULT};
         use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_NOT_FOUND};
@@ -976,6 +1155,43 @@ struct CaptureApproval {
 }
 
 #[cfg(windows)]
+fn capture_approval_client(no_proxy: bool) -> Result<reqwest::Client, String> {
+    let builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none());
+    // Local development credentials must never traverse an environment proxy.
+    let builder = if no_proxy {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder
+        .build()
+        .map_err(|_| "service_unavailable".to_string())
+}
+
+#[cfg(windows)]
+async fn send_capture_approval(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    body: &serde_json::Value,
+    access_token: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let mut request = client.post(url).json(body);
+    if let Some(token) = access_token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "capture_approval_failed".to_string())?;
+    if !response.status().is_success() {
+        return Err("capture_approval_denied".into());
+    }
+    Ok(response)
+}
+
+#[cfg(windows)]
 async fn authorize_capture(
     server_url: String,
     session_id: String,
@@ -1043,17 +1259,7 @@ async fn authorize_capture(
         None => format!("/api/v1/share-sessions/{session_id}/approve"),
     };
     base.set_path(&path);
-    let client_builder = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    // Local development credentials must never traverse an environment proxy.
-    let client = if local || lan_test_http {
-        client_builder.no_proxy()
-    } else {
-        client_builder
-    }
-    .build()
-    .map_err(|_| "service_unavailable")?;
+    let client = capture_approval_client(local || lan_test_http)?;
     let capture = tauri::async_runtime::spawn_blocking(desktop_capture::Capture::start)
         .await
         .map_err(|_| "capture_start_failed")??;
@@ -1063,17 +1269,7 @@ async fn authorize_capture(
             return Err("capture_cancelled".into());
         }
     }
-    let mut request = client.post(base).json(&body);
-    if let Some(token) = access_token {
-        request = request.bearer_auth(token);
-    }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|_| "capture_approval_failed")?;
-    if !response.status().is_success() {
-        return Err("capture_approval_denied".into());
-    }
+    let mut response = send_capture_approval(&client, base, &body, access_token.as_deref()).await?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
