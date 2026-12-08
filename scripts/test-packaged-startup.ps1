@@ -80,6 +80,13 @@ $evidence = [ordered]@{
   guestUiObservationAttempted = $false
   guestUiObservationDurationMs = $null
   guestUiFailureCode = $null
+  guestUiTargetLabelObserved = $false
+  guestBadgeLabelObserved = $false
+  guestBadgeTextControlObserved = $false
+  guestBadgeVisible = $false
+  guestLoginLabelObserved = $false
+  guestLoginButtonControlObserved = $false
+  guestLoginVisible = $false
   authentication = "NOT VERIFIED"
   baseResult = "FAIL"
   failureCode = $null
@@ -235,17 +242,17 @@ public static class RemoteAssistHostedStartupProbe {
   }
   if ($null -eq $evidence.guestUiFailureCode) {
     try {
+      $targetAccessibleLabelCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+        [System.Windows.Automation.Automation]::RawViewCondition,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "RemoteAssist 工作台")
+      ))
       $guestBadgeCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
         [System.Windows.Automation.Automation]::RawViewCondition,
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "自由浏览"),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "自由浏览")
       ))
       $loginButtonCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
         [System.Windows.Automation.Automation]::RawViewCondition,
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "登录"),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "登录")
       ))
       while ($uiClock.ElapsedMilliseconds -lt 10000) {
         $process.Refresh()
@@ -258,9 +265,42 @@ public static class RemoteAssistHostedStartupProbe {
         if ([RemoteAssistHostedStartupProbe]::VisibleWindowBelongsTo($window, $process.Id, [ref]$titleMatched)) {
           $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
           if ($null -ne $root -and $root.Current.ProcessId -eq $process.Id) {
-            $guestBadge = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $guestBadgeCondition)
-            $loginButton = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $loginButtonCondition)
-            if ($null -ne $guestBadge -and $null -ne $loginButton) {
+            $targetLabels = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $targetAccessibleLabelCondition)
+            $badgeLabels = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $guestBadgeCondition)
+            $loginLabels = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $loginButtonCondition)
+            $targetLabelObserved = $false
+            $badgeLabelObserved = $false
+            $badgeTextControlObserved = $false
+            $badgeVisible = $false
+            $loginLabelObserved = $false
+            $loginButtonControlObserved = $false
+            $loginVisible = $false
+            foreach ($element in $targetLabels) {
+              $targetLabelObserved = $true
+              break
+            }
+            foreach ($element in $badgeLabels) {
+              $badgeLabelObserved = $true
+              if ($element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text) {
+                $badgeTextControlObserved = $true
+                if (!$element.Current.IsOffscreen) { $badgeVisible = $true; break }
+              }
+            }
+            foreach ($element in $loginLabels) {
+              $loginLabelObserved = $true
+              if ($element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+                $loginButtonControlObserved = $true
+                if (!$element.Current.IsOffscreen) { $loginVisible = $true; break }
+              }
+            }
+            $evidence.guestUiTargetLabelObserved = $targetLabelObserved
+            $evidence.guestBadgeLabelObserved = $badgeLabelObserved
+            $evidence.guestBadgeTextControlObserved = $badgeTextControlObserved
+            $evidence.guestBadgeVisible = $badgeVisible
+            $evidence.guestLoginLabelObserved = $loginLabelObserved
+            $evidence.guestLoginButtonControlObserved = $loginButtonControlObserved
+            $evidence.guestLoginVisible = $loginVisible
+            if ($badgeVisible -and $loginVisible) {
               $evidence.guestLoginControlsVisible = $true
               $evidence.guestUiObservation = "PASS"
               break
@@ -270,7 +310,16 @@ public static class RemoteAssistHostedStartupProbe {
         Start-Sleep -Milliseconds 250
       }
       if (!$evidence.guestLoginControlsVisible -and $null -eq $evidence.guestUiFailureCode) {
-        $evidence.guestUiFailureCode = "guest_login_controls_not_observed"
+        if (!$evidence.guestUiTargetLabelObserved -and
+            !$evidence.guestBadgeLabelObserved -and !$evidence.guestLoginLabelObserved) {
+          $evidence.guestUiFailureCode = "target_accessible_label_not_observed"
+        } elseif (!$evidence.guestBadgeLabelObserved -or !$evidence.guestLoginLabelObserved) {
+          $evidence.guestUiFailureCode = "guest_login_labels_not_observed"
+        } elseif (!$evidence.guestBadgeTextControlObserved -or !$evidence.guestLoginButtonControlObserved) {
+          $evidence.guestUiFailureCode = "guest_login_control_type_mismatch"
+        } else {
+          $evidence.guestUiFailureCode = "guest_login_control_offscreen"
+        }
       }
     } catch {
       $evidence.guestUiFailureCode = "uia_query_failed"
