@@ -1,5 +1,5 @@
 # This probe may launch the ordinary Release binary only in a disposable hosted job.
-# It does not establish installed-app, guest UI, authentication or session acceptance.
+# It does not establish NSIS installation, authentication or session acceptance.
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
@@ -73,7 +73,13 @@ $evidence = [ordered]@{
   descendantCleanup = "NOT VERIFIED"
   cdp = "NOT VERIFIED"
   cdpAttempted = $false
+  # Full guest UI acceptance remains unverified; guestUiObservation below checks only two visible controls.
   guestUI = "NOT VERIFIED"
+  guestLoginControlsVisible = $false
+  guestUiObservation = "NOT VERIFIED"
+  guestUiObservationAttempted = $false
+  guestUiObservationDurationMs = $null
+  guestUiFailureCode = $null
   authentication = "NOT VERIFIED"
   baseResult = "FAIL"
   failureCode = $null
@@ -219,6 +225,57 @@ public static class RemoteAssistHostedStartupProbe {
   }
   if (!$evidence.visibleWindowStable) { throw $failureCode }
 
+  $evidence.guestUiObservationAttempted = $true
+  $uiClock = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  } catch {
+    $evidence.guestUiFailureCode = "uia_client_unavailable"
+  }
+  if ($null -eq $evidence.guestUiFailureCode) {
+    try {
+      $guestBadgeCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "自由浏览"),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+      ))
+      $loginButtonCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "登录"),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+      ))
+      while ($uiClock.ElapsedMilliseconds -lt 10000) {
+        $process.Refresh()
+        if ($process.HasExited) {
+          $evidence.guestUiFailureCode = "process_exited_during_ui_observation"
+          break
+        }
+        $window = $process.MainWindowHandle
+        $titleMatched = $false
+        if ([RemoteAssistHostedStartupProbe]::VisibleWindowBelongsTo($window, $process.Id, [ref]$titleMatched)) {
+          $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
+          if ($null -ne $root -and $root.Current.ProcessId -eq $process.Id) {
+            $guestBadge = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $guestBadgeCondition)
+            $loginButton = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $loginButtonCondition)
+            if ($null -ne $guestBadge -and $null -ne $loginButton) {
+              $evidence.guestLoginControlsVisible = $true
+              $evidence.guestUiObservation = "PASS"
+              break
+            }
+          }
+        }
+        Start-Sleep -Milliseconds 250
+      }
+      if (!$evidence.guestLoginControlsVisible -and $null -eq $evidence.guestUiFailureCode) {
+        $evidence.guestUiFailureCode = "guest_login_controls_not_observed"
+      }
+    } catch {
+      $evidence.guestUiFailureCode = "uia_query_failed"
+    }
+  }
+  $evidence.guestUiObservationDurationMs = [int]$uiClock.ElapsedMilliseconds
+
   $failureCode = "close_request_rejected"
   if ($process.StartTime.ToUniversalTime().Ticks -ne $birthTicks -or !$process.CloseMainWindow()) { throw $failureCode }
   $evidence.closeMessageSent = $true
@@ -262,7 +319,7 @@ try {
     $summary = [IO.Path]::GetFullPath($env:GITHUB_STEP_SUMMARY)
     if ($summary.StartsWith($runnerTemp + '\', [StringComparison]::OrdinalIgnoreCase)) {
       [IO.File]::AppendAllText($summary,
-        "Hosted portable Release startup: $($evidence.baseResult). Source: $($evidence.sourceSha). EXE SHA256: $($evidence.executableSha256). Root-process exit only; descendant teardown, CDP, guest UI and authentication: NOT VERIFIED.`n",
+        "Hosted portable Release startup: $($evidence.baseResult). Source: $($evidence.sourceSha). EXE SHA256: $($evidence.executableSha256). Guest login UI observation: $($evidence.guestUiObservation) (failure code: $($evidence.guestUiFailureCode)); no UI interaction performed. Authentication/R1a, descendant teardown and CDP: NOT VERIFIED.`n",
         [Text.UTF8Encoding]::new($false))
     }
   }
@@ -271,7 +328,7 @@ try {
   exit 1
 }
 if ($evidence.baseResult -ne "PASS") {
-  Write-Output "::error title=Packaged startup probe::Base FAIL; reason=$($evidence.failureCode); CDP NOT VERIFIED; auth NOT VERIFIED"
+  Write-Output "::error title=Packaged startup probe::Base FAIL; reason=$($evidence.failureCode); guest UI $($evidence.guestUiObservation); authentication/R1a NOT VERIFIED"
   exit 1
 }
-Write-Output "::notice title=Packaged startup probe::Base PASS; visible window and normal exit; CDP NOT VERIFIED; auth NOT VERIFIED"
+Write-Output "::notice title=Packaged startup probe::Base PASS; visible window and normal exit; guest login UI observation $($evidence.guestUiObservation) (failure code: $($evidence.guestUiFailureCode)); no UI interaction; authentication/R1a NOT VERIFIED"
