@@ -16,7 +16,13 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Visible portable Release startup and normal root-process exit | **AUTOMATED — hosted Base PASS; independent static checks PASS** | Source `3a526377278561281c34b65978eac7912a66eb8d`: exact-source run `47795866331` succeeds with 8/8 jobs in 10m00s. Installer job `146549311718` publicly shows successful mandatory startup and evidence-upload steps plus the fixed Base PASS notice. Independent review has no blocking findings; parser, extracted C# compilation, diff checks and 13 static acceptance cases pass. This covers a continuously visible fixed-title main window and normal root exit `0` only. Safe JSON contents and raw detailed logs were not read; installation, page content, authentication, complete descendant teardown, physical two-Windows and public-network gates remain unverified. See the [startup report](g1-hosted-release-startup-progress-2026-12-07.md). |
+| Visible portable Release startup and normal root-process exit | **AUTOMATED — hosted Base PASS; independent static checks PASS** | Source `3a526377278561281c34b65978eac7912a66eb8d`: exact-source run `47795866331` succeeds with 8/8 jobs in 10m00s. Installer job `146549311718` publicly shows successful mandatory startup and evidence-upload steps plus the fixed Base PASS notice. Independent review has no blocking findings; parser, extracted C# compilation, diff checks and 13 static acceptance cases pass. This covers a continuously visible fixed-title main window and normal root exit `0` only. Safe JSON contents and raw detailed logs were not read; see the [2026-12-08 UIA follow-up](g1-hosted-guest-ui-observation-progress-2026-12-08.md) for the later narrow guest-control probe. Installation, authentication, complete descendant teardown, physical two-Windows and public-network gates remain unverified. See the historical [startup report](g1-hosted-release-startup-progress-2026-12-07.md). |
+
+## 2026-12-08 hosted Release guest UI observation
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Read-only UI Automation observation of guest login controls in portable Release | **NOT VERIFIED — hosted probe executed** | First UIA iteration, source `6793986373c2a5e6e980fbd4d5ec018828d40a1c`, run `48039074622`, succeeds with 8/8 jobs. The public notice reports `Base PASS` for visible startup/normal root exit and guest UI observation `NOT VERIFIED` (`guest_login_controls_not_observed`). The check looked for two fixed, visible UI Automation controls only; no interaction or authentication occurred. Detailed logs and `startup.json` were not independently read. A separate follow-up probe is being evaluated. This result does not establish broad guest UI, NSIS installation, packaged authentication/R1a/R2/R3, descendant cleanup, two-PC LAN, P2P/TURN or public deployment. See the [guest UI observation report](g1-hosted-guest-ui-observation-progress-2026-12-08.md). |
 
 ## 2026-12-07 serde_json advisory patch
 
