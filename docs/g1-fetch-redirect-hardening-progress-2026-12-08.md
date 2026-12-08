@@ -1,6 +1,6 @@
 # G1 Cross-Origin Fetch Redirect Hardening — 2026-12-08
 
-Status: **AUTOMATED — redirect policy and mocked 307/308 regressions pass.** G1 remains **IN PROGRESS** and G2 remains **NOT STARTED**.
+Status: **AUTOMATED — mocked policy checks and real Node Fetch/local HTTP 307/308 regressions pass.** G1 remains **IN PROGRESS** and G2 remains **NOT STARTED**.
 
 ## Issue and change
 
@@ -10,13 +10,17 @@ The signaling client used Fetch for requests that can contain passwords, refresh
 
 ## Automated evidence
 
-The regression tests cover cross-origin `307` and `308` responses to login POST requests. Each case checks that the Fetch request uses `redirect: "error"`, the synthetic request body contains test credentials, and no second request is made to the redirect target.
+Two layers of automated regression cover cross-origin `307` and `308` responses to login POST requests:
+
+- The mocked tests check that the production Fetch request uses `redirect: "error"`, includes a synthetic login body, and makes no follow-up request to the redirect target.
+- `src/signaling.redirect.integration.test.ts` retains Node's real global Fetch and runs source and redirect-target HTTP servers on distinct ephemeral `127.0.0.1` ports. For each status, the source receives exactly one login POST and Fetch rejects with `TypeError`; the redirect target receives no request. The test overrides only that `SignalingClient` instance's URL guard to permit local HTTP, while continuing through the real `login()` and request path.
 
 - `npx tsc --noEmit` — **PASS**
 - `node --test src/signaling.test.ts` — **6/6 PASS**
-- `npm test` — **230/230 PASS**
-- `git diff --check` for the changed source and test files — **PASS**
+- `node --test src/signaling.redirect.integration.test.ts` — **2/2 PASS**
+- `npm test` — **232/232 PASS**
+- `git diff --check` — **PASS**
 
 ## Limits
 
-The redirect cases use a Fetch mock. They verify the request policy and that the mock observes no follow-up request, but do not exercise a real browser/WebView or HTTP stack. Packaged WebView behavior and authentication flows remain subject to the isolated Windows guest runbook. R1a/R1b/R2/R3 remain **NOT VERIFIED**; this change does not satisfy two-PC, public deployment, P2P or TURN acceptance.
+The local HTTP integration exercises Node's Fetch implementation, not Chromium Fetch, Tauri's packaged WebView, HTTPS, or a deployed signaling service. Packaged WebView behavior and authentication flows remain subject to the isolated Windows guest runbook. R1a/R1b/R2/R3 remain **NOT VERIFIED**; two-PC LAN, public deployment, P2P and TURN acceptance also remain **NOT VERIFIED**.
