@@ -24,7 +24,7 @@ The frontend and Windows native authorization paths have automated regressions f
 - `cargo +stable fmt --check` — **PASS**
 - `git diff --check` — **PASS**
 
-GitHub Actions run [#47994234313](https://github.com/hajimi1214/RemoteAssist/actions/runs/47994234313) passed 8/8 jobs for exact commit `b4627aca76ac4bf8e8267b89f7ed9c176d7bbef9` (`ci.yml`, `push`). That run predates the native Rust helper/test change and is not evidence for its hosted result; CI for the new native change is pending a subsequent pushed commit.
+GitHub Actions run [#47994234313](https://github.com/hajimi1214/RemoteAssist/actions/runs/47994234313) passed 8/8 jobs for exact commit `b4627aca76ac4bf8e8267b89f7ed9c176d7bbef9` (`ci.yml`, `push`). This earlier run predates the native Rust helper/test change. The native change was later pushed on branch `codex/g1-lan-self-hosting-continuation` as exact commit `1239c8d2a93a1d9a92772928f0c210266db66520`; Actions run [#47998830035](https://github.com/hajimi1214/RemoteAssist/actions/runs/47998830035) for `ci.yml` on `push` completed successfully in 11m08s, with all eight jobs completed successfully: `frontend`, `server`, `component-inventory`, `rust-audit`, `desktop-windows`, `windows-installer`, `compose`, and `deployment-validation`. This hosted result covers the native Rust test in that exact commit, while the local Windows run above provides the named test count and focused scope.
 
 ## Limits
 
