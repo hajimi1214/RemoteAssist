@@ -6,6 +6,7 @@ import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
+import { readSavedServerAddresses } from "./serverAddressStorage";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
 import { Icon } from "./ui";
@@ -27,6 +28,10 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
   const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);
+  const [savedAddresses] = useState(() => {
+    try { return readSavedServerAddresses(window.localStorage); } catch { return []; }
+  });
+  const [selectedSavedAddress, setSelectedSavedAddress] = useState("");
   const { address: url, profile } = service;
   const transportHelp = lanTestBuild && developmentBuild
     ? "开发测试构建可填写本机 HTTP 地址，例如 http://localhost:8080，也可填写同一路由器内的私有 IPv4 HTTP 地址。"
@@ -112,7 +117,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     <span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p>
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
-      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
+      {savedAddresses.length > 0 && <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(address=><option key={address} value={address}>{address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>}
+      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
       {sameAsCurrent&&<p className="field-hint" role="status" aria-live="polite">当前服务地址已生效，无需切换或重新加载。</p>}
       {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
       {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}</p>}

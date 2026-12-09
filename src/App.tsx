@@ -20,7 +20,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
-import { verifyServerAddressWritable } from "./serverAddressStorage";
+import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
@@ -328,7 +328,12 @@ export function App() {
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
       stopNativeSessionBeforeServerSwitch,
       () => signOut(true),
-      () => localStorage.setItem("remoteassist.serverURL", url),
+      () => {
+        localStorage.setItem("remoteassist.serverURL", url);
+        let historyStorage: Storage | null = null;
+        try { historyStorage = window.localStorage; } catch { /* Optional address history must not interrupt switching. */ }
+        if (historyStorage) rememberServerAddress(historyStorage, url);
+      },
       () => window.location.reload(),
       () => {
         if (authRef.current !== null || authRef.identityGeneration !== identityGeneration) {

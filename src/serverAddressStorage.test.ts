@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { verifyServerAddressWritable } from "./serverAddressStorage.ts";
+import {
+  readSavedServerAddresses,
+  rememberServerAddress,
+  SAVED_SERVER_ADDRESSES_KEY,
+  verifyServerAddressWritable
+} from "./serverAddressStorage.ts";
 
 function createStorage(options: { failWrite?: boolean; failRemove?: boolean } = {}) {
   const values = new Map<string, string>([["remoteassist.serverURL", "https://old.example.invalid"]]);
@@ -52,4 +57,76 @@ test("server address storage probe reports cleanup failure before authentication
   );
   assert.equal(storage.values.get("remoteassist.serverURL"), "https://old.example.invalid");
   assert.equal(storage.values.size, 2, "only a disposable probe key can remain when cleanup itself is denied");
+});
+
+function createHistoryStorage(initial?: string, options: { failRead?: boolean; failWrite?: boolean } = {}) {
+  const values = new Map<string, string>([
+    ["remoteassist.serverURL", "https://active.example.invalid"],
+    ["remoteassist.auth", "unchanged-auth-state"]
+  ]);
+  if (initial !== undefined) values.set(SAVED_SERVER_ADDRESSES_KEY, initial);
+
+  return {
+    values,
+    getItem: (key: string) => {
+      if (options.failRead) throw new DOMException("Storage denied", "SecurityError");
+      return values.get(key) ?? null;
+    },
+    setItem: (key: string, value: string) => {
+      if (options.failWrite) throw new DOMException("Storage denied", "SecurityError");
+      values.set(key, value);
+    }
+  };
+}
+
+test("saved service addresses normalize, deduplicate, move to the front and keep only five", () => {
+  const storage = createHistoryStorage();
+
+  for (const host of ["one", "two", "three", "four", "five"]) {
+    rememberServerAddress(storage, `https://${host}.example.invalid`);
+  }
+  rememberServerAddress(storage, "https://ONE.example.invalid:443/");
+  rememberServerAddress(storage, "https://six.example.invalid/");
+
+  assert.deepEqual(readSavedServerAddresses(storage), [
+    "https://six.example.invalid",
+    "https://one.example.invalid",
+    "https://five.example.invalid",
+    "https://four.example.invalid",
+    "https://three.example.invalid"
+  ]);
+});
+
+test("saved service address reads reject malformed or unsupported history", () => {
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage("not-json")), []);
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage("{}")), []);
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify(["https://valid.example.invalid", 12]))), []);
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify(["http://public.example.invalid"]))), []);
+});
+
+test("saved service address read failures return an empty history", () => {
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage(undefined, { failRead: true })), []);
+});
+
+test("remembering a service address leaves active address and auth storage untouched", () => {
+  const storage = createHistoryStorage();
+
+  rememberServerAddress(storage, "https://next.example.invalid/");
+
+  assert.equal(storage.values.get("remoteassist.serverURL"), "https://active.example.invalid");
+  assert.equal(storage.values.get("remoteassist.auth"), "unchanged-auth-state");
+  assert.deepEqual(readSavedServerAddresses(storage), ["https://next.example.invalid"]);
+});
+
+test("remembering rejects invalid addresses and ignores storage failures", () => {
+  const storage = createHistoryStorage();
+  assert.throws(() => rememberServerAddress(storage, "http://public.example.invalid"));
+
+  const readFailure = createHistoryStorage(undefined, { failRead: true });
+  rememberServerAddress(readFailure, "https://ignored.example.invalid");
+  assert.equal(readFailure.values.has(SAVED_SERVER_ADDRESSES_KEY), false);
+
+  const writeFailure = createHistoryStorage(undefined, { failWrite: true });
+  assert.doesNotThrow(() => rememberServerAddress(writeFailure, "https://ignored.example.invalid"));
+  assert.equal(writeFailure.values.has(SAVED_SERVER_ADDRESSES_KEY), false);
 });

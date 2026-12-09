@@ -9,6 +9,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Compare the running PostgreSQL/signaling container database environment with the validated Compose render before maintenance, and bind PostgreSQL operations to the inspected container ID.
 - Allow PostgreSQL backup and restore commands to select an env file and Compose file; defaults remain `deploy/.env` and `deploy/docker-compose.yml`, and selected files still pass rendered-config and runtime-container validation before operations.
 - Allow existing PostgreSQL role upgrades to select a Compose file; default to `deploy/docker-compose.yml`, validate the selected file before Docker operations, and use it for every role-upgrade Compose command.
+- Keep up to five recently switched, normalized service addresses for quick selection; selecting one still requires a fresh health check, and no authentication data is saved with the history.
 - Reject incomplete saved account data before rendering the restored session, keeping recovery and explicit sign-in available.
 - Reject trailing JSON documents, garbage and oversized suffixes before applying API changes.
 - Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.
