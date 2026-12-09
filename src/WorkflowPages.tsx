@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
-import { remainingAssistCodeSeconds } from "./assistCodeExpiry";
+import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 
@@ -81,6 +81,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
   const codeConsumed = !!host?.controllerName;
   const codeExpired = !codeConsumed && remainingSeconds === 0;
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
+  const codeVisible = !!host?.code && shouldRevealAssistCode(codeConsumed, remainingSeconds);
   const remainingLabel = remainingSeconds === null
     ? ""
     : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
@@ -99,7 +100,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
-        {host?.code ? <div className="share-active"><div className="code-row"><span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span><button className="secondary-action" disabled={codeConsumed || codeExpired || expiryUnavailable} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
+        {host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
           {codeConsumed
             ? <p>{host.controllerName}</p>
             : codeExpired

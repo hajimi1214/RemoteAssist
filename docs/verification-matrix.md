@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 hide consumed or unavailable assist codes
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Reveal a one-time assist code only while it is valid and unused | **AUTOMATED — expiry/visibility unit tests 8/8 PASS; production build PASS** | `node --test src/assistCodeExpiry.test.ts` covers remaining-time handling and code visibility for valid, consumed, expired, and unreadable expiry states. `WorkflowPages` only renders the digits and accessible label while visibility is allowed; copy is disabled in all hidden states. The existing end-session cleanup and code-generation gate are unchanged. Component/browser DOM behavior, live session consumption and regeneration were NOT VERIFIED. |
+
 ## 2026-12-09 copy configured service address
 
 | Area | Status | Evidence and limits |
