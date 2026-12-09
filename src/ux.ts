@@ -48,6 +48,15 @@ export function connectionLabel(status: string): string {
   return labels[status] ?? "正在连接";
 }
 
+export function remoteConnectionLabel(status: string, frameReady: boolean): string {
+  if (status === "connected") return frameReady ? "画面已就绪" : "已连接，等待首帧";
+  return connectionLabel(status);
+}
+
+export function isRemoteFrameReady(status: string, sessionId: string | null | undefined, readySessionId: string | null): boolean {
+  return status === "connected" && sessionId != null && readySessionId === sessionId;
+}
+
 export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean): string {
   if (code === 1001) {
     return oneTimeCodeSession

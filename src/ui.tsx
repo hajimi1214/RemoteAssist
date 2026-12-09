@@ -141,11 +141,11 @@ const screenTools = [
 ] as const;
 type ScreenTool = (typeof screenTools)[number]["id"];
 
-export function RemoteScreen({ videoRef, connected, sessionKey, status, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
+export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameReady, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
   onMobileAction: (action: MobileAction) => boolean; textSupported: boolean; autoFullscreen?: boolean; deviceName?: string;
   onExitFullscreen?: () => void;
   gameInputSupported?: boolean; onGameMouse?: (action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>})=>boolean;
-  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; telemetry?: VideoTelemetry | null; latency?: number | null;
+  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; onFrameReady?: (sessionKey: string) => void; telemetry?: VideoTelemetry | null; latency?: number | null;
   qualityMode?: QualityMode; onQualityModeChange?: (mode:QualityMode)=>void;
   onPointer: (type: "mouse_move" | "mouse_down" | "mouse_up", ev: PointerEvent<HTMLVideoElement>) => void;
   onKey: (type: "key_down" | "key_up", ev: KeyboardEvent<HTMLVideoElement>) => void;
@@ -177,6 +177,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onPointe
   const [manualPaused, setManualPaused] = useState(false);
   const [backgroundPaused, setBackgroundPaused] = useState(false);
   const helpId = useId();
+  const onFrameReadyRef=useRef(onFrameReady);onFrameReadyRef.current=onFrameReady;
   const releaseRef = useRef(onRelease); releaseRef.current = ()=>{gameMouse.current.reset();onRelease();};
   const wheelRef = useRef(onWheel); wheelRef.current = onWheel;
   const currentReadiness=frameReadiness.connected&&frameReadiness.sessionKey===sessionKey;
@@ -209,7 +210,11 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onPointe
   useLayoutEffect(()=>{
     if(!connected){setFrameReadiness({sessionKey,connected:false,state:"idle"});return;}
     let active=true;
-    const readiness=createVideoReadiness(state=>{if(active)setFrameReadiness({sessionKey,connected:true,state});});
+    const readiness=createVideoReadiness(state=>{
+      if(!active)return;
+      setFrameReadiness({sessionKey,connected:true,state});
+      if(state==="ready"&&sessionKey)onFrameReadyRef.current?.(sessionKey);
+    });
     const current=readiness.start();
     const stopWatching=videoRef.current?watchForFirstVideoFrame(videoRef.current,()=>readiness.markReady(current)):undefined;
     return()=>{active=false;readiness.stop();stopWatching?.();};

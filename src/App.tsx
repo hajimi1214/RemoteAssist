@@ -49,7 +49,7 @@ import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { pages, friendlyError, connectionLabel, connectionRouteLabel, connectionCloseNotice, transportFailure } from "./ux";
+import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure } from "./ux";
 import type { View } from "./ux";
 type AuthMode = "signin" | "register";
 
@@ -602,6 +602,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
   const recorder=useRef<ReturnType<typeof createSessionRecorder>|null>(null);
   const latestAuth=useRef(auth);latestAuth.current=auth;
   const [status, setStatus] = useState("Idle");
+  const [frameReadySessionId, setFrameReadySessionId] = useState<string | null>(null);
   const [relay, setRelay] = useState<"P2P" | "TURN Relay" | "Unknown">("Unknown");
   const [latency, setLatency] = useState<number | null>(null);
   const [telemetry,setTelemetry]=useState<VideoTelemetry|null>(null);
@@ -627,10 +628,13 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const targetName = target ? target.note || target.deviceName : "一次性远程协助";
+  const frameReady = isRemoteFrameReady(status, session?.id, frameReadySessionId);
+  const displayedConnectionStatus = remoteConnectionLabel(status, frameReady);
 
   async function connect() {
     if (connectingRef.current) return;
     connectingRef.current = true;
+    setFrameReadySessionId(null);
     const generation = ++generationRef.current;
     const connectionOwner = Symbol("control-session");
     activityOwner.current = connectionOwner;
@@ -681,6 +685,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
         }),
         onConnectionStatus: status => forCurrentGeneration(() => {
           setStatus(status);
+          if (status !== "connected") setFrameReadySessionId(null);
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
             recorder.current?.connected();
@@ -774,6 +779,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
 
   function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current) {
     if (generationRef.current !== expectedGeneration) return;
+    setFrameReadySessionId(null);
     recorder.current?.finish(reason);recorder.current=null;
     connectingRef.current = false;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
@@ -854,7 +860,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
 
   return (
     <section className="panel control-panel" id="control-panel" aria-label="远程桌面连接">
-      <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack();}}>{joinCode?"返回远程协助":"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{connectionLabel(status)}</span></div>
+      <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack();}}>{joinCode?"返回远程协助":"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {qualityNotice&&<p className="field-hint" role="status">{qualityNotice}</p>}
@@ -862,8 +868,8 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
         ? <button className="primary-action" onClick={onBack}>返回输入新操控码</button>
         : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {busy&&<p role="status">正在连接设备…</p>}
-      <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} autoFullscreen deviceName={targetName} status={connectionLabel(status)} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller");onBack();}} />
-      <dl className="connection-details"><div><dt>连接状态</dt><dd>{connectionLabel(status)}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
+      <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller");onBack();}} />
+      <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       <ConnectionDiagnostics sample={telemetry} version={appVersion} serviceProfile={serviceProfile} />
     </section>
   );

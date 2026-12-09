@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, transportFailure } from "./ux.ts";
+import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -30,6 +30,25 @@ test("service going away gives a safe recovery prompt for each controller flow",
   assert.equal(connectionLabel("Service unavailable"), "信令服务已关闭");
   assert.equal(connectionCloseNotice(1001, false), "信令服务已关闭或正在重启，协助已停止。请确认服务恢复后重新连接设备。");
   assert.equal(connectionCloseNotice(1001, true), "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。");
+});
+
+test("remote connection status distinguishes transport connection from the current frame readiness", () => {
+  assert.equal(remoteConnectionLabel("connected", false), "已连接，等待首帧");
+  assert.equal(remoteConnectionLabel("connected", true), "画面已就绪");
+});
+
+test("only readiness reported for the current connected session is accepted", () => {
+  assert.equal(isRemoteFrameReady("connected", "session-a", "session-a"), true);
+  assert.equal(isRemoteFrameReady("connected", "session-b", "session-a"), false);
+  assert.equal(isRemoteFrameReady("connected", "session-a", null), false);
+  assert.equal(isRemoteFrameReady("connected", null, "session-a"), false);
+});
+
+test("disconnected and recovering sessions never reuse stale frame readiness", () => {
+  assert.equal(isRemoteFrameReady("disconnected", "session-a", "session-a"), false);
+  assert.equal(isRemoteFrameReady("recovering", "session-a", "session-a"), false);
+  assert.equal(remoteConnectionLabel("disconnected", false), "连接已中断");
+  assert.equal(remoteConnectionLabel("recovering", false), "网络暂时中断，正在恢复…");
 });
 
 test("ordinary websocket closure reports interruption without exposing a close reason", () => {
