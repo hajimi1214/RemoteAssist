@@ -72,15 +72,18 @@ test("successful device-list refresh leaves the server snapshot unchanged when h
 });
 
 test("successful device-list refresh restores fresh server presence after a failed refresh", () => {
-  const freshSnapshot = [device("remote-online", true), device("remote-offline", false)];
+  const freshSnapshot: PresenceDevice[] = [
+    device("remote-online", true),
+    { ...device("remote-offline", false), presenceUnknown: true }
+  ];
   const heartbeat = device("local", true, false);
 
   const next = devicesAfterListRefreshSuccess(freshSnapshot, heartbeat);
 
   assert.equal(next.find(item => item.id === "remote-online")?.online, true);
   assert.equal(next.find(item => item.id === "remote-offline")?.online, false);
-  assert.equal("presenceUnknown" in next[1], false);
-  assert.equal("presenceUnknown" in next[2], false);
+  assert.equal("presenceUnknown" in next.find(item => item.id === "remote-online")!, false);
+  assert.equal("presenceUnknown" in next.find(item => item.id === "remote-offline")!, false);
 });
 
 test("successful local heartbeat is added when a successful device list omits it", () => {

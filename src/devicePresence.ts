@@ -3,13 +3,18 @@ import type { Device } from "./signaling";
 export type PresenceDevice = Device & { presenceUnknown?: boolean };
 
 /** Keep the current device's successful heartbeat newer than the list snapshot. */
-export function devicesAfterListRefreshSuccess(devices: Device[], currentHeartbeat: Device | null): Device[] {
-  if (!currentHeartbeat) return devices;
+export function devicesAfterListRefreshSuccess(devices: PresenceDevice[], currentHeartbeat: Device | null): Device[] {
+  const next = devices.map(device => {
+    const freshDevice = { ...device };
+    delete freshDevice.presenceUnknown;
+    return freshDevice;
+  });
+  if (!currentHeartbeat) return next;
 
   const currentDevice = { ...currentHeartbeat, current: true, online: true };
-  const next = devices.map(device => device.id === currentDevice.id ? currentDevice : device);
-  if (!next.some(device => device.id === currentDevice.id)) next.unshift(currentDevice);
-  return next;
+  const withCurrentHeartbeat = next.map(device => device.id === currentDevice.id ? currentDevice : device);
+  if (!withCurrentHeartbeat.some(device => device.id === currentDevice.id)) withCurrentHeartbeat.unshift(currentDevice);
+  return withCurrentHeartbeat;
 }
 
 /**
