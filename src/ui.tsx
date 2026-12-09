@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject, ReactNode, KeyboardEvent, PointerEvent } from "react";
 import { MobileControls } from "./MobileControls";
 import { filledVideoLayout } from "./mobileInput";
@@ -13,6 +13,8 @@ import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, watchForFirstVideoFrame } from "./videoReadiness.ts";
+import type { VideoReadiness } from "./videoReadiness.ts";
 
 export function QualityPreference({value,onChange}: {value:VideoPreference;onChange:(value:VideoPreference)=>void}) {
   const options=[{id:"auto",title:"自动平衡",detail:"随网络调整清晰度与帧率",icon:"grid"},{id:"text",title:"文字优先",detail:"适合代码、文档与表格",icon:"monitor"},{id:"motion",title:"流畅优先",detail:"适合滚动、演示与动态画面",icon:"arrow"}] as const;
@@ -139,11 +141,11 @@ const screenTools = [
 ] as const;
 type ScreenTool = (typeof screenTools)[number]["id"];
 
-export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
+export function RemoteScreen({ videoRef, connected, sessionKey, status, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
   onMobileAction: (action: MobileAction) => boolean; textSupported: boolean; autoFullscreen?: boolean; deviceName?: string;
   onExitFullscreen?: () => void;
   gameInputSupported?: boolean; onGameMouse?: (action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>})=>boolean;
-  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; status: string; telemetry?: VideoTelemetry | null; latency?: number | null;
+  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; telemetry?: VideoTelemetry | null; latency?: number | null;
   qualityMode?: QualityMode; onQualityModeChange?: (mode:QualityMode)=>void;
   onPointer: (type: "mouse_move" | "mouse_down" | "mouse_up", ev: PointerEvent<HTMLVideoElement>) => void;
   onKey: (type: "key_down" | "key_up", ev: KeyboardEvent<HTMLVideoElement>) => void;
@@ -159,6 +161,7 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
   const compactTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [source, setSource] = useState({ width: 0, height: 0 });
+  const [frameReadiness,setFrameReadiness]=useState<{sessionKey?:string;connected:boolean;state:VideoReadiness}>({connected:false,state:"idle"});
   const [mode, setMode] = useState<"fit" | "fill" | "100" | "150">("fit");
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -176,9 +179,14 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
   const helpId = useId();
   const releaseRef = useRef(onRelease); releaseRef.current = ()=>{gameMouse.current.reset();onRelease();};
   const wheelRef = useRef(onWheel); wheelRef.current = onWheel;
-  const inputRef = useRef(false); inputRef.current = inputEnabled&&!toolsOpen;
-  const live = useRef({connected,manualPaused,source}); live.current={connected,manualPaused,source};
-  const hasVideo = connected && source.width > 0 && source.height > 0;
+  const currentReadiness=frameReadiness.connected&&frameReadiness.sessionKey===sessionKey;
+  const frameReady=currentReadiness&&frameReadiness.state==="ready";
+  const firstFrameTimedOut=currentReadiness&&frameReadiness.state==="timed-out";
+  const hasVideo = connected && frameReady && source.width > 0 && source.height > 0;
+  const controlEnabled=inputEnabled&&hasVideo;
+  const inputActive=controlEnabled&&!toolsOpen;
+  const inputRef = useRef(false); inputRef.current = inputActive;
+  const live = useRef({connected,manualPaused,source,frameReady}); live.current={connected,manualPaused,source,frameReady};
   const immersive = fullscreen || expanded;
   useEffect(()=>{gameMouse.current.reset();},[gameSensitivity,inputEnabled,gamePointerLocked,connected,toolsOpen]);
   useEffect(()=>{
@@ -197,6 +205,15 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
     },1400);
   }
   function revealBar(){setCompact(false);scheduleCompact();}
+
+  useLayoutEffect(()=>{
+    if(!connected){setFrameReadiness({sessionKey,connected:false,state:"idle"});return;}
+    let active=true;
+    const readiness=createVideoReadiness(state=>{if(active)setFrameReadiness({sessionKey,connected:true,state});});
+    const current=readiness.start();
+    const stopWatching=videoRef.current?watchForFirstVideoFrame(videoRef.current,()=>readiness.markReady(current)):undefined;
+    return()=>{active=false;readiness.stop();stopWatching?.();};
+  },[connected,sessionKey,videoRef]);
 
   useEffect(()=>{if(toolContent.current)toolContent.current.scrollTop=0;},[tool,toolsOpen]);
 
@@ -271,7 +288,7 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
       if(document.hidden)return;
       setBackgroundPaused(false);
       const current=live.current;
-      if(current.connected&&current.source.width>0&&!current.manualPaused)setInputEnabled(true);
+      if(current.connected&&current.frameReady&&current.source.width>0&&current.source.height>0&&!current.manualPaused)setInputEnabled(true);
     };
     const visibility=()=>document.hidden?suspend():resume();
     const geometry=()=>releaseRef.current();
@@ -306,7 +323,7 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
     const escape=(event:globalThis.KeyboardEvent)=>{if(event.key!=="Escape"||!live.current.connected)return;if(document.pointerLockElement===videoRef.current){event.preventDefault();event.stopPropagation();document.exitPointerLock();return;}event.preventDefault();event.stopPropagation();releaseRef.current();setInputEnabled(false);setManualPaused(true);setExpanded(false);setTool("input");setToolsOpen(true);toolToggle.current?.focus({preventScroll:true});onExitFullscreen?.();if(document.fullscreenElement===surface.current)void document.exitFullscreen().catch(()=>{});};
     document.addEventListener("keydown",escape,true);return()=>document.removeEventListener("keydown",escape,true);
   },[]);
-  function key(type:"key_down"|"key_up",event:KeyboardEvent<HTMLVideoElement>){if(event.key!=="Escape"&&inputEnabled&&!toolsOpen){if(!shouldForwardRemoteKey(type,event.repeat,gamePointerLocked)){event.preventDefault();return;}onKey(type,event);}}
+  function key(type:"key_down"|"key_up",event:KeyboardEvent<HTMLVideoElement>){if(event.key!=="Escape"&&inputActive){if(!shouldForwardRemoteKey(type,event.repeat,gamePointerLocked)){event.preventDefault();return;}onKey(type,event);}}
   function gameButton(type:"mouse_down"|"mouse_up",event:PointerEvent<HTMLVideoElement>){gameMouse.current.reset();onGameMouse({type,payload:{button:event.button,relative:true}});}
   function selectToolWithKey(event:KeyboardEvent<HTMLButtonElement>,index:number){
     const count=screenTools.length;
@@ -322,16 +339,16 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
   const measuredRtt=telemetry?.rttMs??latency;
   const actualWidth=telemetry?.width??source.width,actualHeight=telemetry?.height??source.height;
   const actualResolution=actualWidth>0&&actualHeight>0?`${actualWidth} × ${actualHeight}`:"待测";
-  const controlLabel=inputEnabled?"暂停操作":"恢复操作";
-  const controlState=inputEnabled?"正在操作":manualPaused||backgroundPaused?"已暂停":"仅观看";
+  const controlLabel=controlEnabled?"暂停操作":connected&&!frameReady?"等待画面":"恢复操作";
+  const controlState=connected&&!frameReady?"等待画面":controlEnabled?"正在操作":manualPaused||backgroundPaused?"已暂停":"仅观看";
   const fullscreenLabel=immersive?"退出全屏":"全屏显示";
   const advice=telemetry?connectionHealth(telemetry):null;
   const route=telemetry?routeDescription(telemetry):"检测路径";
-  return <div ref={surface} className={`remote-screen modern-screen touch-mode-${touchMode}${inputEnabled&&!toolsOpen?" input-active":""}${connected?" session-present":""}${expanded?" expanded-screen":""}${toolsOpen?" tools-open":""}`}>
+  return <div ref={surface} className={`remote-screen modern-screen touch-mode-${touchMode}${inputActive?" input-active":""}${connected?" session-present":""}${expanded?" expanded-screen":""}${toolsOpen?" tools-open":""}`}>
     {compact&&connected?<button type="button" className="screen-floating-ball" aria-label="显示远程控制工具" title={`${deviceName} · ${controlState}`} onClick={revealBar}><Icon name="devices"/></button>:<div className="screen-floating-bar" role="group" aria-label="远程桌面快捷操作" onPointerEnter={revealBar} onPointerLeave={scheduleCompact} onFocusCapture={revealBar}>
-      <span className="screen-floating-name" title={deviceName}><i className={inputEnabled?"control-ready":""}/><span>{deviceName}<small>{controlState} · 解码 {measured(telemetry?.fps,"fps",1)} · {measured(measuredRtt,"ms")}</small></span></span>
+      <span className="screen-floating-name" title={deviceName}><i className={controlEnabled?"control-ready":""}/><span>{deviceName}<small>{controlState} · 解码 {measured(telemetry?.fps,"fps",1)} · {measured(measuredRtt,"ms")}</small></span></span>
       <button ref={toolToggle} className="screen-menu-toggle" aria-label={toolsOpen?"收起工具":"工具"} title={toolsOpen?"收起工具":"工具"} aria-expanded={toolsOpen} aria-controls={`${helpId}-tools`} onClick={toggleTools}><Icon name="settings"/></button>
-      {connected&&<button disabled={!hasVideo} aria-label={controlLabel} title={controlLabel} onClick={toggleInput}><Icon name={inputEnabled?"pause":"play"}/></button>}
+      {connected&&<button disabled={!hasVideo} aria-label={controlLabel} title={controlLabel} onClick={toggleInput}><Icon name={controlEnabled?"pause":"play"}/></button>}
       <button className="screen-floating-exit" aria-label={fullscreenLabel} title={fullscreenLabel} onClick={()=>void (immersive?exitFullscreen():enterFullscreen())}><Icon name={immersive?"shrink":"expand"}/></button>
       {connected&&<button className="screen-floating-disconnect" aria-label="断开" title="断开连接" onClick={()=>{onRelease();onDisconnect();}}><Icon name="stop"/></button>}
     </div>}
@@ -339,18 +356,18 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
       <div className="video-space" style={hasVideo?{width:mode==="fill"?size.width:Math.max(size.width,layout.width),height:mode==="fill"?size.height:Math.max(size.height,layout.height)}:undefined}>
         <video ref={videoRef} autoPlay playsInline tabIndex={hasVideo&&!toolsOpen?0:-1} aria-label="远程桌面画面" aria-describedby={helpId}
           style={hasVideo?{width:layout.width,height:layout.height}:{width:"100%",height:"100%"}}
-          onPointerMove={event=>{if(inputEnabled&&!toolsOpen&&gamePointerLocked){const sample=gameMouse.current.sample(event.movementX,event.movementY,gameSensitivity);if(sample)onGameMouse(sample);}else if(inputEnabled&&!toolsOpen&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_move",event);}}
-          onPointerDown={event=>{if(inputEnabled&&!toolsOpen&&gamePointerLocked){event.preventDefault();gameButton("mouse_down",event);}else if(inputEnabled&&!toolsOpen&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_down",event);}}
-          onPointerUp={event=>{if(inputEnabled&&!toolsOpen&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputEnabled&&!toolsOpen&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
-          onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputEnabled)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
+          onPointerMove={event=>{if(inputActive&&gamePointerLocked){const sample=gameMouse.current.sample(event.movementX,event.movementY,gameSensitivity);if(sample)onGameMouse(sample);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_move",event);}}
+          onPointerDown={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_down",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_down",event);}}
+          onPointerUp={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
+          onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputActive)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
       </div>
-      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?"正在准备电脑画面":"远程画面将在这里显示"}</strong><p>{status}</p></div>}
+      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p></div>}
       {hasVideo&&inputEnabled&&touchMode==="touchpad"&&<span className="touchpad-mode-badge">触控板 · 单指移动 / 双指滚动</span>}
     </div>
     {toolsOpen&&<div className="screen-tools-backdrop" aria-hidden="true" onContextMenu={event=>event.preventDefault()} onClick={()=>{setToolsOpen(false);toolToggle.current?.focus({preventScroll:true});}}/>}
     <aside id={`${helpId}-tools`} className="screen-tools-panel" aria-label="远程桌面工具" hidden={!toolsOpen}>
       <header className="screen-tools-header">
-        <div className="screen-title"><span title={deviceName}>{deviceName}</span><span className={`screen-control-chip${inputEnabled?" control-ready":""}`}>{controlState}</span></div>
+        <div className="screen-title"><span title={deviceName}>{deviceName}</span><span className={`screen-control-chip${controlEnabled?" control-ready":""}`}>{controlState}</span></div>
         <div role="tablist" className="screen-tool-tabs" aria-label="工具分类">
           {screenTools.map(({id,label,icon},index)=><button key={id} type="button" role="tab" id={`${helpId}-tab-${id}`} aria-selected={tool===id} aria-controls={`${helpId}-pane-${id}`} tabIndex={tool===id?0:-1} onClick={()=>setTool(id)} onKeyDown={event=>selectToolWithKey(event,index)}><Icon name={icon}/>{label}</button>)}
         </div>
@@ -362,9 +379,9 @@ export function RemoteScreen({ videoRef, connected, status, onPointer, onKey, on
         <label className="screen-compact-setting"><input type="checkbox" checked={autoCompact} onChange={event=>setAutoCompact(event.target.checked)}/><span>全屏时淡化悬浮栏</span></label>
       </section>
       <section id={`${helpId}-pane-input`} role="tabpanel" aria-labelledby={`${helpId}-tab-input`} tabIndex={0} className="screen-tool-pane" hidden={tool!=="input"}>
-        <button className="secondary-action screen-input-toggle" disabled={!hasVideo} onClick={toggleInput}><Icon name={inputEnabled?"pause":"play"}/>{controlLabel}</button>
-        <MobileControls videoRef={videoRef} enabled={inputEnabled} available={hasVideo} textSupported={textSupported} open={toolsOpen&&tool==="input"} resetKey={layoutReset} onModeChange={setTouchMode} onAction={action=>inputEnabled&&hasVideo?onMobileAction(action):false} onRelease={onRelease} onSuspend={suspendInput}/>
-        {gameInputSupported&&<section className="game-pointer-control" aria-label="游戏鼠标相对控制"><div><strong>游戏视角控制</strong><small>手动捕获鼠标以控制视角。按 Esc 退出；失焦、暂停或断开会释放。兼容模式使用 Windows 标准输入模拟，不等同物理鼠标 Raw Input，部分游戏可能不接受。</small></div><button type="button" disabled={!hasVideo||!inputEnabled} aria-pressed={gamePointerLocked} onClick={()=>void toggleGamePointer()}>{gamePointerLocked?"退出游戏鼠标":"启动游戏鼠标"}</button><label><span>灵敏度 {gameSensitivity.toFixed(2)}×</span><input aria-label="游戏鼠标灵敏度" type="range" min="0.25" max="4" step="0.05" value={gameSensitivity} onChange={event=>{const value=Number(event.target.value);setGameSensitivity(value);writePreference("remoteassist.gameSensitivity",String(value));}}/></label>{gameMouseNotice&&<small role="status">{gameMouseNotice}</small>}</section>}{backgroundPaused&&<div className="screen-help"><Icon name="shield"/><span>应用已离开前台，输入已释放。</span></div>}
+        <button className="secondary-action screen-input-toggle" disabled={!hasVideo} onClick={toggleInput}><Icon name={controlEnabled?"pause":"play"}/>{controlLabel}</button>
+        <MobileControls videoRef={videoRef} enabled={controlEnabled} available={hasVideo} textSupported={textSupported} open={toolsOpen&&tool==="input"} resetKey={layoutReset} onModeChange={setTouchMode} onAction={action=>controlEnabled?onMobileAction(action):false} onRelease={onRelease} onSuspend={suspendInput}/>
+        {gameInputSupported&&<section className="game-pointer-control" aria-label="游戏鼠标相对控制"><div><strong>游戏视角控制</strong><small>手动捕获鼠标以控制视角。按 Esc 退出；失焦、暂停或断开会释放。兼容模式使用 Windows 标准输入模拟，不等同物理鼠标 Raw Input，部分游戏可能不接受。</small></div><button type="button" disabled={!controlEnabled} aria-pressed={gamePointerLocked} onClick={()=>void toggleGamePointer()}>{gamePointerLocked?"退出游戏鼠标":"启动游戏鼠标"}</button><label><span>灵敏度 {gameSensitivity.toFixed(2)}×</span><input aria-label="游戏鼠标灵敏度" type="range" min="0.25" max="4" step="0.05" value={gameSensitivity} onChange={event=>{const value=Number(event.target.value);setGameSensitivity(value);writePreference("remoteassist.gameSensitivity",String(value));}}/></label>{gameMouseNotice&&<small role="status">{gameMouseNotice}</small>}</section>}{backgroundPaused&&<div className="screen-help"><Icon name="shield"/><span>应用已离开前台，输入已释放。</span></div>}
       </section>
       <section id={`${helpId}-pane-link`} role="tabpanel" aria-labelledby={`${helpId}-tab-link`} tabIndex={0} className="screen-tool-pane" hidden={tool!=="link"}>
         <div className="screen-stream-summary"><Icon name="monitor"/><span><strong>{actualResolution}</strong><small>{route} · {telemetry?.codec??"编码协商中"}</small></span></div>

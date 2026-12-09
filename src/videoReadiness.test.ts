@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MS, FIRST_FRAME_TIMEOUT_MESSAGE, watchForFirstVideoFrame } from "./videoReadiness.ts";
+
+function fakeClock() {
+  let now = 0;
+  let nextId = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  return {
+    setTimeout(callback: () => void, delay: number) {
+      const id = ++nextId;
+      timers.set(id, { at: now + delay, callback });
+      return id;
+    },
+    clearTimeout(id: number) { timers.delete(id); },
+    advance(delay: number) {
+      now += delay;
+      for (const [id, timer] of timers) {
+        if (timer.at <= now) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    }
+  };
+}
+
+function withFakeClock<T>(run: (clock: ReturnType<typeof fakeClock>) => T): T {
+  const clock = fakeClock();
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = clock.setTimeout as typeof setTimeout;
+  globalThis.clearTimeout = clock.clearTimeout as typeof clearTimeout;
+  try { return run(clock); }
+  finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+}
+
+function mockVideo(hasFrameCallback = false) {
+  let loadedData: (() => void) | undefined;
+  let nextHandle = 0;
+  const callbacks = new Map<number, () => void>();
+  const video = {
+    videoWidth: 0,
+    videoHeight: 0,
+    readyState: 2,
+    addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => { loadedData = listener as unknown as () => void; },
+    removeEventListener: () => { loadedData = undefined; },
+    ...(hasFrameCallback ? {
+      requestVideoFrameCallback: (callback: () => void) => { const id = ++nextHandle; callbacks.set(id, callback); return id; },
+      cancelVideoFrameCallback: (id: number) => { callbacks.delete(id); }
+    } : {})
+  } as unknown as HTMLVideoElement;
+  return {
+    video,
+    callbacks,
+    fireLoadedData: () => loadedData?.(),
+    frame: () => {
+      const entry = callbacks.entries().next().value as [number, () => void] | undefined;
+      if (!entry) throw new Error("no video frame callback scheduled");
+      callbacks.delete(entry[0]);
+      entry[1]();
+    },
+    pendingFrame: () => callbacks.values().next().value as (() => void) | undefined
+  };
+}
+
+test("waits until ten seconds before showing the fixed first-frame hint", () => withFakeClock(clock => {
+  const states: string[] = [];
+  const readiness = createVideoReadiness(state => states.push(state));
+  readiness.start();
+  clock.advance(FIRST_FRAME_TIMEOUT_MS - 1);
+  assert.deepEqual(states, ["waiting"]);
+  clock.advance(1);
+  assert.deepEqual(states, ["waiting", "timed-out"]);
+  assert.equal(FIRST_FRAME_TIMEOUT_MESSAGE, "尚未收到电脑画面，请检查电脑端是否仍在共享及双方网络；可以继续等待，或断开后重试");
+}));
+
+test("a late first frame clears the hint and remains ready", () => withFakeClock(clock => {
+  const states: string[] = [];
+  const readiness = createVideoReadiness(state => states.push(state));
+  const session = readiness.start();
+  clock.advance(FIRST_FRAME_TIMEOUT_MS);
+  assert.equal(readiness.markReady(session), true);
+  clock.advance(FIRST_FRAME_TIMEOUT_MS);
+  assert.deepEqual(states, ["waiting", "timed-out", "ready"]);
+}));
+
+test("a static desktop stays ready without a frame-rate timeout", () => withFakeClock(clock => {
+  const states: string[] = [];
+  const readiness = createVideoReadiness(state => states.push(state));
+  const session = readiness.start();
+  readiness.markReady(session);
+  clock.advance(FIRST_FRAME_TIMEOUT_MS * 3);
+  assert.deepEqual(states, ["waiting", "ready"]);
+}));
+
+test("stopped session callbacks and timers cannot change a later session", () => withFakeClock(clock => {
+  const states: string[] = [];
+  const readiness = createVideoReadiness(state => states.push(state));
+  const previous = readiness.start();
+  readiness.stop();
+  const current = readiness.start();
+  assert.equal(readiness.markReady(previous), false);
+  clock.advance(FIRST_FRAME_TIMEOUT_MS);
+  assert.equal(readiness.markReady(current), true);
+  assert.deepEqual(states, ["waiting", "waiting", "timed-out", "ready"]);
+}));
+
+test("prefers presented-frame callbacks and waits for nonzero video dimensions", () => {
+  const mock = mockVideo(true);
+  let frames = 0;
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  mock.fireLoadedData();
+  assert.equal(frames, 0);
+  mock.frame();
+  assert.equal(frames, 0);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  mock.frame();
+  assert.equal(frames, 1);
+  stop();
+  assert.equal(mock.callbacks.size, 0);
+});
+
+test("an already presented current frame marks the session ready without registering a callback", () => {
+  const mock = mockVideo(true);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  let frames = 0;
+  watchForFirstVideoFrame(mock.video, () => frames++);
+  assert.equal(frames, 1);
+  assert.equal(mock.callbacks.size, 0);
+});
+
+test("a video-frame callback delivered after cleanup is ignored", () => {
+  const mock = mockVideo(true);
+  let frames = 0;
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  const staleCallback = mock.pendingFrame();
+  assert.ok(staleCallback);
+  stop();
+  staleCallback();
+  assert.equal(frames, 0);
+});
+
+test("loadeddata fallback requires current data and nonzero dimensions", () => {
+  const mock = mockVideo();
+  let frames = 0;
+  mock.video.readyState = 1;
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  mock.fireLoadedData();
+  assert.equal(frames, 0);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  mock.fireLoadedData();
+  assert.equal(frames, 0);
+  mock.video.readyState = 2;
+  mock.fireLoadedData();
+  assert.equal(frames, 1);
+  mock.fireLoadedData();
+  assert.equal(frames, 1);
+  stop();
+});

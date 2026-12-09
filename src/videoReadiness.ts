@@ -1,0 +1,87 @@
+export const FIRST_FRAME_TIMEOUT_MS = 10_000;
+export const FIRST_FRAME_TIMEOUT_MESSAGE = "尚未收到电脑画面，请检查电脑端是否仍在共享及双方网络；可以继续等待，或断开后重试";
+
+export type VideoReadiness = "idle" | "waiting" | "ready" | "timed-out";
+
+export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => void): () => void {
+  const frameVideo = video as HTMLVideoElement & {
+    requestVideoFrameCallback?: (callback: () => void) => number;
+    cancelVideoFrameCallback?: (handle: number) => void;
+  };
+  let stopped = false;
+  let callbackHandle: number | undefined;
+  const hasDimensions = () => video.videoWidth > 0 && video.videoHeight > 0;
+  const stop = () => {
+    stopped = true;
+    if (callbackHandle !== undefined) frameVideo.cancelVideoFrameCallback?.(callbackHandle);
+    video.removeEventListener("loadeddata", onLoadedData);
+  };
+  const onLoadedData = () => {
+    if (!stopped && video.readyState >= 2 && hasDimensions()) {
+      stop();
+      onFrame();
+    }
+  };
+
+  if (video.readyState >= 2 && hasDimensions()) {
+    stop();
+    onFrame();
+    return stop;
+  }
+
+  if (frameVideo.requestVideoFrameCallback) {
+    const onVideoFrame = () => {
+      if (stopped) return;
+      if (hasDimensions()) {
+        stop();
+        onFrame();
+      } else {
+        callbackHandle = frameVideo.requestVideoFrameCallback!(onVideoFrame);
+      }
+    };
+    callbackHandle = frameVideo.requestVideoFrameCallback(onVideoFrame);
+  } else {
+    video.addEventListener("loadeddata", onLoadedData);
+    onLoadedData();
+  }
+
+  return stop;
+}
+
+export function createVideoReadiness(onChange: (state: VideoReadiness) => void) {
+  let generation = 0;
+  let state: VideoReadiness = "idle";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearTimer() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+
+  return {
+    start() {
+      clearTimer();
+      const current = ++generation;
+      state = "waiting";
+      onChange(state);
+      timer = setTimeout(() => {
+        if (generation !== current || state !== "waiting") return;
+        state = "timed-out";
+        onChange(state);
+      }, FIRST_FRAME_TIMEOUT_MS);
+      return current;
+    },
+    markReady(current: number) {
+      if (generation !== current || state === "idle" || state === "ready") return false;
+      clearTimer();
+      state = "ready";
+      onChange(state);
+      return true;
+    },
+    stop() {
+      clearTimer();
+      generation++;
+      state = "idle";
+    }
+  };
+}
