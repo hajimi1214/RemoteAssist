@@ -219,6 +219,8 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-deploy-config.ps1
         shell: pwsh
+      - run: .\scripts\test-compare-deploy-env.ps1
+        shell: pwsh
       - run: .\scripts\test-start-self-hosted.ps1
         shell: pwsh
       - run: .\scripts\test-logs-self-hosted.ps1

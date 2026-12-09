@@ -63,7 +63,19 @@ This command only stops the selected Compose services. It does not remove contai
 
 ## Upgrade
 
-Review new or changed keys in `deploy/.env.example`; the deployment environment has no key migration, so preserve local secrets and update required settings deliberately. Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
+Before upgrading, compare the variable names in the selected env file with the current template. The read-only helper reports added, removed, and duplicate key names only; it does not display values or migrate the file. Review every reported change manually, preserve the deployment's existing credentials, and add required settings deliberately. With the default deployment files, run:
+
+```powershell
+.\scripts\compare-deploy-env.ps1
+```
+
+For another deployment, select its env file and compare it with the current template:
+
+```powershell
+.\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example
+```
+
+Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
 
 ```powershell
 $envFile = "deploy/.env"
