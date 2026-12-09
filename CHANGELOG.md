@@ -16,6 +16,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Include the inferred configured service category (local, LAN, or public HTTPS) in copied connection diagnostics without including the server host or IP address; clarify that the category does not verify deployment location or reachability.
 - Distinguish an established control channel from a received desktop frame; keep input disabled until the first presentable frame arrives and show a recovery hint after 10 seconds without one.
 - Preserve the previous service alongside the new selection in recent-address history, and recover valid entries when stored history contains malformed addresses.
+- Allow removal of a saved service address from local history without changing the active service, login, or session.
 - Show LAN installer and public-certificate downloads with first-use steps at the local download URL; require separate-channel hash/fingerprint verification and manual, removable CA trust.
 - Give WebRTC `connectionState=failed` a fixed media-network troubleshooting hint that suggests checking both networks and self-hosted STUN/TURN settings without assigning a definite cause; ordinary `disconnected`/`connection_lost` feedback and safe session cleanup remain unchanged.
 - Add a read-only current-service health check in Settings using the anonymous `/healthz` endpoint; it is available without signing in, does not change address/auth/session state, and reports health separately from device or media connectivity.

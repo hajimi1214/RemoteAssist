@@ -41,6 +41,13 @@ export function readSavedServerAddresses(storage: ReadableStringStorage): string
   }
 }
 
+export function removeSavedServerAddress(storage: SavedAddressStorage, address: string): void {
+  const normalized = normalizeServerAddress(address);
+  const raw = storage.getItem(SAVED_SERVER_ADDRESSES_KEY);
+  const current = readSavedServerAddresses({ getItem: () => raw });
+  storage.setItem(SAVED_SERVER_ADDRESSES_KEY, JSON.stringify(current.filter(saved => saved !== normalized)));
+}
+
 export function rememberServerAddress(storage: SavedAddressStorage, address: string): void {
   // Invalid addresses are caller errors; storage failures only lose convenience history.
   const normalized = normalizeServerAddress(address);

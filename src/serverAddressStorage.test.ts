@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   readSavedServerAddresses,
+  removeSavedServerAddress,
   rememberServerAddress,
   SAVED_SERVER_ADDRESSES_KEY,
   verifyServerAddressWritable
@@ -113,6 +114,33 @@ test("saved service address reads discard malformed or unsupported entries", () 
 
 test("saved service address read failures return an empty history", () => {
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage(undefined, { failRead: true })), []);
+});
+
+test("removing a saved service address deletes only its normalized match and cleans remaining history", () => {
+  const storage = createHistoryStorage(JSON.stringify([
+    "https://ONE.example.invalid:443/",
+    "https://two.example.invalid/",
+    "http://invalid.example.invalid",
+    42
+  ]));
+
+  removeSavedServerAddress(storage, "https://one.example.invalid");
+
+  assert.deepEqual(readSavedServerAddresses(storage), ["https://two.example.invalid"]);
+  assert.equal(storage.values.get(SAVED_SERVER_ADDRESSES_KEY), JSON.stringify(["https://two.example.invalid"]));
+  assert.equal(storage.values.get("remoteassist.serverURL"), "https://active.example.invalid");
+  assert.equal(storage.values.get("remoteassist.auth"), "unchanged-auth-state");
+});
+
+test("removing a saved service address propagates invalid input and storage failures", () => {
+  const readFailure = createHistoryStorage(undefined, { failRead: true });
+  assert.throws(() => removeSavedServerAddress(readFailure, "https://valid.example.invalid"), /Storage denied/);
+
+  const writeFailure = createHistoryStorage(JSON.stringify(["https://valid.example.invalid"]), { failWrite: true });
+  assert.throws(() => removeSavedServerAddress(writeFailure, "https://valid.example.invalid"), /Storage denied/);
+  assert.equal(writeFailure.values.get(SAVED_SERVER_ADDRESSES_KEY), JSON.stringify(["https://valid.example.invalid"]));
+
+  assert.throws(() => removeSavedServerAddress(createHistoryStorage(), "http://invalid.example.invalid"));
 });
 
 test("remembering a service address leaves active address and auth storage untouched", () => {
