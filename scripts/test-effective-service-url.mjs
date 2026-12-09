@@ -237,7 +237,7 @@ async function runCase(item) {
 
       await dialog.getByRole("button", { name: "测试连接", exact: true }).click();
       if (item.switchFlow === "unhealthy") {
-        await dialog.getByRole("alert").waitFor();
+        await dialog.getByText("服务已响应，但暂未就绪（HTTP 503）。请稍后重试，并检查服务和数据库状态。", { exact: true }).waitFor();
         check(await save.isDisabled(), "an unhealthy candidate must not be saveable");
         await dialog.locator("form").evaluate(form => form.requestSubmit());
         await dialog.getByText("请先成功测试当前服务地址，再保存并切换。", { exact: true }).waitFor();

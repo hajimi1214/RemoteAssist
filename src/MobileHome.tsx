@@ -5,6 +5,7 @@ import type { SignalingClient } from "./signaling";
 import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
+import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
 import { Icon } from "./ui";
@@ -71,9 +72,9 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       await signaling.testServerHealth(candidate);
       setTestedAddress(candidate);
       setTestResult({ ok: true, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
-    } catch {
+    } catch (checkError: unknown) {
       setTestedAddress(null);
-      setTestResult({ ok: false, message: "无法连接或服务未就绪。请检查地址、网络和 HTTPS 证书。" });
+      setTestResult({ ok: false, message: serviceHealthCheckMessage(checkError) });
     } finally {
       setTesting(false);
     }

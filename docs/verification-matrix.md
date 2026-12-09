@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 candidate service health-check feedback
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Give fixed, classified feedback when a candidate self-hosted/LAN signaling service fails its health check | **AUTOMATED — unit tests 18/18 PASS; production build PASS; browser scenarios 20/20 PASS** | `node --test src/serviceHealthCheckMessage.test.ts src/signaling.test.ts` covers HTTP 503, other HTTP statuses including a boundary value, invalid and unhealthy health responses, generic network/timeout/certificate errors, non-Error inputs, and confirms synthetic remote response text is not displayed. `npm run build` passes. `scripts/test-effective-service-url.mjs` confirms the exact HTTP 503 feedback and that a failed check prevents service switching. Real HTTPS/TLS behavior, service recovery, and second-device LAN connections remain NOT VERIFIED. |
+
 ## 2026-12-09 LAN client CA trust preflight
 
 | Area | Status | Evidence and limits |
