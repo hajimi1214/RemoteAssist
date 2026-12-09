@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { FormEvent } from "react";
 import { androidClient } from "./platform";
 import type { SignalingClient } from "./signaling";
 import { normalizeServerAddress } from "./mobileInput";
@@ -24,7 +25,7 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
 }
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
-  const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);
+  const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);
   const { address: url, profile } = service;
   const transportHelp = lanTestBuild && developmentBuild
     ? "开发测试构建可填写本机 HTTP 地址，例如 http://localhost:8080，也可填写同一路由器内的私有 IPv4 HTTP 地址。"
@@ -47,6 +48,68 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       : developmentBuild
         ? "开发环境可使用本机服务；跨设备连接请使用 HTTPS。"
         : "填写手机和电脑都能访问的 RemoteAssist HTTPS 服务地址。跨网连接时可能需要中继服务。";
-  return <ModalFrame title="连接服务设置" onClose={onClose} className="server-dialog"><span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p><div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div><form noValidate onSubmit={event=>{event.preventDefault();if(busy)return;let next:string;try{next=normalizeServerAddress(url);}catch{setError(validationError);return;}setBusy(true);void onSave(next).catch((error: unknown)=>{setError(error instanceof Error&&error.message==="server_address_storage_unavailable"?"无法保存服务地址，原服务和登录状态均未更改。":error instanceof Error&&error.message==="server_address_storage_probe_cleanup_failed"?"无法清理临时存储检查项，尚未退出登录。请检查服务地址存储后重试。":error instanceof Error&&error.message==="server_address_save_after_auth_clear_failed"?"登录凭据已清除，但服务地址未能保存。请检查浏览器存储后重新登录。":error instanceof Error&&error.message==="stored_auth_clear_failed"?"无法清除旧服务器登录凭据，服务地址未更改。":error instanceof Error&&error.message==="native_capture_clear_failed"?"无法确认旧会话已结束，服务地址未更改。请先停止远程访问后重试。":"保存失败，请重试。");setBusy(false);});}}>
-    <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy}/><p className="field-hint">切换地址将退出当前账号，需要重新登录。这里仅保存服务地址。</p><button type="submit" className="primary-action wide-action" disabled={busy}>{busy?"正在保存…":"保存并重新载入"}</button></form></ModalFrame>;
+  let normalizedCandidate: string | null = null;
+  try { normalizedCandidate = normalizeServerAddress(url); } catch { /* Invalid input remains available for correction. */ }
+  const candidateTested = normalizedCandidate !== null && testedAddress === normalizedCandidate;
+  async function testConnection() {
+    if (busy || testing) return;
+    let candidate: string;
+    try {
+      candidate = normalizeServerAddress(url);
+    } catch {
+      setTestResult({ ok: false, message: validationError });
+      return;
+    }
+
+    setError("");
+    setTestResult(null);
+    setTestedAddress(null);
+    setTesting(true);
+    try {
+      await signaling.testServerHealth(candidate);
+      setTestedAddress(candidate);
+      setTestResult({ ok: true, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
+    } catch {
+      setTestedAddress(null);
+      setTestResult({ ok: false, message: "无法连接或服务未就绪。请检查地址、网络和 HTTPS 证书。" });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function saveConnection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || testing) return;
+
+    let next: string;
+    try {
+      next = normalizeServerAddress(url);
+    } catch {
+      setError(validationError);
+      return;
+    }
+    if (testedAddress !== next) {
+      setTestResult({ ok: false, message: "请先成功测试当前服务地址，再保存并切换。" });
+      return;
+    }
+
+    setBusy(true);
+    void onSave(next).catch((saveError: unknown) => {
+      setError(saveError instanceof Error&&saveError.message==="server_address_storage_unavailable"?"无法保存服务地址，原服务和登录状态均未更改。":saveError instanceof Error&&saveError.message==="server_address_storage_probe_cleanup_failed"?"无法清理临时存储检查项，尚未退出登录。请检查浏览器存储后重试。":saveError instanceof Error&&saveError.message==="server_address_save_after_auth_clear_failed"?"登录凭据已清除，但服务地址未能保存。请检查浏览器存储后重新登录。":saveError instanceof Error&&saveError.message==="stored_auth_clear_failed"?"无法清除旧服务器登录凭据，服务地址未更改。":saveError instanceof Error&&saveError.message==="native_capture_clear_failed"?"无法确认旧会话已结束，服务地址未更改。请先停止远程访问后重试。":"保存失败，请重试。");
+      setBusy(false);
+    });
+  }
+
+  return <ModalFrame title="连接服务设置" onClose={onClose} className="server-dialog">
+    <span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p>
+    <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
+    <form noValidate onSubmit={saveConnection}>
+      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
+      {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
+      {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}</p>}
+      <p className="field-hint">切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。</p>
+      <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
+      <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested}>{busy?"正在保存…":"保存并重新载入"}</button>
+    </form>
+  </ModalFrame>;
 }

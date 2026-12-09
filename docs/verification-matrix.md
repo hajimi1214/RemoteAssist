@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 client service health check and device presence merge
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Candidate signaling health check and current-device presence reconciliation | **AUTOMATED — focused tests and production build PASS** | `node --test src/signaling.test.ts src/devicePresence.test.ts` passes 16/16; `npm run build` passes. The health check validates the candidate URL, performs an anonymous `GET /healthz` with omitted credentials, no-store caching, redirect rejection and a 15-second timeout, and accepts only HTTP 200 with JSON `status: "ok"`. The settings dialog requires success for the exact normalized candidate before save; address edits invalidate that result. Presence tests cover a stale local list entry, a missing local entry, heartbeat failure with list success, and the existing list-failure strategy. Independent presence and signaling reviews found no blocking issues. No browser interaction, live signaling service, TLS/network reachability, two-PC LAN, or public deployment was tested. |
+
 ## 2026-12-08 bounded PostgreSQL cancellation repair
 
 | Area | Status | Evidence and limits |

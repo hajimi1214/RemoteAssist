@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SignalingClient } from "./signaling.ts";
+import { SignalingClient, SignalingHttpError } from "./signaling.ts";
 
 test("one-time assistance creates a host code and joins it with the entered code", async () => {
   const originalFetch = globalThis.fetch;
@@ -55,6 +55,95 @@ test("signaling requests reject insecure non-LAN endpoints before sending creden
 
     await assert.rejects(signaling.createCodeSession("access-token"), /signaling_service_requires_tls/);
     assert.deepEqual(requestedURLs, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check sends an anonymous GET to /healthz without mutating the current service", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    await signaling.testServerHealth("https://candidate.example.test:8443/");
+
+    assert.equal(signaling.serviceURL(), "https://current.example.test");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://candidate.example.test:8443/healthz");
+    assert.equal(calls[0].init?.method, "GET");
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+    assert.equal(new Headers(calls[0].init?.headers).has("Authorization"), false);
+    assert.equal(new Headers(calls[0].init?.headers).has("Cookie"), false);
+    assert.ok(calls[0].init?.signal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check rejects unhealthy, non-200, and malformed responses", async () => {
+  const originalFetch = globalThis.fetch;
+  let response: Response;
+  globalThis.fetch = async () => response;
+  const signaling = new SignalingClient("https://current.example.test");
+
+  try {
+    response = new Response(JSON.stringify({ status: "unavailable" }), { status: 200 });
+    await assert.rejects(signaling.testServerHealth("https://candidate.example.test"), /signaling_health_unhealthy/);
+
+    response = new Response(JSON.stringify({ status: "ok" }), { status: 503 });
+    await assert.rejects(signaling.testServerHealth("https://candidate.example.test"), SignalingHttpError);
+
+    response = new Response("not json", { status: 200 });
+    await assert.rejects(signaling.testServerHealth("https://candidate.example.test"), /signaling_health_invalid_response/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check rejects invalid endpoints before making a request", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedURLs: string[] = [];
+  globalThis.fetch = async input => {
+    requestedURLs.push(String(input));
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    for (const address of [
+      "",
+      "http://candidate.example.test",
+      "https://user:password@candidate.example.test",
+      "https://candidate.example.test/api",
+      "https://candidate.example.test/?token=value",
+    ]) {
+      await assert.rejects(signaling.testServerHealth(address));
+    }
+    assert.deepEqual(requestedURLs, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check rejects redirects instead of following them", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), redirect: init?.redirect });
+    if (init?.redirect === "error") throw new TypeError("Redirect rejected");
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    await assert.rejects(signaling.testServerHealth("https://candidate.example.test"), TypeError);
+    assert.deepEqual(calls, [{ url: "https://candidate.example.test/healthz", redirect: "error" }]);
   } finally {
     globalThis.fetch = originalFetch;
   }

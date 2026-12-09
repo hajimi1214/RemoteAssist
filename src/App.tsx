@@ -26,7 +26,7 @@ import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
-import { devicesAfterListRefreshFailure } from "./devicePresence";
+import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
@@ -140,7 +140,7 @@ export function App() {
           setServiceStatus("Disconnected");
         }
         if (results[1].status === "fulfilled") {
-          setDevices(results[1].value ?? []);
+          setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
         } else {
           setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
           setError(friendlyError(results[1].reason));
@@ -273,7 +273,7 @@ export function App() {
       deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
         if (heartbeatDevice) { setDevice(heartbeatDevice); setServiceStatus("Connected"); }
         else setServiceStatus("Disconnected");
-        if (results[1].status === "fulfilled") setDevices(results[1].value ?? []);
+        if (results[1].status === "fulfilled") setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
         else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
       });
       timer = window.setTimeout(() => { void poll(); },12_000);

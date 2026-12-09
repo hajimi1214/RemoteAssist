@@ -68,6 +68,23 @@ const clientBuildEnv = (import.meta as ImportMeta & { env?: ClientBuildEnv }).en
 const productionBuild = import.meta.env?.PROD === true;
 const defaultBaseURL = configuredServer() || clientBuildEnv.VITE_SIGNALING_URL || (developmentBuild && !androidClient ? "http://localhost:8080" : "");
 
+function validateServiceURL(baseURL: string): string {
+  if (!baseURL) throw new Error("signaling_service_not_configured");
+  let url: URL;
+  try {
+    url = new URL(baseURL);
+  } catch {
+    throw new Error("invalid_signaling_service_url");
+  }
+  if (!(url.protocol === "https:" || allowsLocalDevelopmentHttp(url) || allowsLanHttp(url))) {
+    throw new Error("signaling_service_requires_tls");
+  }
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("invalid_signaling_service_url");
+  }
+  return url.toString().replace(/\/$/, "");
+}
+
 export class SignalingClient {
   private refreshFlight?: { token: string; result: Promise<AuthResult> };
   private readonly baseURL: string;
@@ -166,6 +183,27 @@ export class SignalingClient {
     return body.iceServers;
   }
 
+  async testServerHealth(candidateBaseURL: string): Promise<void> {
+    const response = await fetch(`${validateServiceURL(candidateBaseURL)}/healthz`, {
+      method: "GET",
+      signal: AbortSignal.timeout(15_000),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (response.status !== 200) throw new SignalingHttpError(response.status, `Health check failed: ${response.status}`);
+
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error("signaling_health_invalid_response");
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body) || (body as { status?: unknown }).status !== "ok") {
+      throw new Error("signaling_health_unhealthy");
+    }
+  }
+
   async disconnect(id: string, token: string): Promise<void> {
     await this.request(`/api/v1/share-sessions/${encodeURIComponent(id)}/disconnect`, {
       method: "POST",
@@ -207,19 +245,6 @@ export class SignalingClient {
   }
 
   private getBaseURL(): string {
-    if (!this.baseURL) throw new Error("signaling_service_not_configured");
-    let url: URL;
-    try {
-      url = new URL(this.baseURL);
-    } catch {
-      throw new Error("invalid_signaling_service_url");
-    }
-    if (!(url.protocol === "https:" || allowsLocalDevelopmentHttp(url) || allowsLanHttp(url))) {
-      throw new Error("signaling_service_requires_tls");
-    }
-    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-      throw new Error("invalid_signaling_service_url");
-    }
-    return url.toString().replace(/\/$/, "");
+    return validateServiceURL(this.baseURL);
   }
 }
