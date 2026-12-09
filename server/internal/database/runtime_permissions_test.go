@@ -37,13 +37,24 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 		`GRANT USAGE ON SCHEMA public`,
 		`GRANT SELECT ON TABLE public.users, public.refresh_tokens, public.devices, public.schema_migrations`,
 		`GRANT INSERT (id, username, email, password_hash, created_at, updated_at, disabled_at) ON TABLE public.users`,
-		`GRANT UPDATE (revoked_at) ON TABLE public.refresh_tokens`,
+		`GRANT INSERT (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens`,
+		`GRANT UPDATE (device_id, revoked_at) ON TABLE public.refresh_tokens`,
 		`GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE public.devices`,
 		`GRANT INSERT (id, user_id, device_id, event_type, metadata_json, created_at) ON TABLE public.audit_logs`,
 		`REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, "runtime""role"`,
 	} {
 		if !strings.Contains(joined, required) {
 			t.Errorf("runtime grants missing %q", required)
+		}
+	}
+	for _, forbidden := range []string{
+		`GRANT INSERT ON TABLE public.refresh_tokens`,
+		`GRANT UPDATE ON TABLE public.refresh_tokens`,
+		`GRANT INSERT (id, user_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens`,
+		`GRANT UPDATE (token_hash, user_id, expires_at, created_at) ON TABLE public.refresh_tokens`,
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("runtime refresh-token grants unexpectedly contain %q", forbidden)
 		}
 	}
 	for _, forbidden := range []string{"GRANT ALL", "DELETE", "remote_sessions"} {
@@ -106,6 +117,7 @@ func TestVerifyRuntimePermissionsAcceptsLeastPrivilegeRole(t *testing.T) {
 		`'audit_logs INSERT metadata_json'`,
 		`'audit_logs INSERT created_at'`,
 		`'refresh_tokens UPDATE revoked_at'`,
+		`'refresh_tokens UPDATE device_id'`,
 		`'devices UPDATE note'`,
 		`has_table_privilege(current_user, c.oid, 'DELETE')`,
 	} {

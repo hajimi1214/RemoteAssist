@@ -145,10 +145,10 @@ export class SignalingClient {
     return this.request("/api/v1/admin/status",{},accessToken);
   }
 
-  async registerDevice(accessToken: string, device: Pick<Device, "deviceName" | "deviceFingerprint" | "osName" | "appVersion">): Promise<Device> {
+  async registerDevice(accessToken: string, refreshToken: string, device: Pick<Device, "deviceName" | "deviceFingerprint" | "osName" | "appVersion">): Promise<Device> {
     const body = await this.request<{ device: Device }>("/api/v1/devices/register", {
       method: "POST",
-      body: JSON.stringify(device)
+      body: JSON.stringify({ ...device, refreshToken })
     }, accessToken);
     return body.device;
   }

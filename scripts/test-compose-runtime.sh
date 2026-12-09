@@ -231,13 +231,13 @@ verify_migrations() {
 	local migrations expected_migrations
 	require_project_ownership
 	migrations="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
-	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql'
+	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql\nmigrations/004_device_bound_refresh_tokens.sql'
 	if [[ "$migrations" != "$expected_migrations" ]]; then
 		printf 'FAIL signaling migration records did not match the expected set\n' >&2
 		exit 1
 	fi
 
-	printf 'PASS signaling migration records 001–003\n'
+	printf 'PASS signaling migration records 001–004\n'
 }
 
 verify_runtime_database_permissions() {

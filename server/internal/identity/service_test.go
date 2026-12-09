@@ -80,6 +80,210 @@ func TestRegisterLoginRefreshAndDeviceFlow(t *testing.T) {
 	}
 }
 
+func TestRevokeDeviceOnlyRevokesItsBoundRefreshTokens(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 7, 0, 0, 0, 0, time.UTC)
+	store := NewMemoryStore()
+	service, err := NewService(store, ServiceConfig{
+		AccessSecret:       "01234567890123456789012345678901",
+		RefreshSecret:      "abcdefghijklmnopqrstuvwxyz123456",
+		AccessTTL:          time.Minute,
+		RefreshTTL:         time.Hour,
+		DeviceOfflineAfter: 2 * time.Minute,
+		Now:                func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authA, err := service.Register(ctx, "devicea", "devicea@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceA, err := service.RegisterDevice(ctx, authA.AccessToken, "Device A", "device-a-fingerprint", "Windows", "1.0.0", authA.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authB, err := service.Login(ctx, "devicea", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceB, err := service.RegisterDevice(ctx, authB.AccessToken, "Device B", "device-b-fingerprint", "Windows", "1.0.0", authB.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.RevokeDevice(ctx, authA.AccessToken, deviceA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Refresh(ctx, authA.RefreshToken); err != ErrUnauthorized {
+		t.Fatalf("revoked device refresh succeeded or returned the wrong error: %v", err)
+	}
+
+	devices, err := service.ListDevices(ctx, authB.AccessToken, deviceB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].ID != deviceB.ID {
+		t.Fatalf("revoking device A changed the remaining device list: %#v", devices)
+	}
+
+	rotatedB, err := service.Refresh(ctx, authB.RefreshToken)
+	if err != nil {
+		t.Fatalf("device B refresh token was revoked with device A: %v", err)
+	}
+	storedB, err := store.GetRefreshTokenByHash(ctx, HashRefreshToken(rotatedB.RefreshToken, "abcdefghijklmnopqrstuvwxyz123456"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedB.DeviceID != deviceB.ID {
+		t.Fatalf("refresh rotation lost device binding: got %q, want %q", storedB.DeviceID, deviceB.ID)
+	}
+	if err := service.RevokeDevice(ctx, authA.AccessToken, deviceB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Refresh(ctx, rotatedB.RefreshToken); err != ErrUnauthorized {
+		t.Fatalf("rotated device B token survived revocation: %v", err)
+	}
+}
+
+func TestLegacyUnboundRefreshTokensAreRevokedWithDevice(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewService(NewMemoryStore(), ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	auth, err := service.Register(ctx, "legacydevice", "legacydevice@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := service.RegisterDevice(ctx, auth.AccessToken, "Legacy Device", "legacy-device-fingerprint", "Windows", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeDevice(ctx, auth.AccessToken, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Refresh(ctx, auth.RefreshToken); err != ErrUnauthorized {
+		t.Fatalf("legacy unbound refresh token remained valid after device revocation: %v", err)
+	}
+}
+
+func TestDeviceRegistrationCannotReactivateRevokedDeviceWithOldRequest(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewService(NewMemoryStore(), ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := service.Register(ctx, "revokeddevice", "revokeddevice@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := service.RegisterDevice(ctx, auth.AccessToken, "Revoked Device", "revoked-device-fingerprint", "Windows", "1.0.0", auth.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeDevice(ctx, auth.AccessToken, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterDevice(ctx, auth.AccessToken, "Revoked Device", "revoked-device-fingerprint", "Windows", "1.0.0"); err == nil {
+		t.Fatal("old-style registration without a refresh token reactivated the revoked device")
+	}
+	devices, err := service.ListDevices(ctx, auth.AccessToken, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 0 {
+		t.Fatalf("revoked device appeared after rejected old-style registration: %#v", devices)
+	}
+}
+
+func TestUpsertDeviceWithoutTokenCannotReactivateRevokedFingerprint(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	device := Device{
+		ID:                "device-revoked",
+		UserID:            "owner",
+		DeviceName:        "Revoked device",
+		DeviceFingerprint: "revoked-fingerprint",
+		OSName:            "Windows",
+		AppVersion:        "1.0.0",
+		LastSeenAt:        time.Now().UTC(),
+		CreatedAt:         time.Now().UTC(),
+	}
+	if _, err := store.UpsertDevice(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RevokeDeviceAndTokens(ctx, device.UserID, device.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	device.ID = "device-new-registration"
+	if _, err := store.UpsertDevice(ctx, device); err == nil {
+		t.Fatal("token-free upsert reactivated a revoked device fingerprint")
+	}
+	devices, err := store.ListDevices(ctx, device.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 0 {
+		t.Fatalf("token-free upsert changed revoked device visibility: %#v", devices)
+	}
+}
+
+func TestFailedRefreshTokenBindingDoesNotReactivateRevokedDevice(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewService(NewMemoryStore(), ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := service.Register(ctx, "bindingowner", "bindingowner@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := service.RegisterDevice(ctx, owner.AccessToken, "Revoked Device", "binding-device-fingerprint", "Windows", "1.0.0", owner.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeDevice(ctx, owner.AccessToken, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := service.Register(ctx, "bindingforeign", "bindingforeign@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name         string
+		refreshToken string
+	}{
+		{name: "foreign token", refreshToken: foreign.RefreshToken},
+		{name: "revoked token", refreshToken: owner.RefreshToken},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := service.RegisterDevice(ctx, owner.AccessToken, "Revoked Device", "binding-device-fingerprint", "Windows", "1.0.0", test.refreshToken); err == nil {
+				t.Fatal("invalid refresh token reactivated the revoked device")
+			}
+			devices, err := service.ListDevices(ctx, owner.AccessToken, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(devices) != 0 {
+				t.Fatalf("failed token binding changed revoked device state: %#v", devices)
+			}
+		})
+	}
+}
+
 func TestRegisterNormalizesUsernameCaseAndRejectsCaseFoldedDuplicate(t *testing.T) {
 	service, err := NewService(NewMemoryStore(), ServiceConfig{
 		AccessSecret:  "01234567890123456789012345678901",

@@ -48,8 +48,8 @@ func runtimePermissionStatements(role string) ([]string, error) {
 		`GRANT USAGE ON SCHEMA public TO ` + quotedRole,
 		`GRANT SELECT ON TABLE public.users, public.refresh_tokens, public.devices, public.schema_migrations TO ` + quotedRole,
 		`GRANT INSERT (id, username, email, password_hash, created_at, updated_at, disabled_at) ON TABLE public.users TO ` + quotedRole,
-		`GRANT INSERT (id, user_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
-		`GRANT UPDATE (revoked_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
+		`GRANT INSERT (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
+		`GRANT UPDATE (device_id, revoked_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
 		`GRANT INSERT (id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at) ON TABLE public.devices TO ` + quotedRole,
 		`GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE public.devices TO ` + quotedRole,
 		`GRANT INSERT (id, user_id, device_id, event_type, metadata_json, created_at) ON TABLE public.audit_logs TO ` + quotedRole,
@@ -291,12 +291,12 @@ WHERE (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM runtime_role))
           AND NOT (
               (acl.privilege_type = 'INSERT' AND (
                   (acl.relname = 'users' AND acl.column_name IN ('id', 'username', 'email', 'password_hash', 'created_at', 'updated_at', 'disabled_at'))
-                  OR (acl.relname = 'refresh_tokens' AND acl.column_name IN ('id', 'user_id', 'token_hash', 'expires_at', 'revoked_at', 'created_at'))
+                  OR (acl.relname = 'refresh_tokens' AND acl.column_name IN ('id', 'user_id', 'device_id', 'token_hash', 'expires_at', 'revoked_at', 'created_at'))
                   OR (acl.relname = 'devices' AND acl.column_name IN ('id', 'user_id', 'device_name', 'device_fingerprint', 'os_name', 'app_version', 'note', 'last_seen_at', 'created_at', 'revoked_at'))
                   OR (acl.relname = 'audit_logs' AND acl.column_name IN ('id', 'user_id', 'device_id', 'event_type', 'metadata_json', 'created_at'))
               ))
               OR (acl.privilege_type = 'UPDATE' AND (
-                  (acl.relname = 'refresh_tokens' AND acl.column_name = 'revoked_at')
+                  (acl.relname = 'refresh_tokens' AND acl.column_name IN ('device_id', 'revoked_at'))
                   OR (acl.relname = 'devices' AND acl.column_name IN ('device_name', 'os_name', 'app_version', 'note', 'last_seen_at', 'revoked_at'))
               ))
           )
@@ -400,6 +400,7 @@ WITH required(privilege, granted) AS (
     UNION ALL SELECT 'users INSERT disabled_at', has_column_privilege(current_user, 'public.users', 'disabled_at', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT id', has_column_privilege(current_user, 'public.refresh_tokens', 'id', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT user_id', has_column_privilege(current_user, 'public.refresh_tokens', 'user_id', 'INSERT')
+    UNION ALL SELECT 'refresh_tokens INSERT device_id', has_column_privilege(current_user, 'public.refresh_tokens', 'device_id', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT token_hash', has_column_privilege(current_user, 'public.refresh_tokens', 'token_hash', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT expires_at', has_column_privilege(current_user, 'public.refresh_tokens', 'expires_at', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT revoked_at', has_column_privilege(current_user, 'public.refresh_tokens', 'revoked_at', 'INSERT')
@@ -421,6 +422,7 @@ WITH required(privilege, granted) AS (
     UNION ALL SELECT 'audit_logs INSERT metadata_json', has_column_privilege(current_user, 'public.audit_logs', 'metadata_json', 'INSERT')
     UNION ALL SELECT 'audit_logs INSERT created_at', has_column_privilege(current_user, 'public.audit_logs', 'created_at', 'INSERT')
     UNION ALL SELECT 'refresh_tokens UPDATE revoked_at', has_column_privilege(current_user, 'public.refresh_tokens', 'revoked_at', 'UPDATE')
+    UNION ALL SELECT 'refresh_tokens UPDATE device_id', has_column_privilege(current_user, 'public.refresh_tokens', 'device_id', 'UPDATE')
     UNION ALL SELECT 'devices UPDATE device_name', has_column_privilege(current_user, 'public.devices', 'device_name', 'UPDATE')
     UNION ALL SELECT 'devices UPDATE os_name', has_column_privilege(current_user, 'public.devices', 'os_name', 'UPDATE')
     UNION ALL SELECT 'devices UPDATE app_version', has_column_privilege(current_user, 'public.devices', 'app_version', 'UPDATE')

@@ -79,7 +79,7 @@ func (s *Service) Register(ctx context.Context, username, email, password string
 		return AuthResult{}, err
 	}
 	_ = s.audit(ctx, user.ID, "", "auth.register", "{}")
-	return s.issueTokens(ctx, user)
+	return s.issueTokens(ctx, user, "")
 }
 
 func (s *Service) Login(ctx context.Context, login, password string) (AuthResult, error) {
@@ -88,7 +88,7 @@ func (s *Service) Login(ctx context.Context, login, password string) (AuthResult
 		return AuthResult{}, ErrInvalidCredentials
 	}
 	_ = s.audit(ctx, user.ID, "", "auth.login", "{}")
-	return s.issueTokens(ctx, user)
+	return s.issueTokens(ctx, user, "")
 }
 
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult, error) {
@@ -104,7 +104,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult,
 	if err != nil || user.DisabledAt != nil {
 		return AuthResult{}, ErrUnauthorized
 	}
-	return s.issueTokens(ctx, user)
+	return s.issueTokens(ctx, user, stored.DeviceID)
 }
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
@@ -140,10 +140,13 @@ func (s *Service) RequireAdmin(ctx context.Context, accessToken string) (User, e
 	return user, nil
 }
 
-func (s *Service) RegisterDevice(ctx context.Context, accessToken, name, fingerprint, osName, appVersion string) (Device, error) {
+func (s *Service) RegisterDevice(ctx context.Context, accessToken, name, fingerprint, osName, appVersion string, refreshTokens ...string) (Device, error) {
 	user, err := s.Me(ctx, accessToken)
 	if err != nil {
 		return Device{}, err
+	}
+	if len(refreshTokens) > 1 {
+		return Device{}, ErrInvalidInput
 	}
 	name = strings.TrimSpace(name)
 	fingerprint = strings.TrimSpace(fingerprint)
@@ -161,7 +164,11 @@ func (s *Service) RegisterDevice(ctx context.Context, accessToken, name, fingerp
 		LastSeenAt:        now,
 		CreatedAt:         now,
 	}
-	created, err := s.store.UpsertDevice(ctx, device)
+	refreshTokenHash := ""
+	if len(refreshTokens) == 1 && refreshTokens[0] != "" {
+		refreshTokenHash = HashRefreshToken(refreshTokens[0], s.cfg.RefreshSecret)
+	}
+	created, err := s.store.RegisterDevice(ctx, device, refreshTokenHash, now)
 	if err == nil {
 		_ = s.audit(ctx, user.ID, created.ID, "device.register", "{}")
 	}
@@ -206,10 +213,9 @@ func (s *Service) RevokeDevice(ctx context.Context, accessToken, deviceID string
 		return err
 	}
 	now := s.cfg.Now()
-	if err := s.store.RevokeDevice(ctx, user.ID, deviceID, now); err != nil {
+	if err := s.store.RevokeDeviceAndTokens(ctx, user.ID, deviceID, now); err != nil {
 		return err
 	}
-	_ = s.store.RevokeRefreshTokensForDevice(ctx, user.ID, deviceID, now)
 	return s.audit(ctx, user.ID, deviceID, "device.revoke", "{}")
 }
 
@@ -262,7 +268,7 @@ func (s *Service) LiveDevicePair(ctx context.Context, userID, hostDeviceID, cont
 	return *host, *controller, nil
 }
 
-func (s *Service) issueTokens(ctx context.Context, user User) (AuthResult, error) {
+func (s *Service) issueTokens(ctx context.Context, user User, deviceID string) (AuthResult, error) {
 	now := s.cfg.Now()
 	access, err := NewAccessToken(user, s.cfg.AccessSecret, s.cfg.AccessTTL, now)
 	if err != nil {
@@ -275,6 +281,7 @@ func (s *Service) issueTokens(ctx context.Context, user User) (AuthResult, error
 	stored := RefreshToken{
 		ID:        newID("rft"),
 		UserID:    user.ID,
+		DeviceID:  deviceID,
 		TokenHash: HashRefreshToken(refresh, s.cfg.RefreshSecret),
 		ExpiresAt: now.Add(s.cfg.RefreshTTL),
 		CreatedAt: now,

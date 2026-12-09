@@ -45,6 +45,7 @@ type Device struct {
 type RefreshToken struct {
 	ID        string
 	UserID    string
+	DeviceID  string
 	TokenHash string
 	ExpiresAt time.Time
 	RevokedAt *time.Time
@@ -69,7 +70,8 @@ type Store interface {
 	GetRefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error)
 	ConsumeRefreshToken(ctx context.Context, tokenHash string, when time.Time) (RefreshToken, error)
 	RevokeRefreshToken(ctx context.Context, tokenHash string, when time.Time) error
-	RevokeRefreshTokensForDevice(ctx context.Context, userID, deviceID string, when time.Time) error
+	RevokeDeviceAndTokens(ctx context.Context, userID, deviceID string, when time.Time) error
+	RegisterDevice(ctx context.Context, device Device, refreshTokenHash string, when time.Time) (Device, error)
 	UpsertDevice(ctx context.Context, device Device) (Device, error)
 	ListDevices(ctx context.Context, userID string) ([]Device, error)
 	UpdateDeviceNote(ctx context.Context, userID, deviceID, note string) (Device, error)

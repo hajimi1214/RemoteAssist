@@ -267,7 +267,7 @@ export function App() {
           return;
         }
         if(!controllerOnly){try{localInfo.deviceName=await invoke<string>("local_device_name");}catch{}}
-        const registered = await signaling.registerDevice(activeAuth.accessToken, localInfo);
+        const registered = await signaling.registerDevice(activeAuth.accessToken, activeAuth.refreshToken, localInfo);
         if (cancelled || authRef.current !== auth) return;
         const registrationEpoch = deviceRefreshEpochs.current.beginRequest();
         try {

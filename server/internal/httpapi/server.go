@@ -206,11 +206,12 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceFingerprint string `json:"deviceFingerprint"`
 		OSName            string `json:"osName"`
 		AppVersion        string `json:"appVersion"`
+		RefreshToken      string `json:"refreshToken"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	device, err := s.identity.RegisterDevice(r.Context(), bearerToken(r), req.DeviceName, req.DeviceFingerprint, req.OSName, req.AppVersion)
+	device, err := s.identity.RegisterDevice(r.Context(), bearerToken(r), req.DeviceName, req.DeviceFingerprint, req.OSName, req.AppVersion, req.RefreshToken)
 	if err != nil {
 		writeIdentityError(w, err)
 		return

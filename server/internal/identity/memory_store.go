@@ -80,6 +80,12 @@ func (s *MemoryStore) GetUserByID(_ context.Context, id string) (User, error) {
 func (s *MemoryStore) CreateRefreshToken(_ context.Context, token RefreshToken) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if token.DeviceID != "" {
+		device, ok := s.devices[token.DeviceID]
+		if !ok || device.UserID != token.UserID || device.RevokedAt != nil {
+			return ErrRevoked
+		}
+	}
 	s.refreshTokens[token.TokenHash] = token
 	return nil
 }
@@ -118,34 +124,56 @@ func (s *MemoryStore) RevokeRefreshToken(_ context.Context, tokenHash string, wh
 	return nil
 }
 
-func (s *MemoryStore) RevokeRefreshTokensForDevice(_ context.Context, userID, _ string, when time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for hash, token := range s.refreshTokens {
-		if token.UserID == userID && token.RevokedAt == nil {
-			token.RevokedAt = &when
-			s.refreshTokens[hash] = token
-		}
-	}
-	return nil
+func (s *MemoryStore) UpsertDevice(ctx context.Context, device Device) (Device, error) {
+	return s.RegisterDevice(ctx, device, "", device.LastSeenAt)
 }
 
-func (s *MemoryStore) UpsertDevice(_ context.Context, device Device) (Device, error) {
+func (s *MemoryStore) RegisterDevice(_ context.Context, device Device, refreshTokenHash string, when time.Time) (Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	key := device.UserID + "|" + device.DeviceFingerprint
-	if existingID := s.deviceByFP[key]; existingID != "" {
-		existing := s.devices[existingID]
+	existingID := s.deviceByFP[key]
+	targetID := device.ID
+	var existing Device
+	if existingID != "" {
+		targetID = existingID
+		existing = s.devices[existingID]
+	}
+
+	var token RefreshToken
+	if refreshTokenHash != "" {
+		var ok bool
+		token, ok = s.refreshTokens[refreshTokenHash]
+		if !ok || token.UserID != device.UserID || token.RevokedAt != nil || !when.Before(token.ExpiresAt) {
+			return Device{}, ErrUnauthorized
+		}
+		if token.DeviceID != "" && token.DeviceID != targetID {
+			return Device{}, ErrConflict
+		}
+		if existing.RevokedAt != nil && token.DeviceID == targetID {
+			return Device{}, ErrRevoked
+		}
+	} else if existing.RevokedAt != nil {
+		// Older clients may register new devices, but cannot reactivate a revoked one.
+		return Device{}, ErrRevoked
+	}
+
+	if existingID != "" {
 		existing.DeviceName = device.DeviceName
 		existing.OSName = device.OSName
 		existing.AppVersion = device.AppVersion
 		existing.LastSeenAt = device.LastSeenAt
 		existing.RevokedAt = nil
-		s.devices[existing.ID] = existing
-		return existing, nil
+		device = existing
+	} else {
+		s.devices[device.ID] = device
+		s.deviceByFP[key] = device.ID
 	}
-	s.devices[device.ID] = device
-	s.deviceByFP[key] = device.ID
+	if refreshTokenHash != "" {
+		token.DeviceID = targetID
+		s.refreshTokens[refreshTokenHash] = token
+	}
 	return device, nil
 }
 
@@ -173,16 +201,26 @@ func (s *MemoryStore) UpdateDeviceNote(_ context.Context, userID, deviceID, note
 	return device, nil
 }
 
-func (s *MemoryStore) RevokeDevice(_ context.Context, userID, deviceID string, when time.Time) error {
+func (s *MemoryStore) RevokeDeviceAndTokens(_ context.Context, userID, deviceID string, when time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	device, ok := s.devices[deviceID]
-	if !ok || device.UserID != userID {
+	if !ok || device.UserID != userID || device.RevokedAt != nil {
 		return ErrNotFound
 	}
 	device.RevokedAt = &when
 	s.devices[deviceID] = device
+	for hash, token := range s.refreshTokens {
+		if token.UserID == userID && token.RevokedAt == nil && (token.DeviceID == deviceID || token.DeviceID == "") {
+			token.RevokedAt = &when
+			s.refreshTokens[hash] = token
+		}
+	}
 	return nil
+}
+
+func (s *MemoryStore) RevokeDevice(ctx context.Context, userID, deviceID string, when time.Time) error {
+	return s.RevokeDeviceAndTokens(ctx, userID, deviceID, when)
 }
 
 func (s *MemoryStore) HeartbeatDevice(_ context.Context, userID, deviceID string, when time.Time) (Device, error) {

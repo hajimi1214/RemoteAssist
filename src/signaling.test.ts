@@ -74,6 +74,58 @@ test("updateDevice sends the authenticated patch contract and returns its device
   }
 });
 
+test("registerDevice binds the current refresh token without placing it in the URL or authorization header", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const device = {
+    id: "device-1",
+    userId: "user-1",
+    deviceName: "Workstation",
+    deviceFingerprint: "fingerprint-1",
+    osName: "Windows",
+    appVersion: "1.0.0",
+    note: "",
+    lastSeenAt: "2026-12-09T00:00:00Z",
+    online: true,
+    current: true,
+  };
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ device }), {
+      status: 201,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    await signaling.registerDevice("device-access-token", "current-refresh-token", {
+      deviceName: "Workstation",
+      deviceFingerprint: "fingerprint-1",
+      osName: "Windows",
+      appVersion: "1.0.0",
+    });
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://assist.example.test/api/v1/devices/register");
+    assert.equal(calls[0].url.includes("current-refresh-token"), false);
+    assert.equal(calls[0].init?.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+      deviceName: "Workstation",
+      deviceFingerprint: "fingerprint-1",
+      osName: "Windows",
+      appVersion: "1.0.0",
+      refreshToken: "current-refresh-token",
+    });
+    assert.equal(new Headers(calls[0].init?.headers).get("Authorization"), "Bearer device-access-token");
+    assert.equal(new Headers(calls[0].init?.headers).has("Cookie"), false);
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("revokeDevice sends an authenticated DELETE with an encoded device ID", async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; init?: RequestInit }> = [];

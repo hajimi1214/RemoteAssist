@@ -87,15 +87,36 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (User, error
 }
 
 func (s *PostgresStore) CreateRefreshToken(ctx context.Context, token RefreshToken) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		token.ID, token.UserID, token.TokenHash, token.ExpiresAt, token.RevokedAt, token.CreatedAt)
-	return mapSQLError(err)
+	if token.DeviceID == "" {
+		_, err := s.db.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+			token.ID, token.UserID, token.TokenHash, token.ExpiresAt, token.RevokedAt, token.CreatedAt)
+		return mapSQLError(err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var deviceID string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL FOR SHARE`, token.DeviceID, token.UserID).Scan(&deviceID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRevoked
+		}
+		return mapSQLError(err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		token.ID, token.UserID, token.DeviceID, token.TokenHash, token.ExpiresAt, token.RevokedAt, token.CreatedAt)
+	if err != nil {
+		return mapSQLError(err)
+	}
+	return tx.Commit()
 }
 
 func (s *PostgresStore) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, user_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens WHERE token_hash=$1`, tokenHash)
+	row := s.db.QueryRowContext(ctx, `SELECT id, user_id, device_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens WHERE token_hash=$1`, tokenHash)
 	var token RefreshToken
-	if err := row.Scan(&token.ID, &token.UserID, &token.TokenHash, &token.ExpiresAt, &token.RevokedAt, &token.CreatedAt); err != nil {
+	if err := scanRefreshToken(row, &token); err != nil {
 		return RefreshToken{}, mapSQLError(err)
 	}
 	return token, nil
@@ -106,9 +127,9 @@ func (s *PostgresStore) ConsumeRefreshToken(ctx context.Context, tokenHash strin
 UPDATE refresh_tokens
 SET revoked_at=$2
 WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at > $2
-RETURNING id, user_id, token_hash, expires_at, revoked_at, created_at`, tokenHash, when)
+RETURNING id, user_id, device_id, token_hash, expires_at, revoked_at, created_at`, tokenHash, when)
 	var token RefreshToken
-	if err := row.Scan(&token.ID, &token.UserID, &token.TokenHash, &token.ExpiresAt, &token.RevokedAt, &token.CreatedAt); err != nil {
+	if err := scanRefreshToken(row, &token); err != nil {
 		return RefreshToken{}, mapSQLError(err)
 	}
 	return token, nil
@@ -119,20 +140,88 @@ func (s *PostgresStore) RevokeRefreshToken(ctx context.Context, tokenHash string
 	return mapSQLError(err)
 }
 
-func (s *PostgresStore) RevokeRefreshTokensForDevice(ctx context.Context, userID, _ string, when time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL`, when, userID)
-	return mapSQLError(err)
+func (s *PostgresStore) UpsertDevice(ctx context.Context, device Device) (Device, error) {
+	return s.RegisterDevice(ctx, device, "", device.LastSeenAt)
 }
 
-func (s *PostgresStore) UpsertDevice(ctx context.Context, device Device) (Device, error) {
-	row := s.db.QueryRowContext(ctx, `
+func (s *PostgresStore) RegisterDevice(ctx context.Context, device Device, refreshTokenHash string, when time.Time) (Device, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Device{}, err
+	}
+	defer tx.Rollback()
+
+	var targetID string
+	var existingRevokedAt sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT id, revoked_at FROM devices WHERE user_id=$1 AND device_fingerprint=$2 FOR UPDATE`, device.UserID, device.DeviceFingerprint).Scan(&targetID, &existingRevokedAt)
+	existing := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Device{}, mapSQLError(err)
+	}
+	if !existing {
+		targetID = device.ID
+	}
+
+	var tokenDeviceID sql.NullString
+	if refreshTokenHash != "" {
+		var tokenUserID string
+		var tokenExpiresAt time.Time
+		var tokenRevokedAt sql.NullTime
+		err = tx.QueryRowContext(ctx, `SELECT user_id, device_id, expires_at, revoked_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE`, refreshTokenHash).Scan(&tokenUserID, &tokenDeviceID, &tokenExpiresAt, &tokenRevokedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Device{}, ErrUnauthorized
+		}
+		if err != nil {
+			return Device{}, mapSQLError(err)
+		}
+		if tokenUserID != device.UserID || tokenRevokedAt.Valid || !when.Before(tokenExpiresAt) {
+			return Device{}, ErrUnauthorized
+		}
+		if tokenDeviceID.Valid && tokenDeviceID.String != targetID {
+			return Device{}, ErrConflict
+		}
+		if existingRevokedAt.Valid && tokenDeviceID.Valid {
+			return Device{}, ErrRevoked
+		}
+	} else if existingRevokedAt.Valid {
+		// Older clients may register new devices, but cannot reactivate a revoked one.
+		return Device{}, ErrRevoked
+	}
+
+	row := tx.QueryRowContext(ctx, `
 INSERT INTO devices (id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)
 ON CONFLICT (user_id, device_fingerprint) DO UPDATE
 SET device_name=EXCLUDED.device_name, os_name=EXCLUDED.os_name, app_version=EXCLUDED.app_version, last_seen_at=EXCLUDED.last_seen_at, revoked_at=NULL
+WHERE devices.revoked_at IS NULL OR $10
 RETURNING id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at`,
-		device.ID, device.UserID, device.DeviceName, device.DeviceFingerprint, device.OSName, device.AppVersion, device.Note, device.LastSeenAt, device.CreatedAt)
-	return scanDevice(row)
+		device.ID, device.UserID, device.DeviceName, device.DeviceFingerprint, device.OSName, device.AppVersion, device.Note, device.LastSeenAt, device.CreatedAt, refreshTokenHash != "")
+	created, err := scanDevice(row)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Device{}, ErrRevoked
+		}
+		return Device{}, err
+	}
+	if refreshTokenHash != "" {
+		if !tokenDeviceID.Valid {
+			result, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET device_id=$1 WHERE token_hash=$2 AND user_id=$3 AND device_id IS NULL AND revoked_at IS NULL AND expires_at>$4`, created.ID, refreshTokenHash, device.UserID, when)
+			if err != nil {
+				return Device{}, mapSQLError(err)
+			}
+			rows, err := result.RowsAffected()
+			if err != nil {
+				return Device{}, err
+			}
+			if rows != 1 {
+				return Device{}, ErrUnauthorized
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Device{}, err
+	}
+	return created, nil
 }
 
 func (s *PostgresStore) ListDevices(ctx context.Context, userID string) ([]Device, error) {
@@ -157,16 +246,31 @@ func (s *PostgresStore) UpdateDeviceNote(ctx context.Context, userID, deviceID, 
 	return scanDevice(row)
 }
 
-func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID string, when time.Time) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE devices SET revoked_at=$1 WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL`, when, deviceID, userID)
+func (s *PostgresStore) RevokeDeviceAndTokens(ctx context.Context, userID, deviceID string, when time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE devices SET revoked_at=$1 WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL`, when, deviceID, userID)
 	if err != nil {
 		return mapSQLError(err)
 	}
-	rows, _ := result.RowsAffected()
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if rows == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL AND (device_id=$3 OR device_id IS NULL)`, when, userID, deviceID); err != nil {
+		return mapSQLError(err)
+	}
+	return tx.Commit()
+}
+
+func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID string, when time.Time) error {
+	return s.RevokeDeviceAndTokens(ctx, userID, deviceID, when)
 }
 
 func (s *PostgresStore) HeartbeatDevice(ctx context.Context, userID, deviceID string, when time.Time) (Device, error) {
@@ -198,6 +302,17 @@ func scanDevice(row scanner) (Device, error) {
 		return Device{}, mapSQLError(err)
 	}
 	return device, nil
+}
+
+func scanRefreshToken(row scanner, token *RefreshToken) error {
+	var deviceID sql.NullString
+	if err := row.Scan(&token.ID, &token.UserID, &deviceID, &token.TokenHash, &token.ExpiresAt, &token.RevokedAt, &token.CreatedAt); err != nil {
+		return err
+	}
+	if deviceID.Valid {
+		token.DeviceID = deviceID.String
+	}
+	return nil
 }
 
 func mapSQLError(err error) error {

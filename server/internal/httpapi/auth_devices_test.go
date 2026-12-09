@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"remoteassist/server/internal/session"
@@ -71,6 +72,124 @@ func TestAuthAndDeviceEndpoints(t *testing.T) {
 	app.ServeHTTP(deleteResp, req)
 	if deleteResp.Code != http.StatusOK {
 		t.Fatalf("delete status=%d body=%s", deleteResp.Code, deleteResp.Body.String())
+	}
+}
+
+func TestDeviceRevocationKeepsAnotherDevicesRefreshSession(t *testing.T) {
+	app := testServer()
+	deviceAAuth := registerTestUser(t, app)
+	deviceA := registerTestDevice(t, app, deviceAAuth.AccessToken, "Device A", "device-a", deviceAAuth.RefreshToken)
+
+	login := httptest.NewRecorder()
+	app.ServeHTTP(login, jsonReq(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"login":    "bob",
+		"password": "correct horse battery",
+	}))
+	if login.Code != http.StatusOK {
+		t.Fatalf("second device login status=%d body=%s", login.Code, login.Body.String())
+	}
+	var deviceBAuth struct {
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+	}
+	if err := json.Unmarshal(login.Body.Bytes(), &deviceBAuth); err != nil {
+		t.Fatal(err)
+	}
+	registerB := httptest.NewRecorder()
+	registerBRequest := jsonReq(http.MethodPost, "/api/v1/devices/register", map[string]string{
+		"deviceName":        "Device B",
+		"deviceFingerprint": "device-b",
+		"osName":            "Windows",
+		"appVersion":        "1.0.0",
+		"refreshToken":      deviceBAuth.RefreshToken,
+	})
+	registerBRequest.Header.Set("Authorization", "Bearer "+deviceBAuth.AccessToken)
+	app.ServeHTTP(registerB, registerBRequest)
+	if registerB.Code != http.StatusCreated {
+		t.Fatalf("second device registration status=%d body=%s", registerB.Code, registerB.Body.String())
+	}
+	if strings.Contains(registerB.Body.String(), deviceBAuth.RefreshToken) {
+		t.Fatal("device registration response exposed the refresh token")
+	}
+	var deviceBBody struct {
+		Device struct {
+			ID string `json:"id"`
+		} `json:"device"`
+	}
+	if err := json.Unmarshal(registerB.Body.Bytes(), &deviceBBody); err != nil {
+		t.Fatal(err)
+	}
+	deviceB := deviceBBody.Device.ID
+
+	revokeA := httptest.NewRecorder()
+	revokeRequest := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/"+deviceA, nil)
+	revokeRequest.Header.Set("Authorization", "Bearer "+deviceAAuth.AccessToken)
+	app.ServeHTTP(revokeA, revokeRequest)
+	if revokeA.Code != http.StatusOK {
+		t.Fatalf("device A revocation status=%d body=%s", revokeA.Code, revokeA.Body.String())
+	}
+
+	refreshA := httptest.NewRecorder()
+	app.ServeHTTP(refreshA, jsonReq(http.MethodPost, "/api/v1/auth/refresh", map[string]string{"refreshToken": deviceAAuth.RefreshToken}))
+	if refreshA.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked device A refresh status=%d body=%s", refreshA.Code, refreshA.Body.String())
+	}
+	refreshB := httptest.NewRecorder()
+	app.ServeHTTP(refreshB, jsonReq(http.MethodPost, "/api/v1/auth/refresh", map[string]string{"refreshToken": deviceBAuth.RefreshToken}))
+	if refreshB.Code != http.StatusOK {
+		t.Fatalf("unrevoked device B refresh status=%d body=%s", refreshB.Code, refreshB.Body.String())
+	}
+	var rotatedB struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if err := json.Unmarshal(refreshB.Body.Bytes(), &rotatedB); err != nil {
+		t.Fatal(err)
+	}
+	if rotatedB.RefreshToken == "" {
+		t.Fatal("device B refresh did not issue a rotated token")
+	}
+
+	devices := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/v1/devices?currentDeviceId="+deviceB, nil)
+	listRequest.Header.Set("Authorization", "Bearer "+deviceBAuth.AccessToken)
+	app.ServeHTTP(devices, listRequest)
+	if devices.Code != http.StatusOK || !strings.Contains(devices.Body.String(), `"id":"`+deviceB+`"`) || strings.Contains(devices.Body.String(), `"id":"`+deviceA+`"`) {
+		t.Fatalf("device A revocation changed the wrong device list: status=%d body=%s", devices.Code, devices.Body.String())
+	}
+}
+
+func TestOldStyleRegistrationCannotReactivateRevokedDevice(t *testing.T) {
+	app := testServer()
+	auth := registerTestUser(t, app)
+	deviceID := registerTestDevice(t, app, auth.AccessToken, "Legacy device", "legacy-fp", auth.RefreshToken)
+
+	revoke := httptest.NewRecorder()
+	revokeRequest := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/"+deviceID, nil)
+	revokeRequest.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+	app.ServeHTTP(revoke, revokeRequest)
+	if revoke.Code != http.StatusOK {
+		t.Fatalf("device revocation status=%d body=%s", revoke.Code, revoke.Body.String())
+	}
+
+	oldStyleRegister := jsonReq(http.MethodPost, "/api/v1/devices/register", map[string]string{
+		"deviceName":        "Legacy device",
+		"deviceFingerprint": "legacy-fp",
+		"osName":            "Windows",
+		"appVersion":        "1.0.0",
+	})
+	oldStyleRegister.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+	reactivated := httptest.NewRecorder()
+	app.ServeHTTP(reactivated, oldStyleRegister)
+	if reactivated.Code == http.StatusCreated {
+		t.Fatal("old-style registration without a refresh token reactivated the revoked device")
+	}
+
+	list := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+	listRequest.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+	app.ServeHTTP(list, listRequest)
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), `"id":"`+deviceID+`"`) {
+		t.Fatalf("rejected old-style registration changed revoked device visibility: status=%d body=%s", list.Code, list.Body.String())
 	}
 }
 
@@ -208,14 +327,18 @@ func registerNamedTestUser(t *testing.T, app http.Handler, username, email strin
 	return auth
 }
 
-func registerTestDevice(t *testing.T, app http.Handler, token, name, fp string) string {
+func registerTestDevice(t *testing.T, app http.Handler, token, name, fp string, refreshTokens ...string) string {
 	t.Helper()
-	req := jsonReq(http.MethodPost, "/api/v1/devices/register", map[string]string{
+	requestBody := map[string]string{
 		"deviceName":        name,
 		"deviceFingerprint": fp,
 		"osName":            "Windows 11",
 		"appVersion":        "0.2.0",
-	})
+	}
+	if len(refreshTokens) > 0 {
+		requestBody["refreshToken"] = refreshTokens[0]
+	}
+	req := jsonReq(http.MethodPost, "/api/v1/devices/register", requestBody)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp := httptest.NewRecorder()
 	app.ServeHTTP(resp, req)

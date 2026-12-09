@@ -12,7 +12,7 @@ func TestCaseInsensitiveUserIdentityMigrationPreflightsAndAddsUniqueIndexes(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) < 3 || files[0] != "migrations/001_init.sql" || files[1] != "migrations/002_user_roles.sql" || files[2] != "migrations/003_case_insensitive_user_identity.sql" {
+	if len(files) != 4 || files[0] != "migrations/001_init.sql" || files[1] != "migrations/002_user_roles.sql" || files[2] != "migrations/003_case_insensitive_user_identity.sql" || files[3] != "migrations/004_device_bound_refresh_tokens.sql" {
 		t.Fatalf("unexpected migration order: %#v", files)
 	}
 	sql, err := migrationFS.ReadFile(files[2])
@@ -37,6 +37,27 @@ func TestCaseInsensitiveUserIdentityMigrationPreflightsAndAddsUniqueIndexes(t *t
 	} {
 		if !strings.Contains(text, required) {
 			t.Errorf("migration 003 missing %q", required)
+		}
+	}
+	deviceTokenSQL, err := migrationFS.ReadFile(files[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirroredDeviceTokenSQL, err := os.ReadFile(filepath.Join("..", "..", "migrations", filepath.Base(files[3])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(deviceTokenSQL) != string(mirroredDeviceTokenSQL) {
+		t.Fatal("device-bound refresh-token migration mirror differs from embedded migration source")
+	}
+	deviceTokenText := string(deviceTokenSQL)
+	for _, required := range []string{
+		"ADD COLUMN IF NOT EXISTS device_id TEXT REFERENCES devices(id) ON DELETE CASCADE",
+		"idx_refresh_tokens_active_device",
+		"ON refresh_tokens (user_id, device_id)",
+	} {
+		if !strings.Contains(deviceTokenText, required) {
+			t.Errorf("migration 004 missing %q", required)
 		}
 	}
 }
