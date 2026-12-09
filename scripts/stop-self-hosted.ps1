@@ -23,6 +23,17 @@ if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env f
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
 if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
 
+$dockerEngineAvailable = $false
+try {
+  docker info 1>$null 2>$null
+  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+} catch {
+  $dockerEngineAvailable = $false
+}
+if (!$dockerEngineAvailable) {
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+}
+
 $composeArguments = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile, "stop"
