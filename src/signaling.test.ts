@@ -170,6 +170,145 @@ test("revokeDevice rejects when the server does not revoke the device", async ()
   }
 });
 
+test("a protected 401 invokes recovery once and retries with the replacement access token", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; token: string | null }> = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push({ url: String(input), token: new Headers(init?.headers).get("Authorization") });
+    if (requests.length === 1) return new Response("expired", { status: 401 });
+    return new Response(JSON.stringify({ id: "session-1", code: "12345678", hostToken: "host-capability", expiresAt: "2026-12-10T12:00:00Z" }), {
+      status: 201,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    const recovered: string[] = [];
+    signaling.setUnauthorizedAccessRecovery(async failedToken => {
+      recovered.push(failedToken);
+      return "fresh-access-token";
+    });
+
+    const result = await signaling.createCodeSession("stale-access-token");
+    assert.equal(result.id, "session-1");
+    assert.deepEqual(recovered, ["stale-access-token"]);
+    assert.deepEqual(requests.map(request => request.token), [
+      "Bearer stale-access-token",
+      "Bearer fresh-access-token",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a retrying 401 is returned without invoking recovery a second time", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  let recoveryCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return new Response("still unauthorized", { status: 401 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    signaling.setUnauthorizedAccessRecovery(async () => {
+      recoveryCount += 1;
+      return "fresh-access-token";
+    });
+
+    await assert.rejects(
+      signaling.createCodeSession("stale-access-token"),
+      error => error instanceof SignalingHttpError && error.status === 401 && error.message.includes("still unauthorized"),
+    );
+    assert.equal(requestCount, 2);
+    assert.equal(recoveryCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a declined recovery after an identity or service switch leaves the original 401", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  let recoveryCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return new Response("initial unauthorized", { status: 401 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    signaling.setUnauthorizedAccessRecovery(async failedToken => {
+      recoveryCount += 1;
+      assert.equal(failedToken, "stale-access-token");
+      return null;
+    });
+
+    await assert.rejects(
+      signaling.createCodeSession("stale-access-token"),
+      error => error instanceof SignalingHttpError && error.status === 401 && error.message.includes("initial unauthorized"),
+    );
+    assert.equal(requestCount, 1);
+    assert.equal(recoveryCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a failed recovery keeps the original protected 401 and does not retry", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  let recoveryCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return new Response("initial unauthorized", { status: 401 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    signaling.setUnauthorizedAccessRecovery(async () => {
+      recoveryCount += 1;
+      throw new Error("refresh unavailable");
+    });
+
+    await assert.rejects(
+      signaling.createCodeSession("stale-access-token"),
+      error => error instanceof SignalingHttpError && error.status === 401 && error.message.includes("initial unauthorized"),
+    );
+    assert.equal(requestCount, 1);
+    assert.equal(recoveryCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("anonymous login and me validation 401s do not trigger recovery", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  let recoveryCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return new Response("unauthorized", { status: 401 });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    signaling.setUnauthorizedAccessRecovery(async () => {
+      recoveryCount += 1;
+      return "replacement-access-token";
+    });
+
+    await assert.rejects(signaling.login("alice", "test-only-password"), error => error instanceof SignalingHttpError && error.status === 401);
+    await assert.rejects(signaling.me("stale-access-token"), error => error instanceof SignalingHttpError && error.status === 401);
+    assert.equal(requestCount, 2);
+    assert.equal(recoveryCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("signaling WebSocket retains the configured HTTPS origin and upgrades to WSS", () => {
   const signaling = new SignalingClient("https://assist.example.test:8443");
 

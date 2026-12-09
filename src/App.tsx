@@ -8,6 +8,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
+import type { UnauthorizedAccessRecovery } from "./signaling";
 import { ControllerPeer, SignalMessage } from "./webrtc";
 import { readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
@@ -90,8 +91,79 @@ export function App() {
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const deviceRefreshEpochs = useRef(new DeviceRefreshEpochs());
+  const unauthorizedAccessRecoveryRef = useRef<UnauthorizedAccessRecovery>(async () => null);
+  unauthorizedAccessRecoveryRef.current = recoverUnauthorizedAccess;
 
   function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]);  setServiceStatus("Disconnected"); setView("My Devices"); }
+  async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
+    const initialAuth = authRef.current;
+    if (!initialAuth) return null;
+    const userId = initialAuth.user.id;
+    const serviceAddress = signaling.serviceURL();
+    const isCurrentIdentity = () => authRef.current?.user.id === userId && signaling.serviceURL() === serviceAddress;
+    const verifyCurrent = async (candidate: AuthResult): Promise<string | null> => {
+      try {
+        const currentUser = await signaling.me(candidate.accessToken);
+        return currentUser.id === userId && isCurrentIdentity() && authRef.current?.accessToken === candidate.accessToken
+          ? candidate.accessToken
+          : null;
+      } catch {
+        return null;
+      }
+    };
+
+    let refreshAuth = authRef.current;
+    if (!refreshAuth || !isCurrentIdentity()) return null;
+    if (refreshAuth.accessToken !== failedAccessToken) {
+      const currentToken = await verifyCurrent(refreshAuth);
+      if (currentToken) return currentToken;
+      if (!isCurrentIdentity()) return null;
+      const latestAuth = authRef.current;
+      if (!latestAuth) return null;
+      if (latestAuth.accessToken !== refreshAuth.accessToken) {
+        const latestToken = await verifyCurrent(latestAuth);
+        if (latestToken) return latestToken;
+        if (!isCurrentIdentity() || authRef.current !== latestAuth) return null;
+      }
+      refreshAuth = latestAuth;
+    }
+
+    let refreshedAuth: AuthResult;
+    try {
+      refreshedAuth = await signaling.refresh(refreshAuth.refreshToken);
+    } catch (err) {
+      if (!(err instanceof SignalingHttpError) || err.status !== 401) return null;
+      if (!isCurrentIdentity()) return null;
+      const latestAuth = authRef.current;
+      if (latestAuth !== refreshAuth) return latestAuth ? verifyCurrent(latestAuth) : null;
+      clearAccountData();
+      setNotice("登录已过期，请重新登录后继续使用。");
+      await setAuth(null).catch(() => undefined);
+      return null;
+    }
+
+    if (!isCurrentIdentity()) return null;
+    const latestAuth = authRef.current;
+    if (!latestAuth) return null;
+    if (latestAuth !== refreshAuth) return verifyCurrent(latestAuth);
+    try {
+      const refreshedUser = await signaling.me(refreshedAuth.accessToken);
+      if (refreshedUser.id !== userId || !isCurrentIdentity()) return null;
+    } catch {
+      return null;
+    }
+
+    if (!isCurrentIdentity()) return null;
+    if (authRef.current !== refreshAuth) {
+      const newerAuth = authRef.current;
+      return newerAuth ? verifyCurrent(newerAuth) : null;
+    }
+    await setAuth(refreshedAuth);
+    if (!isCurrentIdentity()) return null;
+    const persistedAuth = authRef.current;
+    if (persistedAuth?.accessToken === refreshedAuth.accessToken) return refreshedAuth.accessToken;
+    return persistedAuth ? verifyCurrent(persistedAuth) : null;
+  }
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
@@ -255,6 +327,12 @@ export function App() {
     guard(() => { if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);}else{setNotice("");}setView(next); });
   }
   useEffect(() => { headingRef.current?.focus({ preventScroll:true }); }, [view]);
+
+  useEffect(() => {
+    const recovery: UnauthorizedAccessRecovery = failedToken => unauthorizedAccessRecoveryRef.current(failedToken);
+    signaling.setUnauthorizedAccessRecovery(recovery);
+    return () => signaling.setUnauthorizedAccessRecovery(undefined);
+  }, []);
 
   useEffect(() => {
     if (!auth) return;

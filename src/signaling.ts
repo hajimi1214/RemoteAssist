@@ -38,6 +38,8 @@ export class SignalingHttpError extends Error {
   }
 }
 
+export type UnauthorizedAccessRecovery = (failedAccessToken: string) => Promise<string | null>;
+
 export interface Device {
   id: string;
   userId: string;
@@ -87,9 +89,13 @@ function validateServiceURL(baseURL: string): string {
 
 export class SignalingClient {
   private refreshFlight?: { token: string; result: Promise<AuthResult> };
+  private unauthorizedAccessRecovery?: UnauthorizedAccessRecovery;
   private readonly baseURL: string;
   constructor(baseURL = defaultBaseURL) { this.baseURL = baseURL.replace(/\/$/, ""); }
   serviceURL():string { return this.getBaseURL(); }
+  setUnauthorizedAccessRecovery(recovery?: UnauthorizedAccessRecovery): void {
+    this.unauthorizedAccessRecovery = recovery;
+  }
   async connectDevice(accessToken:string, hostDeviceId:string, controllerDeviceId:string):Promise<DirectSession> {
     return this.request(`/api/v1/devices/${encodeURIComponent(hostDeviceId)}/connect`,{method:"POST",body:JSON.stringify({controllerDeviceId})},accessToken);
   }
@@ -227,7 +233,7 @@ export class SignalingClient {
     return url.toString();
   }
 
-  private async request<T = unknown>(path: string, init: RequestInit = {}, accessToken = ""): Promise<T> {
+  private async request<T = unknown>(path: string, init: RequestInit = {}, accessToken = "", alreadyRetried = false): Promise<T> {
     const response = await fetch(`${this.getBaseURL()}${path}`, {
       ...init,
       signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
@@ -241,6 +247,16 @@ export class SignalingClient {
       }
     });
     if (!response.ok) {
+      if (response.status === 401 && accessToken && !alreadyRetried && path !== "/api/v1/auth/me" && this.unauthorizedAccessRecovery) {
+        try {
+          const recoveredToken = await this.unauthorizedAccessRecovery(accessToken);
+          if (recoveredToken && recoveredToken !== accessToken) {
+            return this.request<T>(path, init, recoveredToken, true);
+          }
+        } catch {
+          // Keep the protected request's 401 as the public failure contract.
+        }
+      }
       const error = await response.text();
       throw new SignalingHttpError(response.status, `Request failed: ${response.status} ${error}`);
     }
