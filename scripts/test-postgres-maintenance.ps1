@@ -88,6 +88,16 @@ function Assert-OnlyMaintenancePreflight([object[]]$Events) {
   }
 }
 
+function Assert-NoRestoreSideEffects([object[]]$Events, [string]$CaseName) {
+  Assert-OnlyMaintenancePreflight $Events
+  foreach ($event in $Events) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    if ($arguments[0] -ceq "cp" -or $arguments[0] -ceq "exec") {
+      throw "Restore checksum rejection invoked a Docker copy or container operation for $CaseName."
+    }
+  }
+}
+
 function Assert-PostgresOperationsPinned([object[]]$Events, [string]$ExpectedContainerId) {
   foreach ($event in $Events) {
     $arguments = @($event.args | ForEach-Object { [string]$_ })
@@ -104,6 +114,23 @@ function Assert-PostgresOperationsPinned([object[]]$Events, [string]$ExpectedCon
         throw "A PostgreSQL docker cp operation did not use the inspected container ID."
       }
     }
+  }
+}
+
+function Assert-RestoreReachedPostgreSql([object[]]$Events, [string]$CaseName) {
+  $archiveCopied = $false
+  $restoreStarted = $false
+  foreach ($event in $Events) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    if ($arguments[0] -ceq "cp") { $archiveCopied = $true }
+    $command = $arguments -join "`n"
+    if ($command.Contains("pg_restore --no-") -and $command.Contains("--single-transaction") -and
+        $command.Contains("--dbname=`"`$RESTORE_DATABASE`"")) {
+      $restoreStarted = $true
+    }
+  }
+  if (!$archiveCopied -or !$restoreStarted) {
+    throw "$CaseName did not proceed through archive copy and the transactional PostgreSQL restore."
   }
 }
 
@@ -715,8 +742,14 @@ try {
     if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $mockBackupPath)) {
       throw "Backup wrapper rejected a valid mocked custom archive."
     }
+    $mockChecksumPath = "$mockBackupPath.sha256"
+    $expectedMockChecksum = (Get-FileHash -LiteralPath $mockBackupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (!(Test-Path -LiteralPath $mockChecksumPath -PathType Leaf) -or
+        [System.IO.File]::ReadAllText($mockChecksumPath) -cne "$expectedMockChecksum`n") {
+      throw "Backup wrapper did not publish the matching SHA-256 sidecar."
+    }
     Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
-    Write-Host "PASS pg_dump invocation uses the configured database without exposing its password in process arguments"
+    Write-Host "PASS pg_dump invocation emits a matching SHA-256 sidecar without exposing credentials"
 
     $missingCopyPath = Join-Path $fixtureDirectory "missing-copy-backup.dump"
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-copy-missing"
@@ -744,12 +777,20 @@ try {
 
     $oldBackup = "old-backup-before-failed-pg-dump"
     [System.IO.File]::WriteAllText($mockBackupPath, $oldBackup, [System.Text.UTF8Encoding]::new($false))
+    $oldBackupChecksum = (Get-FileHash -LiteralPath $mockBackupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText($mockChecksumPath, "$oldBackupChecksum`n", [System.Text.UTF8Encoding]::new($false))
+    $checksumBeforeFailedBackup = [System.IO.File]::ReadAllText($mockChecksumPath)
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-failure"
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $mockBackupPath } "backup failed with exit code 9"
-    if ((Get-Content -LiteralPath $mockBackupPath -Raw) -ne $oldBackup) { throw "Failed pg_dump replaced the previous backup." }
+    if ((Get-Content -LiteralPath $mockBackupPath -Raw) -ne $oldBackup -or
+        [System.IO.File]::ReadAllText($mockChecksumPath) -cne $checksumBeforeFailedBackup) {
+      throw "Failed pg_dump replaced the previous backup or its checksum sidecar."
+    }
     $partialPath = Join-Path (Split-Path -Parent $mockBackupPath) (".{0}.{1}.partial" -f (Split-Path -Leaf $mockBackupPath),$PID)
-    if (Test-Path -LiteralPath $partialPath) { throw "Failed pg_dump left a partial backup file: $partialPath" }
-    Write-Host "PASS failed pg_dump preserves the prior backup and removes its partial file"
+    if ((Test-Path -LiteralPath $partialPath) -or (Test-Path -LiteralPath "$partialPath.sha256")) {
+      throw "Failed pg_dump left a partial backup or checksum file: $partialPath"
+    }
+    Write-Host "PASS failed pg_dump preserves prior backup/checksum and removes partial files"
 
     $concurrentBackupPath = Join-Path $fixtureDirectory "concurrent-backup.dump"
     $backupStartedPath = Join-Path $fixtureDirectory "concurrent-backup-started"
@@ -1133,6 +1174,50 @@ try {
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" } "PostgreSQL archive restore failed and its transaction was rolled back"
     $global:LASTEXITCODE = 0
     Write-Host "PASS pg_restore failure is surfaced as a rolled-back restore"
+
+    $restoreChecksumPath = "$restoreInput.sha256"
+    if (Test-Path -LiteralPath $restoreChecksumPath) {
+      throw "Legacy restore fixture unexpectedly has a checksum sidecar."
+    }
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
+    if ($LASTEXITCODE -ne 0) { throw "Legacy backup without a checksum sidecar was rejected." }
+    $legacyRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-RestoreReachedPostgreSql $legacyRestoreEvents "Legacy backup without a checksum sidecar"
+    Write-Host "PASS legacy custom archive restores without a SHA-256 sidecar"
+
+    $restoreChecksum = (Get-FileHash -LiteralPath $restoreInput -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText($restoreChecksumPath, "$restoreChecksum`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
+    if ($LASTEXITCODE -ne 0) { throw "Restore rejected a matching SHA-256 sidecar." }
+    $matchingChecksumEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-RestoreReachedPostgreSql $matchingChecksumEvents "Matching SHA-256 sidecar"
+    Write-Host "PASS matching SHA-256 sidecar permits restore"
+
+    $checksumRejectionCases = @(
+      @{ Name = "mismatching SHA-256"; Content = ("0" * 64) + "`n" },
+      @{ Name = "malformed SHA-256"; Content = "not-a-sha256`n" }
+    )
+    foreach ($checksumCase in $checksumRejectionCases) {
+      [System.IO.File]::WriteAllText($restoreChecksumPath, $checksumCase.Content, [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      $checksumFailure = @{ Caught = $false; Message = "" }
+      & {
+        try {
+          & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2"
+        } catch {
+          $checksumFailure.Caught = $true
+          $checksumFailure.Message = $_.Exception.Message
+        }
+      }
+      if (!$checksumFailure.Caught -or $checksumFailure.Message -notmatch "(?i)(checksum|sha-256)") {
+        throw "Restore did not report a checksum-specific rejection for $($checksumCase.Name)."
+      }
+      Assert-NoRestoreSideEffects @(Read-DockerMockEvents $mockEventsPath) $checksumCase.Name
+    }
+    Write-Host "PASS mismatching or malformed SHA-256 sidecar fails before Docker restore operations"
   } finally {
     $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", $previousMode, "Process")

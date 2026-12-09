@@ -38,6 +38,58 @@ if (-not (Test-PostgreSqlCustomArchive $inputPath)) {
   throw "Backup input is not a PostgreSQL custom archive produced by backup-postgres.ps1. Plain-SQL restore input is not accepted."
 }
 
+$checksumPath = "$inputPath.sha256"
+$checksumAttributes = $null
+try {
+  $checksumAttributes = [System.IO.File]::GetAttributes($checksumPath)
+} catch [System.IO.FileNotFoundException] {
+} catch [System.IO.DirectoryNotFoundException] {
+} catch {
+  throw "Backup SHA-256 sidecar could not be inspected."
+}
+if ($null -ne $checksumAttributes) {
+  if (($checksumAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
+      ($checksumAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "Backup SHA-256 sidecar must be a regular file."
+  }
+
+  $checksumStream = $null
+  try {
+    $checksumStream = [System.IO.File]::OpenRead($checksumPath)
+  } catch {
+    throw "Backup SHA-256 sidecar could not be read."
+  }
+  try {
+    if ($checksumStream.Length -notin @(65, 66)) { throw "Backup SHA-256 sidecar has an invalid format." }
+    $checksumBytes = [byte[]]::new([int]$checksumStream.Length)
+    $bytesRead = 0
+    while ($bytesRead -lt $checksumBytes.Length) {
+      $read = $checksumStream.Read($checksumBytes, $bytesRead, $checksumBytes.Length - $bytesRead)
+      if ($read -eq 0) { break }
+      $bytesRead += $read
+    }
+    if ($bytesRead -ne $checksumBytes.Length -or $checksumStream.ReadByte() -ne -1) {
+      throw "Backup SHA-256 sidecar has an invalid format."
+    }
+  } finally {
+    $checksumStream.Dispose()
+  }
+
+  $expectedChecksum = [System.Text.Encoding]::ASCII.GetString($checksumBytes)
+  if ($expectedChecksum -cnotmatch '\A[0-9a-fA-F]{64}\r?\n\z') {
+    throw "Backup SHA-256 sidecar has an invalid format."
+  }
+  $expectedChecksum = $expectedChecksum.Substring(0, 64)
+  try {
+    $actualChecksum = (Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash
+  } catch {
+    throw "Backup input could not be hashed for SHA-256 validation."
+  }
+  if ($actualChecksum -ine $expectedChecksum) {
+    throw "Backup archive SHA-256 does not match its sidecar."
+  }
+}
+
 if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
   if ($runtimeTargets.HasRunningSignaling) {
     throw "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running. Stop signaling before restoring this database."

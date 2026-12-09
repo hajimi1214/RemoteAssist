@@ -27,10 +27,12 @@ $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeA
 $containerId = $runtimeTargets.PostgresContainerId
 
 $outputPath = [System.IO.Path]::GetFullPath($Output)
+$checksumPath = "$outputPath.sha256"
 $outputDirectory = Split-Path -Parent $outputPath
 if ([string]::IsNullOrWhiteSpace($outputDirectory)) { $outputDirectory = (Get-Location).Path }
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 if (Test-Path -LiteralPath $outputPath -PathType Container) { throw "Backup output path is a directory: $outputPath" }
+if (Test-Path -LiteralPath $checksumPath -PathType Container) { throw "Backup checksum path is a directory: $checksumPath" }
 
 # Keep a lock file beside the target. The open FileShare.None handle locks the
 # path across processes and Windows sessions. The zero-byte marker stays in place
@@ -52,7 +54,16 @@ try {
 
 try {
   $temporaryPath = Join-Path $outputDirectory ".$((Split-Path -Leaf $outputPath)).$PID.partial"
-  if (Test-Path -LiteralPath $temporaryPath) { throw "Temporary backup path already exists: $temporaryPath" }
+  $temporaryChecksumPath = "$temporaryPath.sha256"
+  $previousOutputPath = "$temporaryPath.previous"
+  $ownsTemporaryPaths = $false
+  $preservePreviousOutput = $false
+  if ((Test-Path -LiteralPath $temporaryPath) -or
+      (Test-Path -LiteralPath $temporaryChecksumPath) -or
+      (Test-Path -LiteralPath $previousOutputPath)) {
+    throw "Temporary backup path already exists for output: $outputPath"
+  }
+  $ownsTemporaryPaths = $true
 
   $containerDumpPath = "/tmp/remoteassist-backup-$PID-$([Guid]::NewGuid().ToString('N')).dump"
   $arguments = @(
@@ -85,13 +96,52 @@ try {
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) { throw "PostgreSQL custom archive validation failed (exit code $exitCode)." }
 
-    [System.IO.File]::Move($temporaryPath, $outputPath, $true)
+    $checksum = (Get-FileHash -LiteralPath $temporaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText($temporaryChecksumPath, "$checksum`n", [System.Text.UTF8Encoding]::new($false))
+
+    $hadPreviousOutput = Test-Path -LiteralPath $outputPath -PathType Leaf
+    $archivePublished = $false
+    try {
+      if ($hadPreviousOutput) {
+        [System.IO.File]::Replace($temporaryPath, $outputPath, $previousOutputPath)
+      } else {
+        [System.IO.File]::Move($temporaryPath, $outputPath)
+      }
+      $archivePublished = $true
+      [System.IO.File]::Move($temporaryChecksumPath, $checksumPath, $true)
+    } catch {
+      $publishError = $_
+      $previousOutputExists = $hadPreviousOutput -and (Test-Path -LiteralPath $previousOutputPath -PathType Leaf)
+      if ($previousOutputExists -or ($archivePublished -and !$hadPreviousOutput)) {
+        try {
+          if ($previousOutputExists) {
+            [System.IO.File]::Move($previousOutputPath, $outputPath, $true)
+          } else {
+            [System.IO.File]::Delete($outputPath)
+          }
+        } catch {
+          if ($previousOutputExists -and (Test-Path -LiteralPath $previousOutputPath -PathType Leaf)) {
+            $preservePreviousOutput = $true
+            throw "Backup publication failed and rollback could not restore the previous archive; it was preserved at $previousOutputPath."
+          }
+          throw "Backup publication failed and rollback could not remove the new archive at $outputPath."
+        }
+      }
+      throw $publishError
+    }
+
     Write-Host "PostgreSQL backup written to $outputPath"
   } finally {
     if ($containerId -and $containerDumpPath) {
       & $docker.Source exec -e "BACKUP_FILE=$containerDumpPath" $containerId sh -c 'rm -f "$BACKUP_FILE"' *> $null
     }
-    Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+    if ($ownsTemporaryPaths) {
+      Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $temporaryChecksumPath -Force -ErrorAction SilentlyContinue
+      if (!$preservePreviousOutput) {
+        Remove-Item -LiteralPath $previousOutputPath -Force -ErrorAction SilentlyContinue
+      }
+    }
   }
 } finally {
   $outputLock.Dispose()

@@ -42,6 +42,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
+A successful backup also creates `remoteassist-backup.dump.sha256`. Keep and copy the `.sha256` file alongside the archive. When a sidecar is present, restore checks its SHA-256 format and value before any restore operation and stops if either is invalid or does not match. Older backups without a sidecar remain supported. SHA-256 detects accidental corruption; it does not authenticate who created the backup or replace encryption.
+
 ## Restore
 
 ```powershell
