@@ -27,6 +27,7 @@ import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
+import { serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
@@ -133,11 +134,12 @@ export function App() {
       if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
       const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
       deviceRefreshEpochs.current.applyResult(requestEpoch, () => {
+        setServiceStatus(serviceReachableAfterDeviceRefresh(
+          results[0].status === "fulfilled",
+          results[1].status === "fulfilled"
+        ) ? "Connected" : "Disconnected");
         if (heartbeatDevice) {
           setDevice(heartbeatDevice);
-          setServiceStatus("Connected");
-        } else {
-          setServiceStatus("Disconnected");
         }
         if (results[1].status === "fulfilled") {
           setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
@@ -271,8 +273,11 @@ export function App() {
       if (cancelled || authRef.current !== auth || deviceRef.current?.id !== device.id) return;
       const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
       deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
-        if (heartbeatDevice) { setDevice(heartbeatDevice); setServiceStatus("Connected"); }
-        else setServiceStatus("Disconnected");
+        setServiceStatus(serviceReachableAfterDeviceRefresh(
+          results[0].status === "fulfilled",
+          results[1].status === "fulfilled"
+        ) ? "Connected" : "Disconnected");
+        if (heartbeatDevice) setDevice(heartbeatDevice);
         if (results[1].status === "fulfilled") setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
         else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
       });
@@ -369,7 +374,7 @@ export function App() {
           ))}
         </nav>
         <div className="nav-actions">
-          {signedIn ? <><span className={`service-pill ${serviceStatus === "Connected" ? "is-online" : ""}`} role="status"><i />{serviceStatus==="Connected"?"服务在线":serviceStatus==="Connecting"?"正在连接":"服务离线"}</span><span className="user-chip" title={user!.username} aria-label={`当前账号 ${user!.username}`}>{user!.username.slice(0, 1).toUpperCase()}</span><button className="link-button" onClick={() => guard(()=>{void signOut().catch(()=>setError("退出登录未能完成，请重试。"));})}>退出登录</button></> : <><span className="guest-badge"><Icon name="monitor"/>{authLoaded ? "自由浏览" : "恢复登录中…"}</span><button className="primary-action nav-login" disabled={!authLoaded} onClick={() => requestLogin()}>登录<Icon name="arrow"/></button></>}
+          {signedIn ? <><span className={`service-pill ${serviceStatus === "Connected" ? "is-online" : ""}`} role="status"><i />{serviceStatus==="Connected"?"信令服务在线":serviceStatus==="Connecting"?"正在连接":"信令服务离线"}</span><span className="user-chip" title={user!.username} aria-label={`当前账号 ${user!.username}`}>{user!.username.slice(0, 1).toUpperCase()}</span><button className="link-button" onClick={() => guard(()=>{void signOut().catch(()=>setError("退出登录未能完成，请重试。"));})}>退出登录</button></> : <><span className="guest-badge"><Icon name="monitor"/>{authLoaded ? "自由浏览" : "恢复登录中…"}</span><button className="primary-action nav-login" disabled={!authLoaded} onClick={() => requestLogin()}>登录<Icon name="arrow"/></button></>}
         </div>
       </header>
       <section className="workspace" id="workspace">
@@ -377,7 +382,7 @@ export function App() {
           <div><span className="eyebrow">REMOTE ASSISTANCE WORKSPACE</span><h1 ref={headingRef} tabIndex={-1}>{pages[view].title}</h1><p>{pages[view].description}</p></div>
           {signedIn && device && <span className="device-badge"><i />{device.deviceName}</span>}
         </div>
-        {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>暂时无法连接服务器。已建立的协助不会自动重连。</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
+        {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>暂时无法连接信令服务。已建立的协助不会自动重连。</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}

@@ -83,7 +83,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
   const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
-  const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "服务在线" : serviceStatus === "Connecting" ? "正在连接…" : "暂时无法连接";
+  const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "信令服务在线" : serviceStatus === "Connecting" ? "正在连接信令服务…" : "信令服务暂时无法连接";
 
   useEffect(() => {
     let cancelled = false;

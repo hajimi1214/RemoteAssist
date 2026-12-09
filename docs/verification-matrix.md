@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 client signaling reachability status
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Keep signaling reachability accurate when either device refresh request succeeds | **AUTOMATED — focused tests and production build PASS; independent review PASS** | Manual refresh and polling set the status from heartbeat/list success together: either success means signaling/API reachable; only two failures mean unreachable. The UI labels explicitly identify signaling. Device presence merge, list-failure cache behavior, account/device guards and refresh-epoch stale-result handling remain unchanged. `node --test src/deviceRefreshStatus.test.ts src/devicePresence.test.ts src/signaling.test.ts src/serverSwitch.test.ts src/mobileInput.test.ts` passes 47/47; `npm run build` passes. Independent review found no blocking issues. This status says nothing about video, P2P or TURN reachability. |
+
 ## 2026-12-09 self-hosted legacy PostgreSQL role preflight
 
 | Area | Status | Evidence and limits |

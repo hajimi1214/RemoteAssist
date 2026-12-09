@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus.ts";
+
+test("a successful heartbeat and device list report the signaling API reachable", () => {
+  assert.equal(serviceReachableAfterDeviceRefresh(true, true), true);
+});
+
+test("a successful device list reports the signaling API reachable when heartbeat fails", () => {
+  assert.equal(serviceReachableAfterDeviceRefresh(false, true), true);
+});
+
+test("a successful heartbeat reports the signaling API reachable when device list fails", () => {
+  assert.equal(serviceReachableAfterDeviceRefresh(true, false), true);
+});
+
+test("the signaling API is unreachable only when both device refresh requests fail", () => {
+  assert.equal(serviceReachableAfterDeviceRefresh(false, false), false);
+});

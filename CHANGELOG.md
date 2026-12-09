@@ -16,6 +16,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Require a successful anonymous health check of the candidate signaling service before saving and switching to that address; reconcile the current device's successful heartbeat with refreshed device lists.
 - Treat a normalized save of the current signaling address as a no-op, avoiding unnecessary sign-out and reload.
 - Fail self-hosted startup before signaling build/migrations when a read-only check finds a missing migration or runtime role in an existing PostgreSQL volume.
+- Report the signaling service as reachable when either device heartbeat or device-list refresh succeeds; clarify that status in the client UI.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha
