@@ -1,0 +1,132 @@
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$sourceScript = Join-Path $PSScriptRoot "start-lan-host.ps1"
+if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) { throw "The LAN host entry point is missing." }
+
+$privateAddresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+  $parsed = $null
+  [Net.IPAddress]::TryParse($_.IPAddress, [ref]$parsed) -and $parsed.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork -and
+    (($parsed.GetAddressBytes()[0] -eq 10) -or ($parsed.GetAddressBytes()[0] -eq 172 -and $parsed.GetAddressBytes()[1] -ge 16 -and $parsed.GetAddressBytes()[1] -le 31) -or ($parsed.GetAddressBytes()[0] -eq 192 -and $parsed.GetAddressBytes()[1] -eq 168))
+} | Select-Object -ExpandProperty IPAddress -Unique)
+if (!$privateAddresses.Count) { throw "The LAN host fixture requires an RFC1918 IPv4 address assigned to this test machine." }
+$testAddress = $privateAddresses[0]
+$assignedAddresses = @(Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress)
+$unassignedAddress = $null
+foreach ($prefix in @("10.254.254", "192.168.254", "172.31.254")) {
+  for ($last = 1; $last -le 254; $last++) {
+    $candidate = "$prefix.$last"
+    if ($candidate -notin $assignedAddresses) { $unassignedAddress = $candidate; break }
+  }
+  if ($unassignedAddress) { break }
+}
+if (!$unassignedAddress) { throw "Could not select an unassigned RFC1918 address for the LAN host fixture." }
+
+$fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-start-lan-host-test-" + [Guid]::NewGuid().ToString("N"))
+$fixtureScripts = Join-Path $fixtureRoot "scripts"
+$fixtureScript = Join-Path $fixtureScripts "start-lan-host.ps1"
+$previousPrecreate = [Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", "Process")
+$previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+$listener = $null
+
+function Join-Path {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory, Position = 0)][string]$Path,
+    [Parameter(Mandatory, Position = 1)][string]$ChildPath,
+    [string[]]$AdditionalChildPath,
+    [switch]$Resolve
+  )
+  $parameters = @{ Path = $Path; ChildPath = $ChildPath }
+  if ($AdditionalChildPath) { $parameters.AdditionalChildPath = $AdditionalChildPath }
+  if ($Resolve) { $parameters.Resolve = $true }
+  if ($ErrorAction) { $parameters.ErrorAction = $ErrorAction }
+  $result = Microsoft.PowerShell.Management\Join-Path @parameters
+  $mode = [Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", "Process")
+  $fullParent = [System.IO.Path]::GetFullPath($Path)
+  $fullFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)
+  $runId = [string]$ChildPath
+  $expectedRoot = if ($mode -eq "certificate") { Microsoft.PowerShell.Management\Join-Path $fullFixtureRoot ".local\lan-certs\$testAddress" } elseif ($mode -eq "share") { Microsoft.PowerShell.Management\Join-Path $fullFixtureRoot ".local\lan-host\$testAddress" } else { "" }
+  if ($expectedRoot -and $fullParent -ceq [System.IO.Path]::GetFullPath($expectedRoot) -and $runId -match '^\d{8}-\d{6}-[0-9a-f]{8}$') {
+    New-Item -ItemType Directory -Path $result -Force | Out-Null
+  }
+  return $result
+}
+
+function Assert-LanFixture([bool]$Condition, [string]$Message) {
+  if (!$Condition) { throw $Message }
+}
+
+function Invoke-LanPreflight([string]$Address, [hashtable]$Parameters = @{}) {
+  $failure = $null
+  try { & $fixtureScript -Address $Address @Parameters *> $null } catch { $failure = $_ }
+  if ($null -eq $failure) { throw "LAN host preflight unexpectedly accepted the test input." }
+  return $failure.Exception.Message
+}
+
+try {
+  New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
+  Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+
+  $message = Invoke-LanPreflight "not-an-ip"
+  Assert-LanFixture ($message -like "*canonical IPv4*") "Malformed addresses were not rejected by the IPv4 preflight."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Malformed address validation created local output."
+  Write-Host "PASS malformed address is rejected before local output"
+
+  $message = Invoke-LanPreflight "203.0.113.10"
+  Assert-LanFixture ($message -like "*RFC1918 private IPv4*") "A non-private IPv4 address was not rejected."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Non-private address validation created local output."
+  Write-Host "PASS non-RFC1918 address is rejected before local output"
+
+  $message = Invoke-LanPreflight $unassignedAddress
+  Assert-LanFixture ($message -like "*not assigned to this computer*") "An unassigned private address was not rejected."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Unassigned address validation created local output."
+  Write-Host "PASS unassigned RFC1918 address is rejected before local output"
+
+  foreach ($port in @(0, 1023, 65536)) {
+    try { & $fixtureScript -Address $testAddress -Port $port *> $null; throw "The LAN host accepted invalid port $port." } catch {
+      if ($_.Exception.Message -like "The LAN host accepted invalid port*") { throw }
+      Assert-LanFixture ($_.Exception.Message -match "Port|range|ValidateRange|65535|1024") "Port $port failed for an unexpected reason."
+    }
+    Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Port $port validation created local output."
+  }
+  Write-Host "PASS ports below 1024 and above 65535 are rejected before local output"
+
+  foreach ($days in @(0, 8)) {
+    try { & $fixtureScript -Address $testAddress -CertificateDays $days *> $null; throw "The LAN host accepted certificate lifetime $days." } catch {
+      if ($_.Exception.Message -like "The LAN host accepted certificate lifetime*") { throw }
+      Assert-LanFixture ($_.Exception.Message -match "CertificateDays|range|ValidateRange|7|1") "Certificate lifetime $days failed for an unexpected reason."
+    }
+    Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Certificate lifetime validation created local output."
+  }
+  Write-Host "PASS certificate lifetimes outside 1-7 days are rejected before local output"
+
+  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($testAddress), 8090)
+  try { $listener.Start() } catch {
+    $listener = $null
+    Write-Host "INFO TCP 8090 was already occupied; the fixture will verify that the script rejects that collision without stopping the owner."
+  }
+  $message = Invoke-LanPreflight $testAddress
+  Assert-LanFixture ($message -like "*TCP port 8090 is unavailable*") "An occupied CRL download port was not rejected."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Port collision validation created local output."
+  Write-Host "PASS fixed CRL port collision is rejected without local output"
+  if ($listener) { $listener.Stop(); $listener = $null }
+
+  foreach ($mode in @("certificate", "share")) {
+    $env:REMOTEASSIST_START_LAN_HOST_PRECREATE = $mode
+    $message = Invoke-LanPreflight $testAddress
+    Assert-LanFixture ($message -like "*Refusing to overwrite existing LAN*") "An existing $mode output directory was not rejected."
+    Write-Host "PASS existing $mode output is rejected before build or certificate generation"
+  }
+} finally {
+  if ($listener) { $listener.Stop() }
+  [Environment]::SetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", $previousPrecreate, "Process")
+  $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+  Remove-Item -LiteralPath Function:\Join-Path -ErrorAction SilentlyContinue
+  $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $fullFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)
+  if ($fullFixtureRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and $fullFixtureRoot.Contains("remoteassist-start-lan-host-test-")) {
+    Remove-Item -LiteralPath $fullFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

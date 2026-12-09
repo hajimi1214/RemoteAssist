@@ -1,0 +1,159 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)]
+  [string]$Address,
+  [ValidateRange(1024, 65535)]
+  [int]$Port = 8443,
+  [ValidateRange(1, 7)]
+  [int]$CertificateDays = 2
+)
+
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path -Parent $PSScriptRoot
+# new-lan-test-cert.py embeds this exact port in the certificate's CRL URL.
+$downloadPort = 8090
+$parsedAddress = $null
+
+if (![Net.IPAddress]::TryParse($Address, [ref]$parsedAddress) -or
+    $parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+    $parsedAddress.ToString() -cne $Address) {
+  throw "Address must be a canonical IPv4 address."
+}
+$bytes = $parsedAddress.GetAddressBytes()
+$isRfc1918 = $bytes[0] -eq 10 -or
+  ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+  ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
+if (!$isRfc1918) { throw "Address must be an RFC1918 private IPv4 address assigned to this computer." }
+if (!(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Address -ErrorAction SilentlyContinue | Where-Object IPAddress -CEQ $Address)) {
+  throw "Address is not assigned to this computer."
+}
+if ($Port -eq $downloadPort) { throw "HTTPS signaling port must differ from the fixed CRL download port 8090." }
+
+function Assert-TcpPortAvailable([Net.IPAddress]$BindAddress, [int]$CandidatePort) {
+  $probe = [Net.Sockets.TcpListener]::new($BindAddress, $CandidatePort)
+  try {
+    $probe.Start()
+  } catch {
+    throw "TCP port $CandidatePort is unavailable on $Address."
+  } finally {
+    $probe.Stop()
+  }
+}
+
+Assert-TcpPortAvailable $parsedAddress $Port
+Assert-TcpPortAvailable $parsedAddress $downloadPort
+
+$localRoot = Join-Path $root ".local"
+$runId = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([Guid]::NewGuid().ToString("N").Substring(0, 8))
+$certificateRoot = Join-Path $localRoot "lan-certs\$Address"
+$certificateDirectory = Join-Path $certificateRoot $runId
+$shareRoot = Join-Path $localRoot "lan-host\$Address"
+$shareDirectory = Join-Path $shareRoot $runId
+if (Test-Path -LiteralPath $certificateDirectory) {
+  throw "Refusing to overwrite existing LAN certificate material: $certificateDirectory"
+}
+if (Test-Path -LiteralPath $shareDirectory) {
+  throw "Refusing to overwrite existing LAN share output: $shareDirectory"
+}
+
+$pythonCommand = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$pythonCommand) { throw "Python was not found on PATH. Install Python 3, then run this script again." }
+foreach ($tool in @("node.exe", "npm.cmd", "go.exe")) {
+  if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw "$tool was not found on PATH. Install the Windows build and runtime tools before starting the LAN host."
+  }
+}
+$cargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
+if (!(Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Rust/Cargo was not found in the current user's .cargo\bin directory." }
+
+$virtualEnvironment = Join-Path $localRoot "lan-cert-venv"
+$python = Join-Path $virtualEnvironment "Scripts\python.exe"
+if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+  New-Item -ItemType Directory -Path $localRoot -Force | Out-Null
+  & $pythonCommand.Source -m venv $virtualEnvironment
+  if ($LASTEXITCODE -ne 0) { throw "Could not prepare the isolated LAN certificate Python environment." }
+}
+& $python -c "import cryptography" *> $null
+if ($LASTEXITCODE -ne 0) {
+  & $python -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements-lan-cert.txt")
+  if ($LASTEXITCODE -ne 0) { throw "Could not install the pinned LAN certificate dependencies." }
+}
+
+$serviceUrl = "https://${Address}:$Port"
+& (Join-Path $PSScriptRoot "package-windows.ps1") -SignalingUrl $serviceUrl
+if ($LASTEXITCODE -ne 0) { throw "Normal HTTPS Windows client packaging failed." }
+
+$tauriConfig = Get-Content -LiteralPath (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+$installerName = "RemoteAssist_{0}_x64-setup.exe" -f $tauriConfig.version
+$installerPath = Join-Path $root ("src-tauri\target\release\bundle\nsis\{0}" -f $installerName)
+if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw "The normal Windows installer was not produced." }
+
+$certificateGenerator = Join-Path $PSScriptRoot "new-lan-test-cert.py"
+& $python $certificateGenerator $Address --out $certificateDirectory --days $CertificateDays
+if ($LASTEXITCODE -ne 0) { throw "Could not generate the short-lived LAN certificate." }
+
+$publicFiles = @("ca.cert.cer", "manifest.json", "lan-ca.crl")
+foreach ($name in $publicFiles + @("server.cert.pem", "server.key.pem")) {
+  if (!(Test-Path -LiteralPath (Join-Path $certificateDirectory $name) -PathType Leaf)) {
+    throw "The LAN certificate generator did not produce its expected output."
+  }
+}
+$manifest = Get-Content -LiteralPath (Join-Path $certificateDirectory "manifest.json") -Raw | ConvertFrom-Json
+if ($manifest.ip -cne $Address) { throw "Generated LAN certificate does not match the selected address." }
+
+New-Item -ItemType Directory -Path $shareDirectory | Out-Null
+$downloader = $null
+try {
+  foreach ($name in $publicFiles) {
+    Copy-Item -LiteralPath (Join-Path $certificateDirectory $name) -Destination (Join-Path $shareDirectory $name)
+  }
+  Copy-Item -LiteralPath $installerPath -Destination (Join-Path $shareDirectory $installerName)
+  $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  [System.IO.File]::WriteAllText((Join-Path $shareDirectory "$installerName.sha256"), $installerHash, [System.Text.Encoding]::ASCII)
+
+  $actualNames = @(Get-ChildItem -LiteralPath $shareDirectory -Force -Recurse | ForEach-Object {
+    $_.FullName.Substring($shareDirectory.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+  } | Sort-Object)
+  if ($actualNames -contains "server.key.pem") {
+    throw "Private server-key material must never be copied to the LAN share directory."
+  }
+  $expectedNames = @($publicFiles + @($installerName, "$installerName.sha256") | Sort-Object)
+  if (Compare-Object -ReferenceObject $expectedNames -DifferenceObject $actualNames) {
+    throw "LAN share output contains an unexpected file set."
+  }
+
+  $certificateDirectory = (Resolve-Path -LiteralPath $certificateDirectory).Path
+  $shareDirectory = (Resolve-Path -LiteralPath $shareDirectory).Path
+  $tlsCertificate = Join-Path $certificateDirectory "server.cert.pem"
+  $tlsPrivateKey = Join-Path $certificateDirectory "server.key.pem"
+
+  $quotedShareDirectory = '"' + $shareDirectory + '"'
+  $arguments = "-m http.server $downloadPort --bind $Address --directory $quotedShareDirectory"
+  $downloader = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $root -PassThru -WindowStyle Hidden
+  $downloadReady = $false
+  for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    if ($downloader.HasExited) { throw "The public LAN download server exited before it started listening." }
+    $listener = @(Get-NetTCPConnection -State Listen -LocalPort $downloadPort -ErrorAction SilentlyContinue | Where-Object {
+      $_.LocalAddress -ceq $Address -and $_.OwningProcess -eq $downloader.Id
+    })
+    if ($listener.Count -gt 0) { $downloadReady = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  if (!$downloadReady) { throw "The public LAN download server did not start on TCP port 8090." }
+
+  Write-Host "Client service URL: $serviceUrl"
+  Write-Host "Public installer: http://${Address}:$downloadPort/$installerName"
+  Write-Host "Installer SHA-256 (share separately over a trusted channel): $installerHash"
+  Write-Host "Public CA fingerprint: $($manifest.caSha256)"
+  Write-Host "Public files: $shareDirectory"
+  Write-Host "HTTPS signaling and the public-file server run while this foreground window remains open. Press Ctrl+C to stop them."
+  Write-Host "Import only ca.cert.cer into CurrentUser\Root after independently checking the fingerprint; this script does not install trust or change firewall rules."
+  & (Join-Path $PSScriptRoot "dev-lan.ps1") -Address $Address -Port $Port -TlsCertFile $tlsCertificate -TlsKeyFile $tlsPrivateKey
+  if ($LASTEXITCODE -ne 0) { throw "The foreground HTTPS LAN signaling server exited with code $LASTEXITCODE." }
+} finally {
+  if ($downloader -and !$downloader.HasExited) {
+    Stop-Process -Id $downloader.Id -Force -ErrorAction SilentlyContinue
+    $downloader.WaitForExit()
+  }
+}

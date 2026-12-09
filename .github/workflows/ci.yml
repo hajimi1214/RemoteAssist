@@ -219,6 +219,8 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-deploy-config.ps1
         shell: pwsh
+      - run: .\scripts\test-start-self-hosted.ps1
+        shell: pwsh
       - run: .\scripts\test-postgres-maintenance.ps1
         shell: pwsh
       - name: Prepare server dependencies for the offline migration fixture
@@ -274,5 +276,8 @@ jobs:
         shell: pwsh
       - name: Test LAN TLS validation
         run: .\scripts\test-dev-environment.ps1 -Phase TlsValidation
+        shell: pwsh
+      - name: Test LAN host quick-start preflight
+        run: .\scripts\test-start-lan-host.ps1
         shell: pwsh
 

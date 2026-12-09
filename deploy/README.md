@@ -7,14 +7,14 @@ For ECS, see the [Alibaba Cloud game streaming deployment and acceptance guide](
 ```powershell
 Copy-Item deploy/.env.example deploy/.env
 notepad deploy/.env
-./scripts/verify-deploy-config.ps1
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
+.\scripts\start-self-hosted.ps1
 ```
 
-The final `--wait` checks the health of PostgreSQL, signaling, Coturn and Caddy before the command returns.
+The script validates the selected environment and Compose files, starts and waits for PostgreSQL, builds signaling, runs the one-shot migrator, then starts and waits for signaling, Coturn and Caddy. It stops at the first failed step. Both paths default to `deploy/.env` and `deploy/docker-compose.yml`; relative paths passed with `-EnvFile` or `-ComposeFile` are resolved from the repository root. For example, use `-EnvFile D:\RemoteAssist\production.env` to keep the deployment environment outside the checkout.
+
+The script does not provision or upgrade an existing PostgreSQL volume. For a volume created by an older deployment, follow the explicit [existing-volume upgrade procedure](../docs/public-server-deployment.md#upgrade-an-existing-postgresql-volume) before using this start command.
+
+Use this command for initial startup or to start the same deployed version after shutdown. For a version upgrade, follow the dedicated [upgrade procedure](../docs/public-server-deployment.md#upgrade) so signaling is stopped before migrations and the database backup and rollback steps are completed.
 
 `POSTGRES_USER` and `POSTGRES_PASSWORD` are the PostgreSQL bootstrap administrator credentials. Keep them available for maintenance, backup and restore. Signaling uses the separate `SIGNALING_DB_USER` credentials in `DATABASE_URL`; this role has only the table and column permissions required by the API. The one-shot `signaling-migrate` service alone receives `MIGRATION_DATABASE_URL` and `SIGNALING_DB_USER`. It applies migrations and grants the runtime ACLs before signaling starts. The long-running signaling process checks the migration versions and exits if they are missing; it never applies DDL itself.
 

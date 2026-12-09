@@ -519,7 +519,7 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
       ws.onclose = () => forCurrentGeneration(() => disconnect("Disconnected", generation));
       ws.onerror = () => forCurrentGeneration(() => disconnect("Connection failed", generation));
       readyTimer.current=window.setTimeout(()=>forCurrentGeneration(()=>{
-        setError(joinCode?"操控码暂未建立连接，请确认对方电脑仍在等待协助并且操控码未过期。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");
+        setError(joinCode?"本次操控码已使用但未能建立连接。请让对方重新生成操控码，再返回输入新码。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");
         disconnect("failed", generation);
       }),55_000);
     } catch (err) {
@@ -656,7 +656,9 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {qualityNotice&&<p className="field-hint" role="status">{qualityNotice}</p>}
-      {!session&&!busy&&<button className="primary-action" onClick={()=>void connect()}>重新连接</button>}
+      {!session&&!busy&&(joinCode
+        ? <button className="primary-action" onClick={onBack}>返回输入新操控码</button>
+        : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {busy&&<p role="status">正在连接设备…</p>}
       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} autoFullscreen deviceName={targetName} status={connectionLabel(status)} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller");onBack();}} />
       <dl className="connection-details"><div><dt>连接状态</dt><dd>{connectionLabel(status)}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>

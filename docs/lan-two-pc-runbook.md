@@ -31,6 +31,20 @@ $LanHostAddress = Read-Host "Enter the current private IPv4 address assigned to 
 
 ## Start an isolated local signaling service
 
+### Windows host quick start
+
+From the repository root, start the LAN host with the current RFC1918 IPv4 address assigned to this PC:
+
+```powershell
+.\scripts\start-lan-host.ps1 -Address $LanHostAddress
+```
+
+The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL on port `8090`, the CA SHA-256 fingerprint, and the installer SHA-256. To choose another HTTPS port or certificate lifetime (one to seven days), use `-Port` or `-CertificateDays`; the CRL download port remains `8090`.
+
+The HTTP endpoint serves only the installer, its checksum, `ca.cert.cer`, the public manifest, and `lan-ca.crl`. It does not carry signaling, credentials, or screen/input data. Before trusting the CA, compare its SHA-256 fingerprint with the value the host shares through a separate trusted channel; the downloaded manifest alone does not authenticate the file. Similarly, compare the installer hash over a trusted channel before running the downloaded installer. Import the CA manually into each test user's **CurrentUser → Trusted Root Certification Authorities** store, as described below. The script does not install trust or change firewall rules. Keep the PowerShell window open during the test; press **Ctrl+C** to stop the HTTPS signaling and public-file servers.
+
+This shortcut prepares the host and client package but does not replace the second-PC acceptance steps below. It does not verify peer-side certificate trust, authentication, video, input, disconnect, recovery, or the actual ICE route. If you prefer to run each preparation step manually, continue with the procedure below.
+
 Install Python 3 and prepare the certificate helper's isolated dependency environment:
 
 ```powershell
