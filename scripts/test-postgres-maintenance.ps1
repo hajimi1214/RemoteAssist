@@ -56,6 +56,47 @@ function Read-DockerMockEvents([string]$Path) {
   return $events.ToArray()
 }
 
+function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+  $composeEvents = @($Events | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "compose" })
+  if (!$composeEvents.Count) { throw "$CaseName did not invoke Docker Compose." }
+  $sawConfig = $false
+  $sawPostgresTargetCheck = $false
+  $sawSignalingTargetCheck = $false
+  foreach ($event in $composeEvents) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    $envIndex = [Array]::IndexOf($arguments, "--env-file")
+    $composeIndex = [Array]::IndexOf($arguments, "-f")
+    if ($envIndex -lt 0 -or $envIndex + 1 -ge $arguments.Count -or $arguments[$envIndex + 1] -cne $ExpectedEnvFile) {
+      throw "$CaseName did not pass the selected absolute env path to every Docker Compose command."
+    }
+    if ($composeIndex -lt 0 -or $composeIndex + 1 -ge $arguments.Count -or $arguments[$composeIndex + 1] -cne $ExpectedComposeFile) {
+      throw "$CaseName did not pass the selected absolute Compose path to every Docker Compose command."
+    }
+    if ($arguments -contains "config") { $sawConfig = $true }
+    if ($arguments -contains "ps" -and $arguments -contains "postgres") { $sawPostgresTargetCheck = $true }
+    if ($arguments -contains "ps" -and $arguments -contains "signaling") { $sawSignalingTargetCheck = $true }
+  }
+  if (!$sawConfig -or !$sawPostgresTargetCheck -or !$sawSignalingTargetCheck) {
+    throw "$CaseName did not use the selected paths for both rendered-config validation and runtime target checks."
+  }
+}
+
+function Assert-MaintenancePathRejected([scriptblock]$Action, [string]$MissingPath, [string]$CaseName, [string]$DockerArgumentsPath, [string]$DockerEventsPath) {
+  $beforeArguments = if (Test-Path -LiteralPath $DockerArgumentsPath -PathType Leaf) { [System.IO.File]::ReadAllText($DockerArgumentsPath) } else { "" }
+  $beforeEvents = if (Test-Path -LiteralPath $DockerEventsPath -PathType Leaf) { [System.IO.File]::ReadAllText($DockerEventsPath) } else { "" }
+  $failure = $null
+  try { & $Action } catch { $failure = $_.Exception.Message }
+  if ($null -eq $failure -or !$failure.Contains($MissingPath, [StringComparison]::Ordinal)) {
+    throw "$CaseName did not reject the missing path before maintenance. Received: $failure"
+  }
+  $afterArguments = if (Test-Path -LiteralPath $DockerArgumentsPath -PathType Leaf) { [System.IO.File]::ReadAllText($DockerArgumentsPath) } else { "" }
+  $afterEvents = if (Test-Path -LiteralPath $DockerEventsPath -PathType Leaf) { [System.IO.File]::ReadAllText($DockerEventsPath) } else { "" }
+  if ($afterArguments -cne $beforeArguments -or $afterEvents -cne $beforeEvents) {
+    throw "$CaseName invoked Docker before rejecting the missing path."
+  }
+  Write-Host "PASS $CaseName rejects the missing path before Docker operations"
+}
+
 function Assert-OnlyMaintenancePreflight([object[]]$Events) {
   foreach ($event in $Events) {
     $arguments = @($event.args | ForEach-Object { [string]$_ })
@@ -738,10 +779,13 @@ try {
     if (Test-Path -LiteralPath $mockBackupPath) { throw "Preserving existing integration backup: $mockBackupPath" }
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
     $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "FIRST_SNAPSHOT"
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
     & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $mockBackupPath
     if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $mockBackupPath)) {
       throw "Backup wrapper rejected a valid mocked custom archive."
     }
+    $defaultBackupEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-MaintenanceComposePaths $defaultBackupEvents ([System.IO.Path]::GetFullPath($temporaryDeployEnv)) ([System.IO.Path]::GetFullPath((Join-Path $projectRoot "deploy\docker-compose.yml"))) "Default backup paths"
     $mockChecksumPath = "$mockBackupPath.sha256"
     $expectedMockChecksum = (Get-FileHash -LiteralPath $mockBackupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if (!(Test-Path -LiteralPath $mockChecksumPath -PathType Leaf) -or
@@ -749,7 +793,26 @@ try {
       throw "Backup wrapper did not publish the matching SHA-256 sidecar."
     }
     Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
-    Write-Host "PASS pg_dump invocation emits a matching SHA-256 sidecar without exposing credentials"
+    Write-Host "PASS default backup paths stay compatible and pg_dump emits a matching SHA-256 sidecar without exposing credentials"
+
+    $customDeploymentDirectory = Join-Path $fixtureDirectory "custom-deployment"
+    New-Item -ItemType Directory -Force -Path $customDeploymentDirectory | Out-Null
+    $customEnvPath = Join-Path $customDeploymentDirectory "custom.env"
+    $customComposePath = Join-Path $customDeploymentDirectory "custom-compose.yml"
+    Copy-Item -LiteralPath $temporaryDeployEnv -Destination $customEnvPath
+    [System.IO.File]::WriteAllText($customComposePath, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+    $relativeCustomEnvPath = ".local\postgres-maintenance-test\custom-deployment\custom.env"
+    $relativeCustomComposePath = ".local\postgres-maintenance-test\custom-deployment\custom-compose.yml"
+    $customBackupPath = Join-Path $fixtureDirectory "custom-config-backup.dump"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $customBackupPath -EnvFile $relativeCustomEnvPath -ComposeFile $customComposePath
+    if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $customBackupPath)) {
+      throw "Backup wrapper rejected valid custom env and Compose paths."
+    }
+    $customBackupEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-MaintenanceComposePaths $customBackupEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom backup paths"
+    Write-Host "PASS backup resolves a repository-relative env file and an absolute Compose file for validation and runtime target checks"
 
     $missingCopyPath = Join-Path $fixtureDirectory "missing-copy-backup.dump"
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-copy-missing"
@@ -883,6 +946,29 @@ try {
 
     $restoreInput = Join-Path $fixtureDirectory "restore-input.dump"
     [System.IO.File]::WriteAllBytes($restoreInput, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x01,0x02,0x03))
+
+    $missingEnvPath = Join-Path $customDeploymentDirectory "missing.env"
+    $missingComposePath = Join-Path $customDeploymentDirectory "missing-compose.yml"
+    $missingEnvBackupDirectory = Join-Path $fixtureDirectory "missing-env-backup-output"
+    $missingComposeBackupDirectory = Join-Path $fixtureDirectory "missing-compose-backup-output"
+    Assert-MaintenancePathRejected {
+      & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output (Join-Path $missingEnvBackupDirectory "backup.dump") -EnvFile $missingEnvPath -ComposeFile $customComposePath
+    } $missingEnvPath "Backup missing env file" $mockArgumentsPath $mockEventsPath
+    Assert-MaintenancePathRejected {
+      & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output (Join-Path $missingComposeBackupDirectory "backup.dump") -EnvFile $customEnvPath -ComposeFile $missingComposePath
+    } $missingComposePath "Backup missing Compose file" $mockArgumentsPath $mockEventsPath
+    if ((Test-Path -LiteralPath $missingEnvBackupDirectory) -or (Test-Path -LiteralPath $missingComposeBackupDirectory)) {
+      throw "Backup created an output directory before rejecting a missing deployment path."
+    }
+
+    Assert-MaintenancePathRejected {
+      & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -EnvFile $missingEnvPath -ComposeFile $customComposePath
+    } $missingEnvPath "Restore missing env file" $mockArgumentsPath $mockEventsPath
+    Assert-MaintenancePathRejected {
+      & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -EnvFile $customEnvPath -ComposeFile $missingComposePath
+    } $missingComposePath "Restore missing Compose file" $mockArgumentsPath $mockEventsPath
+    Write-Host "PASS backup and restore reject missing env/Compose paths before creating backup outputs or invoking Docker"
+
     $argumentsBeforeInvalidDatabase = Get-Content -LiteralPath $mockArgumentsPath -Raw
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName 'host=evil' } "DatabaseName must be a PostgreSQL database name, not a libpq connection string"
     if ((Get-Content -LiteralPath $mockArgumentsPath -Raw) -ne $argumentsBeforeInvalidDatabase) {
@@ -1185,7 +1271,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Legacy backup without a checksum sidecar was rejected." }
     $legacyRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
     Assert-RestoreReachedPostgreSql $legacyRestoreEvents "Legacy backup without a checksum sidecar"
-    Write-Host "PASS legacy custom archive restores without a SHA-256 sidecar"
+    Assert-MaintenanceComposePaths $legacyRestoreEvents ([System.IO.Path]::GetFullPath($temporaryDeployEnv)) ([System.IO.Path]::GetFullPath((Join-Path $projectRoot "deploy\docker-compose.yml"))) "Default restore paths"
+    Write-Host "PASS default restore paths stay compatible and legacy custom archive restores without a SHA-256 sidecar"
+
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
+    [System.IO.File]::WriteAllLines($customEnvPath, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" -EnvFile $customEnvPath -ComposeFile $relativeCustomComposePath
+    if ($LASTEXITCODE -ne 0) { throw "Restore wrapper rejected valid absolute env and repository-relative Compose paths." }
+    $customRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-RestoreReachedPostgreSql $customRestoreEvents "Custom configuration paths"
+    Assert-MaintenanceComposePaths $customRestoreEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom restore paths"
+    Write-Host "PASS restore resolves an absolute env file and repository-relative Compose file for validation and runtime target checks"
 
     $restoreChecksum = (Get-FileHash -LiteralPath $restoreInput -Algorithm SHA256).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText($restoreChecksumPath, "$restoreChecksum`n", [System.Text.UTF8Encoding]::new($false))

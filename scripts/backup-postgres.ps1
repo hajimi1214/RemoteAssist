@@ -1,5 +1,7 @@
 param(
-  [string]$Output = "remoteassist-backup.dump"
+  [string]$Output = "remoteassist-backup.dump",
+  [string]$EnvFile = "",
+  [string]$ComposeFile = ""
 )
 
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
@@ -7,13 +9,23 @@ $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$deployRoot = Join-Path $root "deploy"
-$envFile = Join-Path $deployRoot ".env"
-$composeFile = Join-Path $deployRoot "docker-compose.yml"
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$envFile = Resolve-RepoPath $EnvFile "deploy\.env"
+$composeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
 
 if (!(Test-Path -LiteralPath $envFile -PathType Leaf)) { throw "Deployment env file not found: $envFile" }
+if (!(Test-Path -LiteralPath $composeFile -PathType Leaf)) { throw "Docker Compose file not found: $composeFile" }
 if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
 
 $databaseTarget = Get-ComposePostgresTarget $envFile

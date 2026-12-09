@@ -140,9 +140,18 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
+By default, backup and restore use `deploy/.env` and `deploy/docker-compose.yml`. When maintaining another deployment, pass its files explicitly; relative paths are resolved from the repository root, and absolute paths are also accepted:
+
+```powershell
+.\scripts\backup-postgres.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -Output .\.local\staging-backup.dump
+.\scripts\restore-postgres.ps1 -Input .\.local\staging-backup.dump -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
+```
+
+Both commands verify that the selected files exist before backup output or restore operations begin. They still validate the rendered Compose database settings and compare the running PostgreSQL/signaling container environment with that render, then bind database operations to the inspected PostgreSQL container ID. A custom path selects configuration; it does not bypass these checks.
+
 The backup script validates the runtime and migration URLs against the configured Compose database, then writes a PostgreSQL custom-format archive with owners and ACLs omitted. It uses the bootstrap administrator credential inside the PostgreSQL container; passwords are not passed in process arguments. The archive stays binary through copy and validation, then replaces the destination atomically. Keep backups access-restricted and encrypted. They contain account, device, token-hash and audit metadata. Older plain-SQL backups are not accepted by the hardened restore command.
 
-Before maintenance, the wrappers compare the current Compose render with the selected `.env` and inspect the database-related startup environment of the running PostgreSQL container and, if running, signaling. If you changed database settings, recreate the services through your reviewed deployment procedure and rerun the wrapper after verifying the effective configuration. The wrappers keep the inspected PostgreSQL container ID for later commands so a service-name lookup cannot silently select a different container. Local Docker-mock coverage and the hosted real-container fixtures, including their evidence limits, are recorded in the [database maintenance evidence](database.md#compose-maintenance-target-checks), the [2026-12-07 real-container drift report](g1-postgres-real-container-drift-progress-2026-12-07.md), and the [runtime preflight report](g1-postgres-container-drift-progress-2026-12-06.md).
+Before maintenance, the wrappers compare the selected Compose render with its selected `.env` and inspect the database-related startup environment of the running PostgreSQL container and, if running, signaling. If you changed database settings, recreate the services through your reviewed deployment procedure and rerun the wrapper after verifying the effective configuration. The wrappers keep the inspected PostgreSQL container ID for later commands so a service-name lookup cannot silently select a different container. Local Docker-mock coverage and the hosted real-container fixtures, including their evidence limits, are recorded in the [database maintenance evidence](database.md#compose-maintenance-target-checks), the [2026-12-07 real-container drift report](g1-postgres-real-container-drift-progress-2026-12-07.md), and the [runtime preflight report](g1-postgres-container-drift-progress-2026-12-06.md).
 
 ## Restore
 

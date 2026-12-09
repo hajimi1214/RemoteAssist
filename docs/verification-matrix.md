@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 selectable PostgreSQL maintenance configuration
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Select env and Compose files for PostgreSQL backup and restore | **AUTOMATED — `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` PASS (exit 0)** | The Docker CLI mock fixture verifies default paths, backup with repository-relative env and absolute Compose paths, restore with absolute env and repository-relative Compose paths, and all four missing-file cases before Docker calls or backup-output creation. Existing maintenance assertions also pass. Selected paths continue through Compose-rendered database checks and runtime PostgreSQL/signaling container checks. No real Docker/PostgreSQL operation or multi-deployment environment has been verified for this change. |
+
 ## 2026-12-09 touchpad cursor sensitivity
 
 | Area | Status | Evidence and limits |
