@@ -100,39 +100,56 @@ $phases = @(
   @{ Name = "Service startup"; Arguments = @("up", "-d", "--wait", "--no-build") }
 )
 
+$script:postgresStartupSucceeded = $false
+function Stop-StartupFailure([string]$Message) {
+  if ($script:postgresStartupSucceeded) {
+    $Message += " PostgreSQL may still be running; inspect Docker Compose service status, fix the reported issue, then rerun startup."
+  }
+  throw $Message
+}
+
 foreach ($phase in $phases) {
   Write-Host "Starting $($phase.Name)..."
   $arguments = $composeBase + $phase.Arguments
-  docker @arguments
+  try {
+    docker @arguments
+  } catch {
+    Stop-StartupFailure "$($phase.Name) could not be invoked; later startup steps were not run."
+  }
   $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0) { throw "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
+  if ($exitCode -ne 0) { Stop-StartupFailure "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
 
   if ($phase.Name -ceq "PostgreSQL startup") {
+    $script:postgresStartupSucceeded = $true
     Write-Host "Checking PostgreSQL migration and runtime roles..."
     $roleCheckArguments = $composeBase + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
-    $roleCheckOutput = @(docker @roleCheckArguments 2>$null)
+    try {
+      $roleCheckOutput = @(docker @roleCheckArguments 2>$null)
+    } catch {
+      Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
+    }
     $roleCheckExitCode = $LASTEXITCODE
     if ($roleCheckExitCode -ne 0) {
-      throw "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
+      Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
     }
     if ($roleCheckOutput.Count -ne 1) {
-      throw "PostgreSQL role preflight returned an unexpected result; this preflight made no database changes."
+      Stop-StartupFailure "PostgreSQL role preflight returned an unexpected result; this preflight made no database changes."
     }
     $roleCheckResult = [string]$roleCheckOutput[0]
     if ($roleCheckResult -ceq "remoteassist_roles_missing") {
-      throw "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md using scripts/upgrade-postgres-roles.ps1. This preflight made no database changes."
+      Stop-StartupFailure "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md using scripts/upgrade-postgres-roles.ps1. This preflight made no database changes."
     }
     if ($roleCheckResult -ceq "remoteassist_migration_credentials_invalid") {
-      throw "The configured migration database role could not connect. Check MIGRATION_DB_USER and MIGRATION_DB_PASSWORD; no role or database data was changed by this preflight."
+      Stop-StartupFailure "The configured migration database role could not connect. Check MIGRATION_DB_USER and MIGRATION_DB_PASSWORD; no role or database data was changed by this preflight."
     }
     if ($roleCheckResult -ceq "remoteassist_runtime_credentials_invalid") {
-      throw "The configured runtime database role could not connect. Check SIGNALING_DB_USER and SIGNALING_DB_PASSWORD; no role or database data was changed by this preflight."
+      Stop-StartupFailure "The configured runtime database role could not connect. Check SIGNALING_DB_USER and SIGNALING_DB_PASSWORD; no role or database data was changed by this preflight."
     }
     if ($roleCheckResult -ceq "remoteassist_preflight_unavailable") {
-      throw "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
+      Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
     }
     if ($roleCheckResult -cne "remoteassist_roles_ready") {
-      throw "PostgreSQL role preflight could not confirm role readiness; this preflight made no database changes."
+      Stop-StartupFailure "PostgreSQL role preflight could not confirm role readiness; this preflight made no database changes."
     }
   }
 }

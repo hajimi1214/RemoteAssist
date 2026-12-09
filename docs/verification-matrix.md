@@ -72,6 +72,12 @@
 |---|---|---|
 | Detect missing migration/runtime roles and role connection failures before normal self-hosted startup | **AUTOMATED — Docker-mock fixture and PowerShell parsing PASS** | `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` covers default/custom path handling, phase order/fail-fast, missing roles, bootstrap/query unavailability, malformed output, migration/runtime login-probe failures and secret redaction. The preflight runs after PostgreSQL health and before signaling build/migration; it uses bounded, container-local TCP `psql` checks with read-only settings. Fixed diagnostic tokens distinguish missing roles, role connection failures and an unavailable check; database passwords remain container environment values, not host Docker arguments. Docker Desktop's Linux engine was unavailable; actual PostgreSQL volume state, role connection and the explicit legacy-volume upgrade remain NOT VERIFIED. |
 
+## 2026-12-09 partial self-hosted startup failure diagnostics
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Explain possible PostgreSQL residue when a later self-hosted startup phase fails | **AUTOMATED — `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` PASS** | The Docker CLI mock fixture confirms a PostgreSQL startup failure does not claim PostgreSQL is still running. After PostgreSQL starts, role-preflight, image-build, migration and remaining-service failures include a fixed instruction to inspect Compose service status, fix the reported issue and retry. The wrapper remains fail-fast; the fixture confirms it does not stop services or remove PostgreSQL/data volumes and that diagnostics do not expose a synthetic deployment secret. This mock does not verify actual container state after a real Docker failure; PostgreSQL residue in a real deployment remains NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |

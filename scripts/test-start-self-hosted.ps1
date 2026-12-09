@@ -83,6 +83,22 @@ function Assert-StartFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
+$partialStartupHint = "PostgreSQL may still be running; inspect Docker Compose service status, fix the reported issue, then rerun startup."
+function Assert-PartialStartupFailure($Result, [string]$CaseName) {
+  $transcript = [string]::Join("`n", [string[]]$Result.Output) + [string]$Result.Failure.Exception.Message
+  Assert-StartFixture ($transcript.Contains($partialStartupHint)) "$CaseName did not explain that PostgreSQL may still be running."
+  Assert-StartFixture (!$transcript.Contains($syntheticSecret)) "$CaseName failure output exposed a synthetic deployment secret."
+
+  foreach ($entry in @($Result.Calls | Where-Object kind -CEQ "docker")) {
+    $arguments = @($entry.arguments | ForEach-Object { [string]$_ })
+    $stopsPostgres = ($arguments -contains "stop") -and ($arguments -contains "postgres")
+    $stopsStack = $arguments -contains "down"
+    $removesPostgres = ($arguments -contains "rm") -and ($arguments -contains "postgres")
+    $removesVolume = ($arguments -contains "volume") -and ($arguments -contains "rm")
+    Assert-StartFixture (!($stopsPostgres -or $stopsStack -or $removesPostgres -or $removesVolume)) "$CaseName attempted to stop services or remove PostgreSQL data after a startup failure."
+  }
+}
+
 function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE = $FailPhase
@@ -197,8 +213,13 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     foreach ($entry in $failedDocker) { Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments) }
     $failedVerifier = @($failedResult.Calls | Where-Object kind -CEQ "verify")
     Assert-StartFixture ($failedVerifier.Count -eq 1) "The wrapper skipped config validation before '$phase'."
-    $failureTranscript = [string]::Join("`n", [string[]]$failedResult.Output)
+    $failureTranscript = [string]::Join("`n", [string[]]$failedResult.Output) + [string]$failedResult.Failure.Exception.Message
     Assert-StartFixture (!$failureTranscript.Contains($syntheticSecret)) "The '$phase' failure output exposed a synthetic deployment secret."
+    if ($phase -ceq "postgres") {
+      Assert-StartFixture (!$failureTranscript.Contains($partialStartupHint)) "A failed PostgreSQL startup was incorrectly reported as a partially started stack."
+    } else {
+      Assert-PartialStartupFailure $failedResult "'$phase' failure"
+    }
     Write-Host "PASS '$phase' failure stops later startup phases"
   }
 
@@ -224,6 +245,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     $preflightCommand = @($preflightDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "preflight" })
     Assert-StartFixture ($preflightCommand.Count -eq 1) "The '$($case.Name)' scenario did not run exactly one read-only preflight."
     $preflightTranscript = [string]::Join("`n", [string[]]$preflightResult.Output) + [string]$preflightResult.Failure.Exception.Message
+    Assert-PartialStartupFailure $preflightResult "'$($case.Name)' preflight failure"
     Assert-StartFixture (!$preflightTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight failure exposed a synthetic deployment secret."
     if ($case.ExpectedClass -ceq "upgrade") {
       Assert-StartFixture ($preflightTranscript -match "upgrade-postgres-roles\.ps1" -and $preflightTranscript -match "public-server-deployment\.md") "Missing roles were not classified with the existing-volume upgrade instructions. Output: $preflightTranscript"
@@ -239,6 +261,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
 
   $multipleLinesAccepted = Invoke-StartFixture -PreflightOutput "remoteassist_roles_ready`nremoteassist_roles_missing"
   Assert-StartFixture ($null -ne $multipleLinesAccepted.Failure) "The role preflight accepted multiple status lines."
+  Assert-PartialStartupFailure $multipleLinesAccepted "Multiple preflight status lines"
   Assert-StartFixture (@($multipleLinesAccepted.Calls | Where-Object kind -CEQ "docker" | Where-Object { (Get-StartFixturePhase @($_.arguments)) -in @("build", "migrate", "services") }).Count -eq 0) "Multiple preflight status lines allowed a later startup phase."
   Write-Host "PASS multiple preflight status lines are rejected"
 
@@ -253,6 +276,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     $credentialPhases = @($credentialDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
     Assert-StartFixture (($credentialPhases -join ",") -ceq "postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
     $credentialTranscript = [string]::Join("`n", [string[]]$credentialResult.Output) + [string]$credentialResult.Failure.Exception.Message
+    Assert-PartialStartupFailure $credentialResult "'$($case.Name)' preflight failure"
     Assert-StartFixture (!$credentialTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight output exposed a database credential."
     $credentialDockerLog = [System.IO.File]::ReadAllText($logPath)
     Assert-StartFixture (!$credentialDockerLog.Contains($syntheticSecret)) "The '$($case.Name)' Docker argument log exposed a database credential."

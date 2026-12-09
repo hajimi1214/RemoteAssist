@@ -18,6 +18,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Classify candidate signaling health-check failures with fixed messages for HTTP 503, other HTTP statuses, invalid/unhealthy health responses, and connection/network/TLS failures; never display the remote response body, and keep failed checks from enabling a service switch.
 - Treat a normalized save of the current signaling address as a no-op, avoiding unnecessary sign-out and reload.
 - Fail self-hosted startup before signaling build/migrations when a read-only check finds a missing migration or runtime role in an existing PostgreSQL volume.
+- When a self-hosted startup step fails after PostgreSQL starts, explain that PostgreSQL may still be running and advise checking Compose service status before fixing the issue and retrying; do not automatically stop services or remove volumes.
 - Report the signaling service as reachable when either device heartbeat or device-list refresh succeeds; clarify that status in the client UI.
 - Validate configured PostgreSQL migration and runtime role logins before building or migrating the self-hosted signaling service.
 - Write a SHA-256 sidecar for each validated PostgreSQL backup and check it before restore; older backups without a sidecar remain supported. The hash detects accidental corruption, not source authenticity or exposure. Automated Docker-mock coverage passes; real Docker/PostgreSQL behavior remains unverified.
