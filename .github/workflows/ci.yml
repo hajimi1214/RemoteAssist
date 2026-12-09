@@ -237,6 +237,8 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-restart-self-hosted.ps1
         shell: pwsh
+      - run: .\scripts\test-start-selected-self-hosted.ps1
+        shell: pwsh
       - run: .\scripts\test-logs-self-hosted.ps1
         shell: pwsh
       - run: .\scripts\test-upgrade-self-hosted.ps1
