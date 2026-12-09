@@ -64,6 +64,13 @@ function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvF
   $sawSignalingTargetCheck = $false
   foreach ($event in $composeEvents) {
     $arguments = @($event.args | ForEach-Object { [string]$_ })
+    if ($CaseName -like "*backup paths") {
+      $projectIndex = [Array]::IndexOf($arguments, "--project-directory")
+      $expectedProject = [System.IO.Path]::GetFullPath((Join-Path $projectRoot "deploy"))
+      if ($projectIndex -lt 0 -or $projectIndex + 1 -ge $arguments.Count -or $arguments[$projectIndex + 1] -cne $expectedProject) {
+        throw "$CaseName did not pass the repository deploy directory to every Docker Compose command."
+      }
+    }
     $envIndex = [Array]::IndexOf($arguments, "--env-file")
     $composeIndex = [Array]::IndexOf($arguments, "-f")
     if ($envIndex -lt 0 -or $envIndex + 1 -ge $arguments.Count -or $arguments[$envIndex + 1] -cne $ExpectedEnvFile) {

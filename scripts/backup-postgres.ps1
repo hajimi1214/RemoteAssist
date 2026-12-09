@@ -32,7 +32,7 @@ $databaseTarget = Get-ComposePostgresTarget $envFile
 if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
   throw "Backup only targets the configured POSTGRES_DB. DATABASE_URL points elsewhere."
 }
-$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+$composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"), "--env-file", $envFile, "-f", $composeFile)
 $compose = Read-ComposeConfiguration $docker.Source $composeArguments
 Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose

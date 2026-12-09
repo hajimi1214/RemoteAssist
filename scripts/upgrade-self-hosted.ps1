@@ -1,0 +1,83 @@
+[CmdletBinding()]
+param(
+  [string]$EnvFile = "",
+  [string]$ComposeFile = "",
+  [Alias("Output")]
+  [string]$BackupPath = ""
+)
+
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path -Parent $PSScriptRoot
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
+$ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
+if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
+if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
+$docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
+$dockerPath = $docker.Source
+
+if ([string]::IsNullOrWhiteSpace($BackupPath)) {
+  $backupName = "remoteassist-pre-upgrade-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))-$([Guid]::NewGuid().ToString('N')).dump"
+  $BackupPath = Join-Path (Join-Path $root ".local") $backupName
+}
+$BackupPath = [System.IO.Path]::GetFullPath($BackupPath)
+
+$verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
+$backupScript = Join-Path $PSScriptRoot "backup-postgres.ps1"
+foreach ($scriptPath in @($verifier, $backupScript)) {
+  if (!(Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "Required deployment script not found: $scriptPath" }
+}
+
+Write-Host "Validating deployment configuration..."
+try {
+  & $verifier -EnvFile $EnvFile -ComposeFile $ComposeFile *> $null
+} catch {
+  throw "Deployment configuration validation failed. No backup or service changes were attempted; fix the selected deployment configuration and retry."
+}
+
+Write-Host "Creating and verifying PostgreSQL backup..."
+try {
+  & $backupScript -Output $BackupPath -EnvFile $EnvFile -ComposeFile $ComposeFile *> $null
+} catch {
+  throw "PostgreSQL backup failed. Signaling was not stopped; check PostgreSQL health, backup destination permissions, and available disk space, then retry."
+}
+if (!(Test-Path -LiteralPath $BackupPath -PathType Leaf) -or (Get-Item -LiteralPath $BackupPath).Length -lt 5) {
+  throw "PostgreSQL backup did not produce a valid archive at the selected path. Signaling was not stopped; inspect the backup destination and retry."
+}
+Write-Host "Verified PostgreSQL backup: $BackupPath"
+
+$composePrefix = @(
+  "compose", "--project-directory", (Join-Path $root "deploy"),
+  "--env-file", $EnvFile, "-f", $ComposeFile
+)
+
+function Invoke-ComposeStage([string]$Name, [string[]]$Arguments, [string]$FailureHint) {
+  Write-Host "$Name..."
+  $stageArguments = $composePrefix + $Arguments
+  try {
+    & $dockerPath @stageArguments *> $null
+  } catch {
+    throw "$Name could not be invoked. $FailureHint"
+  }
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) { throw "$Name failed (exit $exitCode). $FailureHint" }
+}
+
+Invoke-ComposeStage "Building the signaling image" @("build", "signaling") "The deployment was not stopped. Correct the build issue and rerun the upgrade. The verified database backup is retained at $BackupPath."
+Invoke-ComposeStage "Stopping signaling" @("stop", "signaling") "Do not run migrations yet. Inspect the selected Compose signaling status, keep the verified backup, and resolve the stop failure before retrying."
+Invoke-ComposeStage "Applying database migrations" @("run", "--rm", "--no-deps", "signaling-migrate") "Signaling remains stopped. Inspect migration status and service logs, then repair forward or follow the documented restore procedure using the retained backup at $BackupPath. No automatic rollback was attempted."
+Invoke-ComposeStage "Starting services and waiting for health checks" @("up", "-d", "--wait", "--no-build") "Inspect the selected Compose project status and logs, correct the unhealthy service, then retry. Keep the verified backup at $BackupPath; no automatic rollback was attempted."
+
+Write-Host "RemoteAssist self-hosted upgrade completed; Compose health checks passed. Backup retained at $BackupPath"

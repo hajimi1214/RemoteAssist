@@ -63,26 +63,30 @@ This command only stops the selected Compose services. It does not remove contai
 
 ## Upgrade
 
-Back up PostgreSQL before upgrading. The dump contains account, device and audit metadata. Store it in an access-restricted encrypted backup location. Review new or changed keys in `deploy/.env.example`; the deployment environment has no key migration, so preserve local secrets and update required settings deliberately. Signaling migrations are embedded, run in sorted filename order and commit together in one PostgreSQL transaction. There are no automatic down-migrations.
+Review new or changed keys in `deploy/.env.example`; the deployment environment has no key migration, so preserve local secrets and update required settings deliberately. Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
 
 ```powershell
-.\scripts\backup-postgres.ps1 -Output .\.local\remoteassist-pre-upgrade.dump
-$previousImageId = docker compose --env-file deploy/.env -f deploy/docker-compose.yml images -q signaling | Select-Object -First 1
+$envFile = "deploy/.env"
+$composeFile = "deploy/docker-compose.yml"
+$previousImageId = docker compose --project-directory deploy --env-file $envFile -f $composeFile images -q signaling | Select-Object -First 1
 if (!$previousImageId) { throw "No current signaling image was found to retain for rollback." }
 docker tag $previousImageId remoteassist-signaling:previous
 notepad deploy/.env
 ```
 
-Set `REMOTEASSIST_VERSION` to the new version in `deploy/.env`, add any required environment keys, then validate the effective configuration. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
+Set `REMOTEASSIST_VERSION` to the new version in the selected env file and add any required environment keys. The upgrade wrapper validates the effective configuration, creates and checks a PostgreSQL backup, builds the signaling image, stops signaling, runs the one-shot migrator, then starts services and waits for their health checks. Migrations run in sorted filename order inside one PostgreSQL transaction; there are no automatic down-migrations. The wrapper stops at the first failed stage and does not attempt an automatic rollback. The default backup is written under `.local` with a unique name; it contains account, device and audit metadata, so restrict access and encrypt it for storage.
 
 ```powershell
-.\scripts\verify-deploy-config.ps1
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml stop signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
+.\scripts\upgrade-self-hosted.ps1
 ```
+
+For another deployment, pass the same env and Compose files to the entire upgrade. Relative env/Compose paths are resolved from the repository root. `-BackupPath` optionally selects a backup destination; without it, the wrapper creates a timestamped file under `.local`.
+
+```powershell
+.\scripts\upgrade-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -BackupPath .\.local\legacy-pre-upgrade.dump
+```
+
+If validation or backup fails, no service is stopped. If a later stage fails, follow the stage-specific recovery guidance, inspect the selected Compose project, and keep the verified backup. After migrations have run, use the documented [rollback and restore procedure](#rollback) appropriate to the target schema; migrations have no automatic down-migrations. The wrapper does not claim to have verified a real Docker upgrade on your host.
 
 The upgrade above assumes the data volume already has the separate bootstrap, migration and runtime roles. An initialized volume from an older release still has its original `POSTGRES_USER` as the superuser and does not run the new image's initialization hook. Use the dedicated [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before starting the new signaling image.
 
