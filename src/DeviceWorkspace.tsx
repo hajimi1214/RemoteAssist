@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Device } from "./signaling";
 import { Icon } from "./ui";
 import { activateDeviceFromList, canDirectControl, supportsDirectControlClient } from "./deviceActivation";
+import { formatDeviceLastSeen } from "./deviceLastSeen";
 
 type Layout = "focus" | "grid" | "list";
 type DeviceFilter = "all" | "online" | "offline" | "windows";
@@ -112,7 +113,7 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
       </div> : <div className={layout === "grid" ? "device-card-grid" : "device-table-list"}>{visible.map(item=><article className={`device-overview-item${item.current?" current-device-item":""}`} key={item.id}>
         {layout === "grid"&&<button className="device-grid-preview" onClick={()=>activateDevice(item)} aria-label={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:`查看设备 ${deviceTitle(item)}`}><DesktopArtwork compact platform={item.osName}/><span className={`device-mini-presence ${item.online?"online":""}`}><i/>{item.online?"在线":"离线"}</span><span className="device-grid-preview-label">{readyToConnect(item,currentDevice)?"进入桌面 · 全屏操控":item.osName==="Windows"?"Windows 桌面":"控制端设备"}</span></button>}
         <div className="device-overview-heading"><PlatformIcon device={item}/><button className="device-overview-name" onClick={()=>activateDevice(item)} title={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:deviceTitle(item)}><strong>{deviceTitle(item)}</strong><small>{item.current?"本机":item.osName}</small></button><button className="device-quick-favorite" aria-label={`编辑 ${deviceTitle(item)} 的备注`} title={`编辑备注：${deviceTitle(item)}`} disabled={noteSaving} onClick={()=>editNote(item)}><Icon name="settings"/></button><button className="device-quick-favorite" aria-label={`${favorites.includes(item.id)?"取消收藏":"收藏"} ${deviceTitle(item)}`} aria-pressed={favorites.includes(item.id)} onClick={()=>toggleFavorite(item)}><FavoriteIcon filled={favorites.includes(item.id)}/></button></div>
-        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span></div><div className="device-overview-actions">{connectButton(item)}</div>{noteForm(item)}
+        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span>{!item.online&&<small className="device-last-seen">最近在线：{formatDeviceLastSeen(item.lastSeenAt)}</small>}</div><div className="device-overview-actions">{connectButton(item)}</div>{noteForm(item)}
       </article>)}</div>}
       </div>
       <p className="device-workspace-status" role="status" aria-live="polite">{message}</p>
