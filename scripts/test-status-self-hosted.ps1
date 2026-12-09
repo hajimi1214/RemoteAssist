@@ -21,7 +21,12 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON",
   "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT",
-  "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT"
+  "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -37,7 +42,20 @@ function Assert-StatusFixture([bool]$Condition, [string]$Message) {
 function Read-StatusFixtureCalls([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
   return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
-    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    if ($_ -like "health-mock:*") {
+      $fields = ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Substring("health-mock:".Length)))).Split([char]9)
+      [pscustomobject]@{
+        kind = "health"
+        method = $fields[0]
+        uri = $fields[1]
+        allowAutoRedirect = [bool]::Parse($fields[2])
+        useDefaultCredentials = [bool]::Parse($fields[3])
+        credentialsNull = [bool]::Parse($fields[4])
+        authorizationPresent = [bool]::Parse($fields[5])
+      }
+    } else {
+      ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    }
   })
 }
 
@@ -78,6 +96,10 @@ function Invoke-StatusFixtureProcess(
   [int]$EngineExit = 0,
   [int]$ComposeExit = 0,
   [string]$ComposeJson = "[]",
+  [string]$HealthCheckUrl = "",
+  [int]$HealthStatus = 200,
+  [string]$HealthBody = '{"status":"ok"}',
+  [string]$HealthFailure = "",
   [switch]$RequireHealthy
 ) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -87,6 +109,10 @@ function Invoke-StatusFixtureProcess(
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON = $ComposeJson
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT = $fixtureScript
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT = if ($RequireHealthy) { "-RequireHealthy" } else { "" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS = [string]$HealthStatus
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY = $HealthBody
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL = $HealthCheckUrl
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $PowerShellExecutable
@@ -161,10 +187,70 @@ function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [str
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $fixtureSource = [System.IO.File]::ReadAllText($fixtureScript)
+  $fixtureSource = $fixtureSource.Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.StatusFixture.MockHandler]::new()")
+  [System.IO.File]::WriteAllText($fixtureScript, $fixtureSource, [System.Text.UTF8Encoding]::new($false))
   $processProbeScript = Join-Path $fixtureScripts "invoke-status-process.ps1"
-  $processProbeSource = @'
+  $healthHandlerSource = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Security.Authentication;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RemoteAssist.StatusFixture {
+  public sealed class MockHandler : HttpMessageHandler {
+    public bool AllowAutoRedirect { get; set; }
+    public bool UseDefaultCredentials { get; set; }
+    public ICredentials Credentials { get; set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+      var fields = new string[] {
+        request.Method.Method,
+        request.RequestUri.AbsoluteUri,
+        AllowAutoRedirect.ToString(),
+        UseDefaultCredentials.ToString(),
+        (Credentials == null).ToString(),
+        (request.Headers.Authorization != null).ToString()
+      };
+      var record = "health-mock:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(String.Join("\t", fields)));
+      File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_LOG"), record + Environment.NewLine, new UTF8Encoding(false));
+
+      var failure = Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE");
+      if (failure == "tls") {
+        throw new HttpRequestException("synthetic TLS validation failure", new AuthenticationException("synthetic certificate chain failure"));
+      }
+      if (failure == "timeout") {
+        throw new TaskCanceledException("synthetic health request timeout");
+      }
+
+      var statusText = Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS");
+      var status = (HttpStatusCode)Int32.Parse(statusText);
+      var body = Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY") ?? "";
+      var response = new HttpResponseMessage(status) {
+        Content = new StringContent(body, Encoding.UTF8, "application/json")
+      };
+      if ((int)status >= 300 && (int)status < 400) {
+        response.Headers.Location = new Uri("https://redirect.invalid/healthz");
+      }
+      return Task.FromResult(response);
+    }
+  }
+}
+'@
+  $healthHandlerPath = Join-Path $fixtureScripts "mock-health-handler.cs"
+  [System.IO.File]::WriteAllText($healthHandlerPath, $healthHandlerSource, [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE = Join-Path $fixtureScripts "mock-health-handler.cs"
+$processProbeSource = @'
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+$healthHandlerParameters = @{ TypeDefinition = [System.IO.File]::ReadAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE); ErrorAction = "Stop" }
+if ($PSVersionTable.PSEdition -eq "Desktop") { $healthHandlerParameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
+Add-Type @healthHandlerParameters
 function global:docker {
   $arguments = @($args | ForEach-Object { [string]$_ })
   $line = ConvertTo-Json -InputObject ([ordered]@{ kind = "docker"; arguments = $arguments }) -Compress -Depth 4
@@ -183,11 +269,10 @@ function global:docker {
   }
   throw "Unexpected synthetic Docker command: $($arguments -join ' ')"
 }
-if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") {
-  & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT -RequireHealthy
-} else {
-  & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT
-}
+$scriptArguments = @{}
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") { $scriptArguments.RequireHealthy = $true }
+if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL)) { $scriptArguments.HealthCheckUrl = $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL }
+& $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT @scriptArguments
 exit 0
 '@
   [System.IO.File]::WriteAllText($processProbeScript, $processProbeSource, [System.Text.UTF8Encoding]::new($false))
@@ -330,6 +415,52 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $informationalDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json
   Assert-StatusFixture ($informationalDegraded.ExitCode -eq 0 -and $informationalDegraded.Transcript -match "Deployment runtime services: DEGRADED") "A degraded status without -RequireHealthy must remain informational. Exit=$($informationalDegraded.ExitCode); output=$($informationalDegraded.Transcript)"
   Write-Host "PASS degraded status remains informational without -RequireHealthy"
+
+  $healthSource = [System.IO.File]::ReadAllText($sourceScript)
+  Assert-StatusFixture ($healthSource -notmatch "ServerCertificateCustomValidationCallback|DangerousAcceptAnyServerCertificateValidator|SkipCertificateCheck") "The production probe must not install a certificate bypass."
+  Assert-StatusFixture ($healthSource -match 'AllowAutoRedirect\s*=\s*\$false' -and $healthSource -match 'UseDefaultCredentials\s*=\s*\$false' -and $healthSource -match 'Credentials\s*=\s*\$null') "The production probe must disable redirects and default credentials."
+  Write-Host "PASS production health probe retains certificate validation and forbids redirects/default credentials"
+
+  $healthProbeUrl = "https://health.example.test/healthz"
+  $healthProbeHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -RequireHealthy
+  Assert-StatusFixture ($healthProbeHealthy.ExitCode -eq 0 -and $healthProbeHealthy.Transcript -match "HTTPS /healthz endpoint: HEALTHY" -and $healthProbeHealthy.Transcript -match "Deployment runtime services: HEALTHY") "HTTP 200 with the expected JSON status must pass the health gate. Exit=$($healthProbeHealthy.ExitCode); output=$($healthProbeHealthy.Transcript)"
+  $healthCall = @($healthProbeHealthy.Calls | Where-Object kind -CEQ "health")
+  Assert-StatusFixture ($healthCall.Count -eq 1 -and $healthCall[0].method -ceq "GET" -and $healthCall[0].uri -ceq $healthProbeUrl) "The supplied health URL was not queried exactly once with GET."
+  Assert-StatusFixture (!$healthCall[0].allowAutoRedirect -and !$healthCall[0].useDefaultCredentials -and $healthCall[0].credentialsNull -and !$healthCall[0].authorizationPresent) "The health request enabled redirects or sent credentials."
+  Assert-StatusFixture (!$healthProbeHealthy.Transcript.Contains($secret)) "A successful probe leaked synthetic sensitive text."
+  Write-Host "PASS HTTPS health endpoint accepts only the expected anonymous GET response"
+
+  $healthFailures = @(
+    @{ Name = "non-200 response"; Status = 503; Body = '{"status":"unavailable"}'; Failure = "" },
+    @{ Name = "malformed JSON response"; Status = 200; Body = "not-json"; Failure = "" },
+    @{ Name = "unexpected JSON status"; Status = 200; Body = '{"status":"unavailable"}'; Failure = "" },
+    @{ Name = "redirect response"; Status = 302; Body = '{"status":"ok"}'; Failure = "" },
+    @{ Name = "TLS validation failure"; Status = 200; Body = '{"status":"ok"}'; Failure = "tls" },
+    @{ Name = "request timeout"; Status = 200; Body = '{"status":"ok"}'; Failure = "timeout" }
+  )
+  foreach ($healthFailureCase in $healthFailures) {
+    $failedProbe = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthStatus $healthFailureCase.Status -HealthBody $healthFailureCase.Body -HealthFailure $healthFailureCase.Failure -RequireHealthy
+    $failedTranscript = $failedProbe.Transcript
+    Assert-StatusFixture ($failedProbe.ExitCode -ne 0 -and $failedTranscript -match "HTTPS /healthz endpoint: UNHEALTHY" -and $failedTranscript -match "Deployment runtime services: DEGRADED") "-RequireHealthy must reject $($healthFailureCase.Name) as DEGRADED. Exit=$($failedProbe.ExitCode); output=$failedTranscript"
+    Assert-StatusFixture (!$failedTranscript.Contains($secret) -and $failedTranscript -notmatch "synthetic TLS validation failure|synthetic certificate chain failure|synthetic health request timeout") "The failed probe exposed raw response or transport diagnostics for $($healthFailureCase.Name)."
+    $failedCall = @($failedProbe.Calls | Where-Object kind -CEQ "health")
+    Assert-StatusFixture ($failedCall.Count -eq 1 -and !$failedCall[0].allowAutoRedirect -and !$failedCall[0].useDefaultCredentials -and $failedCall[0].credentialsNull -and !$failedCall[0].authorizationPresent) "The $($healthFailureCase.Name) case violated request security settings."
+    Write-Host "PASS -RequireHealthy rejects $($healthFailureCase.Name) without exposing diagnostics"
+  }
+
+  $informationalHealthFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthStatus 503 -HealthBody '{"status":"unavailable"}'
+  Assert-StatusFixture ($informationalHealthFailure.ExitCode -eq 0 -and $informationalHealthFailure.Transcript -match "HTTPS /healthz endpoint: UNHEALTHY" -and $informationalHealthFailure.Transcript -match "Deployment runtime services: DEGRADED") "A failed endpoint without -RequireHealthy must remain informational. Exit=$($informationalHealthFailure.ExitCode); output=$($informationalHealthFailure.Transcript)"
+  Write-Host "PASS endpoint failure remains informational without -RequireHealthy"
+
+  $noHealthProbe = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson
+  Assert-StatusFixture ($noHealthProbe.ExitCode -eq 0 -and $noHealthProbe.Transcript -notmatch "HTTPS /healthz endpoint") "The default status command unexpectedly performed or reported an HTTPS request."
+  Assert-StatusFixture (@($noHealthProbe.Calls | Where-Object kind -CEQ "health").Count -eq 0) "The default status command issued an HTTPS request without an explicit URL."
+  Write-Host "PASS omitted URL performs no HTTP request"
+
+  $invalidHealthUrl = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl "http://health.example.test/healthz"
+  Assert-StatusFixture ($invalidHealthUrl.ExitCode -ne 0 -and $invalidHealthUrl.Transcript -match "absolute HTTPS URL") "A non-HTTPS health URL must be rejected. Exit=$($invalidHealthUrl.ExitCode); output=$($invalidHealthUrl.Transcript)"
+  Assert-StatusFixture ($invalidHealthUrl.Calls.Count -eq 0) "An invalid health URL must fail before querying services or making HTTP requests."
+  Write-Host "PASS HTTP health URL is rejected before any external operation"
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {
