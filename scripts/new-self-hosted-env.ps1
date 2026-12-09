@@ -66,8 +66,33 @@ function New-DatabaseUrl([string]$Url, [string]$ExpectedUser, [string]$Database,
   return $updated
 }
 
+function New-EnvironmentFileStream([string]$Path, [bool]$UseWindowsFileSemantics) {
+  if ($UseWindowsFileSemantics) {
+    return [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+  }
+
+  $optionsType = [type]::GetType("System.IO.FileStreamOptions, System.Private.CoreLib", $false)
+  $unixModeType = [type]::GetType("System.IO.UnixFileMode, System.Private.CoreLib", $false)
+  if (!$optionsType -or !$unixModeType) {
+    throw "This Unix PowerShell/.NET runtime cannot create a private environment file. Install a runtime that supports Unix file creation modes and retry."
+  }
+
+  try {
+    $options = [Activator]::CreateInstance($optionsType)
+    $options.Mode = [System.IO.FileMode]::CreateNew
+    $options.Access = [System.IO.FileAccess]::Write
+    $options.Share = [System.IO.FileShare]::None
+    # Set owner-only access in the create call so no secret is ever written under a broader mode.
+    $options.UnixCreateMode = [System.Enum]::Parse($unixModeType, "UserRead, UserWrite")
+  } catch {
+    throw "This Unix PowerShell/.NET runtime could not create a private environment file. Install a runtime that supports Unix file creation modes and retry."
+  }
+  return [System.IO.File]::Open($Path, $options)
+}
+
 $templatePath = Resolve-RepoPath $TemplateFile "deploy\.env.example"
 $outputPath = Resolve-RepoPath $OutputFile "deploy\.env"
+$useWindowsFileSemantics = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
 if (!(Test-Path -LiteralPath $templatePath -PathType Leaf)) { throw "Environment template file was not found." }
 if (Test-Path -LiteralPath $outputPath) { throw "Output file already exists; refusing to overwrite." }
 
@@ -108,7 +133,7 @@ $content = Set-EnvironmentKey $content "MIGRATION_DATABASE_URL" $migrationUrl
 $stream = $null
 $created = $false
 try {
-  $stream = [System.IO.File]::Open($outputPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+  $stream = New-EnvironmentFileStream $outputPath $useWindowsFileSemantics
   $created = $true
   $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($content)
   $stream.Write($bytes, 0, $bytes.Length)
@@ -117,6 +142,9 @@ try {
   if ($stream) { $stream.Dispose(); $stream = $null }
   if ($created) { try { [System.IO.File]::Delete($outputPath) } catch {} }
   if (!$created -and (Test-Path -LiteralPath $outputPath)) { throw "Output file already exists; refusing to overwrite." }
+  if (!$useWindowsFileSemantics -and $_.Exception.Message -like "This Unix PowerShell/.NET runtime could not create a private environment file.*") {
+    throw $_.Exception.Message
+  }
   throw "Environment file could not be created. Check the output path and permissions."
 } finally {
   if ($stream) { $stream.Dispose() }

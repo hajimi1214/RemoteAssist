@@ -52,7 +52,9 @@ function Invoke-Initializer([string]$Template, [string]$Output) {
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE = $Template
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT = $Output
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-  $startInfo.FileName = if ($PSVersionTable.PSEdition -eq "Desktop") { Join-Path $PSHOME "powershell.exe" } else { Join-Path $PSHOME "pwsh.exe" }
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh" }
+  $shell = Get-Command -Name $shellName -CommandType Application -ErrorAction Stop | Select-Object -First 1
+  $startInfo.FileName = $shell.Source
   $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$launcherPath`""
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
@@ -92,6 +94,11 @@ try {
   $templateValues = Read-EnvValues $templatePath
   $generated = Invoke-Initializer $templatePath $outputPath
   Assert-EnvFixture ($generated.ExitCode -eq 0 -and (Test-Path -LiteralPath $outputPath -PathType Leaf)) "A valid template did not produce a new env file successfully."
+  if (![System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
+    $outputMode = [int][System.IO.File]::GetUnixFileMode($outputPath)
+    Assert-EnvFixture ($outputMode -eq 384) ("The generated env file mode was {0}, expected 0600 (user read/write only)." -f [Convert]::ToString($outputMode, 8))
+    Write-Host "PASS generated Unix env file mode is 0600"
+  }
 
   $generatedValues = Read-EnvValues $outputPath
   $secretNames = @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")

@@ -206,6 +206,14 @@ jobs:
         if: always()
         run: bash scripts/test-compose-runtime.sh cleanup
 
+  self-hosted-env-unix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify self-hosted env initializer Unix file permissions
+        run: ./scripts/test-new-self-hosted-env.ps1
+        shell: pwsh
+
   deployment-validation:
     runs-on: windows-latest
     steps:
