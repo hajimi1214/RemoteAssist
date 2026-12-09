@@ -69,14 +69,16 @@ if ((Get-FileHash -LiteralPath "$LanCertDir\ca.cert.cer" -Algorithm SHA256).Hash
 
 For the controller, transfer only `ca.cert.cer` and the public manifest. An HTTP download is acceptable only when the CA SHA-256 is compared with the host's manifest over a separate trusted channel before installation. Never transfer `server.key.pem` to the controller.
 
-On the controller, use the local copied paths and independently verify the fingerprint before importing the CA:
+On the controller, use the local copied certificate and enter the CA SHA-256 fingerprint shared by the host over a separate trusted channel. Do not use an HTTP-downloaded manifest as the independent trust source:
 
 ```powershell
 $ControllerCaFile = ".\test-material\ca.cert.cer"
-$ControllerManifest = Get-Content -LiteralPath ".\test-material\manifest.json" -Raw | ConvertFrom-Json
-if ((Get-FileHash -LiteralPath $ControllerCaFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ControllerManifest.caSha256) { throw "LAN CA fingerprint does not match the host's authenticated manifest." }
-$LanCaThumbprint = $ControllerManifest.caThumbprintSha1
+$ExpectedLanCaSha256 = Read-Host "Enter the 64-character LAN CA SHA-256 received through a separate trusted channel"
+.\scripts\check-lan-client-trust.ps1 -CertificatePath $ControllerCaFile -ExpectedSha256 $ExpectedLanCaSha256
+$LanCaThumbprint = (Get-PfxCertificate -FilePath $ControllerCaFile).Thumbprint
 ```
+
+The preflight checks that the file hash matches the independently supplied fingerprint, that the certificate is a CA, and whether that certificate is already in this Windows user's `CurrentUser\Root` store. If it reports **NOT INSTALLED**, import it manually using `certmgr.msc` as described below; the command never installs or changes trust. A matching result describes only the PC where you ran it. Repeat the check on each client; it does not prove another PC trusts the CA or that the LAN is reachable.
 
 Open `certmgr.msc` on the controller, select **Trusted Root Certification Authorities → Certificates**, choose **All Tasks → Import**, and select `$ControllerCaFile`.
 
