@@ -230,6 +230,15 @@ If the machine is managed or the active profile is Public, leave its profile and
 
 ## Install and confirm service reachability
 
+Before installing or signing in on the second PC, complete the CA fingerprint check above and manually trust the verified public CA in that Windows user's CurrentUser trusted-root store. Then run this HTTPS preflight from the second PC:
+
+```powershell
+$LanHostAddress = "<host-address>"
+.\scripts\check-lan-endpoint.ps1 -ServerUrl "https://${LanHostAddress}:8443"
+```
+
+The command sends an anonymous GET to `/healthz` and relies on Windows' existing certificate trust; it does not bypass TLS verification, install a CA, or change firewall/network settings. If certificate validation fails, recheck the independently shared CA fingerprint and that the CA was manually imported for the current user. If the endpoint cannot be reached or times out, check the host listener and the already-authorized LAN firewall path. A non-200 response or redirect means the health endpoint did not pass this check; inspect the service/proxy configuration rather than treating a redirect as success. An HTTP 200 confirms only that this PC completed a TLS request to the signaling health endpoint. It does not verify sign-in, WebSocket signaling, peer media or input, or acceptance of the two-PC session.
+
 On both PCs, install the normal Windows client interactively. It embeds the selected HTTPS service URL. The app uses the Windows certificate store to validate the generated LAN certificate. If a different saved service URL is present, open Settings → Connection service and set `https://<host-address>:8443`.
 
 On the second PC:
