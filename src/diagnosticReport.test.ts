@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import type { ServiceProfile } from "./serviceProfile.ts";
 
 test("diagnostic export includes measured media, capture and presentation fields without identifiers", () => {
   const sample: VideoTelemetry = {
@@ -33,3 +34,24 @@ test("diagnostic export labels unavailable samples instead of inventing zero", (
   assert.match(report, /当前码率：不可用/);
   assert.match(report, /编码实现：不可用/);
 });
+
+for (const { profile, label } of [
+  { profile: "local", label: "本机服务" },
+  { profile: "lan", label: "局域网服务" },
+  { profile: "self-hosted", label: "公网 HTTPS 服务" },
+] satisfies Array<{ profile: ServiceProfile; label: string }>) {
+  test(`diagnostic export labels ${profile} service without including its address`, () => {
+    const report = createDiagnosticReport(
+      { direction: "send", route: "Unknown" },
+      "0.16.0-alpha",
+      new Date("2026-11-25T00:00:00Z"),
+      profile
+    );
+
+    assert.ok(report.split("\n").includes(`服务类别：${label}`));
+    assert.ok(report.split("\n").includes("服务类别按配置地址推断，不代表已验证服务的部署位置或可达性。"));
+    for (const addressPart of ["assist.example.invalid", "192.168.1.44", "10.0.0.5", "https://", ":8443"]) {
+      assert.equal(report.includes(addressPart), false, `service category report leaked ${addressPart}`);
+    }
+  });
+}

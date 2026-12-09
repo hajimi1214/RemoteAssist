@@ -1,4 +1,6 @@
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import { serviceProfileLabel } from "./serviceProfile.ts";
+import type { ServiceProfile } from "./serviceProfile.ts";
 
 function number(value: number | undefined, unit: string, digits = 1): string {
   return value == null || !Number.isFinite(value) ? "不可用" : `${Number(value.toFixed(digits))} ${unit}`;
@@ -7,7 +9,8 @@ function number(value: number | undefined, unit: string, digits = 1): string {
 export function createDiagnosticReport(
   sample: VideoTelemetry,
   version: string,
-  generatedAt: Date = new Date()
+  generatedAt: Date = new Date(),
+  serviceProfile?: ServiceProfile
 ): string {
   const protocol = [sample.localProtocol, sample.remoteProtocol].filter(Boolean).join("/") || "未知";
   const route = sample.route === "TURN Relay"
@@ -16,6 +19,8 @@ export function createDiagnosticReport(
   const report = [
     `RemoteAssist ${version} 连接诊断`,
     `生成时间：${generatedAt.toISOString()}`,
+    `服务类别：${serviceProfile === undefined ? "未知" : serviceProfileLabel(serviceProfile)}`,
+    "服务类别按配置地址推断，不代表已验证服务的部署位置或可达性。",
     `采样方向：${sample.direction === "send" ? "发送端" : "接收端"}`,
     `传输路径：${route}`,
     `编码格式：${sample.codec ?? "不可用"}`,

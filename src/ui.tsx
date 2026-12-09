@@ -12,6 +12,7 @@ import { RelativeMouseAccumulator, shouldForwardRemoteKey } from "./gameInput";
 import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
+import type { ServiceProfile } from "./serviceProfile.ts";
 
 export function QualityPreference({value,onChange}: {value:VideoPreference;onChange:(value:VideoPreference)=>void}) {
   const options=[{id:"auto",title:"自动平衡",detail:"随网络调整清晰度与帧率",icon:"grid"},{id:"text",title:"文字优先",detail:"适合代码、文档与表格",icon:"monitor"},{id:"motion",title:"流畅优先",detail:"适合滚动、演示与动态画面",icon:"arrow"}] as const;
@@ -32,14 +33,14 @@ function captureTimingValue(p50?: number, p95?: number, p99?: number, max?: numb
   return `${values.join(" / ")} ms`;
 }
 
-export function ConnectionDiagnostics({sample,version="未知"}: {sample:VideoTelemetry|null;version?:string}) {
+export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: {sample:VideoTelemetry|null;version?:string;serviceProfile?:ServiceProfile}) {
   const [history,setHistory]=useState<TrendPoint[]>([]);
   const [updated,setUpdated]=useState(0);
   const [copyState,setCopyState]=useState<"idle"|"copied"|"unavailable">("idle");
   useEffect(()=>{if(!sample){setHistory([]);setUpdated(0);return;}const at=Date.now();setHistory(previous=>appendTrend(previous,sample,at));setUpdated(at);},[sample]);
   if(!sample)return null;
   const copyReport=async()=>{
-    try{await navigator.clipboard.writeText(createDiagnosticReport(sample,version));setCopyState("copied");}
+    try{await navigator.clipboard.writeText(createDiagnosticReport(sample,version,undefined,serviceProfile));setCopyState("copied");}
     catch{setCopyState("unavailable");}
     window.setTimeout(()=>setCopyState("idle"),1800);
   };
