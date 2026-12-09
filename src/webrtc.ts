@@ -117,7 +117,8 @@ abstract class SessionPeer {
     this.pc.onconnectionstatechange=()=>{
       if(this.closed)return;
       const state=this.pc!.connectionState;
-      if(state==="failed"||state==="disconnected"){this.fail("connection_lost");return;}
+      if(state==="failed"){this.fail("media_network_failed");return;}
+      if(state==="disconnected"){this.fail("connection_lost");return;}
       // Reliable input-channel readiness is the usable-connection boundary.
       if(state!=="connected")this.callbacks.onConnectionStatus?.(state);
     };

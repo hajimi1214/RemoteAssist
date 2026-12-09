@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel } from "./ux.ts";
+import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, transportFailure } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -35,4 +35,16 @@ test("service going away gives a safe recovery prompt for each controller flow",
 test("ordinary websocket closure reports interruption without exposing a close reason", () => {
   assert.equal(connectionCloseNotice(1006, false), "连接已中断，远程输入已停止。请检查网络后重试。");
   assert.equal(connectionCloseNotice(1000, true), "连接已中断，远程输入已停止。请检查网络后重试。");
+});
+
+test("failed media negotiation suggests checking both networks and self-hosted STUN/TURN without blaming a specific cause", () => {
+  const message = transportFailure("media_network_failed");
+
+  assert.match(message, /双方.*网络|网络.*双方/);
+  assert.match(message, /自建服务.*STUN\/TURN|STUN\/TURN.*自建服务/);
+  assert.doesNotMatch(message, /media_network_failed/);
+});
+
+test("ordinary connection loss keeps its existing interruption message", () => {
+  assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });
