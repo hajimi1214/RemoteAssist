@@ -231,13 +231,13 @@ verify_migrations() {
 	local migrations expected_migrations
 	require_project_ownership
 	migrations="$(compose exec -T postgres psql -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
-	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql\nmigrations/004_device_bound_refresh_tokens.sql'
+	expected_migrations=$'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql\nmigrations/004_device_bound_refresh_tokens.sql\nmigrations/005_access_token_version.sql'
 	if [[ "$migrations" != "$expected_migrations" ]]; then
 		printf 'FAIL signaling migration records did not match the expected set\n' >&2
 		exit 1
 	fi
 
-	printf 'PASS signaling migration records 001–004\n'
+	printf 'PASS signaling migration records 001–005\n'
 }
 
 verify_runtime_database_permissions() {
@@ -371,7 +371,7 @@ SQL
 	upgraded_owners="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -F ':' -c "SELECT pg_get_userbyid(nspowner) || ':' || (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) = 'ra_migrator') || ':' || pg_get_userbyid((SELECT datdba FROM pg_database WHERE datname = current_database())) FROM pg_namespace WHERE nspname = 'public'")"
 	migration_count="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT count(*) FROM schema_migrations')"
 	records_after="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c "SELECT (SELECT count(*) FROM users) || ':' || (SELECT count(*) FROM devices)")"
-	if [[ "$upgraded_owners" != 'ra_migrator:6:ra_bootstrap' || "$migration_count" != '3' || "$records_after" != "$records_before" ]]; then
+	if [[ "$upgraded_owners" != 'ra_migrator:6:ra_bootstrap' || "$migration_count" != '5' || "$records_after" != "$records_before" ]]; then
 		printf 'FAIL existing-volume upgrade did not preserve ownership, schema versions, or API data\n' >&2
 		exit 1
 	fi

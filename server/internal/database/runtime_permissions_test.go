@@ -15,8 +15,8 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(statements) != 14 {
-		t.Fatalf("runtime permission statement count=%d, want 14", len(statements))
+	if len(statements) != 15 {
+		t.Fatalf("runtime permission statement count=%d, want 15", len(statements))
 	}
 	if !strings.Contains(statements[0], `REVOKE ALL PRIVILEGES (%s) ON TABLE`) || !strings.Contains(statements[0], `current_setting('remoteassist.runtime_role')`) {
 		t.Fatalf("column-level ACLs are not reset for every public relation: %q", statements[0])
@@ -37,6 +37,7 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 		`GRANT USAGE ON SCHEMA public`,
 		`GRANT SELECT ON TABLE public.users, public.refresh_tokens, public.devices, public.schema_migrations`,
 		`GRANT INSERT (id, username, email, password_hash, created_at, updated_at, disabled_at) ON TABLE public.users`,
+		`GRANT UPDATE (access_token_version) ON TABLE public.users`,
 		`GRANT INSERT (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens`,
 		`GRANT UPDATE (device_id, revoked_at) ON TABLE public.refresh_tokens`,
 		`GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE public.devices`,
@@ -47,9 +48,14 @@ func TestRuntimePermissionStatementsUseQuotedRoleAndLeastPrivilege(t *testing.T)
 			t.Errorf("runtime grants missing %q", required)
 		}
 	}
+	if !strings.Contains(runtimeACLCheckQuery, `(acl.relname = 'users' AND acl.column_name IN ('access_token_version'))`) {
+		t.Error("runtime ACL verification must allow only the access_token_version users column")
+	}
 	for _, forbidden := range []string{
 		`GRANT INSERT ON TABLE public.refresh_tokens`,
 		`GRANT UPDATE ON TABLE public.refresh_tokens`,
+		`GRANT UPDATE ON TABLE public.users`,
+		`GRANT UPDATE (role, access_token_version) ON TABLE public.users`,
 		`GRANT INSERT (id, user_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens`,
 		`GRANT UPDATE (token_hash, user_id, expires_at, created_at) ON TABLE public.refresh_tokens`,
 	} {
@@ -118,6 +124,7 @@ func TestVerifyRuntimePermissionsAcceptsLeastPrivilegeRole(t *testing.T) {
 		`'audit_logs INSERT created_at'`,
 		`'refresh_tokens UPDATE revoked_at'`,
 		`'refresh_tokens UPDATE device_id'`,
+		`'users UPDATE access_token_version'`,
 		`'devices UPDATE note'`,
 		`has_table_privilege(current_user, c.oid, 'DELETE')`,
 	} {
@@ -174,6 +181,7 @@ func TestVerifyRuntimePermissionsFailsClosed(t *testing.T) {
 		{name: "PUBLIC default table grants", attribute: -1, defaultACL: "PUBLIC INSERT on <all schemas> for r", wantErr: "runtime default privileges could grant unexpected access"},
 		{name: "runtime default function grants", attribute: -1, defaultACL: "runtime role EXECUTE on public for f", wantErr: "runtime default privileges could grant unexpected access"},
 		{name: "missing required column grant", attribute: -1, missing: "devices INSERT device_name", wantErr: "missing required permission"},
+		{name: "missing user token-version grant", attribute: -1, missing: "users UPDATE access_token_version", wantErr: "missing required permission"},
 		{name: "missing audit log column grant", attribute: -1, missing: "audit_logs INSERT metadata_json", wantErr: "missing required permission"},
 		{name: "table delete", attribute: -1, deleteSchema: "public", deleteTable: "devices", wantErr: "must not have DELETE on public.devices"},
 	}

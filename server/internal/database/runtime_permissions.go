@@ -48,6 +48,7 @@ func runtimePermissionStatements(role string) ([]string, error) {
 		`GRANT USAGE ON SCHEMA public TO ` + quotedRole,
 		`GRANT SELECT ON TABLE public.users, public.refresh_tokens, public.devices, public.schema_migrations TO ` + quotedRole,
 		`GRANT INSERT (id, username, email, password_hash, created_at, updated_at, disabled_at) ON TABLE public.users TO ` + quotedRole,
+		`GRANT UPDATE (access_token_version) ON TABLE public.users TO ` + quotedRole,
 		`GRANT INSERT (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
 		`GRANT UPDATE (device_id, revoked_at) ON TABLE public.refresh_tokens TO ` + quotedRole,
 		`GRANT INSERT (id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at) ON TABLE public.devices TO ` + quotedRole,
@@ -296,6 +297,8 @@ WHERE (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM runtime_role))
                   OR (acl.relname = 'audit_logs' AND acl.column_name IN ('id', 'user_id', 'device_id', 'event_type', 'metadata_json', 'created_at'))
               ))
               OR (acl.privilege_type = 'UPDATE' AND (
+                  (acl.relname = 'users' AND acl.column_name IN ('access_token_version'))
+                  OR
                   (acl.relname = 'refresh_tokens' AND acl.column_name IN ('device_id', 'revoked_at'))
                   OR (acl.relname = 'devices' AND acl.column_name IN ('device_name', 'os_name', 'app_version', 'note', 'last_seen_at', 'revoked_at'))
               ))
@@ -398,6 +401,7 @@ WITH required(privilege, granted) AS (
     UNION ALL SELECT 'users INSERT created_at', has_column_privilege(current_user, 'public.users', 'created_at', 'INSERT')
     UNION ALL SELECT 'users INSERT updated_at', has_column_privilege(current_user, 'public.users', 'updated_at', 'INSERT')
     UNION ALL SELECT 'users INSERT disabled_at', has_column_privilege(current_user, 'public.users', 'disabled_at', 'INSERT')
+    UNION ALL SELECT 'users UPDATE access_token_version', has_column_privilege(current_user, 'public.users', 'access_token_version', 'UPDATE')
     UNION ALL SELECT 'refresh_tokens INSERT id', has_column_privilege(current_user, 'public.refresh_tokens', 'id', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT user_id', has_column_privilege(current_user, 'public.refresh_tokens', 'user_id', 'INSERT')
     UNION ALL SELECT 'refresh_tokens INSERT device_id', has_column_privilege(current_user, 'public.refresh_tokens', 'device_id', 'INSERT')

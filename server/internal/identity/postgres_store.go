@@ -77,12 +77,12 @@ func (s *PostgresStore) CreateUser(ctx context.Context, user User) error {
 }
 
 func (s *PostgresStore) GetUserByLogin(ctx context.Context, login string) (User, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, username, email, password_hash, created_at, updated_at, disabled_at, role FROM users WHERE lower(email)=lower($1) OR lower(username)=lower($1)`, login)
+	row := s.db.QueryRowContext(ctx, `SELECT id, username, email, password_hash, created_at, updated_at, disabled_at, role, access_token_version FROM users WHERE lower(email)=lower($1) OR lower(username)=lower($1)`, login)
 	return scanUser(row)
 }
 
 func (s *PostgresStore) GetUserByID(ctx context.Context, id string) (User, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, username, email, password_hash, created_at, updated_at, disabled_at, role FROM users WHERE id=$1`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id, username, email, password_hash, created_at, updated_at, disabled_at, role, access_token_version FROM users WHERE id=$1`, id)
 	return scanUser(row)
 }
 
@@ -266,6 +266,9 @@ func (s *PostgresStore) RevokeDeviceAndTokens(ctx context.Context, userID, devic
 	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL AND (device_id=$3 OR device_id IS NULL)`, when, userID, deviceID); err != nil {
 		return mapSQLError(err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET access_token_version=access_token_version+1 WHERE id=$1`, userID); err != nil {
+		return mapSQLError(err)
+	}
 	return tx.Commit()
 }
 
@@ -290,7 +293,7 @@ type scanner interface {
 
 func scanUser(row scanner) (User, error) {
 	var user User
-	if err := row.Scan(&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.CreatedAt, &user.UpdatedAt, &user.DisabledAt, &user.Role); err != nil {
+	if err := row.Scan(&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.CreatedAt, &user.UpdatedAt, &user.DisabledAt, &user.Role, &user.AccessTokenVersion); err != nil {
 		return User{}, mapSQLError(err)
 	}
 	return user, nil

@@ -12,13 +12,14 @@ import (
 )
 
 type Claims struct {
-	Subject string `json:"sub"`
-	Email   string `json:"email"`
-	Exp     int64  `json:"exp"`
+	Subject            string `json:"sub"`
+	Email              string `json:"email"`
+	Exp                int64  `json:"exp"`
+	AccessTokenVersion int    `json:"token_version"`
 }
 
 func NewAccessToken(user User, secret string, ttl time.Duration, now time.Time) (string, error) {
-	claims := Claims{Subject: user.ID, Email: user.Email, Exp: now.Add(ttl).Unix()}
+	claims := Claims{Subject: user.ID, Email: user.Email, Exp: now.Add(ttl).Unix(), AccessTokenVersion: user.AccessTokenVersion}
 	header := map[string]string{"alg": "HS256", "typ": "JWT"}
 	h, err := json.Marshal(header)
 	if err != nil {

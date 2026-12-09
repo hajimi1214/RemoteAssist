@@ -1,0 +1,2 @@
+ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS access_token_version INTEGER NOT NULL DEFAULT 0;

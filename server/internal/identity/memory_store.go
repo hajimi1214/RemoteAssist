@@ -208,8 +208,14 @@ func (s *MemoryStore) RevokeDeviceAndTokens(_ context.Context, userID, deviceID 
 	if !ok || device.UserID != userID || device.RevokedAt != nil {
 		return ErrNotFound
 	}
+	user, ok := s.users[userID]
+	if !ok {
+		return ErrNotFound
+	}
 	device.RevokedAt = &when
 	s.devices[deviceID] = device
+	user.AccessTokenVersion++
+	s.users[userID] = user
 	for hash, token := range s.refreshTokens {
 		if token.UserID == userID && token.RevokedAt == nil && (token.DeviceID == deviceID || token.DeviceID == "") {
 			token.RevokedAt = &when

@@ -206,9 +206,21 @@ func TestDirectRejectsOfflineExpiredRevokedAndDisabled(t *testing.T) {
 		if err := f.identity.RevokeDevice(context.Background(), "direct-owner", f.controller.ID, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		r := f.send("POST", "/api/v1/devices/"+f.host.ID+"/direct-sessions/"+created["id"].(string)+"/accept", f.ownerToken, map[string]string{"hostToken": pending["hostToken"].(string)})
+		stale := f.send("POST", "/api/v1/devices/"+f.host.ID+"/direct-sessions/"+created["id"].(string)+"/accept", f.ownerToken, map[string]string{"hostToken": pending["hostToken"].(string)})
+		if stale.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-revocation owner access token status=%d, want 401", stale.Code)
+		}
+		owner, err := f.identity.GetUserByID(context.Background(), "direct-owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		currentToken, err := identity.NewAccessToken(owner, f.app.cfg.JWTSecret, time.Hour, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := f.send("POST", "/api/v1/devices/"+f.host.ID+"/direct-sessions/"+created["id"].(string)+"/accept", currentToken, map[string]string{"hostToken": pending["hostToken"].(string)})
 		if r.Code != 404 {
-			t.Fatalf("revoked accept=%d", r.Code)
+			t.Fatalf("revoked controller accept=%d, want 404", r.Code)
 		}
 		if _, _, err := f.app.store.ValidateToken(created["id"].(string), created["controllerToken"].(string)); err == nil {
 			t.Fatal("revoked session stayed live")

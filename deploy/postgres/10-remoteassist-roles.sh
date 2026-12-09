@@ -230,6 +230,10 @@ SELECT format('GRANT UPDATE (revoked_at) ON TABLE %I.%I TO %I', schemaname, tabl
 FROM pg_tables
 WHERE schemaname = 'public' AND tablename = 'refresh_tokens'
 \gexec
+SELECT format('GRANT UPDATE (access_token_version) ON TABLE %I.%I TO %I', schemaname, tablename, :'signaling_user')
+FROM pg_tables
+WHERE schemaname = 'public' AND tablename = 'users'
+\gexec
 SELECT format('GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE %I.%I TO %I', schemaname, tablename, :'signaling_user')
 FROM pg_tables
 WHERE schemaname = 'public' AND tablename = 'devices'

@@ -126,6 +126,9 @@ func (s *Service) Me(ctx context.Context, accessToken string) (User, error) {
 	if user.DisabledAt != nil {
 		return User{}, ErrUnauthorized
 	}
+	if claims.AccessTokenVersion != user.AccessTokenVersion {
+		return User{}, ErrUnauthorized
+	}
 	return user, nil
 }
 

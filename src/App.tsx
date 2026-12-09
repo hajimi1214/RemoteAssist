@@ -180,18 +180,75 @@ export function App() {
     if (!auth || authRef.current !== auth) throw new Error("not_authenticated");
     const expectedAuth = auth;
     const ownerId = auth.user.id;
+    const expectedServiceAddress = signaling.serviceURL();
     const currentDevice = deviceRef.current;
     if (currentDevice?.userId !== ownerId || currentDevice.id === deviceId || !devices.some(item => item.id === deviceId && item.userId === ownerId)) {
       throw new Error("device_not_owned_or_current");
     }
 
     await signaling.revokeDevice(expectedAuth.accessToken, deviceId);
-    const isCurrentOwner = () => authRef.current?.user.id === ownerId && deviceRef.current?.userId === ownerId;
-    if (!isCurrentOwner()) return;
+    const isCurrentIdentity = () => authRef.current?.user.id === ownerId && signaling.serviceURL() === expectedServiceAddress;
+    if (!isCurrentIdentity()) return;
 
-    setDevices(previous => isCurrentOwner()
+    setDevices(previous => isCurrentIdentity()
       ? previous.filter(item => item.id !== deviceId || item.userId !== ownerId)
       : previous);
+
+    let attemptedAuth = authRef.current;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!attemptedAuth || !isCurrentIdentity()) return;
+        const refreshedAuth = await signaling.refresh(attemptedAuth.refreshToken);
+        if (!isCurrentIdentity()) return;
+        try {
+          await signaling.me(refreshedAuth.accessToken);
+        } catch (err) {
+          if (!(err instanceof SignalingHttpError) || err.status !== 401) throw err;
+          const latestAuth = authRef.current;
+          if (!latestAuth || !isCurrentIdentity() || attempt === 2) throw err;
+          attemptedAuth = latestAuth.refreshToken !== attemptedAuth.refreshToken ? latestAuth : refreshedAuth;
+          continue;
+        }
+
+        const latestAuth = authRef.current;
+        if (!latestAuth || !isCurrentIdentity()) return;
+        if (latestAuth.accessToken !== attemptedAuth.accessToken) {
+          try {
+            await signaling.me(latestAuth.accessToken);
+            return;
+          } catch (err) {
+            if (!(err instanceof SignalingHttpError) || err.status !== 401 || attempt === 2) throw err;
+            attemptedAuth = latestAuth;
+            continue;
+          }
+        }
+        await setAuth(refreshedAuth);
+        return;
+      }
+      throw new Error("current_auth_refresh_did_not_converge");
+    } catch (err) {
+      if (!isCurrentIdentity()) return;
+      if (err instanceof SignalingHttpError && err.status === 401) {
+        const latestAuth = authRef.current;
+        if (latestAuth && latestAuth.accessToken !== attemptedAuth?.accessToken) {
+          try {
+            await signaling.me(latestAuth.accessToken);
+            return;
+          } catch (latestError) {
+            if (!isCurrentIdentity()) return;
+            if (!(latestError instanceof SignalingHttpError) || latestError.status !== 401) {
+              setNotice("设备已撤销，但当前登录状态暂时无法确认；请稍后重试登录操作。");
+              return;
+            }
+          }
+        }
+        clearAccountData();
+        setNotice("设备已撤销，但当前登录也已失效；请重新登录后继续使用。");
+        await setAuth(null).catch(() => undefined);
+      } else {
+        setNotice("设备已撤销。当前登录续期暂未完成，系统会按已有计划重试；如仍无法操作，请重新登录。");
+      }
+    }
   }
   function navigate(next: View) {
     if (next === viewRef.current) return;

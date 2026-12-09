@@ -75,7 +75,14 @@ func TestRegisterLoginRefreshAndDeviceFlow(t *testing.T) {
 	if err := service.RevokeDevice(context.Background(), refreshed.AccessToken, device.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Heartbeat(context.Background(), refreshed.AccessToken, device.ID); err != ErrNotFound {
+	if _, err := service.Heartbeat(context.Background(), refreshed.AccessToken, device.ID); err != ErrUnauthorized {
+		t.Fatalf("expected pre-revocation access token rejection, got %v", err)
+	}
+	current, err := service.Login(context.Background(), "alice", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Heartbeat(context.Background(), current.AccessToken, device.ID); err != ErrNotFound {
 		t.Fatalf("expected revoked device heartbeat rejection, got %v", err)
 	}
 }
@@ -116,11 +123,33 @@ func TestRevokeDeviceOnlyRevokesItsBoundRefreshTokens(t *testing.T) {
 	if err := service.RevokeDevice(ctx, authA.AccessToken, deviceA.ID); err != nil {
 		t.Fatal(err)
 	}
+	if user, err := service.Me(ctx, authA.AccessToken); err != ErrUnauthorized {
+		t.Fatalf("revoked device access token remained valid: user=%#v err=%v", user, err)
+	}
+	if user, err := service.Me(ctx, authB.AccessToken); err != ErrUnauthorized {
+		t.Fatalf("pre-revocation access token remained valid: user=%#v err=%v", user, err)
+	}
 	if _, err := service.Refresh(ctx, authA.RefreshToken); err != ErrUnauthorized {
 		t.Fatalf("revoked device refresh succeeded or returned the wrong error: %v", err)
 	}
 
-	devices, err := service.ListDevices(ctx, authB.AccessToken, deviceB.ID)
+	rotatedB, err := service.Refresh(ctx, authB.RefreshToken)
+	if err != nil {
+		t.Fatalf("device B refresh token was revoked with device A: %v", err)
+	}
+	if user, err := service.Me(ctx, rotatedB.AccessToken); err != nil || user.AccessTokenVersion != 1 {
+		t.Fatalf("device B did not receive a valid current-version access token: user=%#v err=%v", user, err)
+	}
+	for _, targetID := range []string{deviceA.ID, "device-does-not-exist"} {
+		if err := service.RevokeDevice(ctx, rotatedB.AccessToken, targetID); err != ErrNotFound {
+			t.Fatalf("revoking inactive device %q returned %v, want not found", targetID, err)
+		}
+		if user, err := service.Me(ctx, rotatedB.AccessToken); err != nil || user.AccessTokenVersion != 1 {
+			t.Fatalf("failed revocation of %q changed the access-token version: user=%#v err=%v", targetID, user, err)
+		}
+	}
+
+	devices, err := service.ListDevices(ctx, rotatedB.AccessToken, deviceB.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +157,6 @@ func TestRevokeDeviceOnlyRevokesItsBoundRefreshTokens(t *testing.T) {
 		t.Fatalf("revoking device A changed the remaining device list: %#v", devices)
 	}
 
-	rotatedB, err := service.Refresh(ctx, authB.RefreshToken)
-	if err != nil {
-		t.Fatalf("device B refresh token was revoked with device A: %v", err)
-	}
 	storedB, err := store.GetRefreshTokenByHash(ctx, HashRefreshToken(rotatedB.RefreshToken, "abcdefghijklmnopqrstuvwxyz123456"))
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +164,11 @@ func TestRevokeDeviceOnlyRevokesItsBoundRefreshTokens(t *testing.T) {
 	if storedB.DeviceID != deviceB.ID {
 		t.Fatalf("refresh rotation lost device binding: got %q, want %q", storedB.DeviceID, deviceB.ID)
 	}
-	if err := service.RevokeDevice(ctx, authA.AccessToken, deviceB.ID); err != nil {
+	if err := service.RevokeDevice(ctx, rotatedB.AccessToken, deviceB.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := service.Me(ctx, rotatedB.AccessToken); err != ErrUnauthorized {
+		t.Fatalf("device B access token remained valid after revoking B: %v", err)
 	}
 	if _, err := service.Refresh(ctx, rotatedB.RefreshToken); err != ErrUnauthorized {
 		t.Fatalf("rotated device B token survived revocation: %v", err)
@@ -193,10 +221,14 @@ func TestDeviceRegistrationCannotReactivateRevokedDeviceWithOldRequest(t *testin
 	if err := service.RevokeDevice(ctx, auth.AccessToken, device.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.RegisterDevice(ctx, auth.AccessToken, "Revoked Device", "revoked-device-fingerprint", "Windows", "1.0.0"); err == nil {
+	current, err := service.Login(ctx, "revokeddevice", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterDevice(ctx, current.AccessToken, "Revoked Device", "revoked-device-fingerprint", "Windows", "1.0.0"); err == nil {
 		t.Fatal("old-style registration without a refresh token reactivated the revoked device")
 	}
-	devices, err := service.ListDevices(ctx, auth.AccessToken, "")
+	devices, err := service.ListDevices(ctx, current.AccessToken, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +240,9 @@ func TestDeviceRegistrationCannotReactivateRevokedDeviceWithOldRequest(t *testin
 func TestUpsertDeviceWithoutTokenCannotReactivateRevokedFingerprint(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()
+	if err := store.CreateUser(ctx, User{ID: "owner", Username: "owner", Email: "owner@example.test", Role: "user"}); err != nil {
+		t.Fatal(err)
+	}
 	device := Device{
 		ID:                "device-revoked",
 		UserID:            "owner",
@@ -261,6 +296,10 @@ func TestFailedRefreshTokenBindingDoesNotReactivateRevokedDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	current, err := service.Login(ctx, "bindingowner", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, test := range []struct {
 		name         string
@@ -270,10 +309,10 @@ func TestFailedRefreshTokenBindingDoesNotReactivateRevokedDevice(t *testing.T) {
 		{name: "revoked token", refreshToken: owner.RefreshToken},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := service.RegisterDevice(ctx, owner.AccessToken, "Revoked Device", "binding-device-fingerprint", "Windows", "1.0.0", test.refreshToken); err == nil {
+			if _, err := service.RegisterDevice(ctx, current.AccessToken, "Revoked Device", "binding-device-fingerprint", "Windows", "1.0.0", test.refreshToken); err == nil {
 				t.Fatal("invalid refresh token reactivated the revoked device")
 			}
-			devices, err := service.ListDevices(ctx, owner.AccessToken, "")
+			devices, err := service.ListDevices(ctx, current.AccessToken, "")
 			if err != nil {
 				t.Fatal(err)
 			}

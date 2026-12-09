@@ -12,7 +12,7 @@ func TestCaseInsensitiveUserIdentityMigrationPreflightsAndAddsUniqueIndexes(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 4 || files[0] != "migrations/001_init.sql" || files[1] != "migrations/002_user_roles.sql" || files[2] != "migrations/003_case_insensitive_user_identity.sql" || files[3] != "migrations/004_device_bound_refresh_tokens.sql" {
+	if len(files) != 5 || files[0] != "migrations/001_init.sql" || files[1] != "migrations/002_user_roles.sql" || files[2] != "migrations/003_case_insensitive_user_identity.sql" || files[3] != "migrations/004_device_bound_refresh_tokens.sql" || files[4] != "migrations/005_access_token_version.sql" {
 		t.Fatalf("unexpected migration order: %#v", files)
 	}
 	sql, err := migrationFS.ReadFile(files[2])
@@ -59,6 +59,20 @@ func TestCaseInsensitiveUserIdentityMigrationPreflightsAndAddsUniqueIndexes(t *t
 		if !strings.Contains(deviceTokenText, required) {
 			t.Errorf("migration 004 missing %q", required)
 		}
+	}
+	accessTokenVersionSQL, err := migrationFS.ReadFile(files[4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirroredAccessTokenVersionSQL, err := os.ReadFile(filepath.Join("..", "..", "migrations", filepath.Base(files[4])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(accessTokenVersionSQL) != string(mirroredAccessTokenVersionSQL) {
+		t.Fatal("access-token-version migration mirror differs from embedded migration source")
+	}
+	if !strings.Contains(strings.ToLower(string(accessTokenVersionSQL)), "add column if not exists access_token_version integer not null default 0") {
+		t.Error("migration 005 must add the backward-compatible default access-token version")
 	}
 }
 

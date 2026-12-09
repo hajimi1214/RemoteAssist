@@ -17,14 +17,15 @@ var (
 )
 
 type User struct {
-	ID           string     `json:"id"`
-	Username     string     `json:"username"`
-	Email        string     `json:"email"`
-	Role         string     `json:"role"`
-	PasswordHash string     `json:"-"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	DisabledAt   *time.Time `json:"disabledAt,omitempty"`
+	ID                 string     `json:"id"`
+	Username           string     `json:"username"`
+	Email              string     `json:"email"`
+	Role               string     `json:"role"`
+	PasswordHash       string     `json:"-"`
+	AccessTokenVersion int        `json:"-"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
+	DisabledAt         *time.Time `json:"disabledAt,omitempty"`
 }
 
 type Device struct {
