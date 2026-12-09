@@ -69,6 +69,39 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
 
+  $landingPagePath = Join-Path $PSScriptRoot "lan-host-index.html"
+  Assert-LanFixture (Test-Path -LiteralPath $landingPagePath -PathType Leaf) "The LAN download landing-page template is missing."
+  $landingPage = Get-Content -LiteralPath $landingPagePath -Raw
+  foreach ($token in @("__INSTALLER_URL__", "__INSTALLER_HASH_URL__", "__CA_URL__", "__MANIFEST_URL__", "__CRL_URL__")) {
+    Assert-LanFixture ([regex]::IsMatch($landingPage, "(?is)<a\b[^>]*href=`"$([regex]::Escape($token))`"")) "The LAN landing page is missing a download link for $token."
+  }
+  Assert-LanFixture ([regex]::Matches($landingPage, "(?is)<a\b").Count -eq 5) "The LAN landing page must link only the five approved public downloads."
+  Assert-LanFixture (!$landingPage.Contains("server.key.pem")) "The LAN landing page must never link or name the private server key."
+  foreach ($token in @("__SERVICE_URL__", "__CA_SHA256__", "__INSTALLER_SHA256__")) {
+    Assert-LanFixture ($landingPage.Contains($token)) "The LAN landing page is missing its $token value."
+  }
+  foreach ($requirement in @(
+    "独立可信渠道.*SHA-256|SHA-256.*独立可信渠道",
+    "manifest.*不能证明文件来自可信主机|manifest.*不能替代独立核对",
+    "手动.*受信任的根证书|受信任的根证书.*手动",
+    "不会安装证书",
+    "账号信息.*认证令牌.*屏幕画面.*远程输入",
+    "私钥不会.*下载目录"
+  )) {
+    Assert-LanFixture ([regex]::IsMatch($landingPage, $requirement, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) "The LAN landing page is missing a required security instruction matching '$requirement'."
+  }
+  Write-Host "PASS LAN landing page links only public downloads and explains independent fingerprint checks and manual trust"
+
+  $startSource = Get-Content -LiteralPath $sourceScript -Raw
+  Assert-LanFixture ($startSource.Contains('Join-Path $PSScriptRoot "lan-host-index.html"')) "The LAN host wrapper does not load the reviewed landing-page template."
+  Assert-LanFixture ($startSource.Contains('WriteAllText((Join-Path $shareDirectory "index.html")')) "The LAN host wrapper does not write the landing page into the shared download root."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '\$certificatePublicFiles\s*=\s*@\("ca\.cert\.cer",\s*"manifest\.json",\s*"lan-ca\.crl"\)')) "The LAN host wrapper's public certificate file list changed unexpectedly."
+  Assert-LanFixture ($startSource.Contains('WriteAllText((Join-Path $shareDirectory "$installerName.sha256"), $installerHash')) "The LAN host wrapper does not write the linked installer checksum."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '\$expectedNames\s*=\s*@\(@\("index\.html"\)\s*\+\s*\$certificatePublicFiles\s*\+\s*@\(\$installerName,\s*"\$installerName\.sha256"\)')) "The landing page is missing from the exact shared-file allowlist."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '\$actualNames\s+-contains\s+"server\.key\.pem"') -and $startSource.Contains("Compare-Object -ReferenceObject `$expectedNames -DifferenceObject `$actualNames")) "The LAN host wrapper no longer rejects unexpected shared files, including private-key material."
+  Assert-LanFixture ($startSource.Contains('[System.Net.WebUtility]::HtmlEncode')) "Dynamic landing-page values are not HTML encoded before writing the share page."
+  Write-Host "PASS LAN host wrapper writes an escaped index and retains the exact public-file allowlist"
+
   $message = Invoke-LanPreflight "not-an-ip"
   Assert-LanFixture ($message -like "*canonical IPv4*") "Malformed addresses were not rejected by the IPv4 preflight."
   Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Malformed address validation created local output."

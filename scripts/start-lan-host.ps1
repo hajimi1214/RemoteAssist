@@ -93,8 +93,8 @@ $certificateGenerator = Join-Path $PSScriptRoot "new-lan-test-cert.py"
 & $python $certificateGenerator $Address --out $certificateDirectory --days $CertificateDays
 if ($LASTEXITCODE -ne 0) { throw "Could not generate the short-lived LAN certificate." }
 
-$publicFiles = @("ca.cert.cer", "manifest.json", "lan-ca.crl")
-foreach ($name in $publicFiles + @("server.cert.pem", "server.key.pem")) {
+$certificatePublicFiles = @("ca.cert.cer", "manifest.json", "lan-ca.crl")
+foreach ($name in $certificatePublicFiles + @("server.cert.pem", "server.key.pem")) {
   if (!(Test-Path -LiteralPath (Join-Path $certificateDirectory $name) -PathType Leaf)) {
     throw "The LAN certificate generator did not produce its expected output."
   }
@@ -105,12 +105,35 @@ if ($manifest.ip -cne $Address) { throw "Generated LAN certificate does not matc
 New-Item -ItemType Directory -Path $shareDirectory | Out-Null
 $downloader = $null
 try {
-  foreach ($name in $publicFiles) {
+  foreach ($name in $certificatePublicFiles) {
     Copy-Item -LiteralPath (Join-Path $certificateDirectory $name) -Destination (Join-Path $shareDirectory $name)
   }
   Copy-Item -LiteralPath $installerPath -Destination (Join-Path $shareDirectory $installerName)
   $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
   [System.IO.File]::WriteAllText((Join-Path $shareDirectory "$installerName.sha256"), $installerHash, [System.Text.Encoding]::ASCII)
+
+  $indexTemplatePath = Join-Path $PSScriptRoot "lan-host-index.html"
+  if (!(Test-Path -LiteralPath $indexTemplatePath -PathType Leaf)) {
+    throw "The LAN host download landing page template is missing."
+  }
+  $html = Get-Content -LiteralPath $indexTemplatePath -Raw
+  $installerUrl = "./$([Uri]::EscapeDataString($installerName))"
+  $installerHashUrl = "./$([Uri]::EscapeDataString("$installerName.sha256"))"
+  $replacements = @{
+    "__SERVICE_URL__" = $serviceUrl
+    "__INSTALLER_URL__" = $installerUrl
+    "__INSTALLER_HASH_URL__" = $installerHashUrl
+    "__CA_URL__" = "./ca.cert.cer"
+    "__MANIFEST_URL__" = "./manifest.json"
+    "__CRL_URL__" = "./lan-ca.crl"
+    "__CA_SHA256__" = [string]$manifest.caSha256
+    "__INSTALLER_SHA256__" = $installerHash
+  }
+  foreach ($token in $replacements.Keys) {
+    $html = $html.Replace($token, [System.Net.WebUtility]::HtmlEncode([string]$replacements[$token]))
+  }
+  if ($html -match "__[A-Z0-9_]+__") { throw "The LAN host download landing page contains an unresolved value." }
+  [System.IO.File]::WriteAllText((Join-Path $shareDirectory "index.html"), $html, [System.Text.UTF8Encoding]::new($false))
 
   $actualNames = @(Get-ChildItem -LiteralPath $shareDirectory -Force -Recurse | ForEach-Object {
     $_.FullName.Substring($shareDirectory.Length).TrimStart([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
@@ -118,7 +141,7 @@ try {
   if ($actualNames -contains "server.key.pem") {
     throw "Private server-key material must never be copied to the LAN share directory."
   }
-  $expectedNames = @($publicFiles + @($installerName, "$installerName.sha256") | Sort-Object)
+  $expectedNames = @(@("index.html") + $certificatePublicFiles + @($installerName, "$installerName.sha256") | Sort-Object)
   if (Compare-Object -ReferenceObject $expectedNames -DifferenceObject $actualNames) {
     throw "LAN share output contains an unexpected file set."
   }

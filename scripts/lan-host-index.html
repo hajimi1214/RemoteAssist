@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>RemoteAssist 局域网连接</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.6 system-ui, "Segoe UI", sans-serif; background: #101721; color: #edf3fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: radial-gradient(ellipse at 80% 0, #1c3850 0, transparent 38rem), #101721; }
+    main { width: min(760px, calc(100% - 32px)); margin: 48px auto; }
+    header, section { border: 1px solid #344657; border-radius: 18px; background: #17232f; padding: 24px; margin-block-end: 18px; }
+    header { border-color: #3974a0; background: linear-gradient(135deg, #18364c, #17232f 70%); }
+    h1 { margin: 0 0 8px; font-size: clamp(1.7rem, 5vw, 2.3rem); line-height: 1.2; }
+    h2 { font-size: 1.15rem; margin: 0 0 12px; }
+    p { margin: 8px 0; color: #d0dce7; }
+    .eyebrow { color: #8fc9f2; font-size: .8rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    .address { display: inline-block; margin-block-start: 12px; border-radius: 9px; padding: 9px 12px; background: #0d1822; color: #b8e2ff; overflow-wrap: anywhere; }
+    .warning { border-left: 4px solid #ffbf69; padding: 10px 14px; background: #322a20; border-radius: 6px; }
+    ol { margin: 0; padding-left: 1.35rem; }
+    li { padding: 5px 0 5px 5px; }
+    a { color: #8fd0ff; }
+    .downloads { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }
+    .downloads a { display: block; border: 1px solid #44627a; border-radius: 10px; padding: 12px; text-decoration: none; background: #1d3040; }
+    .downloads a:hover, .downloads a:focus-visible { background: #28445a; outline: 2px solid #8fd0ff; outline-offset: 2px; }
+    .downloads small { display: block; color: #c0ceda; }
+    code { overflow-wrap: anywhere; color: #b8e2ff; }
+    @media (max-width: 520px) { main { margin-block: 18px; } header, section { padding: 19px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="eyebrow">RemoteAssist · 局域网测试</span>
+      <h1>连接这台局域网主机</h1>
+      <p>HTTPS 信令服务地址</p>
+      <code class="address">__SERVICE_URL__</code>
+    </header>
+
+    <section aria-labelledby="trust-title">
+      <h2 id="trust-title">先独立核对，再安装</h2>
+      <p class="warning"><strong>安全提示：</strong>本页面和下载文件通过 HTTP 提供，页面上显示的指纹、下载的 manifest，以及同一 HTTP 来源的校验文件都不能证明文件来自可信主机。请通过主机屏幕或其他独立可信渠道取得预期 SHA-256，并在信任证书或运行安装包前逐一核对。</p>
+      <ol>
+        <li>通过下方链接下载 CA 证书、manifest、CRL、安装包和安装包 SHA-256 文件。</li>
+        <li>将主机通过独立可信渠道提供的 CA SHA-256 与 <code>ca.cert.cer</code> 的实际文件哈希核对；也将独立提供的安装包 SHA-256 与下载文件核对。页面和 manifest 中的值只供参考，不能替代独立核对。</li>
+        <li>仅在 CA 指纹匹配后，使用 Windows 证书管理器手动将 CA 导入当前 Windows 用户的“受信任的根证书颁发机构”。不要安装未经核对的 CA。本脚本不会安装证书或修改信任设置。</li>
+        <li>安装 RemoteAssist 后，在应用设置中将服务地址配置为上方 HTTPS 地址。不要把账号密码、令牌或远程会话数据输入 HTTP 下载页。</li>
+        <li>测试结束后，从该用户的 CurrentUser 根证书存储中移除这张临时 CA。</li>
+      </ol>
+    </section>
+
+    <section aria-labelledby="downloads-title">
+      <h2 id="downloads-title">公开下载文件</h2>
+      <div class="downloads">
+        <a href="__INSTALLER_URL__" download>Windows 安装包<small>运行前先独立核对 SHA-256</small></a>
+        <a href="__INSTALLER_HASH_URL__" download>安装包 SHA-256 文件<small>同源文件不作为独立信任来源</small></a>
+        <a href="__CA_URL__" download>CA 公共证书<small>只在指纹独立核对后手动信任</small></a>
+        <a href="__MANIFEST_URL__" download>公开证书信息（manifest）</a>
+        <a href="__CRL_URL__" download>短期吊销列表（CRL）</a>
+      </div>
+      <p>CA SHA-256：<code>__CA_SHA256__</code></p>
+      <p>安装包 SHA-256：<code>__INSTALLER_SHA256__</code></p>
+      <p>请用主机通过独立可信渠道提供的值进行比对，不能只比较本页面显示的值。</p>
+    </section>
+
+    <section aria-labelledby="scope-title">
+      <h2 id="scope-title">下载服务范围</h2>
+      <p>HTTP 服务只提供上方列出的安装包、校验值和公开证书材料，不承载账号信息、认证令牌、屏幕画面或远程输入。信令使用上方 HTTPS 地址。服务器私钥不会放入下载目录。</p>
+    </section>
+  </main>
+</body>
+</html>
