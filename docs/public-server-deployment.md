@@ -199,6 +199,12 @@ Pass one or more service names to narrow the output; omit `-Service` to show all
 .\scripts\logs-self-hosted.ps1 -Service coturn,caddy -Tail 500 -Follow
 ```
 
+Use `-Since` to limit logs to a recent relative duration. It accepts a positive integer followed by `s`, `m`, or `h`; when omitted, the default output is unchanged:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Follow
+```
+
 For a deployment with custom configuration files, pass both paths just as you do to the other self-hosted helpers. Relative paths are resolved from the repository root; absolute paths are also accepted:
 
 ```powershell

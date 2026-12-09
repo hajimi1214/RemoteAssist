@@ -5,12 +5,17 @@ param(
   [string[]]$Service = @(),
   [ValidateRange(1, 2147483647)]
   [int]$Tail = 200,
+  [string]$Since,
   [switch]$Follow
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$sinceSpecified = $PSBoundParameters.ContainsKey("Since")
+if ($sinceSpecified -and $Since -notmatch '^0*[1-9][0-9]*[smh]$') {
+  throw "Invalid log time range. Use a positive integer followed by s, m, or h (for example, 30m)."
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -60,6 +65,7 @@ $composeArguments = @(
   "--env-file", $EnvFile, "-f", $ComposeFile,
   "logs", "--tail", [string]$Tail
 )
+if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
 if ($Follow) { $composeArguments += "--follow" }
 $composeArguments += $Service
 

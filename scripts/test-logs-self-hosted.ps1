@@ -36,9 +36,9 @@ function Read-LogsFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-LogsFixture([int]$EngineExit = 0, [int]$ComposeExit = 0, [hashtable]$Parameters = @{}) {
+function Invoke-LogsFixture([int]$EngineExit = 0, [int]$ComposeExit = 0, [hashtable]$Parameters = @{}, [int]$VerifyExit = 0) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
-  $env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT = "0"
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
   $failure = $null
@@ -77,7 +77,8 @@ function Assert-LogsCommand(
   [string]$ExpectedTail,
   [bool]$ExpectedFollow,
   [string[]]$ExpectedServices,
-  [string]$CaseName
+  [string]$CaseName,
+  [object]$ExpectedSince = $null
 ) {
   Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
@@ -92,15 +93,32 @@ function Assert-LogsCommand(
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--tail" $CaseName) -ceq $ExpectedTail) "$CaseName did not pass the requested log tail count."
   Assert-LogsFixture ((@($Arguments | Where-Object { [string]$_ -ceq "--follow" }).Count -eq [int]$ExpectedFollow)) "$CaseName used the wrong follow-mode setting."
 
+  $sincePositions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq "--since") { $sincePositions += $i }
+  }
+  if ($null -eq $ExpectedSince) {
+    Assert-LogsFixture ($sincePositions.Count -eq 0) "$CaseName unexpectedly added a log time filter."
+  } else {
+    Assert-LogsFixture ($sincePositions.Count -eq 1) "$CaseName must contain --since exactly once."
+    Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--since" $CaseName) -ceq [string]$ExpectedSince) "$CaseName did not pass the requested log time filter."
+  }
+
   $tailIndex = [Array]::IndexOf([object[]]$Arguments, "--tail")
   Assert-LogsFixture ($tailIndex -gt $logsIndex) "$CaseName placed the tail limit before the logs operation."
   $tailValueIndex = $tailIndex + 1
   Assert-LogsFixture ($tailValueIndex -lt $Arguments.Count) "$CaseName omitted the tail value."
-  $serviceStart = $tailValueIndex + 1
-  if ($ExpectedFollow) { $serviceStart++ }
   $actualServices = @()
-  if ($serviceStart -lt $Arguments.Count) {
-    $actualServices = @($Arguments[$serviceStart..($Arguments.Count - 1)] | ForEach-Object { [string]$_ })
+  if (($logsIndex + 1) -lt $Arguments.Count) {
+    $composeLogArguments = @($Arguments[($logsIndex + 1)..($Arguments.Count - 1)] | ForEach-Object { [string]$_ })
+    for ($i = 0; $i -lt $composeLogArguments.Count; $i++) {
+      switch ($composeLogArguments[$i]) {
+        "--tail" { $i++ }
+        "--follow" { }
+        "--since" { $i++ }
+        default { $actualServices += $composeLogArguments[$i] }
+      }
+    }
   }
   Assert-LogsFixture (($actualServices -join "`n") -ceq ($ExpectedServices -join "`n")) "$CaseName passed the wrong service list."
 
@@ -187,6 +205,33 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   Assert-LogsCommand @($customCall[0].arguments) $customEnvPath $customComposePath "37" $true @("signaling", "coturn") "Custom followed logs"
   Write-Host "PASS custom paths, service filters, tail count, and follow mode reach Compose"
 
+  foreach ($sinceCase in @(
+    @{ Name = "without follow"; Parameters = @{ Since = "30m" }; Follow = $false },
+    @{ Name = "with follow"; Parameters = @{ Since = "30m"; Follow = $true }; Follow = $true }
+  )) {
+    $sinceResult = Invoke-LogsFixture -Parameters $sinceCase.Parameters
+    Assert-LogsFixture ($null -eq $sinceResult.Failure) "Logs with -Since $($sinceCase.Parameters.Since) $($sinceCase.Name) failed unexpectedly."
+    Assert-LogsFixture (($sinceResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "-Since $($sinceCase.Name) must still validate config and preflight Docker before one Compose logs call."
+    $sinceCall = @($sinceResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($sinceCall.Count -eq 1) "-Since $($sinceCase.Name) did not issue exactly one Compose logs operation."
+    Assert-LogsCommand @($sinceCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $sinceCase.Follow @() "Logs -Since $($sinceCase.Name)" "30m"
+    Write-Host "PASS -Since 30m reaches the single Compose invocation $($sinceCase.Name)"
+  }
+
+  foreach ($invalidSince in @(
+    @{ Name = "empty"; Value = "" },
+    @{ Name = "zero"; Value = "0" },
+    @{ Name = "zero seconds"; Value = "0s" },
+    @{ Name = "negative"; Value = "-1m" },
+    @{ Name = "unsupported unit"; Value = "30d" },
+    @{ Name = "fractional"; Value = "1.5h" }
+  )) {
+    $invalidResult = Invoke-LogsFixture -Parameters @{ Since = $invalidSince.Value }
+    Assert-LogsFixture ($null -ne $invalidResult.Failure) "Invalid -Since '$($invalidSince.Value)' ($($invalidSince.Name)) was accepted."
+    Assert-LogsFixture ($invalidResult.Calls.Count -eq 0) "Docker was called for invalid -Since '$($invalidSince.Value)' ($($invalidSince.Name))."
+    Write-Host "PASS invalid -Since $($invalidSince.Name) fails before Docker"
+  }
+
   foreach ($missingCase in @(
     @{ Name = "env file"; Parameters = @{ EnvFile = (Join-Path $fixtureDeploy "missing.env") } },
     @{ Name = "Compose file"; Parameters = @{ ComposeFile = (Join-Path $fixtureDeploy "missing-compose.yml") } }
@@ -196,6 +241,11 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     Assert-LogsFixture ($missingResult.Calls.Count -eq 0) "Docker was called before the missing $($missingCase.Name) was rejected."
     Write-Host "PASS missing $($missingCase.Name) fails before Docker"
   }
+
+  $configFailure = Invoke-LogsFixture -VerifyExit 17 -Parameters @{ Since = "30m" }
+  Assert-LogsFixture ($null -ne $configFailure.Failure) "An invalid deployment configuration was accepted."
+  Assert-LogsFixture (($configFailure.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify") "Docker was called after deployment configuration validation failed."
+  Write-Host "PASS config validation failure stops before Docker"
 
   $engineFailure = Invoke-LogsFixture -EngineExit 19
   Assert-LogsFixture ($null -ne $engineFailure.Failure) "An unavailable Docker Engine was accepted."
