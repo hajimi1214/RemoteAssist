@@ -11,6 +11,7 @@ import type { QualityMode } from "./qualityMode";
 import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
+import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -76,6 +77,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [sensitivityError, setSensitivityError] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetNotice, setResetNotice] = useState("");
+  const [serviceCopyNotice, setServiceCopyNotice] = useState("");
   const [adminState, setAdminState] = useState<{ status: string; identityStorage: string; requiresHostConsent: boolean } | null>(null);
   const [adminError, setAdminError] = useState("");
   const storageState = useSyncExternalStore(subscribePreferenceStorage, getPreferenceStorageState, getPreferenceStorageState);
@@ -83,6 +85,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
   const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
+  const serviceAddressCopyable = canCopyServiceAddress(serviceURL, serviceProfile);
   const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "信令服务在线" : serviceStatus === "Connecting" ? "正在连接信令服务…" : "信令服务暂时无法连接";
 
   useEffect(() => {
@@ -127,6 +130,15 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     setTouchMode("direct"); writePreference("remoteassist.touchMode", "direct");
     saveSensitivity(1); setConfirmReset(false);
     setResetNotice("已恢复界面与远程体验默认值。服务地址、登录信息和会话记录保持不变。");
+  }
+
+  async function copyCurrentServiceAddress() {
+    try {
+      const copied = await copyServiceAddress(serviceURL, serviceProfile, navigator.clipboard);
+      setServiceCopyNotice(copied ? "已复制当前服务地址。" : "复制失败，请检查剪贴板权限，或手动选择服务地址。");
+    } catch {
+      setServiceCopyNotice("复制失败，请检查剪贴板权限，或手动选择服务地址。");
+    }
   }
 
   return <section className="settings-experience" aria-label="设置中心">
@@ -181,7 +193,8 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
 
         {section === "connection" && <>
           <Panel icon="grid" title="连接服务" description="手机、平板和电脑需要使用同一个服务地址。">
-            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL || serviceProfileLabel(serviceProfile)}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
+            <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL || serviceProfileLabel(serviceProfile)}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-copy-server`} className="secondary-action" type="button" onClick={() => void copyCurrentServiceAddress()} disabled={!serviceAddressCopyable}>复制当前服务地址</button><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
+            {serviceCopyNotice && <p className="field-hint" role="status" aria-live="polite">{serviceCopyNotice}</p>}
             <Note>{serviceProfileDescription(serviceProfile)} 社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。切换服务将退出当前账号并重新载入，请先结束正在进行的远程连接。</Note>
           </Panel>
           <Panel icon="shield" title="连接与隐私" description="访问状态保持可见，电脑端可随时暂停远程访问。">

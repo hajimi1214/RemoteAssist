@@ -22,6 +22,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Distinguish signaling WebSocket close code 1001 from ordinary interruptions and show a fixed recovery hint; keep existing session cleanup and reconnection or new-code entry paths.
 - Back off same-account host incoming-request polling after failures (5/10/20/30 seconds, capped at 30 seconds) and return to 2.5 seconds after any successful query, including an empty result.
 - Add a read-only Windows LAN host diagnostic for selected TCP listeners, network/firewall profiles, and enabled inbound rules; it does not modify host configuration or prove second-device reachability.
+- Let users copy the configured service root address from settings, with fixed success/failure feedback; invalid or unconfigured addresses cannot be copied, and the clipboard receives no credentials.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

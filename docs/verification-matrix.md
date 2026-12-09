@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 copy configured service address
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Copy the current configured service root from settings without sharing authentication data | **AUTOMATED — clipboard helper tests 4/4 PASS; production build PASS** | `node --test src/serviceAddressClipboard.test.ts` covers writing the exact configured root address, rejecting blank/unconfigured/invalid addresses, unavailable clipboard handling, and a rejected write without changing the configured address. The settings action shows fixed success/failure feedback and disables copying when the address is not valid. The helper accepts only the current address/profile and writes only that address. No component/browser clipboard permission flow or packaged-client behavior was tested. |
+
 ## 2026-12-09 read-only Windows LAN host diagnostics
 
 | Area | Status | Evidence and limits |
