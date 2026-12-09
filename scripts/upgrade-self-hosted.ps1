@@ -36,7 +36,8 @@ $BackupPath = [System.IO.Path]::GetFullPath($BackupPath)
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 $backupScript = Join-Path $PSScriptRoot "backup-postgres.ps1"
-foreach ($scriptPath in @($verifier, $backupScript)) {
+$rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
+foreach ($scriptPath in @($verifier, $backupScript, $rolePreflightPath)) {
   if (!(Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "Required deployment script not found: $scriptPath" }
 }
 
@@ -57,6 +58,39 @@ if (!(Test-Path -LiteralPath $BackupPath -PathType Leaf) -or (Get-Item -LiteralP
   throw "PostgreSQL backup did not produce a valid archive at the selected path. Signaling was not stopped; inspect the backup destination and retry."
 }
 Write-Host "Verified PostgreSQL backup: $BackupPath"
+Write-Host "Checking PostgreSQL migration and runtime roles..."
+. $rolePreflightPath
+$rolePreflight = Get-PostgresRolePreflightScript
+$roleComposePrefix = @(
+  "compose", "--project-directory", (Join-Path $root "deploy"),
+  "--env-file", $EnvFile, "-f", $ComposeFile
+)
+$roleArguments = $roleComposePrefix + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
+try {
+  $roleCheckOutput = @(& $dockerPath @roleArguments 2>$null)
+} catch {
+  throw "PostgreSQL role preflight could not complete; no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
+}
+$roleCheckExitCode = $LASTEXITCODE
+if ($roleCheckExitCode -ne 0 -or $roleCheckOutput.Count -ne 1) {
+  throw "PostgreSQL role preflight could not complete; no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
+}
+$roleCheckResult = [string]$roleCheckOutput[0]
+if ($roleCheckResult -ceq "remoteassist_roles_missing") {
+  throw "The existing PostgreSQL volume is missing a configured migration or runtime role. No build or service changes were attempted. Follow the existing-volume upgrade procedure in docs/public-server-deployment.md, then rerun this upgrade with the same -EnvFile and -ComposeFile."
+}
+if ($roleCheckResult -ceq "remoteassist_migration_credentials_invalid") {
+  throw "The configured migration database role could not connect. No build or service changes were attempted. Check MIGRATION_DB_USER and MIGRATION_DB_PASSWORD, then retry."
+}
+if ($roleCheckResult -ceq "remoteassist_runtime_credentials_invalid") {
+  throw "The configured runtime database role could not connect. No build or service changes were attempted. Check SIGNALING_DB_USER and SIGNALING_DB_PASSWORD, then retry."
+}
+if ($roleCheckResult -ceq "remoteassist_preflight_unavailable") {
+  throw "PostgreSQL role preflight could not complete; no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
+}
+if ($roleCheckResult -cne "remoteassist_roles_ready") {
+  throw "PostgreSQL role preflight returned an unexpected result; no build or service changes were attempted."
+}
 
 $composePrefix = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),

@@ -74,7 +74,7 @@ docker tag $previousImageId remoteassist-signaling:previous
 notepad deploy/.env
 ```
 
-Set `REMOTEASSIST_VERSION` to the new version in the selected env file and add any required environment keys. The upgrade wrapper validates the effective configuration, creates and checks a PostgreSQL backup, builds the signaling image, stops signaling, runs the one-shot migrator, then starts services and waits for their health checks. Migrations run in sorted filename order inside one PostgreSQL transaction; there are no automatic down-migrations. The wrapper stops at the first failed stage and does not attempt an automatic rollback. The default backup is written under `.local` with a unique name; it contains account, device and audit metadata, so restrict access and encrypt it for storage.
+Set `REMOTEASSIST_VERSION` to the new version in the selected env file and add any required environment keys. The upgrade wrapper validates the effective configuration, creates and checks a PostgreSQL backup, then runs a read-only preflight to confirm the configured migration and runtime roles exist and can connect. A failed preflight makes no role or database changes and stops before building or stopping services; if a role is missing, complete the [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before retrying. After the preflight succeeds, the wrapper builds the signaling image, stops signaling, runs the one-shot migrator, then starts services and waits for their health checks. Migrations run in sorted filename order inside one PostgreSQL transaction; there are no automatic down-migrations. The wrapper stops at the first failed stage and does not attempt an automatic rollback. The default backup is written under `.local` with a unique name; it contains account, device and audit metadata, so restrict access and encrypt it for storage.
 
 ```powershell
 .\scripts\upgrade-self-hosted.ps1
@@ -86,7 +86,7 @@ For another deployment, pass the same env and Compose files to the entire upgrad
 .\scripts\upgrade-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -BackupPath .\.local\legacy-pre-upgrade.dump
 ```
 
-If validation or backup fails, no service is stopped. If a later stage fails, follow the stage-specific recovery guidance, inspect the selected Compose project, and keep the verified backup. After migrations have run, use the documented [rollback and restore procedure](#rollback) appropriate to the target schema; migrations have no automatic down-migrations. The wrapper does not claim to have verified a real Docker upgrade on your host.
+If validation, backup, or role preflight fails, no service is stopped. If a later stage fails, follow the stage-specific recovery guidance, inspect the selected Compose project, and keep the verified backup. After migrations have run, use the documented [rollback and restore procedure](#rollback) appropriate to the target schema; migrations have no automatic down-migrations. The wrapper does not claim to have verified a real Docker upgrade on your host.
 
 The upgrade above assumes the data volume already has the separate bootstrap, migration and runtime roles. An initialized volume from an older release still has its original `POSTGRES_USER` as the superuser and does not run the new image's initialization hook. Use the dedicated [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before starting the new signaling image.
 

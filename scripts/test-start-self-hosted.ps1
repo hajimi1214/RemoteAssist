@@ -5,6 +5,10 @@ $wrapperSource = Join-Path $PSScriptRoot "start-self-hosted.ps1"
 if (!(Test-Path -LiteralPath $wrapperSource -PathType Leaf)) {
   throw "The self-hosted start entry point is missing."
 }
+$rolePreflightSource = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
+if (!(Test-Path -LiteralPath $rolePreflightSource -PathType Leaf)) {
+  throw "The shared PostgreSQL role-preflight helper is missing."
+}
 
 $fixtureRoot = Join-Path $env:TEMP ("remoteassist-start-self-hosted-test-" + [Guid]::NewGuid().ToString("N"))
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
@@ -163,6 +167,7 @@ function global:docker {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $wrapperSource -Destination $wrapperFixture
+  Copy-Item -LiteralPath $rolePreflightSource -Destination (Join-Path $fixtureScripts "postgres-role-preflight.ps1")
   [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
