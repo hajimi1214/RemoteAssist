@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
+import { remainingAssistCodeSeconds } from "./assistCodeExpiry";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 
@@ -66,9 +67,28 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
     onRecord,
   );
   onRegisterHostTeardown(host.stopForServerSwitch);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!host?.code || host.controllerName) return;
+    const updateClock = () => setClockMs(Date.now());
+    updateClock();
+    const timer = window.setInterval(updateClock, 1000);
+    return () => window.clearInterval(timer);
+  }, [host?.code?.id, host?.code?.expiresAt, host?.controllerName]);
+  const remainingSeconds = host?.code
+    ? remainingAssistCodeSeconds(host.code.expiresAt, clockMs)
+    : null;
+  const codeConsumed = !!host?.controllerName;
+  const codeExpired = !codeConsumed && remainingSeconds === 0;
+  const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
+  const remainingLabel = remainingSeconds === null
+    ? ""
+    : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
   const validCode = /^\d{8}$/.test(enteredCode);
   const copyCode = async () => {
-    if (!host?.code) return;
+    if (!host?.code || codeConsumed) return;
+    const currentRemainingSeconds = remainingAssistCodeSeconds(host.code.expiresAt);
+    if (currentRemainingSeconds === null || currentRemainingSeconds === 0) return;
     try { await navigator.clipboard.writeText(host.code.code); setCopied(true); window.setTimeout(() => setCopied(false), 1600); }
     catch { setCopied(false); }
   };
@@ -79,7 +99,15 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
-        {host?.code ? <div className="share-active"><div className="code-row"><span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span><button className="secondary-action" onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div><p>{host.controllerName||"等待协助者输入操控码"} · {new Date(host.code.expiresAt).toLocaleTimeString("zh-CN")} 前有效。输入即表示允许本次控制。</p><button className="danger-quiet" onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
+        {host?.code ? <div className="share-active"><div className="code-row"><span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span><button className="secondary-action" disabled={codeConsumed || codeExpired || expiryUnavailable} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
+          {codeConsumed
+            ? <p>{host.controllerName}</p>
+            : codeExpired
+              ? <p role="status">操控码已过期，不能再使用。结束本次远程协助后可重新生成。</p>
+              : expiryUnavailable
+                ? <p role="status">无法读取操控码有效期，已禁用复制。结束本次远程协助后可重新生成。</p>
+                : <p>剩余有效时间：<time dateTime={host.code.expiresAt}>{remainingLabel}</time>。输入即表示允许本次控制。</p>}
+          <button className="danger-quiet" onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>

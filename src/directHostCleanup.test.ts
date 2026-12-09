@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stopDirectHostSession } from "./directHostCleanup.ts";
+import { markDirectHostInactive, stopDirectHostSession } from "./directHostCleanup.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -40,6 +40,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
   let cleanupPending: Promise<void> | undefined;
   let cleanupSucceeded = 0;
   let cleanupFailed = 0;
+  let status = { active: true, name: "Controller", error: "设备信令已断开，已停止远程访问。" };
   const cleanup = () => stopDirectHostSession(value, {
     markStopping: () => events.push("mark-stopping"),
     clearNativeCapture: () => {
@@ -50,7 +51,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
     },
     disconnectSession: async () => { events.push("signaling.disconnect"); throw new Error("server already stopped"); },
     onCleanupPending: (_requestId, promise) => { cleanupPending = promise; events.push("cleanup.pending"); },
-    onCleanupSucceeded: () => { cleanupSucceeded += 1; events.push("cleanup.succeeded"); },
+    onCleanupSucceeded: () => { status = markDirectHostInactive(status); cleanupSucceeded += 1; events.push("cleanup.succeeded"); },
     onCleanupFailed: () => { cleanupFailed += 1; },
     onSessionDetached: () => events.push("session.detached"),
   });
@@ -76,6 +77,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
   assert.equal(clearCount, 2);
   assert.equal(cleanupSucceeded, 1);
   assert.equal(cleanupFailed, 0);
+  assert.deepEqual(status, { active: false, name: "", error: "设备信令已断开，已停止远程访问。" });
   assert.ok(events.indexOf("late-capture.stop") < events.indexOf("clear-2"));
 });
 

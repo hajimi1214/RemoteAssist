@@ -9,7 +9,7 @@ import type { CaptureTimingSummary } from "./captureTiming";
 import type { VideoTelemetry } from "./videoTelemetry";
 import { nativeDesktop } from "./platform";
 import { waitForDirectHostReady } from "./sessionLifecycle";
-import { stopDirectHostSession } from "./directHostCleanup";
+import { markDirectHostInactive, stopDirectHostSession } from "./directHostCleanup";
 import { directHostCleanupRetries } from "./directHostCleanupRetry";
 
 type RunningSession = {
@@ -72,7 +72,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
         nativeClearPendingRef.current = false;
         nativeClearFailedRef.current = false;
-        if (!disposed) setState(previous => ({ ...previous, active: false, name: "", error: "" }));
+        if (!disposed) setState(previous => markDirectHostInactive(previous));
       },
       onCleanupFailed: () => {
         nativeClearFailedRef.current = true;
@@ -223,6 +223,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         nativeClearPendingRef.current = false;
         nativeClearFailedRef.current = false;
         switchingRef.current = false;
+        setState(previous => ({ ...previous, error: "" }));
         setPaused(false);
       } catch {
         setState(previous => ({ ...previous, error: "无法安全释放远程输入，请重试恢复访问。" }));
@@ -234,6 +235,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       return;
     }
     switchingRef.current = false;
+    setState(previous => ({ ...previous, error: "" }));
     setPaused(false);
   }
 

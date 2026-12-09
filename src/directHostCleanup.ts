@@ -21,6 +21,10 @@ export interface DirectHostCleanupDependencies {
   onSessionDetached: () => void;
 }
 
+export function markDirectHostInactive<T extends { active: boolean; name: string }>(state: T): T {
+  return { ...state, active: false, name: "" };
+}
+
 export function stopDirectHostSession(
   session: DirectHostCleanupSession | undefined,
   dependencies: DirectHostCleanupDependencies,
