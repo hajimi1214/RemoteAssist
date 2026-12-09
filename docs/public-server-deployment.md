@@ -4,6 +4,14 @@
 
 Use `deploy/.env.example` as the template. Replace the PostgreSQL bootstrap, migration and signaling role passwords and URLs, plus `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `JWT_SECRET`, `REFRESH_TOKEN_SECRET`, `TURN_REALM`, `TURN_EXTERNAL_IP`, and `TURN_SECRET` before deployment. Use distinct random passwords for the three PostgreSQL roles and distinct values of at least 32 characters for the token-signing and TURN secrets. Keep every `TRUSTED_PROXY_CIDRS` entry fully inside an RFC1918 IPv4 range or the IPv6 unique-local range (`fc00::/7`) actually used by your reverse proxy. The verifier and signaling startup reject public, link-local, broad, or mixed trusted-proxy ranges because those ranges control whether `X-Forwarded-For` can affect IP-based rate limits. Keep `APP_ORIGINS` limited to the installed desktop app origins.
 
+For a first-time deployment, initialize the ignored `deploy/.env` file with distinct random credentials:
+
+```powershell
+.\scripts\new-self-hosted-env.ps1
+```
+
+The initializer defaults to `deploy/.env.example` and `deploy/.env`, refuses to overwrite an existing output file, and does not print generated secrets. It leaves public values such as `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `TURN_REALM`, and `TURN_EXTERNAL_IP` for the operator to configure. Edit those values in `deploy/.env`, then run the deployment verifier before starting services. For an existing deployment, keep its current environment file and credentials; do not run a first-time initializer over it.
+
 `POSTGRES_USER`/`POSTGRES_PASSWORD` are the bootstrap administrator created by the official PostgreSQL image. Keep this identity for backup, restore and role maintenance; do not put its connection URL in the signaling service. `MIGRATION_DB_USER` is a non-superuser schema migration role, and its `MIGRATION_DATABASE_URL` is supplied only to the one-shot `signaling-migrate` service. `SIGNALING_DB_USER` is a separate non-superuser runtime role in `DATABASE_URL`. It cannot create or alter schema objects and receives only the current API's required table and column privileges. These three role names must be different.
 
 The deployment checker reads `deploy/.env`, refuses template values, and runs Compose validation without printing resolved secrets:
@@ -34,9 +42,9 @@ The ICE configuration endpoint requires a valid access token. `STUN_URLS` is opt
 ## Start
 
 ```powershell
-Copy-Item deploy/.env.example deploy/.env
+.\scripts\new-self-hosted-env.ps1
 notepad deploy/.env
-./scripts/verify-deploy-config.ps1
+.\scripts\verify-deploy-config.ps1
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
