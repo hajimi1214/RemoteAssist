@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TouchController, TouchpadController, dispatchKeyChord, filledVideoLayout, normalizeServerAddress, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, filledVideoLayout, isSameServerAddress, normalizeServerAddress, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touch taps click only on release, movement does not accidentally click",()=>{
@@ -43,6 +43,14 @@ test("Unicode text accepts bounded composed input and rejects malformed/control 
 test("Android service address cannot embed secrets, paths or insecure transport",()=>{
   assert.equal(normalizeServerAddress(" https://assist.example.com/ "),"https://assist.example.com");
   for(const s of ["http://example.com","https://user:pass@example.com","https://example.com/a","https://example.com/?token=a","https://example.com/#a"])assert.throws(()=>normalizeServerAddress(s));
+});
+test("same service comparison folds URL case, default HTTPS port and trailing slash",()=>{
+  assert.equal(isSameServerAddress("https://ASSIST.example.com:443/","https://assist.example.com"),true);
+});
+test("same service comparison rejects different or invalid addresses",()=>{
+  assert.equal(isSameServerAddress("https://other.example.com","https://assist.example.com"),false);
+  for(const current of ["","not a URL","http://assist.example.com"])assert.equal(isSameServerAddress("https://assist.example.com",current),false);
+  assert.equal(isSameServerAddress("https://assist.example.com/path","https://assist.example.com"),false);
 });
 test("development service address accepts local HTTP only in development mode",()=>{
   assert.equal(normalizeServerAddress("http://localhost:8080",true),"http://localhost:8080");

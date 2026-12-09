@@ -134,3 +134,11 @@ export function normalizeServerAddress(value: string, isDevelopmentBuild = devel
   if (!(url.protocol === "https:" || allowsLocalDevelopmentHttp(url, isDevelopmentBuild) || allowsLanHttp(url)) || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("请输入 HTTPS 服务根地址，例如 https://assist.example.com，不包含账号、路径或参数。");
   return url.origin;
 }
+
+export function isSameServerAddress(candidate: string, current: string): boolean {
+  try {
+    return normalizeServerAddress(candidate) === normalizeServerAddress(current);
+  } catch {
+    return false;
+  }
+}

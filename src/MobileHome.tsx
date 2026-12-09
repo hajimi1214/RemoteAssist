@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { androidClient } from "./platform";
 import type { SignalingClient } from "./signaling";
-import { normalizeServerAddress } from "./mobileInput";
+import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { FloatingField } from "./forms";
@@ -50,6 +50,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
         : "填写手机和电脑都能访问的 RemoteAssist HTTPS 服务地址。跨网连接时可能需要中继服务。";
   let normalizedCandidate: string | null = null;
   try { normalizedCandidate = normalizeServerAddress(url); } catch { /* Invalid input remains available for correction. */ }
+  const currentAddress = readServiceAddress(signaling).address;
+  const sameAsCurrent = normalizedCandidate !== null && isSameServerAddress(normalizedCandidate, currentAddress);
   const candidateTested = normalizedCandidate !== null && testedAddress === normalizedCandidate;
   async function testConnection() {
     if (busy || testing) return;
@@ -88,6 +90,11 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       setError(validationError);
       return;
     }
+    if (isSameServerAddress(next, currentAddress)) {
+      setError("");
+      setTestResult({ ok: true, message: "这是当前服务地址，无需切换、退出登录或重新加载。" });
+      return;
+    }
     if (testedAddress !== next) {
       setTestResult({ ok: false, message: "请先成功测试当前服务地址，再保存并切换。" });
       return;
@@ -105,11 +112,12 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
       <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
+      {sameAsCurrent&&<p className="field-hint" role="status" aria-live="polite">当前服务地址已生效，无需切换或重新加载。</p>}
       {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
       {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}</p>}
-      <p className="field-hint">切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。</p>
+      <p className="field-hint">{sameAsCurrent?"测试连接只检查当前服务状态，不会保存地址或退出登录。":"切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。"}</p>
       <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
-      <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested}>{busy?"正在保存…":"保存并重新载入"}</button>
+      <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>
     </form>
   </ModalFrame>;
 }

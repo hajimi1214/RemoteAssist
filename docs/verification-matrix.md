@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 same-service address no-op
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Avoid sign-out/reload when saving the already-active service address | **AUTOMATED — focused tests, production build and independent source review PASS** | URL comparison uses the existing normalized HTTPS/LAN rules; host case, explicit default HTTPS port and trailing slash fold to the same address. The settings UI disables saving the active address and guards form submission as well; a different address still requires health-check success and follows the existing ordered session-stop/auth-clear/save/reload path. `node --test src/mobileInput.test.ts src/serverSwitch.test.ts src/signaling.test.ts src/devicePresence.test.ts` passes 43/43 and `npm run build` passes. Independent review found no blocking issues. The repository has no React interaction-test harness, so the UI event path was source-reviewed rather than browser-tested. |
+
 ## 2026-12-09 client service health check and device presence merge
 
 | Area | Status | Evidence and limits |
