@@ -1,10 +1,17 @@
-param([switch]$DefaultBackupOutputOnly)
+param(
+  [switch]$DefaultBackupOutputOnly,
+  [switch]$LatestBackupRestoreOnly
+)
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
-$fixtureDirectory = Join-Path $projectRoot ".local\postgres-maintenance-test"
+$fixtureDirectory = if ($LatestBackupRestoreOnly) {
+  Join-Path (Join-Path $projectRoot ".local") "postgres-maintenance-latest-restore-$([Guid]::NewGuid().ToString('N'))"
+} else {
+  Join-Path $projectRoot ".local\postgres-maintenance-test"
+}
 $deploymentEnvPath = Join-Path $fixtureDirectory "deployment.env"
 $temporaryDeployEnv = Join-Path $projectRoot "deploy\.env"
 $mockRoot = Join-Path $fixtureDirectory "mock-docker"
@@ -18,7 +25,7 @@ $fixturePasswordSuffix = [Guid]::NewGuid().ToString("N")
 $postgresPassword = "synthetic-postgres-$fixturePasswordSuffix"
 $migrationPassword = "synthetic-migration-$fixturePasswordSuffix"
 $signalingPassword = "synthetic-signaling-$fixturePasswordSuffix"
-if (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf) {
+if (!$LatestBackupRestoreOnly -and (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf)) {
   throw "Refusing to modify an existing deployment env file: $temporaryDeployEnv"
 }
 if (Test-Path -LiteralPath $fixtureDirectory) {
@@ -679,6 +686,167 @@ if ($DefaultBackupOutputOnly) {
       throw "PostgreSQL test fixture escaped the ignored project-local directory: $resolvedFixture"
     }
     Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+  }
+  return
+}
+
+if ($LatestBackupRestoreOnly) {
+  $ownsFixture = $true
+  $latestProjectRoot = Join-Path $fixtureDirectory "latest-restore-project"
+  $latestScripts = Join-Path $latestProjectRoot "scripts"
+  $latestDeploy = Join-Path $latestProjectRoot "deploy"
+  $latestBackupDirectory = Join-Path $latestProjectRoot ".local"
+  $latestRestoreScript = Join-Path $latestScripts "restore-postgres.ps1"
+  $latestEnvPath = Join-Path $latestDeploy ".env"
+  $mockSource = Join-Path $mockRoot "main.go"
+  $mockExecutable = Join-Path $mockRoot "docker.exe"
+  $mockArgumentsPath = Join-Path $mockRoot "docker-args.log"
+  $mockEventsPath = Join-Path $mockRoot "docker-events.jsonl"
+  $restoreSentinel = [Guid]::NewGuid().ToString("N")
+  $postgresPassword = "test-postgres-$restoreSentinel"
+  $migrationPassword = "test-migration-$restoreSentinel"
+  $signalingPassword = "test-signaling-$restoreSentinel"
+  $settings = @(
+    "POSTGRES_USER=remoteassist_admin",
+    "POSTGRES_DB=remoteassist",
+    "POSTGRES_PASSWORD=$postgresPassword",
+    "MIGRATION_DB_USER=remoteassist_migrator",
+    "MIGRATION_DB_PASSWORD=$migrationPassword",
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword@postgres:5432/remoteassist?sslmode=disable",
+    "SIGNALING_DB_USER=remoteassist_app",
+    "SIGNALING_DB_PASSWORD=$signalingPassword",
+    "DATABASE_URL=postgres://remoteassist_app:$signalingPassword@postgres:5432/remoteassist?sslmode=disable"
+  )
+  $go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $previousPath = $env:PATH
+  $environmentNames = @(
+    "REMOTEASSIST_TEST_DOCKER_MODE", "REMOTEASSIST_TEST_DOCKER_ARGS", "REMOTEASSIST_TEST_DOCKER_EVENTS",
+    "REMOTEASSIST_TEST_DEPLOYMENT_ENV", "REMOTEASSIST_TEST_DOCKER_SECRET_MARKER"
+  ) + @($settings | ForEach-Object { ($_ -split "=", 2)[0] })
+  $previousEnvironment = @{}
+  foreach ($name in $environmentNames) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+  }
+
+  try {
+    if (!$go) { throw "Go is required for the isolated Docker CLI mock check." }
+    New-Item -ItemType Directory -Force -Path $latestScripts, $latestDeploy, $latestBackupDirectory, $mockRoot | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "restore-postgres.ps1") -Destination $latestRestoreScript
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $latestScripts
+    Copy-Item -LiteralPath (Join-Path $projectRoot "deploy\docker-compose.yml") -Destination (Join-Path $latestDeploy "docker-compose.yml")
+    [System.IO.File]::WriteAllLines($latestEnvPath, $settings, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockSource, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    Push-Location $mockRoot
+    try {
+      & $go.Source build -trimpath -o $mockExecutable $mockSource
+      if ($LASTEXITCODE -ne 0) { throw "Docker CLI mock failed to build (exit $LASTEXITCODE)." }
+    } finally {
+      Pop-Location
+    }
+
+    $env:PATH = "$mockRoot;$previousPath"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
+    $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
+    $env:REMOTEASSIST_TEST_DOCKER_EVENTS = $mockEventsPath
+    $env:REMOTEASSIST_TEST_DEPLOYMENT_ENV = $latestEnvPath
+    $env:REMOTEASSIST_TEST_DOCKER_SECRET_MARKER = $postgresPassword
+    foreach ($name in @($settings | ForEach-Object { ($_ -split "=", 2)[0] })) {
+      Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+    }
+
+    function Clear-LatestRestoreDockerLogs {
+      [System.IO.File]::WriteAllText($mockArgumentsPath, "", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    }
+    function Assert-LatestRestoreDidNotStart([string]$CaseName) {
+      foreach ($event in @(Read-DockerMockEvents $mockEventsPath)) {
+        $arguments = @($event.args | ForEach-Object { [string]$_ })
+        if ($arguments[0] -ceq "cp" -or $arguments[0] -ceq "exec") {
+          throw "$CaseName reached a Docker restore copy or PostgreSQL exec operation."
+        }
+      }
+    }
+
+    Clear-LatestRestoreDockerLogs
+    Assert-ThrowsContaining { & $latestRestoreScript -Latest } "No timestamped PostgreSQL backup was found"
+    if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+      throw "Latest restore invoked Docker before reporting that no matching archive exists."
+    }
+    Write-Host "PASS -Latest reports no matching archive before invoking Docker"
+
+    $legacyInput = Join-Path $fixtureDirectory "explicit-input.dump"
+    [System.IO.File]::WriteAllBytes($legacyInput, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x01,0x02,0x03))
+    Clear-LatestRestoreDockerLogs
+    Assert-ThrowsContaining { & $latestRestoreScript -Latest -Input $legacyInput } "Specify either -Latest or -Input, not both"
+    if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+      throw "Conflicting -Latest and -Input parameters invoked Docker before rejection."
+    }
+    Write-Host "PASS -Latest and explicit -Input conflict is rejected before Docker"
+
+    $olderArchive = Join-Path $latestBackupDirectory "remoteassist-backup-20261208T010203004Z-11111111111111111111111111111111.dump"
+    $newestArchive = Join-Path $latestBackupDirectory "remoteassist-backup-20261209T010203004Z-22222222222222222222222222222222.dump"
+    $newestSidecar = "$newestArchive.sha256"
+    $nonmatchingArchive = Join-Path $latestBackupDirectory "remoteassist-backup-20261210T010203004Z-not-a-uuid.dump"
+    [System.IO.File]::WriteAllBytes($olderArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x01,0x02,0x03))
+    [System.IO.File]::WriteAllBytes($newestArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x04,0x05,0x06))
+    [System.IO.File]::WriteAllBytes($nonmatchingArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x07,0x08,0x09))
+    foreach ($archivePath in @($olderArchive, $newestArchive)) {
+      $checksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+      [System.IO.File]::WriteAllText("$archivePath.sha256", "$checksum`n", [System.Text.UTF8Encoding]::new($false))
+    }
+
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+      Clear-LatestRestoreDockerLogs
+      $restoreOutput = @(& $latestRestoreScript -Latest -DatabaseName "remoteassist_restore-v2" *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0) { throw "Latest restore did not complete through the isolated mock (exit $LASTEXITCODE)." }
+      if (($restoreOutput -join "`n") -notmatch [regex]::Escape("restored from $newestArchive")) {
+        throw "Latest restore did not report the timestamp-newest archive path."
+      }
+      $restoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+      $copyEvents = @($restoreEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      if ($copyEvents.Count -ne 1 -or [string]$copyEvents[0].args[1] -cne [System.IO.Path]::GetFullPath($newestArchive)) {
+        throw "Latest restore did not copy the timestamp-newest archive into PostgreSQL."
+      }
+      Write-Host "PASS -Latest restores and reports the newest matching timestamped archive"
+    } else {
+      Write-Host "SKIP successful Docker restore flow: existing maintenance JSON parser uses ConvertFrom-Json -NoEnumerate (PowerShell 6+); latest selection/fail-fast cases still run"
+    }
+
+    foreach ($sidecarCase in @(
+      @{ Name = "missing SHA-256 sidecar"; Remove = $true; Expected = "Latest backup requires a SHA-256 sidecar" },
+      @{ Name = "mismatching SHA-256 sidecar"; Remove = $false; Expected = "Backup archive SHA-256 does not match its sidecar" }
+    )) {
+      $validChecksum = (Get-FileHash -LiteralPath $newestArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($sidecarCase.Remove) {
+        Remove-Item -LiteralPath $newestSidecar -Force
+      } else {
+        [System.IO.File]::WriteAllText($newestSidecar, ("0" * 64) + "`n", [System.Text.UTF8Encoding]::new($false))
+      }
+      Clear-LatestRestoreDockerLogs
+      Assert-ThrowsContaining { & $latestRestoreScript -Latest } $sidecarCase.Expected
+      Assert-LatestRestoreDidNotStart "Latest restore with $($sidecarCase.Name)"
+      if ($sidecarCase.Remove) {
+        [System.IO.File]::WriteAllText($newestSidecar, "$validChecksum`n", [System.Text.UTF8Encoding]::new($false))
+      }
+      Write-Host "PASS latest restore rejects a $($sidecarCase.Name) before Docker restore operations"
+    }
+
+    Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
+  } finally {
+    $env:PATH = $previousPath
+    foreach ($name in $previousEnvironment.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+    }
+    if ($ownsFixture -and (Test-Path -LiteralPath $fixtureDirectory)) {
+      $resolvedFixture = (Resolve-Path -LiteralPath $fixtureDirectory).Path
+      $resolvedProjectLocalRoot = (Resolve-Path -LiteralPath (Join-Path $projectRoot ".local")).Path
+      $allowedFixturePrefix = $resolvedProjectLocalRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+      if (!$resolvedFixture.StartsWith($allowedFixturePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+          (Split-Path -Leaf $resolvedFixture) -notmatch '^postgres-maintenance-latest-restore-[0-9a-f]{32}$') {
+        throw "Refusing to remove a PostgreSQL test fixture outside its owned .local directory: $resolvedFixture"
+      }
+      Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    }
   }
   return
 }

@@ -55,8 +55,10 @@ A successful explicit-path backup also creates `remoteassist-backup.dump.sha256`
 ## Restore
 
 ```powershell
-.\scripts\restore-postgres.ps1 -Input remoteassist-backup.dump
+.\scripts\restore-postgres.ps1 -Latest
 ```
+
+`-Latest` selects the newest timestamped default backup in the repository's ignored `.local` directory and verifies its `.sha256` sidecar before restoring. To restore a specific archive instead, pass its path with `-Input`, for example `-Input remoteassist-backup.dump`. Explicit `-Input` also supports older archives that do not have a checksum sidecar.
 
 Restore a trusted custom archive into an empty, dedicated RemoteAssist database. Stop signaling before restoring into the database selected by the current `DATABASE_URL`. When `-DatabaseName` selects a separate recovery database, signaling may continue serving the current database. The recovery database must also be dedicated, and its `public` schema must contain only RemoteAssist objects. See the [database operations guide](../docs/database.md) for the transaction and backup-file handling behavior.
 

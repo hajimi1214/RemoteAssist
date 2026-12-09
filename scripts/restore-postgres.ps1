@@ -1,6 +1,7 @@
 param(
   [Alias("Input")]
   [string]$InputFile = "remoteassist-backup.dump",
+  [switch]$Latest,
   [string]$DatabaseName = "",
   [string]$EnvFile = "",
   [string]$ComposeFile = ""
@@ -12,54 +13,30 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 
-function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
-  if ([string]::IsNullOrWhiteSpace($Path)) {
-    $Path = Join-Path $root $DefaultRelativePath
-  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
-    $Path = Join-Path $root $Path
+if ($Latest -and $PSBoundParameters.ContainsKey("InputFile")) {
+  throw "Specify either -Latest or -Input, not both."
+}
+
+function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Backup input must be a file: $Path" }
+  if ((Get-Item -LiteralPath $Path).Length -eq 0) { throw "Backup input is empty: $Path" }
+  if (-not (Test-PostgreSqlCustomArchive $Path)) {
+    throw "Backup input is not a PostgreSQL custom archive produced by backup-postgres.ps1. Plain-SQL restore input is not accepted."
   }
-  return [System.IO.Path]::GetFullPath($Path)
-}
 
-$envFile = Resolve-RepoPath $EnvFile "deploy\.env"
-$composeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
-$docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
-
-if (!(Test-Path -LiteralPath $envFile -PathType Leaf)) { throw "Deployment env file not found: $envFile" }
-if (!(Test-Path -LiteralPath $composeFile -PathType Leaf)) { throw "Docker Compose file not found: $composeFile" }
-if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
-
-$databaseTarget = Get-ComposePostgresTarget $envFile
-if ([string]::IsNullOrWhiteSpace($DatabaseName)) { $DatabaseName = $databaseTarget.DatabaseName }
-if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8.GetByteCount($DatabaseName) -gt 63 -or
-    $DatabaseName -match '[\x00-\x1F\x7F]' -or $DatabaseName.Contains('=') -or $DatabaseName -match '^(postgres|postgresql)://') {
-	throw "DatabaseName must be a PostgreSQL database name, not a libpq connection string, and at most 63 UTF-8 bytes."
-}
-
-$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
-$compose = Read-ComposeConfiguration $docker.Source $composeArguments
-Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
-$runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
-$containerId = $runtimeTargets.PostgresContainerId
-
-$inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
-if (!(Test-Path -LiteralPath $inputPath -PathType Leaf)) { throw "Backup input must be a file: $inputPath" }
-if ((Get-Item -LiteralPath $inputPath).Length -eq 0) { throw "Backup input is empty: $inputPath" }
-if (-not (Test-PostgreSqlCustomArchive $inputPath)) {
-  throw "Backup input is not a PostgreSQL custom archive produced by backup-postgres.ps1. Plain-SQL restore input is not accepted."
-}
-
-$checksumPath = "$inputPath.sha256"
-$checksumAttributes = $null
-try {
-  $checksumAttributes = [System.IO.File]::GetAttributes($checksumPath)
-} catch [System.IO.FileNotFoundException] {
-} catch [System.IO.DirectoryNotFoundException] {
-} catch {
-  throw "Backup SHA-256 sidecar could not be inspected."
-}
-if ($null -ne $checksumAttributes) {
+  $checksumPath = "$Path.sha256"
+  $checksumAttributes = $null
+  try {
+    $checksumAttributes = [System.IO.File]::GetAttributes($checksumPath)
+  } catch [System.IO.FileNotFoundException] {
+  } catch [System.IO.DirectoryNotFoundException] {
+  } catch {
+    throw "Backup SHA-256 sidecar could not be inspected."
+  }
+  if ($null -eq $checksumAttributes) {
+    if ($RequireChecksum) { throw "Latest backup requires a SHA-256 sidecar: $checksumPath" }
+    return
+  }
   if (($checksumAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
       ($checksumAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
     throw "Backup SHA-256 sidecar must be a regular file."
@@ -93,13 +70,65 @@ if ($null -ne $checksumAttributes) {
   }
   $expectedChecksum = $expectedChecksum.Substring(0, 64)
   try {
-    $actualChecksum = (Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash
+    $actualChecksum = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
   } catch {
     throw "Backup input could not be hashed for SHA-256 validation."
   }
   if ($actualChecksum -ine $expectedChecksum) {
     throw "Backup archive SHA-256 does not match its sidecar."
   }
+}
+
+if ($Latest) {
+  $backupDirectory = Join-Path $root ".local"
+  $latestPattern = '\Aremoteassist-backup-(\d{8}T\d{9}Z)-[0-9a-f]{32}\.dump\z'
+  $latestBackup = Get-ChildItem -LiteralPath $backupDirectory -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -cmatch $latestPattern } |
+    Sort-Object -Property Name -Descending |
+    Select-Object -First 1
+  if ($null -eq $latestBackup) {
+    throw "No timestamped PostgreSQL backup was found under .local."
+  }
+  $InputFile = $latestBackup.FullName
+  $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
+  Assert-BackupInput $inputPath -RequireChecksum
+  $backupInputValidated = $true
+}
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$envFile = Resolve-RepoPath $EnvFile "deploy\.env"
+$composeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
+$docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+
+if (!(Test-Path -LiteralPath $envFile -PathType Leaf)) { throw "Deployment env file not found: $envFile" }
+if (!(Test-Path -LiteralPath $composeFile -PathType Leaf)) { throw "Docker Compose file not found: $composeFile" }
+if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
+
+$databaseTarget = Get-ComposePostgresTarget $envFile
+if ([string]::IsNullOrWhiteSpace($DatabaseName)) { $DatabaseName = $databaseTarget.DatabaseName }
+if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8.GetByteCount($DatabaseName) -gt 63 -or
+    $DatabaseName -match '[\x00-\x1F\x7F]' -or $DatabaseName.Contains('=') -or $DatabaseName -match '^(postgres|postgresql)://') {
+	throw "DatabaseName must be a PostgreSQL database name, not a libpq connection string, and at most 63 UTF-8 bytes."
+}
+
+$composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+$compose = Read-ComposeConfiguration $docker.Source $composeArguments
+Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
+$runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
+$containerId = $runtimeTargets.PostgresContainerId
+
+if (!$backupInputValidated) {
+  $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
+  Assert-BackupInput $inputPath
 }
 
 if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
