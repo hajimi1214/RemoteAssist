@@ -29,6 +29,17 @@ $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 $validationExitCode = $LASTEXITCODE
 if ($validationExitCode -ne 0) { throw "Deployment configuration validation failed (exit $validationExitCode)." }
 
+$dockerEngineAvailable = $false
+try {
+  docker info 1>$null 2>$null
+  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+} catch {
+  $dockerEngineAvailable = $false
+}
+if (!$dockerEngineAvailable) {
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+}
+
 $composeBase = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile

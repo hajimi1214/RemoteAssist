@@ -24,6 +24,7 @@ $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
 $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_LOG",
   "REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE",
+  "REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT"
@@ -42,6 +43,7 @@ function Read-StartFixtureLog([string]$Path) {
 }
 
 function Get-StartFixturePhase([object[]]$Arguments) {
+  if ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "info") { return "engine" }
   if (($Arguments -contains "exec") -and ($Arguments -contains "-T") -and ($Arguments -contains "postgres")) { return "preflight" }
   if ($Arguments -contains "build" -and $Arguments -contains "signaling") { return "build" }
   if ($Arguments -contains "run" -and $Arguments -contains "signaling-migrate") { return "migrate" }
@@ -51,12 +53,16 @@ function Get-StartFixturePhase([object[]]$Arguments) {
 }
 
 function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
-  Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A startup command did not invoke Docker Compose."
   switch ($Phase) {
+    "engine" {
+      Assert-StartFixture ($Arguments.Count -eq 1 -and $Arguments[0] -ceq "info") "The Docker Engine preflight must be a read-only docker info command."
+    }
     "postgres" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A PostgreSQL startup command did not invoke Docker Compose."
       Assert-StartFixture (($Arguments -contains "up") -and ($Arguments -contains "-d") -and ($Arguments -contains "--wait") -and ($Arguments -contains "postgres")) "The PostgreSQL startup command omitted its wait or service target."
     }
     "preflight" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A role-preflight command did not invoke Docker Compose."
       Assert-StartFixture (($Arguments -contains "exec") -and ($Arguments -contains "-T") -and ($Arguments -contains "postgres") -and ($Arguments -contains "sh") -and ($Arguments -contains "-c")) "The role preflight must run a non-interactive shell command inside the PostgreSQL container."
       $scriptArgument = [string]$Arguments[-1]
       Assert-StartFixture ($scriptArgument -match "(?i)\bpsql\b" -and $scriptArgument -match "(?i)\bpg_roles\b") "The role preflight must query PostgreSQL roles using psql."
@@ -67,12 +73,15 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
       Assert-StartFixture ($scriptArgument -notmatch "(?i)10-remoteassist-roles\.sh|upgrade-postgres-roles|\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|CALL)\b") "The startup preflight must inspect roles without provisioning or upgrading them."
     }
     "build" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A signaling build command did not invoke Docker Compose."
       Assert-StartFixture (($Arguments -contains "build") -and ($Arguments -contains "signaling")) "The signaling build command was incomplete."
     }
     "migrate" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A database migration command did not invoke Docker Compose."
       Assert-StartFixture (($Arguments -contains "run") -and ($Arguments -contains "--rm") -and ($Arguments -contains "--no-deps") -and ($Arguments -contains "signaling-migrate")) "The one-shot migration command was incomplete."
     }
     "services" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A service startup command did not invoke Docker Compose."
       Assert-StartFixture (($Arguments -contains "up") -and ($Arguments -contains "-d") -and ($Arguments -contains "--wait") -and ($Arguments -contains "--no-build")) "The remaining-services startup command omitted its wait or no-build guard."
     }
     default { throw "Unexpected self-hosted startup phase '$Phase'." }
@@ -99,9 +108,10 @@ function Assert-PartialStartupFailure($Result, [string]$CaseName) {
   }
 }
 
-function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [hashtable]$Parameters = @{}) {
+function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [int]$EngineExit = 0, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE = $FailPhase
+  $env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT = $PreflightOutput
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT = [string]$PreflightExit
@@ -124,13 +134,17 @@ function global:docker {
   $record = [ordered]@{ kind = "docker"; arguments = $arguments }
   $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
   [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-  if (($arguments -contains "exec") -and ($arguments -contains "-T") -and ($arguments -contains "postgres")) { $phase = "preflight" }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "info") { $phase = "engine" }
+  elseif (($arguments -contains "exec") -and ($arguments -contains "-T") -and ($arguments -contains "postgres")) { $phase = "preflight" }
   elseif (($arguments -contains "up") -and ($arguments -contains "postgres")) { $phase = "postgres" }
   elseif (($arguments -contains "build") -and ($arguments -contains "signaling")) { $phase = "build" }
   elseif (($arguments -contains "run") -and ($arguments -contains "signaling-migrate")) { $phase = "migrate" }
   elseif (($arguments -contains "up") -and ($arguments -contains "--no-build")) { $phase = "services" }
   else { $phase = "unknown" }
-  if ($phase -ceq "preflight") {
+  if ($phase -ceq "engine") {
+    $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT } else { 0 }
+    if ($global:LASTEXITCODE -ne 0) { Write-Error -Message "synthetic Docker Engine failure $syntheticSecret" -ErrorAction Continue }
+  } elseif ($phase -ceq "preflight") {
     $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT } else { 0 }
     $mockOutput = $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT
     if ($mockOutput -ceq "remoteassist_roles_ready") { Write-Output "remoteassist_roles_ready" }
@@ -176,16 +190,34 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ([System.IO.Path]::IsPathRooted($defaultVerifier[0].composeFile)) "The verifier did not receive an absolute default Compose path."
   $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
   $defaultPhases = @($defaultDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-  Assert-StartFixture (($defaultPhases -join ",") -ceq "postgres,preflight,build,migrate,services") "Default startup did not run PostgreSQL, role preflight, build, migration, and services in order."
+  Assert-StartFixture (($defaultPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Default startup did not check Docker Engine before PostgreSQL, role preflight, build, migration, and services in order."
+  Assert-StartFixture (@($defaultDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "engine" }).Count -eq 1) "Default startup did not check Docker Engine exactly once."
+  Assert-StartFixture ($defaultResult.Calls[0].kind -ceq "verify" -and $defaultResult.Calls[1].kind -ceq "docker" -and (Get-StartFixturePhase @($defaultResult.Calls[1].arguments)) -ceq "engine") "The Docker Engine check did not run immediately after deployment configuration validation."
   foreach ($entry in $defaultDocker) {
-    Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments)
-    Assert-StartFixture ($entry.arguments -contains "--env-file") "A Compose startup phase omitted --env-file."
-    Assert-StartFixture ($entry.arguments -contains "-f") "A Compose startup phase omitted -f."
-    Assert-StartFixture (($entry.arguments -contains $defaultVerifier[0].envFile) -and ($entry.arguments -contains $defaultVerifier[0].composeFile)) "A Compose phase did not reuse the validated absolute paths."
+    $phase = Get-StartFixturePhase @($entry.arguments)
+    Assert-StartCommandContract $phase @($entry.arguments)
+    if ($phase -ne "engine") {
+      Assert-StartFixture ($entry.arguments -contains "--env-file") "A Compose startup phase omitted --env-file."
+      Assert-StartFixture ($entry.arguments -contains "-f") "A Compose startup phase omitted -f."
+      Assert-StartFixture (($entry.arguments -contains $defaultVerifier[0].envFile) -and ($entry.arguments -contains $defaultVerifier[0].composeFile)) "A Compose phase did not reuse the validated absolute paths."
+    }
   }
   $defaultTranscript = [string]::Join("`n", [string[]]$defaultResult.Output)
   Assert-StartFixture (!$defaultTranscript.Contains($syntheticSecret)) "Startup output exposed a synthetic deployment secret."
   Write-Host "PASS default paths validate before startup and run Compose phases in order"
+
+  $engineFailure = Invoke-StartFixture -EngineExit 1
+  Assert-StartFixture ($null -ne $engineFailure.Failure) "The wrapper continued when Docker Engine was unavailable."
+  $engineCalls = @($engineFailure.Calls | Where-Object kind -CEQ "docker")
+  Assert-StartFixture ($engineCalls.Count -eq 1) "The Docker Engine failure did not stop after exactly one Docker call."
+  Assert-StartCommandContract "engine" @($engineCalls[0].arguments)
+  Assert-StartFixture (@($engineFailure.Calls | Where-Object kind -CEQ "docker" | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ne "engine" }).Count -eq 0) "The wrapper ran a Compose phase after Docker Engine failed."
+  Assert-StartFixture (@($engineFailure.Calls | Where-Object kind -CEQ "verify").Count -eq 1) "The Engine failure case did not validate deployment configuration before probing Docker."
+  $engineFailureTranscript = [string]::Join("`n", [string[]]$engineFailure.Output) + [string]$engineFailure.Failure.Exception.Message
+  $engineUnavailableHint = "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+  Assert-StartFixture ($engineFailureTranscript.Contains($engineUnavailableHint)) "The unavailable Engine diagnostic did not provide the fixed recovery hint."
+  Assert-StartFixture (!$engineFailureTranscript.Contains("synthetic Docker Engine failure") -and !$engineFailureTranscript.Contains($syntheticSecret)) "The Engine failure diagnostic exposed raw Docker output or a synthetic secret."
+  Write-Host "PASS unavailable Docker Engine fails closed with a fixed redacted hint before Compose startup"
 
   $customEnvPath = Join-Path $fixtureDeploy "alternate.env"
   $customComposePath = Join-Path $fixtureDeploy "alternate-compose.yml"
@@ -199,8 +231,14 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ($customVerifier[0].composeFile -ceq [System.IO.Path]::GetFullPath($customComposePath)) "The verifier received an incorrect custom Compose path."
   $customDocker = @($customResult.Calls | Where-Object kind -CEQ "docker")
   foreach ($entry in $customDocker) {
-    Assert-StartFixture (($entry.arguments -contains [System.IO.Path]::GetFullPath($customEnvPath)) -and ($entry.arguments -contains [System.IO.Path]::GetFullPath($customComposePath))) "A Compose phase did not reuse the validated custom paths."
+    $phase = Get-StartFixturePhase @($entry.arguments)
+    Assert-StartCommandContract $phase @($entry.arguments)
+    if ($phase -ne "engine") {
+      Assert-StartFixture (($entry.arguments -contains [System.IO.Path]::GetFullPath($customEnvPath)) -and ($entry.arguments -contains [System.IO.Path]::GetFullPath($customComposePath))) "A Compose phase did not reuse the validated custom paths."
+    }
   }
+  $customDockerPhases = @($customDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+  Assert-StartFixture (($customDockerPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Custom startup did not probe the Docker Engine before running its Compose phases."
   Write-Host "PASS optional relative paths are resolved and passed to validation"
 
   foreach ($phase in @("postgres", "build", "migrate", "services")) {
@@ -208,7 +246,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $failedResult.Failure) "The wrapper accepted a failing '$phase' phase."
     $failedDocker = @($failedResult.Calls | Where-Object kind -CEQ "docker")
     $failedPhases = @($failedDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    $expectedThroughFailure = if ($phase -ceq "postgres") { @("postgres") } else { @("postgres", "preflight") + @("build", "migrate", "services")[0..([Array]::IndexOf(@("build", "migrate", "services"), $phase))] }
+    $expectedThroughFailure = if ($phase -ceq "postgres") { @("engine", "postgres") } else { @("engine", "postgres", "preflight") + @("build", "migrate", "services")[0..([Array]::IndexOf(@("build", "migrate", "services"), $phase))] }
     Assert-StartFixture (($failedPhases -join ",") -ceq ($expectedThroughFailure -join ",")) "The wrapper continued after the '$phase' phase failed."
     foreach ($entry in $failedDocker) { Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments) }
     $failedVerifier = @($failedResult.Calls | Where-Object kind -CEQ "verify")
@@ -241,7 +279,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $preflightResult.Failure) "The wrapper accepted the '$($case.Name)' role preflight result."
     $preflightDocker = @($preflightResult.Calls | Where-Object kind -CEQ "docker")
     $preflightPhases = @($preflightDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    Assert-StartFixture (($preflightPhases -join ",") -ceq "postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    Assert-StartFixture (($preflightPhases -join ",") -ceq "engine,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
     $preflightCommand = @($preflightDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "preflight" })
     Assert-StartFixture ($preflightCommand.Count -eq 1) "The '$($case.Name)' scenario did not run exactly one read-only preflight."
     $preflightTranscript = [string]::Join("`n", [string[]]$preflightResult.Output) + [string]$preflightResult.Failure.Exception.Message
@@ -274,7 +312,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $credentialResult.Failure) "The wrapper accepted the '$($case.Name)' preflight result."
     $credentialDocker = @($credentialResult.Calls | Where-Object kind -CEQ "docker")
     $credentialPhases = @($credentialDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    Assert-StartFixture (($credentialPhases -join ",") -ceq "postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    Assert-StartFixture (($credentialPhases -join ",") -ceq "engine,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
     $credentialTranscript = [string]::Join("`n", [string[]]$credentialResult.Output) + [string]$credentialResult.Failure.Exception.Message
     Assert-PartialStartupFailure $credentialResult "'$($case.Name)' preflight failure"
     Assert-StartFixture (!$credentialTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight output exposed a database credential."

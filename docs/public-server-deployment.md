@@ -45,6 +45,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait 
 
 The PostgreSQL initialization hook creates the migration and runtime roles only when a new data volume is initialized. The one-shot migrator runs embedded migrations and applies the runtime ACLs. Signaling only verifies the applied migration versions at startup and refuses to serve if they are incomplete.
 
+If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates the configuration first and then runs the read-only `docker info` check before starting PostgreSQL or any other service. If Docker Engine is unavailable, the wrapper asks you to start Docker Desktop or check the active Docker context; it does not display Docker's raw error output, start services, or remove deployment resources.
+
 ## Stop
 
 ```powershell
