@@ -189,6 +189,7 @@
 .screen-compact-setting { display: flex; align-items: flex-start; gap: 8px; font-size: .6875rem; font-weight: 400; }
 .screen-compact-setting input[type="checkbox"] { inline-size: 16px; block-size: 16px; min-block-size: 16px; padding: 0; margin: 2px 0 0; accent-color: var(--blue); flex-shrink: 0; }
 .touch-mode-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-inline-size: 0; border: 0; margin: 0 0 14px; padding: 0; }
+.touch-sensitivity-options { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .touchpad-mode-badge { position: absolute; z-index: 1; inset: auto auto max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left)); color: #d6e2f3; background: #142238bd; border: 1px solid #bfd4ef26; padding: 6px 9px; border-radius: 8px; font-size: .625rem; pointer-events: none; user-select: none; }
 .modern-screen .touch-stop.compact-stop { display: block; inline-size: 100%; min-block-size: 38px; margin-block-start: 12px; border: 1px solid color-mix(in srgb,var(--red),transparent 65%); border-radius: 9px; color: var(--red); background: var(--red-soft); font-size: .6875rem; }
 .mobile-modifiers,.mobile-shortcuts { display: grid; gap: 7px; }

@@ -26,6 +26,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Let users copy the configured service root address from settings, with fixed success/failure feedback; invalid or unconfigured addresses cannot be copied, and the clipboard receives no credentials.
 - Hide a one-time assist code after it is consumed, expired, or its expiry cannot be read; keep copying disabled and preserve the existing session teardown before generating another code.
 - Add a read-only LAN client CA trust preflight that compares a certificate file with a separately trusted SHA-256 and reports current-user root-store presence without installing trust.
+- Let users choose low (0.75×), standard (1.25×) or high (2×) relative cursor sensitivity in touchpad mode; save the selection as a local preference while preserving direct-touch mapping.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

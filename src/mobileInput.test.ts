@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TouchController, TouchpadController, dispatchKeyChord, filledVideoLayout, isSameServerAddress, normalizeServerAddress, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touch taps click only on release, movement does not accidentally click",()=>{
@@ -65,6 +65,41 @@ test("touchpad repositions relatively without jumping to a new finger contact",(
   assert.deepEqual(t.up(p(1,30,40,100)),[]);
   assert.deepEqual(t.down(p(1,80,80,200),false)[0].payload,{x:.6000000000000001,y:.8,button:0});
   assert.deepEqual(t.up(p(1,80,80,300)).map(action=>action.type),["mouse_down","mouse_up"]);
+});
+test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
+  assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
+  assert.equal(normalizeTouchpadSensitivity("low"),"low");
+  assert.equal(normalizeTouchpadSensitivity("standard"),"standard");
+  assert.equal(normalizeTouchpadSensitivity("high"),"high");
+  for(const value of [null,undefined,"","invalid","1.25"])assert.equal(normalizeTouchpadSensitivity(value),"standard");
+});
+test("touchpad sensitivity levels scale the same relative finger movement",()=>{
+  for(const [level,multiplier] of Object.entries(touchpadSensitivityMultiplier)){
+    const t=new TouchpadController(multiplier);t.setPointer({x:.5,y:.5});
+    t.down(p(1,20,20),false);
+    const move=t.move(p(1,30,20,30),{width:100,height:100})[0];
+    assert.equal(move.type,"mouse_move",`${level} must retain relative cursor movement`);
+    assert.ok(Math.abs(Number(move.payload?.x)-(.5+.1*multiplier))<1e-12,`${level} must apply ${multiplier}x horizontal sensitivity`);
+    assert.equal(move.payload?.y,.5,`${level} must not change the unmoved axis`);
+  }
+});
+test("touchpad applies a dynamically selected sensitivity to subsequent movement",()=>{
+  const t=new TouchpadController(touchpadSensitivityMultiplier.standard);t.setPointer({x:.5,y:.5});
+  t.down(p(1,20,20),false);
+  t.setSensitivity(touchpadSensitivityMultiplier.high);
+  t.move(p(1,30,20,30),{width:100,height:100});
+  assert.ok(Math.abs((t.position()?.x??0)-.7)<1e-12,"switching from standard to high must apply 2x to the subsequent move");
+});
+test("touchpad sensitivity keeps edge clamping and the default standard multiplier",()=>{
+  const defaultTouchpad=new TouchpadController();defaultTouchpad.setPointer({x:.5,y:.5});
+  defaultTouchpad.down(p(1,20,20),false);
+  defaultTouchpad.move(p(1,30,20,30),{width:100,height:100});
+  assert.ok(Math.abs((defaultTouchpad.position()?.x??0)-.625)<1e-12,"the default constructor must retain 1.25x movement");
+
+  const highSensitivity=new TouchpadController(touchpadSensitivityMultiplier.high);highSensitivity.setPointer({x:.9,y:.1});
+  highSensitivity.down(p(1,20,20),false);
+  highSensitivity.move(p(1,40,0,30),{width:100,height:100});
+  assert.deepEqual(highSensitivity.position(),{x:1,y:0});
 });
 test("touchpad clamps only actual captured motion and never clicks after multi-touch or cancellation",()=>{
   const t=new TouchpadController();assert.equal(t.position(),undefined);assert.deepEqual(t.move(p(1),{width:100,height:100}),[]);

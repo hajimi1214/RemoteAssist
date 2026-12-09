@@ -1,59 +1,63 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { mapVideoPoint } from "./pointerMapping";
-import { TouchController, TouchpadController, dispatchKeyChord, validRemoteText } from "./mobileInput";
-import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint } from "./mobileInput";
+import { TouchController, TouchpadController, dispatchKeyChord, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
+import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadSensitivity } from "./mobileInput";
 import { androidClient } from "./platform";
 import { readPreference, writePreference } from "./preferenceStore";
 
 function storedTouchMode():TouchMode {return readPreference("remoteassist.touchMode")==="touchpad"?"touchpad":"direct";}
+function storedTouchpadSensitivity():TouchpadSensitivity {return normalizeTouchpadSensitivity(readPreference("remoteassist.touchpadSensitivity"));}
 export function MobileControls({ videoRef, enabled, available, textSupported, onAction, onRelease, onSuspend, open = true, resetKey = "", onModeChange }: {
   videoRef:RefObject<HTMLVideoElement|null>;enabled:boolean;available:boolean;textSupported:boolean;
   onAction:(action:MobileAction)=>boolean;onRelease:()=>void;onSuspend:()=>void;open?:boolean;resetKey?:string;onModeChange?:(mode:TouchMode)=>void;
 }) {
   const [visible,setVisible]=useState(androidClient||navigator.maxTouchPoints>0);
   const [touchMode,setTouchMode]=useState<TouchMode>(storedTouchMode);
+  const [touchpadSensitivity,setTouchpadSensitivity]=useState<TouchpadSensitivity>(storedTouchpadSensitivity);
   const [drag,setDrag]=useState(false),[keyboard,setKeyboard]=useState(false),[text,setText]=useState(""),[message,setMessage]=useState("");
   const [modifiers,setModifiers]=useState<RemoteModifier[]>([]),[hasPoint,setHasPoint]=useState(false);
-  const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController()),touchpad=useRef(new TouchpadController());
+  const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController());
+  const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity]));
   const lastPoint=useRef<NormalizedPoint|undefined>(undefined);
   const live=useRef({enabled,drag,touchMode,onAction,onRelease});live.current={enabled,drag,touchMode,onAction,onRelease};
   const id=useId();
   useEffect(()=>{writePreference("remoteassist.touchMode",touchMode);onModeChange?.(touchMode);},[touchMode,onModeChange]);
-  useEffect(()=>{if(!enabled){gesture.current.cancel();touchpad.current.cancel();setDrag(false);setKeyboard(false);setText("");setModifiers([]);}},[enabled]);
-  useEffect(()=>{gesture.current.cancel();touchpad.current.cancel();live.current.onRelease();setModifiers([]);},[resetKey]);
+  useEffect(()=>{if(!enabled){gesture.current.cancel();touchpad.cancel();setDrag(false);setKeyboard(false);setText("");setModifiers([]);}},[enabled,touchpad]);
+  useEffect(()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();setModifiers([]);},[resetKey,touchpad]);
   useEffect(()=>{if(!open){setKeyboard(false);setText("");setMessage("");setModifiers([]);}},[open]);
   useEffect(()=>{
     const video=videoRef.current;if(!video)return;
     const remember=(actions:MobileAction[])=>{for(const action of actions){const{x,y}=action.payload??{};if(typeof x==="number"&&typeof y==="number"){lastPoint.current={x,y};setHasPoint(true);}}};
-    const send=(actions:MobileAction[])=>{if(!live.current.enabled)return;remember(actions);for(const action of actions)if(!live.current.onAction(action)){gesture.current.cancel();touchpad.current.cancel();live.current.onRelease();break;}};
+    const send=(actions:MobileAction[])=>{if(!live.current.enabled)return;remember(actions);for(const action of actions)if(!live.current.onAction(action)){gesture.current.cancel();touchpad.cancel();live.current.onRelease();break;}};
     const handle=(kind:"down"|"move"|"up",event:PointerEvent)=>{
       if(event.pointerType!=="touch"&&event.pointerType!=="pen")return;
       setVisible(true);if(!live.current.enabled)return;event.preventDefault();
       const rect=video.getBoundingClientRect();
       const xy=mapVideoPoint(rect,video.videoWidth,video.videoHeight,event.clientX,event.clientY);
       const pad=live.current.touchMode==="touchpad";
-      const captured=pad?touchpad.current.hasPointer(event.pointerId):gesture.current.hasPointer(event.pointerId);
-      if(!xy&&!(pad&&captured)){if(kind==="up"){gesture.current.cancel();touchpad.current.cancel();live.current.onRelease();}return;}
+      const captured=pad?touchpad.hasPointer(event.pointerId):gesture.current.hasPointer(event.pointerId);
+      if(!xy&&!(pad&&captured)){if(kind==="up"){gesture.current.cancel();touchpad.cancel();live.current.onRelease();}return;}
       const position=xy??lastPoint.current;if(!position)return;
       const point:TouchPoint={...position,id:event.pointerId,clientX:event.clientX,clientY:event.clientY,at:performance.now()};
       if(kind==="down"){
-        try{video.setPointerCapture(event.pointerId);}catch{gesture.current.cancel();touchpad.current.cancel();live.current.onRelease();return;}
-        if(pad){if(lastPoint.current)touchpad.current.setPointer(lastPoint.current);send(touchpad.current.down(point,live.current.drag));}
+        try{video.setPointerCapture(event.pointerId);}catch{gesture.current.cancel();touchpad.cancel();live.current.onRelease();return;}
+        if(pad){if(lastPoint.current)touchpad.setPointer(lastPoint.current);send(touchpad.down(point,live.current.drag));}
         else send(gesture.current.down(point,live.current.drag));
-      }else if(kind==="move")send(pad?touchpad.current.move(point,{width:rect.width,height:rect.height}):gesture.current.move(point));
-      else{send(pad?touchpad.current.up(point):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
+      }else if(kind==="move")send(pad?touchpad.move(point,{width:rect.width,height:rect.height}):gesture.current.move(point));
+      else{send(pad?touchpad.up(point):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
     };
     const down=(event:PointerEvent)=>handle("down",event),move=(event:PointerEvent)=>handle("move",event),up=(event:PointerEvent)=>handle("up",event);
-    const cancel=()=>{gesture.current.cancel();touchpad.current.cancel();live.current.onRelease();};
-    const lost=(event:PointerEvent)=>{if(gesture.current.hasPointer(event.pointerId)||touchpad.current.hasPointer(event.pointerId))cancel();};
+    const cancel=()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();};
+    const lost=(event:PointerEvent)=>{if(gesture.current.hasPointer(event.pointerId)||touchpad.hasPointer(event.pointerId))cancel();};
     const hidden=()=>{if(document.hidden)cancel();};
     video.addEventListener("pointerdown",down);video.addEventListener("pointermove",move);video.addEventListener("pointerup",up);video.addEventListener("pointercancel",cancel);video.addEventListener("lostpointercapture",lost);
     window.addEventListener("blur",cancel);document.addEventListener("visibilitychange",hidden);
     return()=>{cancel();video.removeEventListener("pointerdown",down);video.removeEventListener("pointermove",move);video.removeEventListener("pointerup",up);video.removeEventListener("pointercancel",cancel);video.removeEventListener("lostpointercapture",lost);window.removeEventListener("blur",cancel);document.removeEventListener("visibilitychange",hidden);};
-  },[videoRef]);
-  function releaseGestures(){gesture.current.cancel();touchpad.current.cancel();onRelease();}
+  },[videoRef,touchpad]);
+  function releaseGestures(){gesture.current.cancel();touchpad.cancel();onRelease();}
   function changeMode(mode:TouchMode){releaseGestures();setDrag(false);setTouchMode(mode);setMessage("");}
+  function changeTouchpadSensitivity(sensitivity:TouchpadSensitivity){touchpad.setSensitivity(touchpadSensitivityMultiplier[sensitivity]);setTouchpadSensitivity(sensitivity);writePreference("remoteassist.touchpadSensitivity",sensitivity);}
   function key(key:string,code:string,explicit?:RemoteModifier[]){
     if(!enabled)return;releaseGestures();
     const success=dispatchKeyChord(onAction,key,code,explicit??modifiers);setModifiers([]);
@@ -67,6 +71,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   if(!visible)return<button className="touch-tools-toggle" onClick={()=>setVisible(true)}>显示触屏工具</button>;
   return<section className="touch-controls" aria-label="触屏控制工具">
     <fieldset className="touch-mode-options"><legend>控制方式</legend>{([{value:"direct",label:"直触",detail:"点哪里，鼠标就到哪里"},{value:"touchpad",label:"触控板",detail:"滑动相对移动，抬手不跳位"}]as const).map(option=><label key={option.value} className={touchMode===option.value?"selected":""}><input type="radio" name={`${id}-touch-mode`} checked={touchMode===option.value} onChange={()=>changeMode(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>
+    {touchMode==="touchpad"&&<fieldset className="touch-mode-options touch-sensitivity-options"><legend>触控板灵敏度</legend>{([{value:"low",label:"低",detail:"更精细"},{value:"standard",label:"标准",detail:"当前默认"},{value:"high",label:"高",detail:"移动更快"}]as const).map(option=><label key={option.value} className={touchpadSensitivity===option.value?"selected":""}><input type="radio" name={`${id}-touchpad-sensitivity`} checked={touchpadSensitivity===option.value} onChange={()=>changeTouchpadSensitivity(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>}
     <div className="touch-control-actions">
       <button disabled={!enabled} aria-pressed={drag} className={drag?"touch-selected":""} onClick={()=>{releaseGestures();setDrag(!drag);}}>{drag?"拖拽：开启":"拖拽：关闭"}</button>
       <button disabled={!enabled||!hasPoint} onClick={()=>click(0)}>左键</button><button disabled={!enabled||!hasPoint} onClick={()=>click(2)}>右键</button>

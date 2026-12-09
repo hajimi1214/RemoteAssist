@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 touchpad cursor sensitivity
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Choose low, standard or high relative cursor sensitivity in touchpad mode | **AUTOMATED — `node --test src/mobileInput.test.ts` 19/19 PASS; `npm run build` PASS** | The low, standard and high multipliers are 0.75×, 1.25× and 2×; missing or invalid values normalize to standard, and the default controller behavior remains 1.25×. `MobileControls` reads and writes the selection through the existing local preference store under `remoteassist.touchpadSensitivity`; the option appears only in touchpad mode and direct-touch mapping is unchanged. Tests cover multiplier scaling and edge clamping, but do not exercise the component's persistence across reloads or prove touch feel on a real phone/tablet. |
+
 ## 2026-12-09 candidate service health-check feedback
 
 | Area | Status | Evidence and limits |

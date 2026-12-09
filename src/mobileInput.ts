@@ -5,6 +5,11 @@ export type TouchPoint = { id: number; x: number; y: number; clientX: number; cl
 export const TOUCH_TAP_SLOP = 14;
 export const TOUCH_TAP_MAX_MS = 850;
 export type TouchMode = "direct" | "touchpad";
+export type TouchpadSensitivity = "low" | "standard" | "high";
+export const touchpadSensitivityMultiplier: Record<TouchpadSensitivity, number> = { low: 0.75, standard: 1.25, high: 2 };
+export function normalizeTouchpadSensitivity(value: string | null | undefined): TouchpadSensitivity {
+  return value === "low" || value === "high" ? value : "standard";
+}
 export type RemoteModifier = "Control" | "Alt" | "Shift";
 export type NormalizedPoint = { x: number; y: number };
 
@@ -60,8 +65,9 @@ export class TouchpadController {
   private moved = false;
   private scrollY = 0;
   private scrollPending = 0;
-  private readonly sensitivity:number;
+  private sensitivity:number;
   constructor(sensitivity = 1.25) {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;}
+  setSensitivity(sensitivity:number):void {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;}
   setPointer(point: NormalizedPoint): void {
     if(Number.isFinite(point.x)&&Number.isFinite(point.y))this.pointer={x:Math.max(0,Math.min(1,point.x)),y:Math.max(0,Math.min(1,point.y))};
   }
