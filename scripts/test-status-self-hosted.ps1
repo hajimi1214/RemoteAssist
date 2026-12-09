@@ -1,0 +1,235 @@
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+
+$sourceScript = Join-Path $PSScriptRoot "status-self-hosted.ps1"
+if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) {
+  throw "The self-hosted status entry point is missing: $sourceScript"
+}
+
+$fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-status-self-hosted-test-" + [Guid]::NewGuid().ToString("N"))
+$fixtureScripts = Join-Path $fixtureRoot "scripts"
+$fixtureDeploy = Join-Path $fixtureRoot "deploy"
+$fixtureScript = Join-Path $fixtureScripts "status-self-hosted.ps1"
+$verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
+$logPath = Join-Path $fixtureRoot "calls.jsonl"
+$secret = "SYNTHETIC_STATUS_SECRET_9f73c1"
+$environmentNames = @(
+  "REMOTEASSIST_STATUS_SELF_HOSTED_LOG",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET"
+)
+$previousEnvironment = @{}
+foreach ($name in $environmentNames) {
+  $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
+$oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
+$previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+
+function Assert-StatusFixture([bool]$Condition, [string]$Message) {
+  if (!$Condition) { throw $Message }
+}
+
+function Read-StatusFixtureCalls([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+  return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
+    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+  })
+}
+
+function Get-StatusFixtureTranscript($Result) {
+  $failure = if ($null -ne $Result.Failure) { $Result.Failure.Exception.Message } else { "" }
+  return [string]::Join("`n", [string[]]$Result.Output) + "`n" + $failure
+}
+
+function Invoke-StatusFixture(
+  [int]$VerifyExit = 0,
+  [int]$EngineExit = 0,
+  [int]$ComposeExit = 0,
+  [string]$ComposeJson = "[]",
+  [hashtable]$Parameters = @{}
+) {
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON = $ComposeJson
+  $failure = $null
+  $output = @()
+  try {
+    $output = @(& $fixtureScript @Parameters *>&1)
+  } catch {
+    $failure = $_
+  }
+  return @{
+    Failure = $failure
+    Output = $output
+    Calls = @(Read-StatusFixtureCalls $logPath)
+  }
+}
+
+function global:docker {
+  $arguments = @($args | ForEach-Object { [string]$_ })
+  $record = [ordered]@{ kind = "docker"; arguments = $arguments }
+  $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+  if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT
+    if ($global:LASTEXITCODE -ne 0) { Write-Error -Message "raw engine diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET" -ErrorAction Continue }
+    return
+  }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose") {
+    if ($arguments -contains "ps") {
+      [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject ([ordered]@{ kind = "compose-stderr"; message = "raw compose diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET" }) -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+      if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT -ne "0") {
+        $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT
+        Write-Error -Message "raw compose diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET" -ErrorAction Continue
+        return
+      }
+      $global:LASTEXITCODE = 0
+      if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON) { Write-Output $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON }
+      return
+    }
+  }
+  throw "Unexpected Docker mock command: $($arguments -join ' ')"
+}
+
+function Get-StatusFixturePhase($Call) {
+  if ($Call.kind -ceq "verify") { return "verify" }
+  if ($Call.kind -ceq "compose-stderr") { return "compose-stderr" }
+  $arguments = @($Call.arguments | ForEach-Object { [string]$_ })
+  if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") { return "engine" }
+  if ($arguments -contains "ps") { return "status" }
+  return "unexpected"
+}
+
+function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+  Assert-StatusFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not use Docker Compose."
+  Assert-StatusFixture (($Arguments -contains "--env-file") -and ($Arguments -contains $ExpectedEnvFile)) "$CaseName did not pass the validated env file to Compose."
+  Assert-StatusFixture (($Arguments -contains "-f") -and ($Arguments -contains $ExpectedComposeFile)) "$CaseName did not pass the validated Compose file to Compose."
+  Assert-StatusFixture ($Arguments -contains "ps") "$CaseName did not query Compose service status."
+  Assert-StatusFixture ($Arguments -contains "--all") "$CaseName omitted stopped containers from the read-only status query."
+  Assert-StatusFixture (($Arguments -contains "--format") -and ($Arguments -contains "json")) "$CaseName did not request structured JSON status output."
+  $mutating = @($Arguments | Where-Object { $_ -in @("up", "down", "start", "stop", "restart", "rm", "kill", "pause", "unpause") })
+  Assert-StatusFixture ($mutating.Count -eq 0) "$CaseName issued a mutating Docker Compose command: $($mutating -join ', ')."
+}
+
+try {
+  New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
+  Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $defaultEnv = Join-Path $fixtureDeploy ".env"
+  $defaultCompose = Join-Path $fixtureDeploy "docker-compose.yml"
+  [System.IO.File]::WriteAllText($defaultEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($defaultCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG = $logPath
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET = $secret
+
+  $verifierSource = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "")
+$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject $record -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+Write-Output "validator diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET"
+$global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
+'@
+  [System.IO.File]::WriteAllText($verifyFixture, $verifierSource, [System.Text.UTF8Encoding]::new($false))
+
+  $customDirectory = Join-Path $fixtureDeploy "operator deployment"
+  New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
+  $customEnv = Join-Path $customDirectory "custom.env"
+  $customCompose = Join-Path $customDirectory "compose override.yml"
+  [System.IO.File]::WriteAllText($customEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($customCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+
+  $statusJson = @(
+    [ordered]@{ ID = "id-postgres"; Name = "fixture-postgres-1"; Service = "postgres"; State = "running"; Health = "healthy"; Secret = $secret },
+    [ordered]@{ ID = "id-signaling"; Name = "fixture-signaling-1"; Service = "signaling"; State = "running"; Health = "unhealthy"; Secret = $secret },
+    [ordered]@{ ID = "id-coturn"; Name = "fixture-coturn-1"; Service = "coturn"; State = "exited"; Health = ""; Secret = $secret }
+  ) | ConvertTo-Json -Compress -Depth 4
+  $statusResult = Invoke-StatusFixture -ComposeJson $statusJson -Parameters @{
+    EnvFile = "deploy\operator deployment\custom.env"
+    ComposeFile = "deploy\operator deployment\compose override.yml"
+  }
+  Assert-StatusFixture ($null -eq $statusResult.Failure) "A valid status query failed unexpectedly: $($statusResult.Failure.Exception.Message)"
+  Assert-StatusFixture (($statusResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Status phases must validate config, probe Docker Engine, then query Compose exactly in order."
+  $validatedEnv = [System.IO.Path]::GetFullPath($customEnv)
+  $validatedCompose = [System.IO.Path]::GetFullPath($customCompose)
+  $verifierCall = @($statusResult.Calls | Where-Object kind -CEQ "verify")
+  Assert-StatusFixture ($verifierCall.Count -eq 1 -and $verifierCall[0].envFile -ceq $validatedEnv -and $verifierCall[0].composeFile -ceq $validatedCompose) "The validator did not receive the resolved custom paths."
+  $statusCall = @($statusResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+  Assert-StatusFixture ($statusCall.Count -eq 1) "The entry point did not issue exactly one status query."
+  Assert-StatusQuery @($statusCall[0].arguments) $validatedEnv $validatedCompose "Custom-path status query"
+  $transcript = Get-StatusFixtureTranscript $statusResult
+  foreach ($expected in @("postgres", "signaling", "coturn", "running", "healthy", "unhealthy", "exited")) {
+    Assert-StatusFixture ($transcript -match [regex]::Escape($expected)) "Service status output omitted '$expected'."
+  }
+  Assert-StatusFixture (!$transcript.Contains("services are healthy") -and !$transcript.Contains("Deployment: HEALTHY")) "The output claimed the deployment was healthy despite an unhealthy/stopped service."
+  Assert-StatusFixture (!$transcript.Contains($secret)) "The status path exposed a secret from validation output, Compose stderr, or status JSON."
+  Write-Host "PASS custom config paths flow through validation and read-only Compose ps; unhealthy/stopped services are shown without an overall healthy claim or secret leakage"
+
+  $jsonLines = @(
+    '{"Service":"postgres","State":"running","Health":"healthy"}',
+    '{"Service":"signaling","State":"running","Health":"healthy"}',
+    '{"Service":"coturn","State":"running","Health":"healthy"}',
+    '{"Service":"caddy","State":"running","Health":"healthy"}'
+  ) -join "`n"
+  $healthyResult = Invoke-StatusFixture -ComposeJson $jsonLines
+  Assert-StatusFixture ($null -eq $healthyResult.Failure) "Newline-delimited Compose JSON status failed unexpectedly: $($healthyResult.Failure.Exception.Message)"
+  Assert-StatusFixture (([string]::Join("`n", [string[]]$healthyResult.Output)) -match "Deployment runtime services: HEALTHY") "All four running and healthy services were not recognized."
+  Write-Host "PASS newline-delimited Compose JSON status records are parsed"
+
+  $defaultResult = Invoke-StatusFixture -ComposeJson $statusJson
+  Assert-StatusFixture ($null -eq $defaultResult.Failure) "Default deployment paths failed unexpectedly: $($defaultResult.Failure.Exception.Message)"
+  Assert-StatusFixture (($defaultResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Default deployment status phases ran out of order."
+  $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
+  $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
+  $defaultVerifierCall = @($defaultResult.Calls | Where-Object kind -CEQ "verify")
+  Assert-StatusFixture ($defaultVerifierCall.Count -eq 1 -and $defaultVerifierCall[0].envFile -ceq $defaultEnvPath -and $defaultVerifierCall[0].composeFile -ceq $defaultComposePath) "The validator did not receive the default deployment paths."
+  $defaultStatusCall = @($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+  Assert-StatusFixture ($defaultStatusCall.Count -eq 1) "The default entry point did not issue exactly one status query."
+  Assert-StatusQuery @($defaultStatusCall[0].arguments) $defaultEnvPath $defaultComposePath "Default-path status query"
+  Write-Host "PASS default paths reach validation and the read-only status query"
+
+  $engineFailure = Invoke-StatusFixture -EngineExit 19
+  Assert-StatusFixture ($null -ne $engineFailure.Failure) "An unavailable Docker Engine was accepted."
+  Assert-StatusFixture (($engineFailure.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine") "The status query continued after Docker Engine preflight failed."
+  $engineTranscript = Get-StatusFixtureTranscript $engineFailure
+  Assert-StatusFixture (!$engineTranscript.Contains($secret) -and $engineTranscript -match "(?i)Docker Desktop" -and $engineTranscript -match "(?i)context") "The Engine failure did not provide a sanitized actionable hint."
+  Write-Host "PASS Docker Engine failure is actionable, redacted, and stops before Compose ps"
+
+  $validationFailure = Invoke-StatusFixture -VerifyExit 23
+  Assert-StatusFixture ($null -ne $validationFailure.Failure) "Invalid deployment configuration was accepted."
+  Assert-StatusFixture (($validationFailure.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify") "Docker was invoked after deployment validation failed."
+  Assert-StatusFixture (!(Get-StatusFixtureTranscript $validationFailure).Contains($secret)) "Validation failure output exposed its synthetic secret diagnostic."
+  Write-Host "PASS deployment configuration validation failure stops before Docker"
+
+  $composeFailure = Invoke-StatusFixture -ComposeExit 37 -ComposeJson $statusJson
+  Assert-StatusFixture ($null -ne $composeFailure.Failure) "A failed Compose status query was accepted."
+  Assert-StatusFixture (($composeFailure.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Compose status failure ran unexpected follow-up phases."
+  $composeTranscript = Get-StatusFixtureTranscript $composeFailure
+  Assert-StatusFixture ($composeTranscript -match "(?i)(37|status query failed|could not read)") "Compose failure did not provide a fixed failure hint or exit code."
+  Assert-StatusFixture (!$composeTranscript.Contains($secret)) "Compose stderr leaked a synthetic credential."
+  Write-Host "PASS Compose status errors are nonzero, sanitized, and non-mutating"
+} finally {
+  foreach ($name in $environmentNames) {
+    if ($null -eq $previousEnvironment[$name]) {
+      Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    } else {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+    }
+  }
+  $global:LASTEXITCODE = $previousLastExitCode
+  if ($oldDockerFunction) {
+    Set-Item -LiteralPath Function:\docker -Value $oldDockerFunction.ScriptBlock
+  } else {
+    Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue
+  }
+  $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)
+  if ($resolvedFixtureRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
+      (Split-Path -Leaf $resolvedFixtureRoot) -match '^remoteassist-status-self-hosted-test-[0-9a-f]{32}$') {
+    Remove-Item -LiteralPath $resolvedFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

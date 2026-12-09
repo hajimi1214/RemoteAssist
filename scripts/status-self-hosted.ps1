@@ -1,0 +1,140 @@
+[CmdletBinding()]
+param(
+  [string]$EnvFile = "",
+  [string]$ComposeFile = ""
+)
+
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path -Parent $PSScriptRoot
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
+$ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
+if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
+if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
+if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry." }
+
+$verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
+try {
+  # The verifier renders effective Compose configuration, which can contain secrets.
+  $null = @(& $verifier -EnvFile $EnvFile -ComposeFile $ComposeFile *>&1)
+  $validationExitCode = $LASTEXITCODE
+} catch {
+  throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
+}
+if ($validationExitCode -ne 0) {
+  throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
+}
+
+$dockerEngineAvailable = $false
+try {
+  docker info 1>$null 2>$null
+  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+} catch {
+  $dockerEngineAvailable = $false
+}
+if (!$dockerEngineAvailable) {
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+}
+
+$composeArguments = @(
+  "compose", "--project-directory", (Join-Path $root "deploy"),
+  "--env-file", $EnvFile, "-f", $ComposeFile,
+  "ps", "--all", "--format", "json"
+)
+try {
+  $composeOutput = @((docker @composeArguments 2>$null) | ForEach-Object { [string]$_ }) -join "`n"
+} catch {
+  throw "Could not query the selected Compose service status. Check Docker Compose access and retry."
+}
+$composeExitCode = $LASTEXITCODE
+if ($composeExitCode -ne 0) {
+  throw "Could not query the selected Compose service status (exit $composeExitCode). Check Docker Engine, Compose access, and the selected project."
+}
+
+$containers = @()
+if (![string]::IsNullOrWhiteSpace($composeOutput)) {
+  $records = @()
+  try {
+    $parsed = ConvertFrom-Json -InputObject $composeOutput -ErrorAction Stop
+    if ($null -eq $parsed) {
+      throw "No JSON value was returned."
+    }
+  } catch {
+    # Some Compose versions emit one JSON object per line instead of an array.
+    try {
+      $parsed = @($composeOutput -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | ForEach-Object {
+        ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+      })
+    } catch {
+      throw "Compose returned an invalid service-status response. No raw Docker output was displayed."
+    }
+  }
+  if ($parsed -is [System.Array]) {
+    $records = @($parsed)
+  } else {
+    $records = @($parsed)
+  }
+  foreach ($record in $records) {
+    $serviceProperty = $record.PSObject.Properties["Service"]
+    $stateProperty = $record.PSObject.Properties["State"]
+    if (!$serviceProperty -or !$stateProperty -or [string]::IsNullOrWhiteSpace([string]$serviceProperty.Value)) {
+      throw "Compose returned an invalid service-status response. No raw Docker output was displayed."
+    }
+    $healthProperty = $record.PSObject.Properties["Health"]
+    $statusProperty = $record.PSObject.Properties["Status"]
+    $exitCodeProperty = $record.PSObject.Properties["ExitCode"]
+    $containers += [pscustomobject]@{
+      Service = [string]$serviceProperty.Value
+      State = [string]$stateProperty.Value
+      Health = if ($healthProperty) { [string]$healthProperty.Value } else { "" }
+      Status = if ($statusProperty) { [string]$statusProperty.Value } else { "" }
+      ExitCode = if ($exitCodeProperty) { [int]$exitCodeProperty.Value } else { $null }
+    }
+  }
+}
+
+# The migration container is a one-shot maintenance task, not a long-running service.
+$expectedServices = @("postgres", "signaling", "coturn", "caddy")
+$healthy = $true
+Write-Output "RemoteAssist self-hosted service status (read-only):"
+foreach ($service in $expectedServices) {
+  $instances = @($containers | Where-Object { $_.Service -ceq $service })
+  if (!$instances.Count) {
+    Write-Output ("  {0}: MISSING; health=unknown; status=no container is present" -f $service)
+    $healthy = $false
+    continue
+  }
+
+  foreach ($instance in $instances) {
+    $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
+    $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not reported" } else { $instance.Health.ToLowerInvariant() }
+    $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
+    Write-Output ("  {0}: state={1}; health={2}; status={3}" -f $service, $state, $health, $status)
+    if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
+  }
+}
+
+foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expectedServices })) {
+  $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
+  $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not reported" } else { $instance.Health.ToLowerInvariant() }
+  $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
+  $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
+  Write-Output ("  {0}: state={1}; health={2}; status={3}{4} (non-runtime service)" -f $instance.Service, $state, $health, $status, $exitCode)
+}
+
+if ($healthy) {
+  Write-Output "Deployment runtime services: HEALTHY"
+} else {
+  Write-Output "Deployment runtime services: DEGRADED"
+}
+Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
