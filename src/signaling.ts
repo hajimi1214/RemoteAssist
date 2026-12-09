@@ -183,8 +183,10 @@ export class SignalingClient {
     return body.iceServers;
   }
 
-  async testServerHealth(candidateBaseURL: string): Promise<void> {
-    const response = await fetch(`${validateServiceURL(candidateBaseURL)}/healthz`, {
+  async testServerHealth(candidateBaseURL: string): Promise<number> {
+    const serviceURL = validateServiceURL(candidateBaseURL);
+    const startedAt = performance.now();
+    const response = await fetch(`${serviceURL}/healthz`, {
       method: "GET",
       signal: AbortSignal.timeout(15_000),
       cache: "no-store",
@@ -202,6 +204,7 @@ export class SignalingClient {
     if (!body || typeof body !== "object" || Array.isArray(body) || (body as { status?: unknown }).status !== "ok") {
       throw new Error("signaling_health_unhealthy");
     }
+    return Math.max(0, performance.now() - startedAt);
   }
 
   async disconnect(id: string, token: string): Promise<void> {

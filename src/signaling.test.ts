@@ -127,6 +127,34 @@ test("candidate health check sends an anonymous GET to /healthz without mutating
   }
 });
 
+test("candidate health check returns its measured elapsed milliseconds only after success", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalPerformanceNow = performance.now;
+  const times = [120, 137.5];
+  performance.now = () => times.shift() ?? 137.5;
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    assert.equal(await signaling.testServerHealth("https://candidate.example.test"), 17.5);
+  } finally {
+    globalThis.fetch = originalFetch;
+    performance.now = originalPerformanceNow;
+  }
+});
+
+test("candidate health check rejects instead of returning elapsed milliseconds on failure", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ status: "unavailable" }), { status: 200 });
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    await assert.rejects(signaling.testServerHealth("https://candidate.example.test"), /signaling_health_unhealthy/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("current service health check remains anonymous and leaves the configured address unchanged", async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; init?: RequestInit }> = [];
