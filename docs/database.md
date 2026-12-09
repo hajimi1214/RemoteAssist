@@ -69,10 +69,18 @@ The [original responsive-lock evidence](g1-postgres-revalidation-fault-progress-
 ## Backup
 
 ```powershell
+.\scripts\backup-postgres.ps1
+```
+
+When `-Output` is omitted, every successful run creates a unique archive under the repository's ignored `.local` directory using the form `remoteassist-backup-<UTC timestamp>-<random id>.dump`, together with a `.sha256` sidecar. The script does not automatically prune these files. `.local` is local working storage; copy backups you need to retain to an access-restricted, encrypted location.
+
+To choose a fixed destination explicitly:
+
+```powershell
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
-The script takes the database named by `DATABASE_URL` after validating that both runtime and migration URLs target the configured Compose database. It creates a PostgreSQL custom-format archive with `--no-owner --no-acl`, using the separate bootstrap administrator credential, writes it inside the PostgreSQL container, copies the binary archive without text decoding, validates its `PGDMP` signature and `pg_restore --list` contents, then atomically replaces the requested output. It locks the destination through verification and replacement; a zero-byte sidecar `.lock` marker remains for coordination between PowerShell sessions. The archive contains account, device, token-hash and audit metadata. Store it in an access-restricted, encrypted backup location and keep it out of Git. Older plain-SQL backups are not accepted by the restore script.
+The script takes the database named by `DATABASE_URL` after validating that both runtime and migration URLs target the configured Compose database. It creates a PostgreSQL custom-format archive with `--no-owner --no-acl`, using the separate bootstrap administrator credential, writes it inside the PostgreSQL container, copies the binary archive without text decoding, and validates its `PGDMP` signature and `pg_restore --list` contents before publishing it. Reusing an explicitly selected output path atomically replaces that archive only after validation succeeds. It locks the destination through verification and publication; a zero-byte sidecar `.lock` marker remains for coordination between PowerShell sessions. The archive contains account, device, token-hash and audit metadata. Older plain-SQL backups are not accepted by the restore script.
 
 ## Restore
 

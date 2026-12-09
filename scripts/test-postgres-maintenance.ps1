@@ -1,3 +1,5 @@
+param([switch]$DefaultBackupOutputOnly)
+
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
@@ -544,6 +546,142 @@ func main() {
     os.Exit(64)
 }
 '@
+
+if ($DefaultBackupOutputOnly) {
+  $defaultProjectRoot = Join-Path $fixtureDirectory "default-output-project"
+  $defaultScripts = Join-Path $defaultProjectRoot "scripts"
+  $defaultDeploy = Join-Path $defaultProjectRoot "deploy"
+  $defaultLocalRoot = Join-Path $defaultProjectRoot ".local"
+  $defaultBackupScript = Join-Path $defaultScripts "backup-postgres.ps1"
+  $defaultBackupArtifacts = [System.Collections.Generic.List[string]]::new()
+  $defaultEnvironment = @(
+    "POSTGRES_USER=remoteassist_admin",
+    "POSTGRES_DB=remoteassist",
+    "POSTGRES_PASSWORD=$postgresPassword",
+    "MIGRATION_DB_USER=remoteassist_migrator",
+    "MIGRATION_DB_PASSWORD=$migrationPassword",
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword`@postgres:5432/remoteassist?sslmode=disable",
+    "SIGNALING_DB_USER=remoteassist_app",
+    "SIGNALING_DB_PASSWORD=$signalingPassword",
+    "DATABASE_URL=postgres://remoteassist_app:$signalingPassword`@postgres:5432/remoteassist?sslmode=disable"
+  )
+  $go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+
+  $mockSource = Join-Path $mockRoot "main.go"
+  $mockExecutable = Join-Path $mockRoot "docker.exe"
+  $mockArgumentsPath = Join-Path $mockRoot "docker-args.log"
+  $mockEventsPath = Join-Path $mockRoot "docker-events.jsonl"
+  $defaultEnvPath = Join-Path $defaultDeploy ".env"
+  $previousPath = $env:PATH
+  $testEnvironmentNames = @(
+    "REMOTEASSIST_TEST_DOCKER_MODE", "REMOTEASSIST_TEST_DOCKER_ARGS", "REMOTEASSIST_TEST_DOCKER_EVENTS",
+    "REMOTEASSIST_TEST_DEPLOYMENT_ENV", "REMOTEASSIST_TEST_DOCKER_SECRET_MARKER",
+    "REMOTEASSIST_TEST_BACKUP_SENTINEL", "REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE"
+  ) + @($defaultEnvironment | ForEach-Object { ($_ -split "=", 2)[0] })
+  $previousEnvironment = @{}
+  foreach ($name in $testEnvironmentNames) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+  }
+
+  try {
+    if (!$go) { throw "Go is required for the isolated Docker CLI mock check." }
+    New-Item -ItemType Directory -Force -Path $defaultScripts, $defaultDeploy, $mockRoot | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "backup-postgres.ps1") -Destination $defaultBackupScript
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $defaultScripts
+    Copy-Item -LiteralPath (Join-Path $projectRoot "deploy\docker-compose.yml") -Destination $defaultDeploy
+    [System.IO.File]::WriteAllLines($defaultEnvPath, $defaultEnvironment, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockSource, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    Push-Location $mockRoot
+    try {
+      & $go.Source build -trimpath -o $mockExecutable $mockSource
+      if ($LASTEXITCODE -ne 0) { throw "Docker CLI mock failed to build (exit $LASTEXITCODE)." }
+    } finally {
+      Pop-Location
+    }
+
+    $env:PATH = "$mockRoot;$previousPath"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_DOCKER_ARGS = $mockArgumentsPath
+    $env:REMOTEASSIST_TEST_DOCKER_EVENTS = $mockEventsPath
+    $env:REMOTEASSIST_TEST_DEPLOYMENT_ENV = $defaultEnvPath
+    $env:REMOTEASSIST_TEST_DOCKER_SECRET_MARKER = $postgresPassword
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "DEFAULT_OUTPUT_TEST"
+    $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = Join-Path $fixtureDirectory "default-output-archive.dump"
+    foreach ($name in @($defaultEnvironment | ForEach-Object { ($_ -split "=", 2)[0] })) {
+      Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+    }
+
+    $resolvedDefaultLocalRoot = [System.IO.Path]::GetFullPath($defaultLocalRoot)
+    $archivePattern = "^" + [regex]::Escape($resolvedDefaultLocalRoot) + '\\remoteassist-backup-\d{8}T\d{9}Z-[0-9a-f]{32}\.dump$'
+    $backupPaths = [System.Collections.Generic.List[string]]::new()
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+      [System.IO.File]::WriteAllText($mockArgumentsPath, "", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      $output = @(& $defaultBackupScript *>&1)
+      $exitCode = $LASTEXITCODE
+      if ($exitCode -ne 0) { throw "Default-output backup attempt $($attempt + 1) failed (exit $exitCode)." }
+
+      $writtenMessages = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^PostgreSQL backup written to ' })
+      if ($writtenMessages.Count -ne 1) { throw "Default-output backup attempt $($attempt + 1) did not report exactly one output path." }
+      $reportedPath = $writtenMessages[0].Substring("PostgreSQL backup written to ".Length)
+      $archivePath = [System.IO.Path]::GetFullPath($reportedPath)
+      $defaultBackupArtifacts.Add($archivePath)
+      if ($reportedPath -cne $archivePath -or $archivePath -notmatch $archivePattern) {
+        throw "Default-output backup path did not match the expected .local timestamp-and-random format: $reportedPath"
+      }
+      $backupPaths.Add($archivePath)
+
+      $checksumPath = "$archivePath.sha256"
+      $lockPath = Join-Path $resolvedDefaultLocalRoot ".$(Split-Path -Leaf $archivePath).lock"
+      $defaultBackupArtifacts.Add($checksumPath)
+      $defaultBackupArtifacts.Add($lockPath)
+      if (!(Test-PostgreSqlCustomArchive $archivePath) -or
+          !(Test-Path -LiteralPath $checksumPath -PathType Leaf) -or
+          !(Test-Path -LiteralPath $lockPath -PathType Leaf) -or
+          (Get-Item -LiteralPath $lockPath).Length -ne 0) {
+        throw "Default-output backup attempt $($attempt + 1) did not leave a valid archive, SHA-256 sidecar, and empty lock marker."
+      }
+      $expectedChecksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ([System.IO.File]::ReadAllText($checksumPath) -cne "$expectedChecksum`n") {
+        throw "Default-output backup attempt $($attempt + 1) wrote an invalid SHA-256 sidecar."
+      }
+      Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
+    }
+
+    if ($backupPaths[0] -ceq $backupPaths[1]) { throw "A second default backup reused and overwrote the first snapshot path." }
+    $firstChecksumPath = "$($backupPaths[0]).sha256"
+    $firstExpectedChecksum = (Get-FileHash -LiteralPath $backupPaths[0] -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (!(Test-PostgreSqlCustomArchive $backupPaths[0]) -or
+        !(Test-Path -LiteralPath $firstChecksumPath -PathType Leaf) -or
+        [System.IO.File]::ReadAllText($firstChecksumPath) -cne "$firstExpectedChecksum`n") {
+      throw "The first default backup snapshot or its matching SHA-256 sidecar was not preserved after the second backup."
+    }
+    Write-Host "PASS consecutive default backups use distinct timestamped .local snapshots with matching sidecars and lock markers"
+  } finally {
+    foreach ($artifactPath in $defaultBackupArtifacts) {
+      $resolvedArtifact = [System.IO.Path]::GetFullPath($artifactPath)
+      $allowedOutputPrefix = [System.IO.Path]::GetFullPath($defaultLocalRoot).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+      if (!$resolvedArtifact.StartsWith($allowedOutputPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove a default-backup artifact outside its isolated project .local directory: $resolvedArtifact"
+      }
+      if (Test-Path -LiteralPath $resolvedArtifact -PathType Leaf) {
+        Remove-Item -LiteralPath $resolvedArtifact -Force
+      }
+    }
+    $env:PATH = $previousPath
+    foreach ($name in $previousEnvironment.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+    }
+    $resolvedFixture = (Resolve-Path -LiteralPath $fixtureDirectory).Path
+    $resolvedProjectLocalRoot = (Resolve-Path -LiteralPath (Join-Path $projectRoot ".local")).Path
+    $allowedFixturePrefix = $resolvedProjectLocalRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if (!$resolvedFixture.StartsWith($allowedFixturePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "PostgreSQL test fixture escaped the ignored project-local directory: $resolvedFixture"
+    }
+    Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+  }
+  return
+}
 
 try {
   $validSettings = @(

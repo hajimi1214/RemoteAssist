@@ -39,10 +39,18 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
 ## Backup
 
 ```powershell
+.\scripts\backup-postgres.ps1
+```
+
+Without `-Output`, each successful run writes a unique archive under the repository's ignored `.local` directory, named `remoteassist-backup-<UTC timestamp>-<random id>.dump`, plus a matching `.sha256` sidecar. Old backups are not automatically deleted. Copy archives you need to retain to an access-restricted, encrypted location; `.local` is local working storage, not a retention or encryption policy.
+
+To deliberately maintain a fixed destination, pass `-Output` explicitly:
+
+```powershell
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
 
-A successful backup also creates `remoteassist-backup.dump.sha256`. Keep and copy the `.sha256` file alongside the archive. When a sidecar is present, restore checks its SHA-256 format and value before any restore operation and stops if either is invalid or does not match. Older backups without a sidecar remain supported. SHA-256 detects accidental corruption; it does not authenticate who created the backup or replace encryption.
+A successful explicit-path backup also creates `remoteassist-backup.dump.sha256`. Keep and copy the `.sha256` file alongside the archive. Reusing an explicit output path atomically replaces that archive only after the new archive is validated. When a sidecar is present, restore checks its SHA-256 format and value before any restore operation and stops if either is invalid or does not match. Older backups without a sidecar remain supported. SHA-256 detects accidental corruption; it does not authenticate who created the backup or replace encryption.
 
 ## Restore
 

@@ -1,5 +1,5 @@
 param(
-  [string]$Output = "remoteassist-backup.dump",
+  [string]$Output = "",
   [string]$EnvFile = "",
   [string]$ComposeFile = ""
 )
@@ -38,6 +38,12 @@ Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
 $containerId = $runtimeTargets.PostgresContainerId
 
+if ([string]::IsNullOrWhiteSpace($Output)) {
+  $backupName = "remoteassist-backup-{0}-{1}.dump" -f `
+    ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")),
+    ([Guid]::NewGuid().ToString("N"))
+  $Output = Join-Path (Join-Path $root ".local") $backupName
+}
 $outputPath = [System.IO.Path]::GetFullPath($Output)
 $checksumPath = "$outputPath.sha256"
 $outputDirectory = Split-Path -Parent $outputPath
