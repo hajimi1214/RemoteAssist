@@ -51,7 +51,10 @@ const cases = [
   { name: "override instance survives later invalid storage", variant: "builtin", stored: override, mutate: invalidCredentials, address: override, profile: "public" },
   { name: "invalid instance stays invalid after storage repair", variant: "builtin", stored: invalidCredentials, mutate: override, address: "", profile: "invalid" },
   { name: "unreadable local override uses selected built-in", variant: "builtin", stored: override, denyServerRead: true, address: builtin, profile: "public" },
-  { name: "signed-in cancellation preserves the account", variant: "builtin", address: builtin, profile: "public", signedIn: true }
+  { name: "signed-in cancellation preserves the account", variant: "builtin", address: builtin, profile: "public", signedIn: true },
+  { name: "unhealthy candidate cannot switch service", variant: "builtin", address: builtin, profile: "public", signedIn: true, switchFlow: "unhealthy", candidateHealthStatus: 503 },
+  { name: "normalized current address is a no-op", variant: "builtin", address: builtin, profile: "public", signedIn: true, switchFlow: "same" },
+  { name: "healthy candidate follows the existing service switch", variant: "builtin", address: builtin, profile: "public", signedIn: true, switchFlow: "switch" }
 ];
 
 let browser;
@@ -88,6 +91,9 @@ async function runCase(item) {
   const requests = [];
   let navigations = 0;
   let unexpectedRequests = 0;
+  await page.exposeBinding("__recordServiceUrlWrite", (_source, value) => {
+    if (typeof value === "string") requests.push({ method: "STORAGE", path: "remoteassist.serverURL", value });
+  });
   await context.routeWebSocket("**/*", socket => { unexpectedRequests++; socket.close(); });
   page.on("pageerror", () => pageErrors.push("application exception"));
   page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
@@ -97,13 +103,18 @@ async function runCase(item) {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin && !url.pathname.startsWith("/api/")) return route.continue();
-    requests.push({ method: route.request().method(), path: url.pathname });
+    requests.push({ method: route.request().method(), path: url.pathname, origin: url.origin });
+    if (url.pathname === "/healthz") {
+      const status = url.origin === builtin ? (item.currentHealthStatus ?? 200) : (item.candidateHealthStatus ?? 200);
+      return route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ status: status === 200 ? "ok" : "unavailable" }) });
+    }
     if (item.signedIn && url.origin === builtin) {
       let body;
       if (url.pathname === "/api/v1/auth/login" && route.request().method() === "POST") body = auth;
       if (url.pathname === "/api/v1/auth/me") body = { user };
       if (url.pathname === "/api/v1/devices/register" || url.pathname.endsWith("/heartbeat")) body = { device };
       if (url.pathname === "/api/v1/devices") body = { devices: [device] };
+      if (url.pathname === "/api/v1/auth/logout" && route.request().method() === "POST") body = {};
       if (body) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     }
     unexpectedRequests++;
@@ -121,6 +132,7 @@ async function runCase(item) {
       const original = Storage.prototype[operation];
       Storage.prototype[operation] = function (...args) {
         globalThis.__serviceUrlAudit.mutations.push({ operation, key: operation === "clear" ? null : String(args[0]) });
+        if (operation === "setItem" && String(args[0]) === "remoteassist.serverURL") globalThis.__recordServiceUrlWrite(String(args[1]));
         return original.apply(this, args);
       };
     }
@@ -202,25 +214,98 @@ async function runCase(item) {
       await change.click();
       const dialog = page.locator(".server-dialog");
       await dialog.locator('input[type="url"]').fill("http://insecure.example.invalid");
-      await dialog.getByRole("button", { name: "保存并重新载入", exact: true }).click();
-      await dialog.locator(".field-error").waitFor();
+      await dialog.getByRole("button", { name: "测试连接", exact: true }).click();
+      await dialog.getByRole("alert").waitFor();
+      const save = dialog.getByRole("button", { name: "保存并重新载入", exact: true });
+      check(await save.isDisabled(), "an invalid candidate must not be saveable");
+      await dialog.locator("form").evaluate(form => form.requestSubmit());
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
     }
+
+    if (item.switchFlow) {
+      await change.click();
+      const dialog = page.locator(".server-dialog");
+      await dialog.waitFor();
+      const addressField = dialog.locator('input[type="url"]');
+      const candidate = item.switchFlow === "same" ? "https://BUILTIN.EXAMPLE.INVALID:443/" : replacement;
+      await addressField.fill(candidate);
+      const save = dialog.getByRole("button", { name: item.switchFlow === "same" ? "已是当前服务" : "保存并重新载入", exact: true });
+      const navigationBeforeFlow = navigations;
+      const storageBeforeFlow = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
+      const requestCountBeforeFlow = requests.length;
+
+      await dialog.getByRole("button", { name: "测试连接", exact: true }).click();
+      if (item.switchFlow === "unhealthy") {
+        await dialog.getByRole("alert").waitFor();
+        check(await save.isDisabled(), "an unhealthy candidate must not be saveable");
+        await dialog.locator("form").evaluate(form => form.requestSubmit());
+        await dialog.getByText("请先成功测试当前服务地址，再保存并切换。", { exact: true }).waitFor();
+        const unchanged = await page.evaluate(before => ({
+          storage: before === JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+          mutations: globalThis.__serviceUrlAudit.mutations.length,
+        }), storageBeforeFlow);
+        const flowRequests = requests.slice(requestCountBeforeFlow);
+        check(unchanged.storage && unchanged.mutations === 0, "failed candidate health check must not change browser storage");
+        check(navigations === navigationBeforeFlow, "failed candidate health check must not reload or navigate");
+        check(!flowRequests.some(request => request.path === "/api/v1/auth/logout"), "failed candidate health check must not log out");
+        check(!flowRequests.some(request => request.method === "STORAGE"), "failed candidate health check must not save a service address");
+      } else if (item.switchFlow === "same") {
+        await dialog.getByText("健康检查通过。此检查不验证账号登录或远程桌面连接。", { exact: true }).waitFor();
+        check(await save.isDisabled(), "the normalized current service must remain non-saveable");
+        await dialog.locator("form").evaluate(form => form.requestSubmit());
+        await dialog.getByText("这是当前服务地址，无需切换、退出登录或重新加载。", { exact: true }).waitFor();
+        const unchanged = await page.evaluate(before => ({
+          storage: before === JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+          mutations: globalThis.__serviceUrlAudit.mutations.length,
+        }), storageBeforeFlow);
+        const flowRequests = requests.slice(requestCountBeforeFlow);
+        check(unchanged.storage && unchanged.mutations === 0, "saving the normalized current service must not change browser storage");
+        check(navigations === navigationBeforeFlow, "saving the normalized current service must not reload or navigate");
+        check(!flowRequests.some(request => request.path === "/api/v1/auth/logout"), "saving the normalized current service must not log out");
+        check(!flowRequests.some(request => request.method === "STORAGE"), "saving the normalized current service must not write the service address");
+        check(await page.locator(".user-chip").count() === 1, "saving the normalized current service must preserve the signed-in UI");
+      } else {
+        await dialog.getByText("健康检查通过。此检查不验证账号登录或远程桌面连接。", { exact: true }).waitFor();
+        check(!(await save.isDisabled()), "a healthy different candidate must be saveable");
+        const navigation = page.waitForNavigation({ waitUntil: "domcontentloaded" });
+        await save.click();
+        await navigation;
+        await page.locator(".mobile-server-link").waitFor();
+        const selectedAddress = await page.evaluate(() => localStorage.getItem("remoteassist.serverURL"));
+        check(selectedAddress === replacement, "a healthy different candidate must become the selected service");
+        check(requests.some(request => request.method === "STORAGE" && request.path === "remoteassist.serverURL" && request.value === replacement), "the existing switch flow must persist the selected service address");
+        const flowRequests = requests.slice(requestCountBeforeFlow);
+        check(flowRequests.some(request => request.method === "GET" && request.path === "/healthz" && request.origin === replacement), "the candidate service must be health-checked before switching");
+        check(flowRequests.some(request => request.method === "POST" && request.path === "/api/v1/auth/logout"), "switching a different service must clear the old login through the existing flow");
+        check(navigations > navigationBeforeFlow, "switching a different service must reload after its address is stored");
+        check(await page.locator(".user-chip").count() === 0, "switching a different service must leave the current browser UI signed out");
+      }
+    }
+
     const audit = await page.evaluate(() => ({
       mutationCount: globalThis.__serviceUrlAudit.mutations.length,
       sameDocument: globalThis.__serviceUrlAudit.documentId,
       unchangedStorage: globalThis.__serviceUrlStorageBefore === JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])
     }));
-    check(audit.mutationCount === 0, "AC4: view/edit/cancel must not write or delete browser storage");
-    check(audit.unchangedStorage, "AC4: view/edit/cancel must preserve stored state");
-    check(audit.sameDocument === before && navigations === navigationBefore, "AC4: view/edit/cancel must not reload or navigate the document");
+    if (item.switchFlow !== "switch") {
+      check(audit.mutationCount === 0, "AC4: view/edit/cancel or a blocked switch must not write or delete browser storage");
+      check(audit.unchangedStorage, "AC4: view/edit/cancel or a blocked switch must preserve stored state");
+      check(audit.sameDocument === before && navigations === navigationBefore, "AC4: view/edit/cancel or a blocked switch must not reload or navigate the document");
+    }
     await assertNoCredentialEcho();
     check(pageErrors.length === 0, "UI interactions must not raise an application exception");
     check(unexpectedRequests === 0, "UI check must not attempt an unexpected service request");
-    check(requests.slice(requestCountBefore).every(request => request.path !== "/api/v1/auth/logout"), "AC4: view/edit/cancel must not log out");
-    if (item.signedIn) check(await page.locator(".user-chip").count() === 1, "AC4: cancelling must preserve the signed-in UI");
-    else check(requests.length === 0, "guest display interactions must not contact any service");
+    if (item.switchFlow === "switch") {
+      check(requests.slice(requestCountBefore).some(request => request.path === "/api/v1/auth/logout"), "AC4: an actual server switch must log out the previous service");
+    } else {
+      check(requests.slice(requestCountBefore).every(request => request.path !== "/api/v1/auth/logout"), "AC4: view/edit/cancel or a blocked switch must not log out");
+    }
+    if (item.signedIn) {
+      if (item.switchFlow !== "switch") check(await page.locator(".user-chip").count() === 1, "AC4: cancelling or a blocked switch must preserve the signed-in UI");
+    } else {
+      check(requests.every(request => request.method === "STORAGE"), "guest display interactions must not contact any service");
+    }
     console.log(`PASS ${item.name}; address/category, dialog cancellation, storage, navigation, credential redaction`);
   } finally {
     await context.close();
