@@ -152,7 +152,7 @@
 .device-quick-favorite[aria-pressed="true"] { color: var(--blue); background: var(--blue-soft); }
 .device-overview-status { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-block-start: 13px; color: var(--muted); font-size: .625rem; }
 .device-card-grid .device-overview-status { padding-inline: 14px; flex-wrap: wrap; }
-.device-version-guidance { grid-column: 1 / -1; min-inline-size: 0; color: var(--amber); font-size: .5625rem; line-height: 1.4; overflow-wrap: anywhere; }
+.device-version-guidance { flex-basis: 100%; min-inline-size: 0; color: var(--amber); font-size: .5625rem; line-height: 1.4; overflow-wrap: anywhere; }
 .device-last-seen { flex-basis: 100%; min-inline-size: 0; color: var(--muted); font-size: .5625rem; line-height: 1.4; overflow-wrap: anywhere; }
 .device-state-label { display: inline-flex; gap: 5px; align-items: center; min-inline-size: 0; }
 .device-state-label > i { inline-size: 4px; block-size: 4px; background: var(--muted); border-radius: 50%; }

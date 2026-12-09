@@ -55,14 +55,14 @@ test("classifies the minimum version forms and newer clients as supported", () =
 });
 
 test("classifies missing and malformed versions as unknown", () => {
-  for (const appVersion of ["", "   ", "unknown", "0.10.x", "0.10.0.1", "9007199254740992.0.0"]) {
+  for (const appVersion of ["", "   ", "unknown", "0.10.x", "0.10.0.1", "0.10-alpha", "0.10+build", "9007199254740992.0.0"]) {
     assert.equal(classifyDirectControlClient({ appVersion }), "unknown", JSON.stringify(appVersion));
   }
 });
 
 test("unknown client versions remain ineligible for direct control", () => {
   const controller = device({ id: "controller-device", current: true });
-  for (const appVersion of ["", "unknown", "0.10.x"]) {
+  for (const appVersion of ["", "unknown", "0.10.x", "0.10-alpha", "0.10+build"]) {
     assert.equal(canDirectControl(device({ appVersion }), controller), false, JSON.stringify(appVersion));
   }
 });

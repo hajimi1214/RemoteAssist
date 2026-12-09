@@ -4,7 +4,7 @@ export type DeviceActivationTarget = Pick<Device, "id" | "current" | "online" | 
 
 export type DirectControlClientCompatibility = "supported" | "outdated" | "unknown";
 
-const directControlClientVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const directControlClientVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?$/;
 
 export function classifyDirectControlClient(target: Pick<Device, "appVersion">): DirectControlClientCompatibility {
   if (typeof target.appVersion !== "string") return "unknown";
