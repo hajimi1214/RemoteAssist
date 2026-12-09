@@ -146,7 +146,13 @@ Write-Output "Installer SHA-256 verified: $ActualInstallerSha256"
 
 If Windows Firewall asks, allow the foreground Go signaling process and optional Python download server on the trusted **Private** network only. Do not disable the firewall or create a router port-forward.
 
-If no firewall prompt appears, inspect the host before changing any rules. A missing prompt can mean the service did not start, it is listening only on loopback, a matching rule already exists, or policy controls the firewall. These commands only read the active network profile, listeners and enabled inbound rules:
+If no firewall prompt appears, inspect the host before changing any rules. A missing prompt can mean the service did not start, it is listening only on loopback, a matching rule already exists, or policy controls the firewall. Run the read-only summary for the HTTPS signaling listener and optional download server:
+
+```powershell
+pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort 8090
+```
+
+`-HttpsPort` defaults to 8443. Omit `-DownloadPort` when the optional download server is not running. The report reads active network and firewall profiles, selected TCP listeners and their process names, plus enabled inbound rules with their action, profile, protocol and remote-address scope. It flags a missing listener and HTTPS bound only to loopback; a port range is shown as a candidate whose overlap needs manual review. The script does not change firewall rules, profiles or services. A healthy local report does not prove LAN reachability; test from the second PC. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
 
 ```powershell
 # 8080 is only for the disposable insecure-HTTP test route below.

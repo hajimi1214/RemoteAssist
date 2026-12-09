@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 read-only Windows LAN host diagnostics
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Summarize selected local TCP listeners, network/firewall profiles and enabled inbound rules without changing host state | **AUTOMATED — Windows PowerShell 5.1 and PowerShell 7 mock fixtures each 7/7 PASS** | `scripts/test-check-lan-host.ps1` covers script parsing and AST rejection of network/firewall mutation commands; matching TCP listener/process and active network/firewall profile output; exact, `Any`, TCP-compatible, UDP-mismatch and unverified port-range-candidate rules; IPv4/IPv6 loopback-only and missing listeners; profile/filter query failures; and invalid-port rejection before system queries. The diagnostic is read-only and explicitly says local state cannot establish second-device reachability. Real Windows firewall behavior and LAN access from another device remain NOT VERIFIED. |
+
 ## 2026-12-09 direct-host incoming-request polling backoff
 
 | Area | Status | Evidence and limits |

@@ -21,6 +21,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Write a SHA-256 sidecar for each validated PostgreSQL backup and check it before restore; older backups without a sidecar remain supported. The hash detects accidental corruption, not source authenticity or exposure. Automated Docker-mock coverage passes; real Docker/PostgreSQL behavior remains unverified.
 - Distinguish signaling WebSocket close code 1001 from ordinary interruptions and show a fixed recovery hint; keep existing session cleanup and reconnection or new-code entry paths.
 - Back off same-account host incoming-request polling after failures (5/10/20/30 seconds, capped at 30 seconds) and return to 2.5 seconds after any successful query, including an empty result.
+- Add a read-only Windows LAN host diagnostic for selected TCP listeners, network/firewall profiles, and enabled inbound rules; it does not modify host configuration or prove second-device reachability.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha
