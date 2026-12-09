@@ -1,0 +1,38 @@
+[CmdletBinding()]
+param(
+  [string]$EnvFile = "",
+  [string]$ComposeFile = ""
+)
+
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Split-Path -Parent $PSScriptRoot
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
+$ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
+if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
+if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
+if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
+
+$composeArguments = @(
+  "compose", "--project-directory", (Join-Path $root "deploy"),
+  "--env-file", $EnvFile, "-f", $ComposeFile, "stop"
+)
+try {
+  docker @composeArguments
+} catch {
+  throw "Docker Compose stop could not be invoked: $($_.Exception.Message)"
+}
+$exitCode = $LASTEXITCODE
+if ($exitCode -ne 0) { throw "Docker Compose stop failed (exit $exitCode)." }
+
+Write-Host "RemoteAssist self-hosted services stopped. PostgreSQL data volumes were preserved."

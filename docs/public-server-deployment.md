@@ -50,8 +50,16 @@ If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates
 ## Stop
 
 ```powershell
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml down
+.\scripts\stop-self-hosted.ps1
 ```
+
+The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop another deployment, pass its paths; relative paths are resolved from the repository root:
+
+```powershell
+.\scripts\stop-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
+```
+
+This command only stops the selected Compose services. It does not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
 
 ## Upgrade
 
