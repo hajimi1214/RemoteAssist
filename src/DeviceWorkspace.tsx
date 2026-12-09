@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Device } from "./signaling";
-import { Icon } from "./ui";
+import { ConfirmDialog, Icon } from "./ui";
 import { activateDeviceFromList, canDirectControl, classifyDirectControlClient } from "./deviceActivation";
 import { formatDeviceLastSeen } from "./deviceLastSeen";
 import { sortDevices, type DeviceSort } from "./deviceSort";
@@ -36,7 +36,7 @@ function DesktopArtwork({ compact = false, platform = "Windows" }: { compact?: b
   return <div className={`device-desktop-scenery${compact ? " compact-scenery" : ""}`} aria-hidden="true"><span className="desktop-orb"/><span className="desktop-orb small-orb"/><span className="desktop-wallpaper-ribbon"/><div className="device-preview-monitor"><div className="preview-monitor-top"><i/><i/><i/><span/></div><div className="preview-monitor-workspace"><span className="preview-window-nav"/><div><b/><section><i/><i/></section><em/><em/></div></div><div className="preview-monitor-dock"><i/><i/><i/><i/></div></div><div className="preview-device-accent"><Icon name={platform === "Windows" ? "monitor" : "devices"}/><span>{platform}<span>{platform === "Windows" ? "远程电脑" : "控制端设备"}</span></span></div></div>;
 }
 
-export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, onUpdateNote }: { devices: Device[]; currentDevice: Device | null; onConnect: (device: Device) => void; onRefresh: () => void; onUpdateNote: (deviceId: string, note: string) => Promise<Device> }) {
+export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, onUpdateNote, onRevokeDevice }: { devices: Device[]; currentDevice: Device | null; onConnect: (device: Device) => void; onRefresh: () => void; onUpdateNote: (deviceId: string, note: string) => Promise<Device>; onRevokeDevice: (deviceId: string) => Promise<void> }) {
   const owner = currentDevice?.userId ?? devices[0]?.userId ?? "";
   const [favoriteState,setFavoriteState] = useState(() => ({owner,ids:readFavorites(owner)}));
   const favorites = favoriteState.owner === owner ? favoriteState.ids : [];
@@ -53,8 +53,11 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
   const [message,setMessage] = useState("");
   const [noteEditor,setNoteEditor] = useState<{deviceId:string;draft:string;error:string}|null>(null);
   const [noteSaving,setNoteSaving] = useState(false);
+  const [revokeDialog,setRevokeDialog] = useState<{deviceId:string;name:string;error:string}|null>(null);
+  const [revokeSaving,setRevokeSaving] = useState(false);
+  const revokeInFlight = useRef(false);
   const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => { setFavoriteState({owner,ids:readFavorites(owner)});setLayoutState({owner,value:readLayout(owner)});setSort("lastSeen");setSelected("");setQuery("");setFilter("all");setGroup("all");setMenuOpen(false);setShowDetails(false);setMessage("");setNoteEditor(null); },[owner]);
+  useEffect(() => { setFavoriteState({owner,ids:readFavorites(owner)});setLayoutState({owner,value:readLayout(owner)});setSort("lastSeen");setSelected("");setQuery("");setFilter("all");setGroup("all");setMenuOpen(false);setShowDetails(false);setMessage("");setNoteEditor(null);setRevokeDialog(null); },[owner]);
   useEffect(() => { if (!menuOpen) return; const outside = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) setMenuOpen(false); }; const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { setMenuOpen(false);menu.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus(); } }; document.addEventListener("pointerdown",outside);document.addEventListener("keydown",escape);return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);}; },[menuOpen]);
   const ownDevices = devices.filter(item => !!owner && item.userId === owner);
   const onlineCount = ownDevices.filter(item=>item.online).length;
@@ -69,6 +72,32 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
   const activateDevice = (item: Device) => activateDeviceFromList(item,currentDevice,onConnect,selectDevice);
   const chooseLayout = (value: Layout) => { setLayoutState({owner,value});setMenuOpen(false);if(owner)try{localStorage.setItem(`remoteassist.deviceLayout.${encodeURIComponent(owner)}`,value);}catch{setMessage("布局已更新，本机保存失败。");} };
   const chooseSort = (value: DeviceSort) => { if(target)setSelected(target.id);setSort(value);setMenuOpen(false); };
+  const canRevoke = (item: Device) => !!currentDevice && item.userId === currentDevice.userId && !item.current && item.id !== currentDevice.id;
+  const beginRevoke = (item: Device) => { if (!canRevoke(item) || revokeSaving) return;setRevokeDialog({deviceId:item.id,name:deviceTitle(item),error:""});setMenuOpen(false); };
+  const confirmRevoke = async () => {
+    const pending = revokeDialog;
+    if (!pending || revokeInFlight.current) return;
+    const item = ownDevices.find(device => device.id === pending.deviceId);
+    if (!item || !canRevoke(item)) { setRevokeDialog(null);return; }
+    revokeInFlight.current = true;
+    setRevokeSaving(true);
+    setRevokeDialog(current => current?.deviceId === item.id ? { ...current,error:"" } : current);
+    try {
+      await onRevokeDevice(item.id);
+      setRevokeDialog(current => current?.deviceId === item.id ? null : current);
+      setSelected(current => current === item.id ? "" : current);
+      setNoteEditor(current => current?.deviceId === item.id ? null : current);
+      setShowDetails(false);
+      setMessage(`${pending.name} 已撤销。`);
+    } catch {
+      const error = "设备撤销失败，请重试。";
+      setRevokeDialog(current => current?.deviceId === item.id ? { ...current,error } : current);
+      setMessage(error);
+    } finally {
+      revokeInFlight.current = false;
+      setRevokeSaving(false);
+    }
+  };
   const toggleFavorite = (item: Device = target!) => {
     if (!item || !owner) return;
     const removing = favorites.includes(item.id);
@@ -114,7 +143,7 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
       <div className="device-main-filters"><div className="device-status-filters" role="group" aria-label="筛选设备">{([{value:"all",label:"全部"},{value:"online",label:"在线"},{value:"offline",label:"离线"},{value:"windows",label:"Windows"}] as const).map(item=><button key={item.value} aria-pressed={filter===item.value} className={filter===item.value?"selected":""} onClick={()=>{setFilter(item.value);setMenuOpen(false);}}>{item.value==="online"&&<i/>}{item.label}</button>)}</div><p className="device-result-count" role="status" aria-live="polite">{query.trim()?`找到 ${visible.length} 台设备`:`${visible.length} 台设备`}</p></div>
       <div className="device-main-content">
       {!target ? <div className="device-list-empty"><Icon name="devices"/><h2>{group==="favorites"&&!favoriteDevices.length?"还没有收藏设备":query||filter!=="all"?"没有符合条件的设备":"还没有设备"}</h2><p>{group==="favorites"&&!favoriteDevices.length?"收藏常用电脑，在这里更快找到。":query||filter!=="all"?"试试其他关键词，或清除筛选。":"在电脑和平板登录同一个账号，设备就会出现在这里。"}</p><button className="primary-action" onClick={()=>{if(query||filter!=="all"||group==="favorites")resetFilters();else onRefresh();}}>{query||filter!=="all"?"清除筛选":group==="favorites"?"查看全部设备":"刷新设备"}</button></div> : layout === "focus" ? <div className="device-stage">
-        <header className="device-stage-heading"><span className={`device-online-pill ${target.online?"is-online":""}`}><i/>{target.online?"在线":"离线"}</span><div><h2>{name}</h2><p>{target.osName}{target.current?" · 本机":" · 我的账号"}</p></div><div className="device-context" ref={menu}><button className="device-more" aria-label="设备更多选项" title="设备更多选项" aria-expanded={menuOpen} aria-controls="device-context-options" onClick={()=>setMenuOpen(!menuOpen)}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>{menuOpen&&<div className="device-context-menu" id="device-context-options" role="group" aria-label="设备选项"><button onClick={()=>toggleFavorite()}><FavoriteIcon filled={favorites.includes(target.id)}/>{favorites.includes(target.id)?"取消收藏":"收藏设备"}</button><button disabled={noteSaving} onClick={()=>editNote(target)}><Icon name="settings"/>编辑备注</button><button onClick={()=>{setShowDetails(!showDetails);setMenuOpen(false);menu.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus();}}><Icon name="info"/>{showDetails?"收起设备详情":"设备详情"}</button><button onClick={()=>{setMenuOpen(false);onRefresh();}}><Icon name="history"/>刷新状态</button></div>}</div></header>
+        <header className="device-stage-heading"><span className={`device-online-pill ${target.online?"is-online":""}`}><i/>{target.online?"在线":"离线"}</span><div><h2>{name}</h2><p>{target.osName}{target.current?" · 本机":" · 我的账号"}</p></div><div className="device-context" ref={menu}><button className="device-more" aria-label="设备更多选项" title="设备更多选项" aria-expanded={menuOpen} aria-controls="device-context-options" onClick={()=>setMenuOpen(!menuOpen)}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>{menuOpen&&<div className="device-context-menu" id="device-context-options" role="group" aria-label="设备选项"><button onClick={()=>toggleFavorite()}><FavoriteIcon filled={favorites.includes(target.id)}/>{favorites.includes(target.id)?"取消收藏":"收藏设备"}</button><button disabled={noteSaving} onClick={()=>editNote(target)}><Icon name="settings"/>编辑备注</button><button onClick={()=>{setShowDetails(!showDetails);setMenuOpen(false);menu.current?.querySelector<HTMLButtonElement>(":scope > button")?.focus();}}><Icon name="info"/>{showDetails?"收起设备详情":"设备详情"}</button><button onClick={()=>{setMenuOpen(false);onRefresh();}}><Icon name="history"/>刷新状态</button>{canRevoke(target)&&<button disabled={revokeSaving} onClick={()=>beginRevoke(target)}><Icon name="shield"/>撤销设备</button>}</div>}</div></header>
         <article className="device-desktop-card"><button className="device-preview" disabled={!connectable} aria-label={connectable?`进入桌面并全屏操控 ${name}`:title} onClick={()=>onConnect(target)}><DesktopArtwork platform={target.osName}/><span className="device-preview-caption">{target.current?"当前设备":"远程电脑"}</span><span className="device-enter"><strong>{title}</strong>{connectable&&<Icon name="arrow"/>}<small>{connectable?"点击后直接全屏操控这台电脑":subtitle}</small></span><span className="device-art-platform"><Icon name={target.osName === "Windows" ? "monitor" : "devices"}/>{target.osName}</span></button></article>
         <div className="device-stage-footer"><p className="device-stage-note">连接后显示实时桌面，按原始屏幕比例播放。</p><span className="device-quality-target">最高 4K · 60 帧目标</span></div>
         {showDetails&&<dl className="device-details"><div><dt>系统</dt><dd>{target.osName}</dd></div><div><dt>客户端</dt><dd>{target.appVersion}</dd></div><div><dt>最近在线</dt><dd>{Number.isFinite(Date.parse(target.lastSeenAt))?new Date(target.lastSeenAt).toLocaleString("zh-CN"):"待更新"}</dd></div></dl>}
@@ -122,10 +151,11 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
       </div> : <div className={layout === "grid" ? "device-card-grid" : "device-table-list"}>{orderedVisible.map(item=><article className={`device-overview-item${item.current?" current-device-item":""}`} key={item.id}>
         {layout === "grid"&&<button className="device-grid-preview" onClick={()=>activateDevice(item)} aria-label={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:`查看设备 ${deviceTitle(item)}`}><DesktopArtwork compact platform={item.osName}/><span className={`device-mini-presence ${item.online?"online":""}`}><i/>{item.online?"在线":"离线"}</span><span className="device-grid-preview-label">{readyToConnect(item,currentDevice)?"进入桌面 · 全屏操控":item.osName==="Windows"?"Windows 桌面":"控制端设备"}</span></button>}
         <div className="device-overview-heading"><PlatformIcon device={item}/><button className="device-overview-name" onClick={()=>activateDevice(item)} title={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:deviceTitle(item)}><strong>{deviceTitle(item)}</strong><small>{item.current?"本机":item.osName}</small></button><button className="device-quick-favorite" aria-label={`编辑 ${deviceTitle(item)} 的备注`} title={`编辑备注：${deviceTitle(item)}`} disabled={noteSaving} onClick={()=>editNote(item)}><Icon name="settings"/></button><button className="device-quick-favorite" aria-label={`${favorites.includes(item.id)?"取消收藏":"收藏"} ${deviceTitle(item)}`} aria-pressed={favorites.includes(item.id)} onClick={()=>toggleFavorite(item)}><FavoriteIcon filled={favorites.includes(item.id)}/></button></div>
-        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span>{clientVersionHint(item)&&<small className="device-version-guidance">{clientVersionHint(item)}</small>}{!item.online&&<small className="device-last-seen">最近在线：{formatDeviceLastSeen(item.lastSeenAt)}</small>}</div><div className="device-overview-actions">{connectButton(item)}</div>{noteForm(item)}
+        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span>{clientVersionHint(item)&&<small className="device-version-guidance">{clientVersionHint(item)}</small>}{!item.online&&<small className="device-last-seen">最近在线：{formatDeviceLastSeen(item.lastSeenAt)}</small>}</div><div className="device-overview-actions">{connectButton(item)}{canRevoke(item)&&<button type="button" className="danger-quiet device-revoke-button" disabled={revokeSaving} onClick={()=>beginRevoke(item)}>撤销设备</button>}</div>{noteForm(item)}
       </article>)}</div>}
       </div>
       <p className="device-workspace-status" role="status" aria-live="polite">{message}</p>
     </div>
+    {revokeDialog&&<ConfirmDialog title="撤销设备？" description={`将撤销“${revokeDialog.name}”的设备凭据，并关闭该设备正在进行的协助。此操作不可撤销。${revokeSaving?" 正在撤销…":revokeDialog.error?` ${revokeDialog.error}`:""}`} confirmLabel={revokeSaving?"正在撤销…":"撤销设备"} onCancel={()=>setRevokeDialog(null)} onConfirm={()=>void confirmRevoke()}/>}
   </section>;
 }

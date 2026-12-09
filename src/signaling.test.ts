@@ -74,6 +74,50 @@ test("updateDevice sends the authenticated patch contract and returns its device
   }
 });
 
+test("revokeDevice sends an authenticated DELETE with an encoded device ID", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ status: "revoked" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    await signaling.revokeDevice("owner-access-token", "device/42 #1");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://assist.example.test/api/v1/devices/device%2F42%20%231");
+    assert.equal(calls[0].init?.method, "DELETE");
+    assert.equal(calls[0].init?.body, undefined);
+    assert.equal(new Headers(calls[0].init?.headers).get("Authorization"), "Bearer owner-access-token");
+    assert.equal(new Headers(calls[0].init?.headers).has("Cookie"), false);
+    assert.equal(calls[0].url.includes("owner-access-token"), false);
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("revokeDevice rejects when the server does not revoke the device", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("unavailable", { status: 503 });
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    await assert.rejects(
+      signaling.revokeDevice("owner-access-token", "device-to-revoke"),
+      error => error instanceof SignalingHttpError && error.status === 503,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("signaling WebSocket retains the configured HTTPS origin and upgrades to WSS", () => {
   const signaling = new SignalingClient("https://assist.example.test:8443");
 
