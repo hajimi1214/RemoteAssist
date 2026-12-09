@@ -97,10 +97,17 @@ test("saved service addresses normalize, deduplicate, move to the front and keep
   ]);
 });
 
-test("saved service address reads reject malformed or unsupported history", () => {
+test("saved service address reads discard malformed or unsupported entries", () => {
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage("not-json")), []);
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage("{}")), []);
-  assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify(["https://valid.example.invalid", 12]))), []);
+  const mixedTypes = createHistoryStorage(JSON.stringify(["https://valid.example.invalid/", 12]));
+  assert.deepEqual(readSavedServerAddresses(mixedTypes), ["https://valid.example.invalid"]);
+  assert.equal(mixedTypes.values.get(SAVED_SERVER_ADDRESSES_KEY), JSON.stringify(["https://valid.example.invalid/", 12]));
+  assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify([
+    "https://first.example.invalid",
+    "http://public.example.invalid",
+    "https://second.example.invalid"
+  ]))), ["https://first.example.invalid", "https://second.example.invalid"]);
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify(["http://public.example.invalid"]))), []);
 });
 
@@ -116,6 +123,18 @@ test("remembering a service address leaves active address and auth storage untou
   assert.equal(storage.values.get("remoteassist.serverURL"), "https://active.example.invalid");
   assert.equal(storage.values.get("remoteassist.auth"), "unchanged-auth-state");
   assert.deepEqual(readSavedServerAddresses(storage), ["https://next.example.invalid"]);
+});
+
+test("remembering a built-in address before a service switch keeps both normalized addresses", () => {
+  const storage = createHistoryStorage();
+
+  rememberServerAddress(storage, "https://builtin.example.invalid/");
+  rememberServerAddress(storage, "https://next.example.invalid/");
+
+  assert.deepEqual(readSavedServerAddresses(storage), [
+    "https://next.example.invalid",
+    "https://builtin.example.invalid"
+  ]);
 });
 
 test("remembering rejects invalid addresses and ignores storage failures", () => {

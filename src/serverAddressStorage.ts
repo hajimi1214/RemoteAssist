@@ -12,15 +12,17 @@ function parseSavedServerAddresses(value: string | null): string[] {
 
   try {
     const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed) || parsed.some(address => typeof address !== "string")) return [];
+    if (!Array.isArray(parsed)) return [];
 
     const addresses: string[] = [];
     for (const address of parsed) {
+      if (typeof address !== "string") continue;
+
       let normalized: string;
       try {
         normalized = normalizeServerAddress(address);
       } catch {
-        return [];
+        continue;
       }
       if (!addresses.includes(normalized)) addresses.push(normalized);
       if (addresses.length === MAX_SAVED_SERVER_ADDRESSES) break;

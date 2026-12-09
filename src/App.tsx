@@ -327,6 +327,7 @@ export function App() {
 
   async function changeServer(url: string) {
     const identityGeneration = authRef.identityGeneration;
+    const previousServiceAddress = readServiceAddress(signaling).address;
     await switchServerAfterAuthClear(
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
       stopNativeSessionBeforeServerSwitch,
@@ -335,7 +336,10 @@ export function App() {
         localStorage.setItem("remoteassist.serverURL", url);
         let historyStorage: Storage | null = null;
         try { historyStorage = window.localStorage; } catch { /* Optional address history must not interrupt switching. */ }
-        if (historyStorage) rememberServerAddress(historyStorage, url);
+        if (historyStorage) {
+          if (previousServiceAddress && previousServiceAddress !== url) rememberServerAddress(historyStorage, previousServiceAddress);
+          rememberServerAddress(historyStorage, url);
+        }
       },
       () => window.location.reload(),
       () => {
