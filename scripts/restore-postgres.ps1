@@ -79,6 +79,34 @@ function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
   }
 }
 
+function Get-RestoreInputLock([string]$Path) {
+  $directory = [System.IO.Path]::GetDirectoryName($Path)
+  $name = [System.IO.Path]::GetFileName($Path)
+  $lockPath = Join-Path $directory ".$name.lock"
+  $lockAttributes = $null
+  try {
+    $lockAttributes = [System.IO.File]::GetAttributes($lockPath)
+  } catch [System.IO.FileNotFoundException] {
+  } catch [System.IO.DirectoryNotFoundException] {
+  }
+  if ($null -ne $lockAttributes -and
+      (($lockAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
+       ($lockAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+    throw "Backup lock marker must be a regular file."
+  }
+
+  try {
+    return [System.IO.File]::Open(
+      $lockPath,
+      [System.IO.FileMode]::OpenOrCreate,
+      [System.IO.FileAccess]::ReadWrite,
+      [System.IO.FileShare]::None
+    )
+  } catch {
+    throw "Backup archive is locked or its lock marker could not be opened."
+  }
+}
+
 if ($Latest) {
   $backupDirectory = Join-Path $root ".local"
   $latestPattern = '\Aremoteassist-backup-(\d{8}T\d{9}Z)-[0-9a-f]{32}\.dump\z'
@@ -91,8 +119,6 @@ if ($Latest) {
   }
   $InputFile = $latestBackup.FullName
   $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
-  Assert-BackupInput $inputPath -RequireChecksum
-  $backupInputValidated = $true
 }
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
@@ -126,10 +152,7 @@ Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose
 $containerId = $runtimeTargets.PostgresContainerId
 
-if (!$backupInputValidated) {
-  $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
-  Assert-BackupInput $inputPath
-}
+if (!$inputPath) { $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path }
 
 if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
   if ($runtimeTargets.HasRunningSignaling) {
@@ -137,19 +160,31 @@ if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
   }
 }
 
-$containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
+$restoreInputLock = Get-RestoreInputLock $inputPath
+$containerArchivePath = $null
 try {
-  & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive into its container (exit code $exitCode)." }
+  try {
+    if ($Latest) { Assert-BackupInput $inputPath -RequireChecksum }
+    else { Assert-BackupInput $inputPath }
 
-  $archiveValidationArguments = @(
-    "exec", "-e", "RESTORE_FILE=$containerArchivePath", $containerId, "sh", "-c",
-    'exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"'
-  )
-  & $docker.Source @archiveValidationArguments
-  $exitCode = $LASTEXITCODE
-  if ($exitCode -ne 0) { throw "PostgreSQL custom archive validation failed before database changes (exit code $exitCode)." }
+    $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
+    & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) { throw "Could not copy the PostgreSQL archive into its container (exit code $exitCode)." }
+
+    $archiveValidationArguments = @(
+      "exec", "-e", "RESTORE_FILE=$containerArchivePath", $containerId, "sh", "-c",
+      'exec pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"'
+    )
+    & $docker.Source @archiveValidationArguments
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) { throw "PostgreSQL custom archive validation failed before database changes (exit code $exitCode)." }
+  } finally {
+    if ($null -ne $restoreInputLock) {
+      $restoreInputLock.Dispose()
+      $restoreInputLock = $null
+    }
+  }
 
   $emptyDatabaseQuery = "SELECT (SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n') + (SELECT count(*) FROM pg_largeobject_metadata) + (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$')"
   $preflightArguments = @(
@@ -178,6 +213,7 @@ try {
   if ($exitCode -ne 0) { throw "PostgreSQL data was restored, but role ownership and grants were not reconciled (exit code $exitCode). Rerun the role provisioning step for this database." }
   Write-Host "PostgreSQL custom archive restored from $inputPath"
 } finally {
+  if ($null -ne $restoreInputLock) { $restoreInputLock.Dispose() }
   if ($containerId -and $containerArchivePath) {
     & $docker.Source exec -e "RESTORE_FILE=$containerArchivePath" $containerId sh -c 'rm -f "$RESTORE_FILE"' *> $null
   }

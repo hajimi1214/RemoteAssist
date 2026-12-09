@@ -8,7 +8,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
 $fixtureDirectory = if ($LatestBackupRestoreOnly) {
-  Join-Path (Join-Path $projectRoot ".local") "postgres-maintenance-latest-restore-$([Guid]::NewGuid().ToString('N'))"
+  Join-Path ([System.IO.Path]::GetTempPath()) "remoteassist-postgres-maintenance-latest-restore-$([Guid]::NewGuid().ToString('N'))"
 } else {
   Join-Path $projectRoot ".local\postgres-maintenance-test"
 }
@@ -219,6 +219,7 @@ package main
 
 import (
     "encoding/json"
+    "os/exec"
     "fmt"
     "os"
     "strings"
@@ -470,6 +471,15 @@ func main() {
         }
         archive, err := os.ReadFile(source)
         if err != nil || len(archive) < 5 || string(archive[:5]) != "PGDMP" { os.Exit(65) }
+        if lockPath := os.Getenv("REMOTEASSIST_TEST_RESTORE_LOCK_PATH"); lockPath != "" {
+            probeShell := os.Getenv("REMOTEASSIST_TEST_POWERSHELL")
+            probeScript := os.Getenv("REMOTEASSIST_TEST_RESTORE_LOCK_CHECK_SCRIPT")
+            output, err := exec.Command(probeShell, "-NoProfile", "-NonInteractive", "-File", probeScript, lockPath).CombinedOutput()
+            if err != nil || string(output) != "LOCKED" {
+                fmt.Fprintf(os.Stderr, "mock Docker could reacquire the restore input lock: %s", output)
+                os.Exit(65)
+            }
+        }
         if strings.Contains(destination, ":/") { return }
         if err := os.WriteFile(destination, archive, 0600); err != nil { os.Exit(74) }
         return
@@ -702,6 +712,8 @@ if ($LatestBackupRestoreOnly) {
   $mockExecutable = Join-Path $mockRoot "docker.exe"
   $mockArgumentsPath = Join-Path $mockRoot "docker-args.log"
   $mockEventsPath = Join-Path $mockRoot "docker-events.jsonl"
+  $restoreLockCheckScript = Join-Path $mockRoot "assert-restore-lock.ps1"
+  $restoreLockProbeShell = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" })
   $restoreSentinel = [Guid]::NewGuid().ToString("N")
   $postgresPassword = "test-postgres-$restoreSentinel"
   $migrationPassword = "test-migration-$restoreSentinel"
@@ -721,7 +733,8 @@ if ($LatestBackupRestoreOnly) {
   $previousPath = $env:PATH
   $environmentNames = @(
     "REMOTEASSIST_TEST_DOCKER_MODE", "REMOTEASSIST_TEST_DOCKER_ARGS", "REMOTEASSIST_TEST_DOCKER_EVENTS",
-    "REMOTEASSIST_TEST_DEPLOYMENT_ENV", "REMOTEASSIST_TEST_DOCKER_SECRET_MARKER"
+    "REMOTEASSIST_TEST_DEPLOYMENT_ENV", "REMOTEASSIST_TEST_DOCKER_SECRET_MARKER",
+    "REMOTEASSIST_TEST_RESTORE_LOCK_PATH", "REMOTEASSIST_TEST_RESTORE_LOCK_CHECK_SCRIPT", "REMOTEASSIST_TEST_POWERSHELL"
   ) + @($settings | ForEach-Object { ($_ -split "=", 2)[0] })
   $previousEnvironment = @{}
   foreach ($name in $environmentNames) {
@@ -731,11 +744,30 @@ if ($LatestBackupRestoreOnly) {
   try {
     if (!$go) { throw "Go is required for the isolated Docker CLI mock check." }
     New-Item -ItemType Directory -Force -Path $latestScripts, $latestDeploy, $latestBackupDirectory, $mockRoot | Out-Null
+    if (!(Test-Path -LiteralPath $restoreLockProbeShell -PathType Leaf)) { throw "PowerShell executable for restore lock fixture was not found." }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "restore-postgres.ps1") -Destination $latestRestoreScript
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $latestScripts
     Copy-Item -LiteralPath (Join-Path $projectRoot "deploy\docker-compose.yml") -Destination (Join-Path $latestDeploy "docker-compose.yml")
     [System.IO.File]::WriteAllLines($latestEnvPath, $settings, [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText($mockSource, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($restoreLockCheckScript, @'
+param([Parameter(Mandatory=$true)][string]$LockPath)
+try {
+  $stream = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+  $stream.Dispose()
+  [Console]::Out.Write("OPENED")
+  exit 1
+} catch [System.IO.FileNotFoundException] {
+  [Console]::Out.Write("MISSING")
+  exit 2
+} catch [System.IO.IOException] {
+  [Console]::Out.Write("LOCKED")
+  exit 0
+} catch {
+  [Console]::Error.Write($_.Exception.GetType().FullName)
+  exit 2
+}
+'@, [System.Text.UTF8Encoding]::new($false))
     Push-Location $mockRoot
     try {
       & $go.Source build -trimpath -o $mockExecutable $mockSource
@@ -750,6 +782,8 @@ if ($LatestBackupRestoreOnly) {
     $env:REMOTEASSIST_TEST_DOCKER_EVENTS = $mockEventsPath
     $env:REMOTEASSIST_TEST_DEPLOYMENT_ENV = $latestEnvPath
     $env:REMOTEASSIST_TEST_DOCKER_SECRET_MARKER = $postgresPassword
+    $env:REMOTEASSIST_TEST_RESTORE_LOCK_CHECK_SCRIPT = $restoreLockCheckScript
+    $env:REMOTEASSIST_TEST_POWERSHELL = $restoreLockProbeShell
     foreach ($name in @($settings | ForEach-Object { ($_ -split "=", 2)[0] })) {
       Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
     }
@@ -797,6 +831,8 @@ if ($LatestBackupRestoreOnly) {
 
     if ($PSVersionTable.PSVersion.Major -ge 6) {
       Clear-LatestRestoreDockerLogs
+      $restoreLockPath = Join-Path $latestBackupDirectory ".$([System.IO.Path]::GetFileName($newestArchive)).lock"
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $restoreLockPath
       $restoreOutput = @(& $latestRestoreScript -Latest -DatabaseName "remoteassist_restore-v2" *>&1 | ForEach-Object { [string]$_ })
       if ($LASTEXITCODE -ne 0) { throw "Latest restore did not complete through the isolated mock (exit $LASTEXITCODE)." }
       if (($restoreOutput -join "`n") -notmatch [regex]::Escape("restored from $newestArchive")) {
@@ -808,9 +844,49 @@ if ($LatestBackupRestoreOnly) {
         throw "Latest restore did not copy the timestamp-newest archive into PostgreSQL."
       }
       Write-Host "PASS -Latest restores and reports the newest matching timestamped archive"
+
+      $explicitLockPath = Join-Path $fixtureDirectory ".$([System.IO.Path]::GetFileName($legacyInput)).lock"
+      if (Test-Path -LiteralPath $explicitLockPath) { throw "Explicit restore fixture unexpectedly already has a lock marker." }
+      Clear-LatestRestoreDockerLogs
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $explicitLockPath
+      $explicitRestoreOutput = @(& $latestRestoreScript -Input $legacyInput -DatabaseName "remoteassist_restore-v2" *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0) { throw "Explicit restore did not complete through the isolated mock (exit $LASTEXITCODE)." }
+      if (!(Test-Path -LiteralPath $explicitLockPath -PathType Leaf) -or (Get-Item -LiteralPath $explicitLockPath).Length -ne 0) {
+        throw "Explicit restore did not create its empty archive lock marker."
+      }
+      $explicitRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+      Assert-RestoreReachedPostgreSql $explicitRestoreEvents "Explicit restore without a preexisting lock marker"
+      $explicitCopyEvents = @($explicitRestoreEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      if ($explicitCopyEvents.Count -ne 1 -or [string]$explicitCopyEvents[0].args[1] -cne [System.IO.Path]::GetFullPath($legacyInput)) {
+        throw "Explicit restore did not copy its selected input archive into PostgreSQL."
+      }
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $restoreLockPath
+      Write-Host "PASS explicit restore creates and holds its initially absent archive lock during Docker copy"
     } else {
       Write-Host "SKIP successful Docker restore flow: existing maintenance JSON parser uses ConvertFrom-Json -NoEnumerate (PowerShell 6+); latest selection/fail-fast cases still run"
     }
+
+    $restoreLockPath = Join-Path $latestBackupDirectory ".$([System.IO.Path]::GetFileName($newestArchive)).lock"
+    if (!(Test-Path -LiteralPath $restoreLockPath -PathType Leaf)) {
+      [System.IO.File]::WriteAllBytes($restoreLockPath, [byte[]]@())
+    }
+    $archiveHashBeforeLockRejection = (Get-FileHash -LiteralPath $newestArchive -Algorithm SHA256).Hash
+    $sidecarBeforeLockRejection = [System.IO.File]::ReadAllText($newestSidecar)
+    $heldRestoreLock = [System.IO.File]::Open($restoreLockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+      Clear-LatestRestoreDockerLogs
+      Assert-ThrowsContaining { & $latestRestoreScript -Latest } "Backup archive is locked or its lock marker could not be opened."
+      Assert-LatestRestoreDidNotStart "Latest restore with an externally-held archive lock"
+      if (!(Test-Path -LiteralPath $newestArchive -PathType Leaf) -or
+          !(Test-Path -LiteralPath $newestSidecar -PathType Leaf) -or
+          (Get-FileHash -LiteralPath $newestArchive -Algorithm SHA256).Hash -cne $archiveHashBeforeLockRejection -or
+          [System.IO.File]::ReadAllText($newestSidecar) -cne $sidecarBeforeLockRejection) {
+        throw "Latest restore changed or removed the archive or checksum sidecar after rejecting a held lock."
+      }
+    } finally {
+      $heldRestoreLock.Dispose()
+    }
+    Write-Host "PASS latest restore fails closed on a held archive lock without Docker restore operations or artifact changes"
 
     foreach ($sidecarCase in @(
       @{ Name = "missing SHA-256 sidecar"; Remove = $true; Expected = "Latest backup requires a SHA-256 sidecar" },
@@ -839,11 +915,11 @@ if ($LatestBackupRestoreOnly) {
     }
     if ($ownsFixture -and (Test-Path -LiteralPath $fixtureDirectory)) {
       $resolvedFixture = (Resolve-Path -LiteralPath $fixtureDirectory).Path
-      $resolvedProjectLocalRoot = (Resolve-Path -LiteralPath (Join-Path $projectRoot ".local")).Path
-      $allowedFixturePrefix = $resolvedProjectLocalRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+      $resolvedTemporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+      $allowedFixturePrefix = $resolvedTemporaryRoot + [System.IO.Path]::DirectorySeparatorChar
       if (!$resolvedFixture.StartsWith($allowedFixturePrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
-          (Split-Path -Leaf $resolvedFixture) -notmatch '^postgres-maintenance-latest-restore-[0-9a-f]{32}$') {
-        throw "Refusing to remove a PostgreSQL test fixture outside its owned .local directory: $resolvedFixture"
+          (Split-Path -Leaf $resolvedFixture) -notmatch '^remoteassist-postgres-maintenance-latest-restore-[0-9a-f]{32}$') {
+        throw "Refusing to remove a PostgreSQL test fixture outside its owned temporary directory: $resolvedFixture"
       }
       Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
     }
