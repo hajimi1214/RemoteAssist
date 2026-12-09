@@ -19,7 +19,9 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON",
-  "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET"
+  "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -67,6 +69,46 @@ function Invoke-StatusFixture(
     Failure = $failure
     Output = $output
     Calls = @(Read-StatusFixtureCalls $logPath)
+  }
+}
+
+function Invoke-StatusFixtureProcess(
+  [string]$PowerShellExecutable,
+  [int]$VerifyExit = 0,
+  [int]$EngineExit = 0,
+  [int]$ComposeExit = 0,
+  [string]$ComposeJson = "[]",
+  [switch]$RequireHealthy
+) {
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON = $ComposeJson
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT = $fixtureScript
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT = if ($RequireHealthy) { "-RequireHealthy" } else { "" }
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $PowerShellExecutable
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$processProbeScript`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  try {
+    if (!$process.Start()) { throw "Could not start the synthetic status fixture process." }
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    return @{
+      ExitCode = $process.ExitCode
+      Transcript = $stdout + "`n" + $stderr
+      Calls = @(Read-StatusFixtureCalls $logPath)
+    }
+  } finally {
+    $process.Dispose()
   }
 }
 
@@ -119,6 +161,36 @@ function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [str
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $processProbeScript = Join-Path $fixtureScripts "invoke-status-process.ps1"
+  $processProbeSource = @'
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+function global:docker {
+  $arguments = @($args | ForEach-Object { [string]$_ })
+  $line = ConvertTo-Json -InputObject ([ordered]@{ kind = "docker"; arguments = $arguments }) -Compress -Depth 4
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+  if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT
+    return
+  }
+  if ($arguments -contains "ps") {
+    [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject ([ordered]@{ kind = "compose-stderr"; message = "synthetic diagnostic" }) -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT
+    if ($global:LASTEXITCODE -eq 0 -and $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON) {
+      Write-Output $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON
+    }
+    return
+  }
+  throw "Unexpected synthetic Docker command: $($arguments -join ' ')"
+}
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") {
+  & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT -RequireHealthy
+} else {
+  & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT
+}
+exit 0
+'@
+  [System.IO.File]::WriteAllText($processProbeScript, $processProbeSource, [System.Text.UTF8Encoding]::new($false))
   $defaultEnv = Join-Path $fixtureDeploy ".env"
   $defaultCompose = Join-Path $fixtureDeploy "docker-compose.yml"
   [System.IO.File]::WriteAllText($defaultEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
@@ -212,6 +284,52 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   Assert-StatusFixture ($composeTranscript -match "(?i)(37|status query failed|could not read)") "Compose failure did not provide a fixed failure hint or exit code."
   Assert-StatusFixture (!$composeTranscript.Contains($secret)) "Compose stderr leaked a synthetic credential."
   Write-Host "PASS Compose status errors are nonzero, sanitized, and non-mutating"
+
+  $powerShellExecutable = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" })
+  $allHealthyJson = @(
+    [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+  ) | ConvertTo-Json -Compress -Depth 4
+  $healthyGate = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy
+  Assert-StatusFixture ($healthyGate.ExitCode -eq 0 -and $healthyGate.Transcript -match "Deployment runtime services: HEALTHY") "-RequireHealthy must succeed when every required service is healthy. Exit=$($healthyGate.ExitCode); output=$($healthyGate.Transcript)"
+  $healthyGateStatusCall = @($healthyGate.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+  Assert-StatusFixture ($healthyGateStatusCall.Count -eq 1) "-RequireHealthy did not issue exactly one Compose status query."
+  Assert-StatusQuery @($healthyGateStatusCall[0].arguments) ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Healthy gate status query"
+  Write-Host "PASS -RequireHealthy succeeds for all healthy runtime services"
+
+  $gateCases = @(
+    @{ Name = "missing required service"; Json = (@(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4) },
+    @{ Name = "stopped required service"; Json = (@(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "coturn"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4) },
+    @{ Name = "unhealthy required service"; Json = (@(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "unhealthy" },
+      [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4) }
+  )
+  foreach ($gateCase in $gateCases) {
+    $gateResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCase.Json -RequireHealthy
+    Assert-StatusFixture ($gateResult.ExitCode -ne 0 -and $gateResult.Transcript -match "Deployment runtime services: DEGRADED") "-RequireHealthy must report DEGRADED and exit nonzero for $($gateCase.Name). Exit=$($gateResult.ExitCode); output=$($gateResult.Transcript)"
+    $statusCall = @($gateResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+    Assert-StatusFixture ($statusCall.Count -eq 1) "The $($gateCase.Name) health gate did not issue exactly one status query."
+    Assert-StatusQuery @($statusCall[0].arguments) ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "The $($gateCase.Name) health gate"
+    Write-Host "PASS -RequireHealthy rejects $($gateCase.Name) as DEGRADED without mutating services"
+  }
+
+  $informationalDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json
+  Assert-StatusFixture ($informationalDegraded.ExitCode -eq 0 -and $informationalDegraded.Transcript -match "Deployment runtime services: DEGRADED") "A degraded status without -RequireHealthy must remain informational. Exit=$($informationalDegraded.ExitCode); output=$($informationalDegraded.Transcript)"
+  Write-Host "PASS degraded status remains informational without -RequireHealthy"
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {

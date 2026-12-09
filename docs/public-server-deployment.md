@@ -151,10 +151,11 @@ This does not reverse database migrations. For an image released after the role 
 ```powershell
 .\scripts\status-self-hosted.ps1
 .\scripts\status-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
+.\scripts\status-self-hosted.ps1 -RequireHealthy
 curl https://remoteassist.example.com/healthz
 ```
 
-The status command defaults to `deploy/.env` and `deploy/docker-compose.yml`; relative custom paths are resolved from the repository root. It reports the selected Compose services' state only. It does not start or stop services, and a running/healthy Compose state does not prove external availability or end-to-end connectivity.
+The status command defaults to `deploy/.env` and `deploy/docker-compose.yml`; relative custom paths are resolved from the repository root. It reports the selected Compose services' state only. By default, even a `DEGRADED` result is informational; add `-RequireHealthy` for automation to make a degraded result exit nonzero. Both modes are read-only and do not start or stop services. A running/healthy Compose state does not prove external availability or end-to-end connectivity.
 
 Signaling `/healthz` pings the configured identity store. PostgreSQL-backed deployments return HTTP 200 while the database is reachable and HTTP 503 when it is not. If `DATABASE_URL` omits `connect_timeout`, signaling uses two seconds for PostgreSQL connection establishment. This bounds the cancellation connection used by the PostgreSQL driver when a health request times out. A nonzero explicit URL value is preserved. Keep an explicit value at or below four seconds so the Compose probe can receive the response within wget's timeout. The loopback development server uses an in-memory identity store, so its health result does not indicate PostgreSQL readiness. A successful health check does not verify WebRTC media, direct P2P, TURN allocation, or public network reachability.
 

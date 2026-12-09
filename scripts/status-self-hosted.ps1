@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [switch]$RequireHealthy
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,3 +139,6 @@ if ($healthy) {
   Write-Output "Deployment runtime services: DEGRADED"
 }
 Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
+if (!$healthy -and $RequireHealthy) {
+  throw "Deployment runtime services are degraded."
+}
