@@ -33,6 +33,47 @@ test("one-time assistance creates a host code and joins it with the entered code
   }
 });
 
+test("updateDevice sends the authenticated patch contract and returns its device", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const device = {
+    id: "device/42 #1",
+    userId: "user-1",
+    deviceName: "Workstation",
+    deviceFingerprint: "fingerprint-1",
+    osName: "Windows",
+    appVersion: "1.0.0",
+    note: "Updated note",
+    lastSeenAt: "2026-12-09T00:00:00Z",
+    online: true,
+    current: false,
+  };
+
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ device }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    const updated = await signaling.updateDevice("device-access-token", "device/42 #1", "Updated note");
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://assist.example.test/api/v1/devices/device%2F42%20%231");
+    assert.equal(calls[0].init?.method, "PATCH");
+    assert.equal(calls[0].init?.body, JSON.stringify({ note: "Updated note" }));
+    assert.equal(new Headers(calls[0].init?.headers).get("Authorization"), "Bearer device-access-token");
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+    assert.deepEqual(updated, device);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("signaling WebSocket retains the configured HTTPS origin and upgrades to WSS", () => {
   const signaling = new SignalingClient("https://assist.example.test:8443");
 

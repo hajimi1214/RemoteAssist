@@ -153,6 +153,29 @@ export function App() {
       });
     });
   }
+  async function updateDeviceNote(deviceId: string, note: string): Promise<Device> {
+    if (!auth || authRef.current !== auth) throw new Error("not_authenticated");
+    const expectedAuth = auth;
+    const expectedGeneration = authRef.identityGeneration;
+    const ownerId = auth.user.id;
+    if (deviceRef.current?.userId !== ownerId || !devices.some(item => item.id === deviceId && item.userId === ownerId)) {
+      throw new Error("device_not_owned");
+    }
+
+    const updated = await signaling.updateDevice(expectedAuth.accessToken, deviceId, note.trim());
+    if (updated.id !== deviceId || updated.userId !== ownerId) throw new Error("device_update_response_mismatch");
+    if (authRef.current !== expectedAuth || authRef.identityGeneration !== expectedGeneration) {
+      throw new Error("device_update_superseded");
+    }
+    const isCurrentIdentity = () => authRef.current === expectedAuth && authRef.identityGeneration === expectedGeneration;
+    setDevices(previous => isCurrentIdentity()
+      ? previous.map(item => item.id === deviceId && item.userId === ownerId ? { ...item, note: updated.note } : item)
+      : previous);
+    setDevice(previous => isCurrentIdentity() && previous?.id === deviceId && previous.userId === ownerId
+      ? { ...previous, note: updated.note }
+      : previous);
+    return updated;
+  }
   function navigate(next: View) {
     if (next === viewRef.current) return;
     guard(() => { if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);}else{setNotice("");}setView(next); });
@@ -400,7 +423,7 @@ export function App() {
         {error && <StatusMessage error>{error}</StatusMessage>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
-        {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices}/>}
+        {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices} onUpdateNote={updateDeviceNote}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
         {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}

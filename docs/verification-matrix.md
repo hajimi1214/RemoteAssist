@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 device note editing
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Edit the note for a same-account device | **AUTOMATED — `node --test src/signaling.test.ts` 12/12 PASS; `npm run build` PASS** | The device details menu opens an editor for the selected device. Saving trims surrounding whitespace; saving an empty value clears the note, so the device name is shown again. A failed PATCH leaves app state unchanged and the UI retains the draft with a fixed retry message. The signaling test covers the authenticated PATCH request and returned device; browser/UI interaction and a real service response remain NOT VERIFIED. |
+
 ## 2026-12-09 selectable PostgreSQL maintenance configuration
 
 | Area | Status | Evidence and limits |

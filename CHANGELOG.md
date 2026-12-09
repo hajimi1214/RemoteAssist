@@ -4,6 +4,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 
 ## Unreleased — G1 hardening
 
+- Allow editing a same-account device's note from its details menu; save trimmed text, clear it with an empty value to show the device name again, and keep the previous note with a fixed retry message if saving fails.
 - Keep stale refreshes and superseded sign-out operations from restoring old credentials or completing a service switch after a newer login.
 - Compare the current effective Compose database configuration with the selected env file before backup and restore, including exact service and environment-key spelling.
 - Compare the running PostgreSQL/signaling container database environment with the validated Compose render before maintenance, and bind PostgreSQL operations to the inspected container ID.
