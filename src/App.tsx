@@ -46,7 +46,7 @@ import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { pages, friendlyError, connectionLabel, connectionRouteLabel, transportFailure } from "./ux";
+import { pages, friendlyError, connectionLabel, connectionRouteLabel, connectionCloseNotice, transportFailure } from "./ux";
 import type { View } from "./ux";
 type AuthMode = "signin" | "register";
 
@@ -521,7 +521,10 @@ function ControlComputer({ auth, target, controller, joinCode, onBack, onExitFul
         if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended", generation); return; }
         void peer.handleSignal(msg);
       });
-      ws.onclose = () => forCurrentGeneration(() => disconnect("Disconnected", generation));
+      ws.onclose = event => forCurrentGeneration(() => {
+        setError(connectionCloseNotice(event.code, Boolean(joinCode)));
+        disconnect(event.code === 1001 ? "Service unavailable" : "Connection lost", generation);
+      });
       ws.onerror = () => forCurrentGeneration(() => disconnect("Connection failed", generation));
       readyTimer.current=window.setTimeout(()=>forCurrentGeneration(()=>{
         setError(joinCode?"本次操控码已使用但未能建立连接。请让对方重新生成操控码，再返回输入新码。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");

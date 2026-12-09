@@ -19,6 +19,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Report the signaling service as reachable when either device heartbeat or device-list refresh succeeds; clarify that status in the client UI.
 - Validate configured PostgreSQL migration and runtime role logins before building or migrating the self-hosted signaling service.
 - Write a SHA-256 sidecar for each validated PostgreSQL backup and check it before restore; older backups without a sidecar remain supported. The hash detects accidental corruption, not source authenticity or exposure. Automated Docker-mock coverage passes; real Docker/PostgreSQL behavior remains unverified.
+- Distinguish signaling WebSocket close code 1001 from ordinary interruptions and show a fixed recovery hint; keep existing session cleanup and reconnection or new-code entry paths.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

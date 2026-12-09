@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel } from "./ux.ts";
+import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -24,4 +24,15 @@ test("connection route text distinguishes connection progress from an unavailabl
   assert.equal(connectionRouteLabel("Session ended", "Unknown"), "无活动路径");
   assert.equal(connectionRouteLabel("connected", "P2P"), "设备直连");
   assert.equal(connectionRouteLabel("connected", "TURN Relay"), "中继连接");
+});
+
+test("service going away gives a safe recovery prompt for each controller flow", () => {
+  assert.equal(connectionLabel("Service unavailable"), "信令服务已关闭");
+  assert.equal(connectionCloseNotice(1001, false), "信令服务已关闭或正在重启，协助已停止。请确认服务恢复后重新连接设备。");
+  assert.equal(connectionCloseNotice(1001, true), "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。");
+});
+
+test("ordinary websocket closure reports interruption without exposing a close reason", () => {
+  assert.equal(connectionCloseNotice(1006, false), "连接已中断，远程输入已停止。请检查网络后重试。");
+  assert.equal(connectionCloseNotice(1000, true), "连接已中断，远程输入已停止。请检查网络后重试。");
 });

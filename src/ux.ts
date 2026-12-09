@@ -40,11 +40,21 @@ export function connectionLabel(status: string): string {
     "Waiting for device":"等待设备就绪", Idle: "尚未连接", Closed: "会话已关闭", connected: "已连接", connecting: "正在建立连接",
     new: "等待连接", failed: "连接失败", disconnected: "连接已中断", closed: "会话已关闭",
     Disconnected: "已断开", "Connection failed": "连接失败", "Connection lost": "连接已中断",
+    "Service unavailable": "信令服务已关闭",
     "Session ended": "会话已结束", "Session expired": "会话已到期",
     "Capture stopped": "屏幕共享已停止", "Stopped by host": "已停止共享", "Stopped by controller": "已断开连接",
     "signaling error": "连接协商失败"
   };
   return labels[status] ?? "正在连接";
+}
+
+export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean): string {
+  if (code === 1001) {
+    return oneTimeCodeSession
+      ? "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。"
+      : "信令服务已关闭或正在重启，协助已停止。请确认服务恢复后重新连接设备。";
+  }
+  return "连接已中断，远程输入已停止。请检查网络后重试。";
 }
 
 export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay" | "Unknown"): string {

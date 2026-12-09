@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 client signaling shutdown recovery hint
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Give users a safe recovery hint when the signaling WebSocket closes with code 1001 | **AUTOMATED — fixed-message unit tests and production build PASS** | `node --test src/ux.test.ts` covers the service-shutdown hint for same-account and one-time-code flows and the generic hint for ordinary close codes. The client retains its generation guard and existing disconnect cleanup; same-account users can reconnect, while one-time-code users return to request a newly generated code. Ordinary interruptions do not expose the server close reason, and local disconnect removes the close handler before closing the socket. Component-level WebSocket behavior, a live signaling service, and two-PC recovery were NOT VERIFIED. |
+
 ## 2026-12-09 PostgreSQL backup SHA-256 sidecar
 
 | Area | Status | Evidence and limits |
