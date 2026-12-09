@@ -2,6 +2,7 @@ param(
   [Alias("Input")]
   [string]$InputFile = "remoteassist-backup.dump",
   [switch]$Latest,
+  [switch]$ValidateOnly,
   [string]$DatabaseName = "",
   [string]$EnvFile = "",
   [string]$ComposeFile = ""
@@ -154,7 +155,7 @@ $containerId = $runtimeTargets.PostgresContainerId
 
 if (!$inputPath) { $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path }
 
-if ($DatabaseName -ceq $databaseTarget.DatabaseName) {
+if (!$ValidateOnly -and $DatabaseName -ceq $databaseTarget.DatabaseName) {
   if ($runtimeTargets.HasRunningSignaling) {
     throw "Refusing to restore the active DATABASE_URL database while the Compose signaling service is running. Stop signaling before restoring this database."
   }
@@ -184,6 +185,11 @@ try {
       $restoreInputLock.Dispose()
       $restoreInputLock = $null
     }
+  }
+
+  if ($ValidateOnly) {
+    Write-Host "PostgreSQL custom archive is readable; no database changes were made: $inputPath"
+    return
   }
 
   $emptyDatabaseQuery = "SELECT (SELECT count(*) FROM pg_depend WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace AND deptype = 'n') + (SELECT count(*) FROM pg_largeobject_metadata) + (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_(catalog|toast(_temp_[0-9]+)?|temp_[0-9]+)$')"

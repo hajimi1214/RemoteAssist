@@ -359,7 +359,7 @@ func main() {
         return
     }
     if strings.Contains(arguments, "ps\n--all\n--quiet\nsignaling") {
-        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" ||
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" || mode == "restore-validate-only-signaling-active" ||
             mode == "drift-signaling-url" || strings.HasPrefix(mode, "drift-signaling-") && mode != "drift-signaling-absent" {
             if mode == "drift-signaling-multiple" {
                 fmt.Fprintln(os.Stdout, mockSignalingID)
@@ -452,7 +452,7 @@ func main() {
         os.Exit(64)
     }
     if strings.Contains(arguments, "ps\n--quiet\nsignaling") {
-        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" || mode == "upgrade-roles" { fmt.Fprintln(os.Stdout, mockSignalingID) }
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" || mode == "restore-validate-only-signaling-active" || mode == "upgrade-roles" { fmt.Fprintln(os.Stdout, mockSignalingID) }
         return
     }
     if strings.Contains(arguments, "ps\n--quiet\npostgres") {
@@ -845,6 +845,54 @@ try {
       }
       Write-Host "PASS -Latest restores and reports the newest matching timestamped archive"
 
+      $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-validate-only-signaling-active"
+      Clear-LatestRestoreDockerLogs
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $restoreLockPath
+      $validateOnlyOutput = @(& $latestRestoreScript -Latest -ValidateOnly *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0) { throw "Latest validate-only check did not complete through the isolated mock (exit $LASTEXITCODE)." }
+      $validateOnlyTranscript = $validateOnlyOutput -join "`n"
+      if ($validateOnlyTranscript -notmatch "(?i)(validat|readab)") {
+        throw "Latest validate-only check did not report that the archive is readable: $validateOnlyTranscript"
+      }
+      if ($validateOnlyTranscript -notmatch "(?i)(no database changes were made|database.*(?:unchanged|no changes)|read.only)") {
+        throw "Latest validate-only check did not report that the database was left unchanged: $validateOnlyTranscript"
+      }
+      $validateOnlyEvents = @(Read-DockerMockEvents $mockEventsPath)
+      $validateCopyEvents = @($validateOnlyEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      if ($validateCopyEvents.Count -ne 1 -or [string]$validateCopyEvents[0].args[1] -cne [System.IO.Path]::GetFullPath($newestArchive)) {
+        throw "Latest validate-only check did not copy the selected synthetic archive into PostgreSQL."
+      }
+      $archiveValidationEvents = @($validateOnlyEvents | Where-Object {
+        ($_.args -join "`n").Contains('pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"')
+      })
+      if ($archiveValidationEvents.Count -ne 1) {
+        throw "Latest validate-only check did not run exactly one container-side pg_restore archive validation."
+      }
+      $databaseMutationEvents = @($validateOnlyEvents | Where-Object {
+        $command = $_.args -join "`n"
+        $command.Contains("RESTORE_EMPTY_QUERY=") -or
+          $command.Contains("exec psql") -or
+          $command.Contains("10-remoteassist-roles.sh") -or
+          $command.Contains("pg_restore --no-") -or
+          $command.Contains("--single-transaction") -or
+          $command.Contains("--dbname=`"`$RESTORE_DATABASE`"")
+      })
+      if ($databaseMutationEvents.Count -ne 0) {
+        throw "Latest validate-only check queried or modified the target database."
+      }
+      $temporaryCleanupEvents = @($validateOnlyEvents | Where-Object {
+        ($_.args -join "`n").Contains('rm -f "$RESTORE_FILE"')
+      })
+      if ($temporaryCleanupEvents.Count -ne 1) {
+        throw "Latest validate-only check did not clean up its single temporary container archive."
+      }
+      $signalingCheckEvents = @($validateOnlyEvents | Where-Object { $_.args -contains "signaling" })
+      if ($signalingCheckEvents.Count -eq 0) {
+        throw "Latest validate-only check fixture did not exercise a running signaling service."
+      }
+      Write-Host "PASS -Latest -ValidateOnly checks archive readability with signaling active and no target-database operations"
+
+      $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
       $explicitLockPath = Join-Path $fixtureDirectory ".$([System.IO.Path]::GetFileName($legacyInput)).lock"
       if (Test-Path -LiteralPath $explicitLockPath) { throw "Explicit restore fixture unexpectedly already has a lock marker." }
       Clear-LatestRestoreDockerLogs

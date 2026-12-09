@@ -102,6 +102,14 @@ The script takes the database named by `DATABASE_URL` after validating that both
 .\scripts\restore-postgres.ps1 -Latest
 ```
 
+To check an archive before a restore without changing the database, use `-ValidateOnly` with either `-Latest` or `-Input <path>`:
+
+```powershell
+.\scripts\restore-postgres.ps1 -Latest -ValidateOnly
+```
+
+This performs the same archive checks and runs `pg_restore`'s archive validation inside the selected PostgreSQL container, then removes its temporary container copy. It does not connect to, query, or modify the target database, and does not prove that a full restore will succeed.
+
 `-Latest` selects the newest timestamped default archive in the repository's ignored `.local` directory and verifies its `.sha256` sidecar before any restore operation. To choose an exact archive, use `-Input <path>`; explicit paths remain compatible with older archives that have no sidecar. Restore uses or creates a sibling `.<archive filename>.lock` marker and leaves it in place (a newly created marker is empty), so a custom archive directory must be writable.
 
 Stop signaling before restoring into the database selected by the current `DATABASE_URL`. A restore to a separate database selected with `-DatabaseName` can run while signaling continues to serve the current database. In either case, the target must be empty and dedicated to RemoteAssist; a selected recovery target has the same requirement. Before any database mutation, the script copies the archive into the PostgreSQL container and runs `pg_restore` without a database connection, parsing all archive entries while writing generated SQL to `/dev/null`. This catches malformed or truncated archive contents before role or ownership changes. It then checks public-schema catalog dependencies, large objects and non-system schemas before provisioning; the role provisioner repeats the checks and rejects unapproved tables, indexes, routines, types, collations and other unsupported public objects. Only restore custom archives from a trusted source: `pg_restore` executes SQL as the restricted migration role, while archive input is never passed through the `psql` command interpreter and psql shell/meta-commands such as `\!` are not accepted. The script pre-creates the migration/runtime roles, restores with `pg_restore --single-transaction --no-owner --no-acl`, then reapplies and verifies runtime ACLs. Restore errors roll back the transaction; the script does not drop or clean an existing database. For a recovery database, set `DATABASE_URL`, `MIGRATION_DATABASE_URL`, and `POSTGRES_DB` to that database, run the verifier and migrator, then recreate signaling. Changing `POSTGRES_DB` on an initialized volume does not create a database; use `createdb` first.
