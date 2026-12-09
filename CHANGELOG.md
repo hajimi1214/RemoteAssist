@@ -18,6 +18,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Fail self-hosted startup before signaling build/migrations when a read-only check finds a missing migration or runtime role in an existing PostgreSQL volume.
 - Report the signaling service as reachable when either device heartbeat or device-list refresh succeeds; clarify that status in the client UI.
 - Validate configured PostgreSQL migration and runtime role logins before building or migrating the self-hosted signaling service.
+- Write a SHA-256 sidecar for each validated PostgreSQL backup and check it before restore; older backups without a sidecar remain supported. The hash detects accidental corruption, not source authenticity or exposure. Automated Docker-mock coverage passes; real Docker/PostgreSQL behavior remains unverified.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

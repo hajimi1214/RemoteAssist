@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 PostgreSQL backup SHA-256 sidecar
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Detect accidental backup corruption with a companion checksum | **AUTOMATED — PostgreSQL maintenance Docker-mock fixture PASS** | `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` covers creation of a matching `.sha256` sidecar, preservation of the prior archive and checksum when `pg_dump` fails, successful restore with a matching sidecar, compatibility for older backups without a sidecar, and rejection of malformed or mismatching sidecars before Docker copy/container operations. This checksum detects accidental corruption only; it does not authenticate the backup source or provide encryption. Real Docker/PostgreSQL backup, restore and data-volume behavior were NOT VERIFIED. |
+
 ## 2026-12-09 client signaling reachability status
 
 | Area | Status | Evidence and limits |
