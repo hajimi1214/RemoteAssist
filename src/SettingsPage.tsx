@@ -12,7 +12,7 @@ import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
-import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
+import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -163,9 +163,9 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     setServiceHealthCheckPending(true);
     setServiceHealthCheckResult(null);
     try {
-      await signaling.testServerHealth(address);
+      const durationMs = await signaling.testServerHealth(address);
       if (generation === serviceHealthCheckGeneration.current) {
-        setServiceHealthCheckResult({ address, ok: true, message: "健康检查通过。仅表示当前服务的信令健康端点已就绪，不代表设备在线或远程桌面媒体连接正常。" });
+        setServiceHealthCheckResult({ address, ok: true, message: serviceHealthCheckSuccessMessage(durationMs) });
       }
     } catch (error: unknown) {
       if (generation === serviceHealthCheckGeneration.current) {

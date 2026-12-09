@@ -1,5 +1,9 @@
 import { SignalingHttpError } from "./signaling.ts";
 
+export function serviceHealthCheckSuccessMessage(durationMs: number): string {
+  return `健康检查通过。本次耗时 ${durationMs.toFixed(1)} ms。仅表示当前服务的信令健康端点已就绪，不代表设备在线或远程桌面媒体连接正常。`;
+}
+
 export function serviceHealthCheckMessage(error: unknown): string {
   if (error instanceof SignalingHttpError) {
     if (error.status === 503) return "服务已响应，但暂未就绪（HTTP 503）。请稍后重试，并检查服务和数据库状态。";

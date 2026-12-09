@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SignalingHttpError } from "./signaling.ts";
-import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage.ts";
+import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage.ts";
+
+test("successful health check message reports elapsed check time without calling it network latency", () => {
+  const message = serviceHealthCheckSuccessMessage(17.5);
+  assert.match(message, /健康检查通过/);
+  assert.match(message, /本次耗时 17\.5 ms/);
+  assert.doesNotMatch(message, /RTT|往返|网络延迟/i);
+});
 
 test("health check 503 produces the not-ready message", () => {
   assert.equal(
