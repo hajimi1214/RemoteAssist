@@ -50,6 +50,11 @@ export class InputEventGate {
     deliver: (command: string, args?: Record<string, unknown>) => Promise<unknown> = invoke
   ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver; }
 
+  async suspend(): Promise<void> {
+    this.pointerOrder.suspend();
+    await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
+  }
+
   async accept(raw: unknown): Promise<void> {
     const event = this.parse(raw);
     if (event.type === "quality_mode") return;

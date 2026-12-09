@@ -316,8 +316,7 @@ export class HostPeer extends SessionPeer {
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer=undefined;
     if(this.inputGate&&this.inputSessionToken){
-      const release:RemoteInputEvent={type:"release_all",sessionToken:this.inputSessionToken,ts:Date.now()};
-      void this.inputGate.accept(release).catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
+      void this.inputGate.suspend().catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
     }
   }
   protected override onTransportConnected(){

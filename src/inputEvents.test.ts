@@ -77,3 +77,28 @@ test("relative mouse controls remain schema-bounded and authorization-gated",asy
   assert.deepEqual(commands,["send_input_event","send_input_event"]);
   await assert.rejects(gate.accept({type:"mouse_down",sessionToken:"session-secret",ts:Date.now(),sequence:3,payload:{relative:true}}),/invalid_mouse_button/);
 });
+
+test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
+  const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
+  const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});
+  const event=(type:"mouse_move"|"mouse_relative"|"release_all",sequence:number,payload:Record<string,unknown>={})=>({
+    type,sessionToken:"session-secret",ts:Date.now(),sequence,payload
+  });
+
+  await gate.accept(event("mouse_move",1,{x:10,y:10}));
+  await gate.suspend();
+  await assert.rejects(gate.accept(event("mouse_move",2,{x:20,y:20})),/stale_pointer_event/);
+  await gate.accept(event("release_all",3));
+  await assert.rejects(gate.accept(event("mouse_move",2,{x:20,y:20})),/stale_pointer_event/);
+  await assert.rejects(gate.accept(event("mouse_relative",2,{dx:1,dy:1})),/stale_pointer_event/);
+  await gate.accept(event("mouse_move",4,{x:30,y:30}));
+
+  assert.deepEqual(commands.map(call=>call.command),[
+    "send_input_event",
+    "release_remote_inputs",
+    "release_remote_inputs",
+    "send_input_event"
+  ]);
+  assert.equal((commands[0].args?.event as {sequence:number}).sequence,1);
+  assert.equal((commands[3].args?.event as {sequence:number}).sequence,4);
+});
