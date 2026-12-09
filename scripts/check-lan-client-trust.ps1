@@ -50,6 +50,16 @@ if (!$basicConstraints.Count -or !$basicConstraints[0].CertificateAuthority) {
   throw "The certificate does not contain a CA Basic Constraints extension."
 }
 
+$now = Get-Date
+$notBefore = [datetime]$certificate.NotBefore
+$notAfter = [datetime]$certificate.NotAfter
+if ($notBefore -gt $now) {
+  throw "The LAN CA certificate is not yet valid (NotBefore: $($notBefore.ToString('o')))."
+}
+if ($notAfter -lt $now) {
+  throw "The LAN CA certificate has expired (NotAfter: $($notAfter.ToString('o')))."
+}
+
 try {
   $trustedRoots = @(Get-ChildItem -LiteralPath "Cert:\CurrentUser\Root" -ErrorAction Stop)
 } catch {
@@ -63,6 +73,8 @@ $isInstalled = @($trustedRoots | Where-Object {
 Write-Output "LAN client CA trust preflight (read-only)"
 Write-Output "Expected SHA-256 fingerprint: MATCH"
 Write-Output "Certificate is a CA: YES"
+$notAfterText = $notAfter.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+Write-Output "Certificate NotAfter (local): $notAfterText"
 if ($isInstalled) {
   Write-Output "Current-user trusted-root store: ALREADY INSTALLED"
 } else {

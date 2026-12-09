@@ -55,13 +55,19 @@ function New-ItemProperty { Invoke-LanTrustMutation "New-ItemProperty" }
 function New-LanTrustMock {
   param(
     [bool]$IsCa = $true,
-    [bool]$Installed = $true
+    [bool]$Installed = $true,
+    [datetime]$NotBefore,
+    [datetime]$NotAfter
   )
+  if (!$PSBoundParameters.ContainsKey("NotBefore")) { $NotBefore = (Get-Date).AddDays(-1) }
+  if (!$PSBoundParameters.ContainsKey("NotAfter")) { $NotAfter = (Get-Date).AddDays(1) }
   $thumbprint = "1234567890ABCDEF1234567890ABCDEF12345678"
   $basicConstraints = [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($IsCa, $false, 0, $true)
   $certificate = [pscustomobject]@{
     Thumbprint = $thumbprint
     Extensions = @($basicConstraints)
+    NotBefore = $NotBefore
+    NotAfter = $NotAfter
   }
   $trustedRoots = if ($Installed) { @([pscustomobject]@{ Thumbprint = $thumbprint.ToLowerInvariant() }) } else { @() }
   return @{
@@ -136,11 +142,30 @@ try {
   Assert-LanTrustFixture ($installedMock.StorePath -ceq "Cert:\CurrentUser\Root") "Trust check queried a store other than CurrentUser\Root."
   Assert-LanTrustFixture ($installed.Output -match "Expected SHA-256 fingerprint: MATCH") "A matching fingerprint was not reported."
   Assert-LanTrustFixture ($installed.Output -match "Certificate is a CA: YES") "CA Basic Constraints was not reported."
+  $expectedNotAfter = $installedMock.Certificate.NotAfter.ToString("yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture)
+  Assert-LanTrustFixture ($installed.Output -match "NotAfter" -and $installed.Output.Contains($expectedNotAfter)) "A valid CA's NotAfter date was not reported in invariant format."
   Assert-LanTrustFixture ($installed.Output -match "Current-user trusted-root store: ALREADY INSTALLED") "An installed CA was not reported."
   Assert-LanTrustFixture ($installed.Output -match "does not prove another device trusts the CA or that the LAN is reachable") "Output overclaimed peer trust or LAN reachability."
   Assert-Calls $installed.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "matching installed CA"
   Assert-NoTrustWrites $installed.Calls
-  Write-Host "PASS matching CA fingerprint is reported installed using read-only store inspection"
+  Write-Host "PASS valid matching CA reports NotAfter and continues read-only store inspection"
+
+  $now = Get-Date
+  $expiredMock = New-LanTrustMock -NotBefore $now.AddDays(-10) -NotAfter $now.AddDays(-1)
+  $expired = Invoke-LanTrustCheck $expiredMock $temporaryCertificatePath $fingerprint
+  Assert-LanTrustFixture ($expired.Failure -match "(?i)expir") "An expired matching CA was not rejected clearly."
+  Assert-Calls $expired.Calls @("Get-FileHash", "Get-PfxCertificate") "expired matching CA"
+  Assert-LanTrustFixture ([string]::IsNullOrEmpty($expired.StorePath)) "An expired CA reached the current-user trust store."
+  Assert-NoTrustWrites $expired.Calls
+  Write-Host "PASS expired matching CA fails before trust-store access"
+
+  $notYetValidMock = New-LanTrustMock -NotBefore $now.AddDays(1) -NotAfter $now.AddDays(10)
+  $notYetValid = Invoke-LanTrustCheck $notYetValidMock $temporaryCertificatePath $fingerprint
+  Assert-LanTrustFixture ($notYetValid.Failure -match "(?i)(not yet valid|not valid yet|before it is valid)") "A not-yet-valid matching CA was not rejected clearly."
+  Assert-Calls $notYetValid.Calls @("Get-FileHash", "Get-PfxCertificate") "not-yet-valid matching CA"
+  Assert-LanTrustFixture ([string]::IsNullOrEmpty($notYetValid.StorePath)) "A not-yet-valid CA reached the current-user trust store."
+  Assert-NoTrustWrites $notYetValid.Calls
+  Write-Host "PASS not-yet-valid matching CA fails before trust-store access"
 
   $notInstalledMock = New-LanTrustMock -Installed $false
   $notInstalled = Invoke-LanTrustCheck $notInstalledMock $temporaryCertificatePath $fingerprint.ToLowerInvariant()

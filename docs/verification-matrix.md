@@ -38,7 +38,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Check a LAN CA fingerprint and current-user trust-store presence without changing certificate trust | **AUTOMATED — PowerShell mock fixture 9/9 PASS on Windows PowerShell 5.1 and PowerShell 7** | `scripts/test-check-lan-client-trust.ps1` covers a matching CA already installed or not installed, manual-import guidance, SHA-256 mismatch before store access, malformed fingerprint, missing file, certificate parse failure, non-CA input, store-read failure, and a static check for certificate-store mutation commands. These are mocked Windows reads; actual CurrentUser root-store state, a second PC's certificate trust and LAN reachability were NOT VERIFIED. |
+| Check a LAN CA fingerprint, validity window and current-user trust-store presence without changing certificate trust | **AUTOMATED — PowerShell mock fixture 11/11 PASS on Windows PowerShell 5.1 and PowerShell 7** | `scripts/test-check-lan-client-trust.ps1` covers a currently valid matching CA reporting its `NotAfter` and proceeding to read-only trust-store inspection, expired and not-yet-valid matching CAs failing before store access, a matching CA already installed or not installed, manual-import guidance, SHA-256 mismatch before store access, malformed fingerprint, missing file, certificate parse failure, non-CA input, store-read failure, and a static check for certificate-store mutation commands. These are mocked Windows reads; actual CurrentUser root-store state, a second PC's certificate trust and LAN reachability were NOT VERIFIED. |
 
 ## 2026-12-09 hide consumed or unavailable assist codes
 
