@@ -6,11 +6,11 @@
 |---|---|---|
 | Keep signaling reachability accurate when either device refresh request succeeds | **AUTOMATED — focused tests and production build PASS; independent review PASS** | Manual refresh and polling set the status from heartbeat/list success together: either success means signaling/API reachable; only two failures mean unreachable. The UI labels explicitly identify signaling. Device presence merge, list-failure cache behavior, account/device guards and refresh-epoch stale-result handling remain unchanged. `node --test src/deviceRefreshStatus.test.ts src/devicePresence.test.ts src/signaling.test.ts src/serverSwitch.test.ts src/mobileInput.test.ts` passes 47/47; `npm run build` passes. Independent review found no blocking issues. This status says nothing about video, P2P or TURN reachability. |
 
-## 2026-12-09 self-hosted legacy PostgreSQL role preflight
+## 2026-12-09 self-hosted PostgreSQL role and credential preflight
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Detect missing migration/runtime roles before normal self-hosted migration startup | **AUTOMATED — Docker-mock fixture and PowerShell parsing PASS** | `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` passes all default/custom path, existing phase-failure, missing-role, query-failure, malformed/extra-output and secret-redaction fixtures. PowerShell AST parsing and `git diff --check` pass. The preflight runs after PostgreSQL health and before signaling build/migration, performs only a bounded read-only `pg_roles` query over container-local TCP, and fails closed. It confirms role existence only, not role-password validity. Docker Desktop's Linux engine was unavailable, so actual PostgreSQL volume/credential state and the explicit legacy-volume upgrade remain NOT VERIFIED. |
+| Detect missing migration/runtime roles and role connection failures before normal self-hosted startup | **AUTOMATED — Docker-mock fixture and PowerShell parsing PASS** | `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` covers default/custom path handling, phase order/fail-fast, missing roles, bootstrap/query unavailability, malformed output, migration/runtime login-probe failures and secret redaction. The preflight runs after PostgreSQL health and before signaling build/migration; it uses bounded, container-local TCP `psql` checks with read-only settings. Fixed diagnostic tokens distinguish missing roles, role connection failures and an unavailable check; database passwords remain container environment values, not host Docker arguments. Docker Desktop's Linux engine was unavailable; actual PostgreSQL volume state, role connection and the explicit legacy-volume upgrade remain NOT VERIFIED. |
 
 ## 2026-12-09 same-service address no-op
 

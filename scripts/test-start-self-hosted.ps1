@@ -62,6 +62,8 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
       Assert-StartFixture ($scriptArgument -match "(?i)\bpsql\b" -and $scriptArgument -match "(?i)\bpg_roles\b") "The role preflight must query PostgreSQL roles using psql."
       Assert-StartFixture ($scriptArgument -match "PGCONNECT_TIMEOUT" -and $scriptArgument -match "statement_timeout" -and $scriptArgument -match "default_transaction_read_only=on") "The role preflight omitted bounded or read-only query settings."
       Assert-StartFixture ($scriptArgument -match "--host=127\.0\.0\.1") "The role preflight must use a bounded TCP connection to the PostgreSQL container."
+      Assert-StartFixture ([regex]::IsMatch($scriptArgument, 'PGPASSWORD="\$2" psql --host=127\.0\.0\.1 --username="\$1".*?--command=''SELECT 1''', [System.Text.RegularExpressions.RegexOptions]::Singleline)) "The role credentials must be supplied through the container process environment for a read-only login probe."
+      Assert-StartFixture ($scriptArgument -match 'probe_role "\$MIGRATION_DB_USER" "\$MIGRATION_DB_PASSWORD"' -and $scriptArgument -match 'probe_role "\$SIGNALING_DB_USER" "\$SIGNALING_DB_PASSWORD"') "The preflight omitted one of the configured migration/runtime credential probes."
       Assert-StartFixture ($scriptArgument -notmatch "(?i)10-remoteassist-roles\.sh|upgrade-postgres-roles|\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|CALL)\b") "The startup preflight must inspect roles without provisioning or upgrading them."
     }
     "build" {
@@ -117,6 +119,9 @@ function global:docker {
     $mockOutput = $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT
     if ($mockOutput -ceq "remoteassist_roles_ready") { Write-Output "remoteassist_roles_ready" }
     elseif ($mockOutput -ceq "remoteassist_roles_missing") { Write-Output "remoteassist_roles_missing" }
+    elseif ($mockOutput -ceq "remoteassist_migration_credentials_invalid") { Write-Output "remoteassist_migration_credentials_invalid" }
+    elseif ($mockOutput -ceq "remoteassist_runtime_credentials_invalid") { Write-Output "remoteassist_runtime_credentials_invalid" }
+    elseif ($mockOutput -ceq "remoteassist_preflight_unavailable") { Write-Output "remoteassist_preflight_unavailable" }
     elseif ($mockOutput -ceq "multiple_lines") { Write-Output "remoteassist_roles_ready"; Write-Output "unexpected diagnostic" }
     elseif ($mockOutput -ceq "blank_line") { Write-Output "remoteassist_roles_ready"; Write-Output "" }
     elseif ($mockOutput -ne "") { Write-Output $mockOutput }
@@ -128,7 +133,7 @@ function global:docker {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $wrapperSource -Destination $wrapperFixture
-  [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_LOG = $logPath
@@ -236,6 +241,31 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ($null -ne $multipleLinesAccepted.Failure) "The role preflight accepted multiple status lines."
   Assert-StartFixture (@($multipleLinesAccepted.Calls | Where-Object kind -CEQ "docker" | Where-Object { (Get-StartFixturePhase @($_.arguments)) -in @("build", "migrate", "services") }).Count -eq 0) "Multiple preflight status lines allowed a later startup phase."
   Write-Host "PASS multiple preflight status lines are rejected"
+
+  foreach ($case in @(
+    @{ Name = "invalid migration credentials"; Output = "remoteassist_migration_credentials_invalid"; ExpectedClass = "migration" },
+    @{ Name = "invalid runtime credentials"; Output = "remoteassist_runtime_credentials_invalid"; ExpectedClass = "runtime" },
+    @{ Name = "credential probe unavailable"; Output = "remoteassist_preflight_unavailable"; ExpectedClass = "unavailable" }
+  )) {
+    $credentialResult = Invoke-StartFixture -PreflightOutput $case.Output
+    Assert-StartFixture ($null -ne $credentialResult.Failure) "The wrapper accepted the '$($case.Name)' preflight result."
+    $credentialDocker = @($credentialResult.Calls | Where-Object kind -CEQ "docker")
+    $credentialPhases = @($credentialDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+    Assert-StartFixture (($credentialPhases -join ",") -ceq "postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    $credentialTranscript = [string]::Join("`n", [string[]]$credentialResult.Output) + [string]$credentialResult.Failure.Exception.Message
+    Assert-StartFixture (!$credentialTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight output exposed a database credential."
+    $credentialDockerLog = [System.IO.File]::ReadAllText($logPath)
+    Assert-StartFixture (!$credentialDockerLog.Contains($syntheticSecret)) "The '$($case.Name)' Docker argument log exposed a database credential."
+    if ($case.ExpectedClass -ceq "migration") {
+      Assert-StartFixture ($credentialTranscript -match "migration database role could not connect" -and $credentialTranscript -match "MIGRATION_DB_USER") "Migration connection failure was not classified accurately."
+    } elseif ($case.ExpectedClass -ceq "runtime") {
+      Assert-StartFixture ($credentialTranscript -match "runtime database role could not connect" -and $credentialTranscript -match "SIGNALING_DB_USER") "Runtime connection failure was not classified accurately."
+    } else {
+      Assert-StartFixture ($credentialTranscript -match "preflight could not complete") "Bootstrap/credential probe failure was not classified as unavailable."
+      Assert-StartFixture ($credentialTranscript -notmatch "upgrade-postgres-roles\.ps1|role could not authenticate") "An unavailable database probe was misclassified."
+    }
+    Write-Host "PASS '$($case.Name)' fails closed with a redacted diagnostic"
+  }
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {
