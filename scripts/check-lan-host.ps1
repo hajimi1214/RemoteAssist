@@ -55,7 +55,18 @@ $firewallProfiles = @(Get-ReadOnlyQueryResult -Description "active-store firewal
   Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop
 })
 $listeners = Get-ReadOnlyQueryResult -Description "TCP listeners" -Query {
-  Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction Stop
+  try {
+    Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction Stop
+  } catch {
+    $errorIdParts = @($_.FullyQualifiedErrorId -split ',')
+    if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -and
+      $errorIdParts.Count -ge 2 -and
+      $errorIdParts[0] -ceq "CmdletizationQuery_NotFound" -and
+      $errorIdParts[1] -ceq "Get-NetTCPConnection") {
+      return
+    }
+    throw
+  }
 }
 $listeners = @($listeners | Where-Object { [int]$_.LocalPort -in $ports })
 $rules = Get-ReadOnlyQueryResult -Description "enabled active-store inbound firewall rules" -Query {

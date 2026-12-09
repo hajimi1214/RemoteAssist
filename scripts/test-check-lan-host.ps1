@@ -34,6 +34,16 @@ function Get-NetTCPConnection {
   param([string]$State, [int[]]$LocalPort)
   Add-LanMockCall "Get-NetTCPConnection"
   $global:lanMock.LastRequestedPorts = @($LocalPort)
+  if ($global:lanMock.ListenerFailure -ceq "NotFound") {
+    $exception = [System.Management.Automation.ItemNotFoundException]::new("No MSFT_NetTCPConnection objects were found for the requested listening ports.")
+    $errorRecord = [System.Management.Automation.ErrorRecord]::new(
+      $exception,
+      "CmdletizationQuery_NotFound,Get-NetTCPConnection",
+      [System.Management.Automation.ErrorCategory]::ObjectNotFound,
+      $null
+    )
+    $PSCmdlet.ThrowTerminatingError($errorRecord)
+  }
   if ($global:lanMock.FailCommand -ceq "Get-NetTCPConnection") { throw "synthetic listener query failure" }
   $global:lanMock.Listeners
 }
@@ -101,6 +111,7 @@ function New-LanMockData {
     AddressFilters = @{}
     Processes = @{}
     LastRequestedPorts = @()
+    ListenerFailure = ""
     FailCommand = ""
   }
 }
@@ -219,6 +230,23 @@ try {
   Assert-LanFixture ($missingResult.Output -match "optional download port 8090: NO LISTENER") "A missing optional download listener was not classified."
   Assert-NoLanWrites $missingResult.Calls
   Write-Host "PASS missing HTTPS and download listeners are identified"
+
+  $notFoundMock = New-LanMockData
+  $notFoundMock.ListenerFailure = "NotFound"
+  $notFoundResult = Invoke-LanDiagnostic $notFoundMock @{ HttpsPort = 8443; DownloadPort = 8090 }
+  Assert-LanFixture ($null -eq $notFoundResult.Failure) "A native no-listener error was not classified as an empty listener result: $($notFoundResult.Failure)"
+  Assert-LanFixture ($notFoundResult.Output -match "HTTPS signaling port 8443: NO LISTENER") "A native no-listener error did not report the HTTPS port as unbound."
+  Assert-LanFixture ($notFoundResult.Output -match "optional download port 8090: NO LISTENER") "A native no-listener error did not report the download port as unbound."
+  Assert-LanFixture ($notFoundMock.Calls -contains "Get-NetFirewallRule") "The diagnostic stopped before completing firewall observations after a native no-listener result."
+  Assert-NoLanWrites $notFoundMock.Calls
+  Write-Host "PASS native CmdletizationQuery_NotFound is reported as no listener while diagnostics continue"
+
+  $listenerFailureMock = New-LanMockData
+  $listenerFailureMock.FailCommand = "Get-NetTCPConnection"
+  $listenerFailure = Invoke-LanDiagnostic $listenerFailureMock @{ HttpsPort = 8443 }
+  Assert-LanFixture ($listenerFailure.Failure -match "Could not read TCP listeners") "A non-NotFound listener-query failure was not surfaced."
+  Assert-NoLanWrites $listenerFailure.Calls
+  Write-Host "PASS unexpected TCP listener-query failures still fail the diagnostic"
 
   $profileFailureMock = New-LanMockData
   $profileFailureMock.FailCommand = "Get-NetConnectionProfile"
