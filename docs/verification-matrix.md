@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 direct-host incoming-request polling backoff
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Reduce repeated same-account host polling load while signaling requests fail | **AUTOMATED — polling-delay unit tests and production build PASS** | `node --test src/directHostPolling.test.ts` covers delays of 2.5, 5, 10 and 20 seconds, then a 30-second cap including larger failure counts. In `useDirectHost`, each settled poll schedules only one next timer; any successful query, including an empty result, resets the next delay to 2.5 seconds. Existing authorization, session cleanup and disposed/device-change guards are unchanged. Hook timer ordering, recovery with a live service and two-device behavior were NOT VERIFIED by this pure-function test. |
+
 ## 2026-12-09 client signaling shutdown recovery hint
 
 | Area | Status | Evidence and limits |

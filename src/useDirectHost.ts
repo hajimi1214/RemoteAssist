@@ -11,6 +11,7 @@ import { nativeDesktop } from "./platform";
 import { waitForDirectHostReady } from "./sessionLifecycle";
 import { markDirectHostInactive, stopDirectHostSession } from "./directHostCleanup";
 import { directHostCleanupRetries } from "./directHostCleanupRetry";
+import { nextDirectHostPollDelay } from "./directHostPolling";
 
 type RunningSession = {
   pending: DirectPending;
@@ -54,6 +55,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     switchingRef.current = false;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutivePollFailures = 0;
     let current: RunningSession | undefined;
     let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
@@ -155,10 +157,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       try {
         if (!switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !directHostCleanupRetries.hasPending() && !current && latest.current) {
           const pending = await signaling.incomingDevices(latest.current.accessToken, device.id);
+          consecutivePollFailures = 0;
           if (!disposed && !switchingRef.current && !nativeClearFailedRef.current && !nativeClearPendingRef.current && !directHostCleanupRetries.hasPending() && !current && pending.length) void begin(pending[0]);
         }
-      } catch { /* The native lease and session websocket remain fail-closed. */ }
-      finally { if (!disposed) timer = setTimeout(() => void poll(), 2500); }
+      } catch {
+        consecutivePollFailures++;
+        /* The native lease and session websocket remain fail-closed. */
+      } finally {
+        if (!disposed) timer = setTimeout(() => void poll(), nextDirectHostPollDelay(consecutivePollFailures));
+      }
     };
     void poll();
     return () => { disposed = true; clearTimeout(timer); stopInBackground(); };
