@@ -81,6 +81,16 @@ The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop s
 
 Both modes only stop the selected Compose services. They do not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
 
+## Restart selected services
+
+Restart one or more runtime services without rebuilding images or running migrations. For example:
+
+```powershell
+.\scripts\restart-self-hosted.ps1 -Service signaling
+```
+
+Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helper uses `deploy/.env` and `deploy/docker-compose.yml` by default; pass `-EnvFile` and `-ComposeFile` to select another deployment, with relative paths resolved from the repository root. Restarting `signaling` interrupts active sessions, and clients must create or join a new session. A successful command confirms that Compose accepted the restart request; it does not confirm service health.
+
 ## Upgrade
 
 Before upgrading, compare the variable names in the selected env file with the current template. The read-only helper reports added, removed, and duplicate key names only; it does not display values or migrate the file. Review every reported change manually, preserve the deployment's existing credentials, and add required settings deliberately. With the default deployment files, run:
