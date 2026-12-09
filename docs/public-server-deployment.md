@@ -87,6 +87,13 @@ First make and verify an encrypted backup, retain a copy of the current `deploy/
 .\scripts\upgrade-postgres-roles.ps1
 ```
 
+The upgrade command defaults to `deploy/docker-compose.yml`. If the deployment uses a different Compose file, pass it explicitly; relative paths are resolved from the repository root. The selected file is used by both configuration validation and every subsequent Compose inspection, stop, PostgreSQL recreation, role migration, and signaling migrator command. The script checks that the env and Compose files exist before calling Docker or changing services. For a deployment stored under `tenants\legacy`, for example:
+
+```powershell
+.\scripts\verify-deploy-config.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
+.\scripts\upgrade-postgres-roles.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
+```
+
 The upgrade script safely stops signaling if it is running, recreates only the PostgreSQL service with the updated environment, applies the idempotent role/schema ownership and ACL setup to the existing database, then builds and runs the one-shot migrator. It returns success only after the migration command succeeds. Provisioning changes the target database's `PUBLIC CREATE/TEMP` grants and takes ownership of approved relations in `public`; it refuses unrelated schemas, relations, indexes, routines, types, collations and large objects. Use a database and PostgreSQL cluster dedicated to RemoteAssist. Leave signaling stopped if any step fails; fix the reported condition or restore the retained configuration and backup before proceeding.
 
 After successful role migration, start and check the remaining services:

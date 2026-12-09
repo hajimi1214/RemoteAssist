@@ -1,5 +1,6 @@
 param(
-  [string]$EnvFile = ""
+  [string]$EnvFile = "",
+  [string]$ComposeFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,13 +11,20 @@ if ([string]::IsNullOrWhiteSpace($EnvFile)) {
 } elseif (!(Split-Path -IsAbsolute $EnvFile)) {
   $EnvFile = Join-Path $root $EnvFile
 }
-$composeFile = Join-Path $root "deploy\docker-compose.yml"
+$EnvFile = [System.IO.Path]::GetFullPath($EnvFile)
+if ([string]::IsNullOrWhiteSpace($ComposeFile)) {
+  $ComposeFile = Join-Path $root "deploy\docker-compose.yml"
+} elseif (!(Split-Path -IsAbsolute $ComposeFile)) {
+  $ComposeFile = Join-Path $root $ComposeFile
+}
+$ComposeFile = [System.IO.Path]::GetFullPath($ComposeFile)
 $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
+if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
 if (!$docker) { throw "Docker CLI was not found." }
 
-& (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $EnvFile
+& (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $EnvFile -ComposeFile $ComposeFile
 if ($LASTEXITCODE -ne 0) { throw "Deployment configuration validation failed (exit $LASTEXITCODE)." }
 
 . (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
@@ -25,7 +33,7 @@ if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
   throw "Role upgrade must target POSTGRES_DB, not a separate recovery database."
 }
 
-$composeArguments = @("compose", "--env-file", $EnvFile, "-f", $composeFile)
+$composeArguments = @("compose", "--env-file", $EnvFile, "-f", $ComposeFile)
 $signalingContainer = & $docker.Source @composeArguments ps --quiet signaling
 if ($LASTEXITCODE -ne 0) { throw "Could not inspect the Compose signaling service (exit $LASTEXITCODE)." }
 if ($signalingContainer) {

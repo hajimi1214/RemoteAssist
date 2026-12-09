@@ -97,6 +97,29 @@ function Assert-MaintenancePathRejected([scriptblock]$Action, [string]$MissingPa
   Write-Host "PASS $CaseName rejects the missing path before Docker operations"
 }
 
+function Assert-RoleUpgradeComposeFlow([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile) {
+  $composeEvents = @($Events | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "compose" })
+  $phases = @()
+  foreach ($event in $composeEvents) {
+    $arguments = @($event.args | ForEach-Object { [string]$_ })
+    $envIndex = [Array]::IndexOf($arguments, "--env-file")
+    $composeIndex = [Array]::IndexOf($arguments, "-f")
+    if ($envIndex -lt 0 -or $envIndex + 1 -ge $arguments.Count -or $arguments[$envIndex + 1] -cne $ExpectedEnvFile) { throw "Role upgrade did not consistently use its selected env file." }
+    if ($composeIndex -lt 0 -or $composeIndex + 1 -ge $arguments.Count -or $arguments[$composeIndex + 1] -cne $ExpectedComposeFile) { throw "Role upgrade did not consistently use its selected Compose file." }
+    $joined = "`n" + [string]::Join("`n", $arguments) + "`n"
+    if ($joined.Contains("`nconfig`n")) { $phases += "config" }
+    elseif ($joined.Contains("`nps`n--quiet`nsignaling`n")) { $phases += "inspect-signaling" }
+    elseif ($joined.Contains("`nstop`nsignaling`n")) { $phases += "stop-signaling" }
+    elseif ($joined.Contains("`nup`n-d`n--force-recreate`n--wait`npostgres`n")) { $phases += "recreate-postgres" }
+    elseif ($joined.Contains("`nexec`n-T`npostgres`nsh`n/docker-entrypoint-initdb.d/10-remoteassist-roles.sh`n")) { $phases += "upgrade-roles" }
+    elseif ($joined.Contains("`nbuild`nsignaling-migrate`n")) { $phases += "build-migrator" }
+    elseif ($joined.Contains("`nrun`n--rm`n--no-deps`nsignaling-migrate`n")) { $phases += "migrate" }
+    else { throw "Role upgrade issued an unexpected Compose phase: $($arguments -join ' ')" }
+  }
+  $expected = "config,inspect-signaling,stop-signaling,recreate-postgres,upgrade-roles,build-migrator,migrate"
+  if (($phases -join ",") -cne $expected) { throw "Unexpected role-upgrade phase order. Expected '$expected'; got '$($phases -join ',')'." }
+}
+
 function Assert-OnlyMaintenancePreflight([object[]]$Events) {
   foreach ($event in $Events) {
     $arguments = @($event.args | ForEach-Object { [string]$_ })
@@ -412,7 +435,7 @@ func main() {
         os.Exit(64)
     }
     if strings.Contains(arguments, "ps\n--quiet\nsignaling") {
-        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" { fmt.Fprintln(os.Stdout, mockSignalingID) }
+        if mode == "restore-signaling-active" || mode == "restore-recovery-database-active" || mode == "upgrade-roles" { fmt.Fprintln(os.Stdout, mockSignalingID) }
         return
     }
     if strings.Contains(arguments, "ps\n--quiet\npostgres") {
@@ -444,10 +467,27 @@ func main() {
         return
     }
     if strings.Contains(strings.Join(os.Args[1:], "\n"), "10-remoteassist-roles.sh") {
+        if mode == "upgrade-roles" { return }
         database := "remoteassist_restore-v2"
         if mode == "restore-current-database" || mode == "restore-current-database-signal-exited" || mode == "restore-current-database-signal-dead" { database = "remoteassist" }
         require("REMOTEASSIST_TARGET_DATABASE=" + database, "role provisioning target database environment")
         return
+    }
+    if mode == "upgrade-roles" {
+        for _, command := range [][]string{
+            {"stop", "signaling"},
+            {"up", "-d", "--force-recreate", "--wait", "postgres"},
+            {"build", "signaling-migrate"},
+            {"run", "--rm", "--no-deps", "signaling-migrate"},
+        } {
+            matched := true
+            for _, part := range command {
+                found := false
+                for _, argument := range os.Args[1:] { if argument == part { found = true; break } }
+                if !found { matched = false; break }
+            }
+            if matched { return }
+        }
     }
     if mode == "backup" || mode == "backup-failure" || mode == "backup-wait" || mode == "backup-copy-missing" {
         require("BACKUP_DATABASE="+readFixtureSettings()["POSTGRES_DB"], "backup database environment")
@@ -487,6 +527,11 @@ func main() {
         if mode == "restore-failure" { fmt.Fprintln(os.Stderr, "mock archive restore failure"); os.Exit(10) }
         fmt.Fprintln(os.Stdout, "mock transactional archive restore accepted")
         return
+    }
+    if mode == "upgrade-roles" {
+        for _, command := range []string{"stop\nsignaling", "up\n-d\n--force-recreate\n--wait\npostgres", "build\nsignaling-migrate", "run\n--rm\n--no-deps\nsignaling-migrate"} {
+            if strings.Contains("\n"+arguments+"\n", "\n"+command+"\n") { return }
+        }
     }
     fmt.Fprintln(os.Stderr, "unsupported mock Docker mode")
     os.Exit(64)
@@ -627,6 +672,7 @@ try {
   $previousDockerArchiveCache = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", "Process")
   $previousComposeEnvironment = @{}
   $fallbackRoot = $null
+  $roleUpgradeRoot = $null
   try {
     Push-Location $mockRoot
     try {
@@ -667,6 +713,50 @@ try {
       $previousComposeEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
       Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
     }
+
+    $roleUpgradeRoot = Join-Path $fixtureDirectory ".role-upgrade-root-$([Guid]::NewGuid().ToString('N'))"
+    $roleUpgradeScriptsPath = Join-Path $roleUpgradeRoot "scripts"
+    $roleUpgradeComposePath = Join-Path $roleUpgradeRoot ".local\postgres-maintenance-test\role-upgrade-compose.yml"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $roleUpgradeComposePath), $roleUpgradeScriptsPath | Out-Null
+    [System.IO.File]::WriteAllText($roleUpgradeComposePath, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+    $relativeRoleUpgradeComposePath = ".local\postgres-maintenance-test\role-upgrade-compose.yml"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "upgrade-roles"
+    [System.IO.File]::WriteAllText($mockArgumentsPath, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "upgrade-postgres-roles.ps1") -Destination $roleUpgradeScriptsPath
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $roleUpgradeScriptsPath
+    $roleUpgradeCapturePath = Join-Path $fixtureDirectory "role-upgrade-verify-capture.json"
+    $previousRoleUpgradeEnvFile = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_ENV_FILE", "Process")
+    $previousRoleUpgradeComposeFile = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_COMPOSE_FILE", "Process")
+    $previousRoleUpgradeCapturePath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_CAPTURE", "Process")
+    $env:REMOTEASSIST_TEST_ROLE_ENV_FILE = [System.IO.Path]::GetFullPath($temporaryDeployEnv)
+    $env:REMOTEASSIST_TEST_ROLE_COMPOSE_FILE = [System.IO.Path]::GetFullPath($roleUpgradeComposePath)
+    $env:REMOTEASSIST_TEST_ROLE_CAPTURE = $roleUpgradeCapturePath
+    $verifyDeployStub = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "")
+$ErrorActionPreference = "Stop"
+$captured = @{ EnvFile = [System.IO.Path]::GetFullPath($EnvFile); ComposeFile = [System.IO.Path]::GetFullPath($ComposeFile) }
+[System.IO.File]::WriteAllText($env:REMOTEASSIST_TEST_ROLE_CAPTURE, ($captured | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+if ($captured.EnvFile -cne $env:REMOTEASSIST_TEST_ROLE_ENV_FILE -or $captured.ComposeFile -cne $env:REMOTEASSIST_TEST_ROLE_COMPOSE_FILE) { throw "Role upgrade passed different paths to deployment validation." }
+$docker = Get-Command docker.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$null = & $docker.Source compose --project-directory (Join-Path $projectRoot "deploy") --env-file $EnvFile -f $ComposeFile --profile maintenance config --format json
+if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $LASTEXITCODE)." }
+'@
+    [System.IO.File]::WriteAllText((Join-Path $roleUpgradeScriptsPath "verify-deploy-config.ps1"), $verifyDeployStub, [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $roleUpgradeScriptsPath "upgrade-postgres-roles.ps1") -EnvFile $temporaryDeployEnv -ComposeFile $relativeRoleUpgradeComposePath
+    if ($LASTEXITCODE -ne 0) { throw "Existing-volume role-upgrade wrapper rejected the selected Compose file." }
+    $roleUpgradeValidationPaths = Get-Content -LiteralPath $roleUpgradeCapturePath -Raw | ConvertFrom-Json
+    if ($roleUpgradeValidationPaths.EnvFile -cne [System.IO.Path]::GetFullPath($temporaryDeployEnv) -or $roleUpgradeValidationPaths.ComposeFile -cne [System.IO.Path]::GetFullPath($roleUpgradeComposePath)) {
+      throw "Role-upgrade deployment validation did not capture the selected env and Compose paths."
+    }
+    $roleUpgradeEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-RoleUpgradeComposeFlow $roleUpgradeEvents ([System.IO.Path]::GetFullPath($temporaryDeployEnv)) ([System.IO.Path]::GetFullPath($roleUpgradeComposePath))
+    $beforeMissingRoleUpgrade = [System.IO.File]::ReadAllText($mockArgumentsPath)
+    $missingRoleUpgradeCompose = Join-Path $fixtureDirectory "missing-role-upgrade-compose.yml"
+    Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "upgrade-postgres-roles.ps1") -EnvFile $temporaryDeployEnv -ComposeFile $missingRoleUpgradeCompose } "Docker Compose file not found"
+    if ([System.IO.File]::ReadAllText($mockArgumentsPath) -cne $beforeMissingRoleUpgrade) { throw "Role-upgrade wrapper invoked Docker before rejecting the missing Compose file." }
+    Write-Host "PASS existing-volume role upgrade validates and applies the same custom Compose file through its ordered migration phases"
 
     function Assert-MaintenanceConfigurationRejected([string]$Name, [string]$ExpectedMessage, [string]$Mode = "") {
       $newOutputDirectory = Join-Path $fixtureDirectory "rejected-config-output"
@@ -1324,6 +1414,9 @@ try {
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_SECRET_MARKER", $previousDockerSecretMarker, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_SENTINEL", $previousDockerBackupSentinel, "Process")
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", $previousDockerArchiveCache, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_ENV_FILE", $previousRoleUpgradeEnvFile, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_COMPOSE_FILE", $previousRoleUpgradeComposeFile, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_ROLE_CAPTURE", $previousRoleUpgradeCapturePath, "Process")
     foreach ($name in $previousComposeEnvironment.Keys) {
       if ($null -eq $previousComposeEnvironment[$name]) {
         Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
@@ -1332,6 +1425,15 @@ try {
       }
     }
     Remove-Item -LiteralPath $temporaryDeployEnv -Force -ErrorAction SilentlyContinue
+    if ($roleUpgradeRoot -and (Test-Path -LiteralPath $roleUpgradeRoot)) {
+      $resolvedRoleUpgradeRoot = [System.IO.Path]::GetFullPath($roleUpgradeRoot)
+      $resolvedFixtureDirectory = [System.IO.Path]::GetFullPath($fixtureDirectory).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+      if (!$resolvedRoleUpgradeRoot.StartsWith($resolvedFixtureDirectory, [StringComparison]::OrdinalIgnoreCase) -or
+          (Split-Path -Leaf $resolvedRoleUpgradeRoot) -notmatch '^\.role-upgrade-root-[0-9a-f]{32}$') {
+        throw "Refusing to remove the role-upgrade fixture outside its owned temporary root."
+      }
+      Remove-Item -LiteralPath $resolvedRoleUpgradeRoot -Recurse -Force
+    }
     if ($fallbackRoot -and (Test-Path -LiteralPath $fallbackRoot)) { Remove-Item -LiteralPath $fallbackRoot -Recurse -Force }
   }
 

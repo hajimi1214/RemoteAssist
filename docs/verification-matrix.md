@@ -5,6 +5,7 @@
 | Area | Status | Evidence and limits |
 |---|---|---|
 | Select env and Compose files for PostgreSQL backup and restore | **AUTOMATED — `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` PASS (exit 0)** | The Docker CLI mock fixture verifies default paths, backup with repository-relative env and absolute Compose paths, restore with absolute env and repository-relative Compose paths, and all four missing-file cases before Docker calls or backup-output creation. Existing maintenance assertions also pass. Selected paths continue through Compose-rendered database checks and runtime PostgreSQL/signaling container checks. No real Docker/PostgreSQL operation or multi-deployment environment has been verified for this change. |
+| Select a Compose file for upgrading roles on an existing PostgreSQL volume | **AUTOMATED — `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` PASS (exit 0)** | The Docker CLI mock fixture confirms that the selected relative Compose path resolves to the same absolute file passed to deployment validation and every role-upgrade phase, in order; a missing Compose file is rejected before any Docker call. Real Docker/PostgreSQL migration of an existing volume remains NOT VERIFIED. |
 
 ## 2026-12-09 touchpad cursor sensitivity
 
