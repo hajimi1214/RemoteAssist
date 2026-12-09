@@ -86,7 +86,14 @@ This is a preview and does not change files. To apply the same plan, add `-Apply
 .\scripts\prune-postgres-backups.ps1 -Keep 10 -Apply
 ```
 
-The pruner only considers default-named archives in `.local` that have a matching `.sha256` sidecar whose checksum verifies. It retains the newest requested number of valid archives and removes older excess archives together with their sidecars only when `-Apply` is specified. Missing, malformed or mismatched checksums, active backup locks, orphan sidecars, custom-named backups and temporary files are skipped. Existing `.lock` marker files are retained. Copy backups you need to keep to an access-restricted, encrypted location before applying cleanup.
+To use a different existing backup directory, pass `-BackupDirectory`; relative paths are resolved from the repository root. For example, preview then apply cleanup in `D:\RemoteAssistBackups`:
+
+```powershell
+.\scripts\prune-postgres-backups.ps1 -BackupDirectory D:\RemoteAssistBackups -Keep 10
+.\scripts\prune-postgres-backups.ps1 -BackupDirectory D:\RemoteAssistBackups -Keep 10 -Apply
+```
+
+The selected directory must already exist. If `-BackupDirectory` is omitted, the pruner continues to use the repository's ignored `.local` directory. It only considers default-named archives in that directory that have a matching `.sha256` sidecar whose checksum verifies. It retains the newest requested number of valid archives and removes older excess archives together with their sidecars only when `-Apply` is specified. Missing, malformed or mismatched checksums, active backup locks, orphan sidecars, custom-named backups and temporary files are skipped. Existing `.lock` marker files are retained. Copy backups you need to keep to an access-restricted, encrypted location before applying cleanup.
 
 To choose a fixed destination explicitly:
 

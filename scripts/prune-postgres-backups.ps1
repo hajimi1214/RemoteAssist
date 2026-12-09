@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+  [string]$BackupDirectory = "",
   [ValidateRange(1, 2147483647)]
   [int]$Keep = 10,
   [switch]$Apply
@@ -7,14 +8,24 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$backupDirectory = Join-Path $root ".local"
+$usesDefaultBackupDirectory = !$PSBoundParameters.ContainsKey("BackupDirectory")
+if ($usesDefaultBackupDirectory) {
+  $backupDirectory = Join-Path $root ".local"
+} else {
+  if ([string]::IsNullOrWhiteSpace($BackupDirectory)) { throw "BackupDirectory must name an existing directory." }
+  if (![System.IO.Path]::IsPathRooted($BackupDirectory)) { $BackupDirectory = Join-Path $root $BackupDirectory }
+  $backupDirectory = [System.IO.Path]::GetFullPath($BackupDirectory)
+}
 $backupPattern = '\Aremoteassist-backup-(\d{8}T\d{9}Z)-[0-9a-f]{32}\.dump\z'
 
 function Assert-BackupDirectory {
   if (!(Test-Path -LiteralPath $backupDirectory -PathType Container)) { return $false }
   $attributes = [System.IO.File]::GetAttributes($backupDirectory)
   if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-    throw "The repository .local backup directory must not be a reparse point."
+    if ($usesDefaultBackupDirectory) {
+      throw "The repository .local backup directory must not be a reparse point."
+    }
+    throw "The selected PostgreSQL backup directory must not be a reparse point."
   }
   return $true
 }
@@ -149,8 +160,11 @@ function Get-BackupInventory {
 }
 
 if (!(Assert-BackupDirectory)) {
-  Write-Output "No default PostgreSQL backup directory exists; nothing to prune."
-  return
+  if ($usesDefaultBackupDirectory) {
+    Write-Output "No default PostgreSQL backup directory exists; nothing to prune."
+    return
+  }
+  throw "Selected PostgreSQL backup directory does not exist: $backupDirectory"
 }
 
 $inventory = Get-BackupInventory
@@ -175,7 +189,7 @@ if (!$Apply -or $deleteCandidates.Count -eq 0) { return }
 
 foreach ($candidate in $deleteCandidates) {
   if (!(Assert-BackupDirectory)) {
-    Write-Output ("SKIP {0} (.local backup directory is unavailable)" -f $candidate.Name)
+    Write-Output ("SKIP {0} (selected backup directory is unavailable)" -f $candidate.Name)
     continue
   }
 

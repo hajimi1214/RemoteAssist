@@ -116,10 +116,23 @@ try {
     [System.IO.File]::SetLastWriteTimeUtc((Join-Path $customFixture.Local $customArchives[$i]), $olderFileTime)
     [System.IO.File]::SetLastWriteTimeUtc((Join-Path $customFixture.Local "$($customArchives[$i]).sha256"), $olderFileTime)
   }
-  $customApply = Invoke-PruneFixture $customFixture @{ Keep = 3; Apply = $true }
+  $customParameters = @{ Keep = 3; BackupDirectory = $customFixture.Local }
+  $customBeforePreview = @(Get-PruneFixtureSnapshot $customFixture.Local)
+  $customPreview = Invoke-PruneFixture $customFixture $customParameters
+  Assert-PruneFixture ($null -eq $customPreview.Failure) "Custom-directory preview failed: $($customPreview.Failure.Exception.Message)"
+  $customAfterPreview = @(Get-PruneFixtureSnapshot $customFixture.Local)
+  Assert-PruneFixture (($customBeforePreview -join "`n") -ceq ($customAfterPreview -join "`n")) "Custom-directory preview changed a file, checksum, lock marker, or directory entry."
+  foreach ($name in $customArchives[0..2]) {
+    Assert-PruneFixture ($customPreview.Transcript.Contains("WOULD DELETE $name")) "Custom-directory preview did not mark the oldest excess archive '$name'."
+  }
+  Assert-PruneFixturePass "custom BackupDirectory preview reports only the oldest excess archives without changing directory bytes or entries"
+
+  $customApplyParameters = @{ Keep = 3; BackupDirectory = $customFixture.Local; Apply = $true }
+  $customApply = Invoke-PruneFixture $customFixture $customApplyParameters
   Assert-PruneFixture ($null -eq $customApply.Failure) "Applying custom Keep=3 failed: $($customApply.Failure.Exception.Message)"
   foreach ($name in $customArchives[0..2]) {
     Assert-PruneFixture (!(Test-Path -LiteralPath (Join-Path $customFixture.Local $name))) "Custom Keep=3 retained an older archive '$name'."
+    Assert-PruneFixture (!(Test-Path -LiteralPath (Join-Path $customFixture.Local "$name.sha256"))) "Custom Keep=3 retained a checksum for the deleted archive '$name'."
   }
   foreach ($name in $customArchives[3..5]) {
     Assert-PruneFixture ((Test-Path -LiteralPath (Join-Path $customFixture.Local $name) -PathType Leaf)) "Custom Keep=3 removed one of the newest archives '$name'."
