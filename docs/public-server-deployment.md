@@ -152,10 +152,28 @@ Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates i
 
 ## Logs
 
+Use the read-only helper to inspect the selected deployment. It defaults to the repository's `deploy/.env` and `deploy/docker-compose.yml`, shows the most recent 200 lines per service, and exits when those lines have been printed:
+
 ```powershell
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f signaling
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f coturn
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs -f caddy
+.\scripts\logs-self-hosted.ps1 -Service signaling
+```
+
+Pass one or more service names to narrow the output; omit `-Service` to show all Compose services. Use `-Follow` to keep streaming new output, or `-Tail` to choose a different positive number of recent lines:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service coturn,caddy -Tail 500 -Follow
+```
+
+For a deployment with custom configuration files, pass both paths just as you do to the other self-hosted helpers. Relative paths are resolved from the repository root; absolute paths are also accepted:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -Service signaling -Follow
+```
+
+The helper checks that the selected files exist, silently validates the effective deployment configuration, and confirms that Docker Engine is reachable before calling Compose. It runs the read-only `docker compose logs` operation only; it does not start, stop, or rebuild services. For lower-level troubleshooting, the equivalent direct Compose command is:
+
+```powershell
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail 200 -f signaling
 ```
 
 ## Backup

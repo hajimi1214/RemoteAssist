@@ -1,0 +1,236 @@
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+
+$sourceScript = Join-Path $PSScriptRoot "logs-self-hosted.ps1"
+if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) {
+  throw "The self-hosted logs entry point is missing: $sourceScript"
+}
+
+$fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-logs-self-hosted-test-" + [Guid]::NewGuid().ToString("N"))
+$fixtureScripts = Join-Path $fixtureRoot "scripts"
+$fixtureDeploy = Join-Path $fixtureRoot "deploy"
+$fixtureScript = Join-Path $fixtureScripts "logs-self-hosted.ps1"
+$verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
+$logPath = Join-Path $fixtureRoot "calls.jsonl"
+$environmentNames = @(
+  "REMOTEASSIST_LOGS_SELF_HOSTED_LOG",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT"
+)
+$previousEnvironment = @{}
+foreach ($name in $environmentNames) {
+  $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
+$oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
+$previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+
+function Assert-LogsFixture([bool]$Condition, [string]$Message) {
+  if (!$Condition) { throw $Message }
+}
+
+function Read-LogsFixtureCalls([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+  return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
+    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+  })
+}
+
+function Invoke-LogsFixture([int]$EngineExit = 0, [int]$ComposeExit = 0, [hashtable]$Parameters = @{}) {
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT = "0"
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
+  $failure = $null
+  $output = @()
+  try {
+    $output = @(& $fixtureScript @Parameters *>&1)
+  } catch {
+    $failure = $_
+  }
+  return @{ Failure = $failure; Output = $output; Calls = @(Read-LogsFixtureCalls $logPath) }
+}
+
+function Get-LogsFixturePhase($Call) {
+  if ($Call.kind -ceq "verify") { return "verify" }
+  $arguments = @($Call.arguments | ForEach-Object { [string]$_ })
+  if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") { return "engine" }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose" -and $arguments -contains "logs") { return "logs" }
+  return "unexpected"
+}
+
+function Get-LogsOptionValue([object[]]$Arguments, [string]$Option, [string]$CaseName) {
+  $positions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq $Option) { $positions += $i }
+  }
+  Assert-LogsFixture ($positions.Count -eq 1) "$CaseName must contain $Option exactly once."
+  $position = [int]$positions[0]
+  Assert-LogsFixture ($position + 1 -lt $Arguments.Count) "$CaseName omitted the value for $Option."
+  return [string]$Arguments[$position + 1]
+}
+
+function Assert-LogsCommand(
+  [object[]]$Arguments,
+  [string]$ExpectedEnvFile,
+  [string]$ExpectedComposeFile,
+  [string]$ExpectedTail,
+  [bool]$ExpectedFollow,
+  [string[]]$ExpectedServices,
+  [string]$CaseName
+) {
+  Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
+  Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
+  Assert-LogsFixture ((Get-LogsOptionValue $Arguments "-f" $CaseName) -ceq $ExpectedComposeFile) "$CaseName did not use the expected Compose file."
+
+  $logsPositions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq "logs") { $logsPositions += $i }
+  }
+  Assert-LogsFixture ($logsPositions.Count -eq 1) "$CaseName must issue exactly one Compose logs operation."
+  $logsIndex = [int]$logsPositions[0]
+  Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--tail" $CaseName) -ceq $ExpectedTail) "$CaseName did not pass the requested log tail count."
+  Assert-LogsFixture ((@($Arguments | Where-Object { [string]$_ -ceq "--follow" }).Count -eq [int]$ExpectedFollow)) "$CaseName used the wrong follow-mode setting."
+
+  $tailIndex = [Array]::IndexOf([object[]]$Arguments, "--tail")
+  Assert-LogsFixture ($tailIndex -gt $logsIndex) "$CaseName placed the tail limit before the logs operation."
+  $tailValueIndex = $tailIndex + 1
+  Assert-LogsFixture ($tailValueIndex -lt $Arguments.Count) "$CaseName omitted the tail value."
+  $serviceStart = $tailValueIndex + 1
+  if ($ExpectedFollow) { $serviceStart++ }
+  $actualServices = @()
+  if ($serviceStart -lt $Arguments.Count) {
+    $actualServices = @($Arguments[$serviceStart..($Arguments.Count - 1)] | ForEach-Object { [string]$_ })
+  }
+  Assert-LogsFixture (($actualServices -join "`n") -ceq ($ExpectedServices -join "`n")) "$CaseName passed the wrong service list."
+
+  $readOnlyOperations = @("logs")
+  $composeVerbIndex = $logsIndex
+  Assert-LogsFixture ($Arguments[$composeVerbIndex] -in $readOnlyOperations) "$CaseName issued a non-read-only Compose operation."
+}
+
+function global:docker {
+  $arguments = @($args | ForEach-Object { [string]$_ })
+  $record = [ordered]@{ kind = "docker"; arguments = $arguments }
+  [System.IO.File]::AppendAllText(
+    $env:REMOTEASSIST_LOGS_SELF_HOSTED_LOG,
+    (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine,
+    [System.Text.UTF8Encoding]::new($false)
+  )
+  if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT
+    return
+  }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose" -and $arguments -contains "logs") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT
+    if ($global:LASTEXITCODE -eq 0) { Write-Output "synthetic-log-line" }
+    return
+  }
+  throw "Unexpected Docker mock command."
+}
+
+try {
+  New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
+  Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $verifierSource = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "")
+$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }
+[System.IO.File]::AppendAllText(
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_LOG,
+  (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine,
+  [System.Text.UTF8Encoding]::new($false)
+)
+$global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
+'@
+  [System.IO.File]::WriteAllText($verifyFixture, $verifierSource, [System.Text.UTF8Encoding]::new($false))
+  $defaultEnv = Join-Path $fixtureDeploy ".env"
+  $defaultCompose = Join-Path $fixtureDeploy "docker-compose.yml"
+  [System.IO.File]::WriteAllText($defaultEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($defaultCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_LOGS_SELF_HOSTED_LOG = $logPath
+
+  $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
+  $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
+  $defaultResult = Invoke-LogsFixture
+  Assert-LogsFixture ($null -eq $defaultResult.Failure) "Default self-hosted logs failed unexpectedly."
+  Assert-LogsFixture (($defaultResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Default logs must validate config, preflight Docker Engine, and then issue one Compose logs command."
+  $defaultVerifier = @($defaultResult.Calls | Where-Object kind -CEQ "verify")
+  Assert-LogsFixture ($defaultVerifier.Count -eq 1 -and $defaultVerifier[0].envFile -ceq $defaultEnvPath -and $defaultVerifier[0].composeFile -ceq $defaultComposePath) "The default paths were not passed to deployment config validation."
+  $defaultCall = @($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+  Assert-LogsFixture ($defaultCall.Count -eq 1) "Default invocation did not issue exactly one logs operation."
+  Assert-LogsCommand @($defaultCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Default logs"
+  Assert-LogsFixture (([string]::Join("`n", [string[]]$defaultResult.Output)).Contains("synthetic-log-line")) "Docker log output was not forwarded to the caller."
+  Write-Host "PASS default paths use Docker Compose logs with a bounded default tail"
+
+  $customDirectory = Join-Path $fixtureDeploy "operator deployment"
+  New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
+  $customEnv = Join-Path $customDirectory "custom.env"
+  $customCompose = Join-Path $customDirectory "compose override.yml"
+  [System.IO.File]::WriteAllText($customEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($customCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+  $customEnvPath = [System.IO.Path]::GetFullPath($customEnv)
+  $customComposePath = [System.IO.Path]::GetFullPath($customCompose)
+  $customResult = Invoke-LogsFixture -Parameters @{
+    EnvFile = "deploy\operator deployment\custom.env"
+    ComposeFile = "deploy\operator deployment\compose override.yml"
+    Service = @("signaling", "coturn")
+    Tail = 37
+    Follow = $true
+  }
+  Assert-LogsFixture ($null -eq $customResult.Failure) "Custom-path followed logs failed unexpectedly."
+  Assert-LogsFixture (($customResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Custom logs issued an unexpected Docker operation."
+  $customVerifier = @($customResult.Calls | Where-Object kind -CEQ "verify")
+  Assert-LogsFixture ($customVerifier.Count -eq 1 -and $customVerifier[0].envFile -ceq $customEnvPath -and $customVerifier[0].composeFile -ceq $customComposePath) "The selected custom paths were not passed unchanged through path resolution to config validation."
+  $customCall = @($customResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+  Assert-LogsFixture ($customCall.Count -eq 1) "Custom invocation did not issue exactly one logs operation."
+  Assert-LogsCommand @($customCall[0].arguments) $customEnvPath $customComposePath "37" $true @("signaling", "coturn") "Custom followed logs"
+  Write-Host "PASS custom paths, service filters, tail count, and follow mode reach Compose"
+
+  foreach ($missingCase in @(
+    @{ Name = "env file"; Parameters = @{ EnvFile = (Join-Path $fixtureDeploy "missing.env") } },
+    @{ Name = "Compose file"; Parameters = @{ ComposeFile = (Join-Path $fixtureDeploy "missing-compose.yml") } }
+  )) {
+    $missingResult = Invoke-LogsFixture -Parameters $missingCase.Parameters
+    Assert-LogsFixture ($null -ne $missingResult.Failure) "A missing $($missingCase.Name) was accepted."
+    Assert-LogsFixture ($missingResult.Calls.Count -eq 0) "Docker was called before the missing $($missingCase.Name) was rejected."
+    Write-Host "PASS missing $($missingCase.Name) fails before Docker"
+  }
+
+  $engineFailure = Invoke-LogsFixture -EngineExit 19
+  Assert-LogsFixture ($null -ne $engineFailure.Failure) "An unavailable Docker Engine was accepted."
+  Assert-LogsFixture (($engineFailure.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine") "Compose logs ran after Docker Engine preflight failed."
+  Write-Host "PASS unavailable Docker Engine stops before Compose"
+
+  foreach ($invalidTail in @(0, -1)) {
+    $invalidResult = Invoke-LogsFixture -Parameters @{ Tail = $invalidTail }
+    Assert-LogsFixture ($null -ne $invalidResult.Failure) "Invalid tail count '$invalidTail' was accepted."
+    Assert-LogsFixture ($invalidResult.Calls.Count -eq 0) "Docker was called for invalid tail count '$invalidTail'."
+    Write-Host "PASS invalid tail count $invalidTail fails before Docker"
+  }
+
+  $composeFailure = Invoke-LogsFixture -ComposeExit 23
+  Assert-LogsFixture ($null -ne $composeFailure.Failure) "A nonzero Compose logs result was reported as success."
+  Assert-LogsFixture (($composeFailure.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Compose log failure issued unexpected follow-up operations."
+  Write-Host "PASS Compose logs failure is propagated without additional Docker operations"
+} finally {
+  foreach ($name in $environmentNames) {
+    if ($null -eq $previousEnvironment[$name]) {
+      Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    } else {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+    }
+  }
+  $global:LASTEXITCODE = $previousLastExitCode
+  if ($oldDockerFunction) {
+    Set-Item -LiteralPath Function:\docker -Value $oldDockerFunction.ScriptBlock
+  } else {
+    Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue
+  }
+  $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)
+  if ($resolvedFixtureRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
+      (Split-Path -Leaf $resolvedFixtureRoot) -match '^remoteassist-logs-self-hosted-test-[0-9a-f]{32}$') {
+    Remove-Item -LiteralPath $resolvedFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
