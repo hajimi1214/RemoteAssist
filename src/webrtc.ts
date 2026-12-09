@@ -12,6 +12,7 @@ import { clampGameDelta, validGameDelta } from "./gameInput.ts";
 import { receiveJitterBufferTarget } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
+import { PeerRecoveryWindow } from "./peerRecovery.ts";
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -30,10 +31,10 @@ export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
   onConnectionStatus?: (status: string) => void;
   onRelayStatus?: (status: "P2P" | "TURN Relay" | "Unknown") => void;
-  onLatency?: (ms: number) => void;
+  onLatency?: (ms: number | null) => void;
   onQuality?: (quality: VideoQuality | "Browser managed") => void;
   onCaptureFrameRate?: (fps: number) => void;
-  onTelemetry?: (sample: VideoTelemetry) => void;
+  onTelemetry?: (sample: VideoTelemetry | null) => void;
   onTextSupport?: (supported: boolean) => void;
   onGameSupport?: (supported: boolean) => void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
@@ -44,6 +45,7 @@ export interface PeerOptions {
   preference?: VideoPreference;
   qualityMode?: QualityMode;
   gameInput?: boolean;
+  inputSessionToken?: string;
   // Refresh only at negotiation time, after any potentially long approval wait.
   loadIceServers?: () => Promise<IceServer[]>;
 }
@@ -85,6 +87,8 @@ abstract class SessionPeer {
   private signals: Promise<void>=Promise.resolve();
   private queuedSignals=0;
   private negotiationTimer?: number;
+  protected transportReady=false;
+  private readonly recovery = new PeerRecoveryWindow(() => this.fail("connection_lost"));
 
   constructor(
     protected readonly sessionId: string,
@@ -106,6 +110,9 @@ abstract class SessionPeer {
     return this.signals;
   }
   protected abstract processSignal(msg: SignalMessage): Promise<void>;
+  protected onTransportSuspended() {}
+  protected onTransportConnected() {}
+  protected onTransportResumed() {}
 
   protected beginNegotiation() {
     if(this.negotiationTimer!=null)return;
@@ -118,15 +125,36 @@ abstract class SessionPeer {
       if(this.closed)return;
       const state=this.pc!.connectionState;
       if(state==="failed"){this.fail("media_network_failed");return;}
-      if(state==="disconnected"){this.fail("connection_lost");return;}
+      if(state==="disconnected"){
+        if(this.recovery.disconnected()){
+          this.transportReady=false;
+          this.callbacks.onConnectionStatus?.("recovering");
+          this.onTransportSuspended();
+        }
+        return;
+      }
+      if(state==="connected"){
+        this.markTransportConnected();
+        return;
+      }
+      if(this.recovery.recovering)return;
       // Reliable input-channel readiness is the usable-connection boundary.
-      if(state!=="connected")this.callbacks.onConnectionStatus?.(state);
+      this.callbacks.onConnectionStatus?.(state);
     };
+  }
+  private markTransportConnected() {
+    if(this.closed)return;
+    const recovering=this.recovery.connected();
+    const wasReady=this.transportReady;
+    this.transportReady=true;
+    if(recovering)this.onTransportResumed();
+    else if(!wasReady)this.onTransportConnected();
+    if(this.inputChannel?.readyState==="open")this.callbacks.onConnectionStatus?.("connected");
   }
   protected inputOpened() {
     if(this.closed)return;
     window.clearTimeout(this.negotiationTimer);this.negotiationTimer=undefined;
-    this.callbacks.onConnectionStatus?.("connected");
+    if(this.pc?.connectionState==="connected")this.markTransportConnected();
   }
   protected installInputFailureHandlers() {
     if(!this.inputChannel)return;
@@ -145,7 +173,7 @@ abstract class SessionPeer {
     } catch { this.fail("signaling_unavailable"); }
   }
   protected sendReliable(value: unknown): boolean {
-    if(this.closed||this.inputChannel?.readyState!=="open")return false;
+    if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER){this.fail("input_congested");return false;}
     try {this.inputChannel.send(JSON.stringify(value));return true;}catch{this.fail("input_channel_failed");return false;}
   }
@@ -158,6 +186,8 @@ abstract class SessionPeer {
   close() {
     if(this.closed)return;
     this.closed=true;
+    this.transportReady=false;
+    this.recovery.close();
     window.clearTimeout(this.negotiationTimer);
     this.remoteIce.clear();
     if(this.pc){this.pc.onconnectionstatechange=null;this.pc.onicecandidate=null;this.pc.ontrack=null;this.pc.ondatachannel=null;}
@@ -182,6 +212,8 @@ export class HostPeer extends SessionPeer {
   private qualityMode:QualityMode="auto";
   private captureTiming?:CaptureTimingSummary;
   private captureTimingAt=0;
+  private inputGate?:InputEventGate;
+  private inputSessionToken?:string;
 
   constructor(sessionId:string,hostToken:string,ws:WebSocket,iceServers:IceServer[],callbacks:PeerCallbacks={},options:PeerOptions={}){
     super(sessionId,hostToken,ws,iceServers,callbacks,options);this.preference=options.preference??"auto";this.qualityMode=options.qualityMode??"auto";
@@ -198,6 +230,8 @@ export class HostPeer extends SessionPeer {
   }
   async start(stream:MediaStream,gate:InputEventGate):Promise<void>{
     if(this.closed||this.pc)return;
+    this.inputGate=gate;
+    this.inputSessionToken=this.options.inputSessionToken;
     this.beginNegotiation();
     try {
       const servers=await this.freshIceServers();
@@ -215,22 +249,25 @@ export class HostPeer extends SessionPeer {
       this.pointerChannel=this.pc.createDataChannel("pointer",{ordered:false,maxRetransmits:0});
       this.installInputFailureHandlers();
       this.inputChannel.onopen=()=>{
-        this.inputOpened();if(this.closed)return;this.lastHeartbeat=performance.now();
-        this.heartbeatTimer=window.setInterval(()=>{
-          if(performance.now()-this.lastHeartbeat>=HEARTBEAT_TIMEOUT_MS)this.fail("heartbeat_timeout");
-        },HEARTBEAT_INTERVAL_MS);
+        this.inputOpened();
+        if(!this.closed&&this.transportReady)this.startHeartbeatMonitor();
       };
       this.pointerChannel.onmessage=(ev)=>{
+        if(!this.transportReady)return;
         const msg=parseMessage(ev.data);
-        if(msg?.type==="mouse_move" || (this.options.gameInput && msg?.type==="mouse_relative"))void gate.accept(msg).catch(error=>this.reportInputRejection(error));
+        if(msg?.type==="mouse_move" || (this.options.gameInput && msg?.type==="mouse_relative")){
+          void gate.accept(msg).then(()=>this.trackRemoteSessionToken(msg)).catch(error=>this.reportInputRejection(error));
+        }
       };
       this.inputChannel.onmessage=(ev)=>{
+        if(!this.transportReady)return;
         const msg=parseMessage(ev.data);if(!msg)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
         // Relative motion uses the unordered pointer channel; only reliable
         // mouse button edges are handled on this channel.
         if(msg.type==="mouse_relative")return;
         void gate.accept(msg).then(()=>{
+          this.trackRemoteSessionToken(msg);
           if(this.closed)return;
           if(msg.type==="quality_mode"){
             const mode=(msg.payload as Record<string,unknown>)?.mode;
@@ -274,6 +311,32 @@ export class HostPeer extends SessionPeer {
     }else if(msg.type==="ice"&&msg.payload){
       await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
     }
+  }
+  protected override onTransportSuspended(){
+    if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer=undefined;
+    if(this.inputGate&&this.inputSessionToken){
+      const release:RemoteInputEvent={type:"release_all",sessionToken:this.inputSessionToken,ts:Date.now()};
+      void this.inputGate.accept(release).catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
+    }
+  }
+  protected override onTransportConnected(){
+    if(this.inputChannel?.readyState==="open")this.startHeartbeatMonitor();
+  }
+  protected override onTransportResumed(){
+    this.lastHeartbeat=performance.now();
+    this.startHeartbeatMonitor();
+  }
+  private startHeartbeatMonitor(){
+    if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
+    this.lastHeartbeat=performance.now();
+    this.heartbeatTimer=window.setInterval(()=>{
+      if(this.transportReady&&performance.now()-this.lastHeartbeat>=HEARTBEAT_TIMEOUT_MS)this.fail("heartbeat_timeout");
+    },HEARTBEAT_INTERVAL_MS);
+  }
+  private trackRemoteSessionToken(message:Record<string,unknown>){
+    // The configured authorization token stays authoritative; inbound token text is never trusted.
+    if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
   }
   override close(){
     if(this.qualityTimer!=null)window.clearTimeout(this.qualityTimer);
@@ -407,6 +470,7 @@ export class ControllerPeer extends SessionPeer {
         if(ev.channel.label!=="input"||this.inputChannel){ev.channel.close();return;}
         this.inputChannel=ev.channel;this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
         this.inputChannel.onmessage=(message)=>{
+          if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
             this.confirmedGameVideo=parsed.mode==="game"&&parsed.applied===true;
@@ -433,7 +497,7 @@ export class ControllerPeer extends SessionPeer {
           const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
           if(rtt!=null)this.callbacks.onLatency?.(rtt);
         };
-        const open=()=>{this.inputOpened();if(!this.closed)this.startLatencyProbe();};
+        const open=()=>{this.inputOpened();if(!this.closed&&this.transportReady)this.startLatencyProbe();};
         this.inputChannel.onopen=open;
         if(this.inputChannel.readyState==="open")open();
       };
@@ -451,7 +515,7 @@ export class ControllerPeer extends SessionPeer {
     }
   }
   sendInput(event:RemoteInputEvent){
-    if(this.closed||this.inputChannel?.readyState!=="open")return false;
+    if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
     if(event.type==="mouse_relative"){
       if(this.pointerChannel?.readyState!=="open"||!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
@@ -469,7 +533,7 @@ export class ControllerPeer extends SessionPeer {
     channel.onbufferedamountlow=()=>{if(!this.closed){this.pointer.flush();this.relativePointer.flush();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
-    if(this.closed||this.inputChannel?.readyState!=="open")return false;
+    if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     const pointerChannel=(event.type==="mouse_move"||event.type==="mouse_relative")&&this.pointerChannel?.readyState==="open"?this.pointerChannel:undefined;
     if(pointerChannel){
       if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER)return false;
@@ -488,7 +552,29 @@ export class ControllerPeer extends SessionPeer {
     if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
     super.close();
   }
+  protected override onTransportSuspended(){
+    this.pointer.discard();
+    this.relativePointer.discard();
+    if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
+    this.pingTimer=undefined;
+    this.heartbeat=undefined;
+    this.latestCaptureTiming=undefined;
+    this.latestReceiveTelemetry=undefined;
+    this.callbacks.onRelayStatus?.("Unknown");
+    this.callbacks.onLatency?.(null);
+    this.callbacks.onTelemetry?.(null);
+  }
+  protected override onTransportConnected(){
+    if(this.inputChannel?.readyState==="open")this.startLatencyProbe();
+  }
+  protected override onTransportResumed(){
+    this.pointer.discard();
+    this.relativePointer.discard();
+    this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
+    this.startLatencyProbe();
+  }
   private startLatencyProbe(){
+    if(!this.transportReady||this.closed)return;
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
     this.heartbeat=new HeartbeatTracker(performance.now());
     const probe=()=>{

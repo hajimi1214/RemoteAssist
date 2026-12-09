@@ -30,3 +30,13 @@ test("release-all prevents late pointer motion from moving the host after local 
   assert.equal(order.accept("mouse_up",2),true);
   assert.equal(order.accept("mouse_move",4),true);
 });
+
+test("sequenced release-all advances the watermark and unsequenced release-all still releases",()=>{
+  const order=new PointerOrder();
+  assert.equal(order.accept("mouse_move",10),true);
+  assert.equal(order.accept("release_all",12),true);
+  assert.equal(order.accept("mouse_move",11),false);
+  assert.equal(order.accept("mouse_move",13),true);
+
+  assert.equal(order.accept("release_all",undefined),true);
+});

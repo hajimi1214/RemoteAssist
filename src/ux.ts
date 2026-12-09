@@ -38,7 +38,7 @@ export function friendlyError(error: unknown): string {
 export function connectionLabel(status: string): string {
   const labels: Record<string, string> = {
     "Waiting for device":"等待设备就绪", Idle: "尚未连接", Closed: "会话已关闭", connected: "已连接", connecting: "正在建立连接",
-    new: "等待连接", failed: "连接失败", disconnected: "连接已中断", closed: "会话已关闭",
+    new: "等待连接", failed: "连接失败", disconnected: "连接已中断", recovering: "网络暂时中断，正在恢复…", closed: "会话已关闭",
     Disconnected: "已断开", "Connection failed": "连接失败", "Connection lost": "连接已中断",
     "Service unavailable": "信令服务已关闭",
     "Session ended": "会话已结束", "Session expired": "会话已到期",

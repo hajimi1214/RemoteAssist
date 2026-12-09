@@ -685,11 +685,17 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
             window.clearTimeout(readyTimer.current);
             recorder.current?.connected();
           }
-          if (["failed", "disconnected", "signaling error"].includes(status)) disconnect("Connection lost", generation);
+          if (status === "recovering") {
+            setRelay("Unknown");
+            setLatency(null);
+            setTelemetry(null);
+          }
+          if (["failed", "signaling error"].includes(status)) disconnect("Connection lost", generation);
         }),
         onRelayStatus: status => forCurrentGeneration(() => setRelay(status)),
         onLatency: sample => forCurrentGeneration(() => setLatency(sample)),
         onTelemetry: sample => forCurrentGeneration(() => {
+          if (!sample) { setTelemetry(null); return; }
           const presentation=performance.now()-presentationAtRef.current<=2_000?presentationRef.current:undefined;
           setTelemetry(presentation?{...sample,presentation}:sample);
           recorder.current?.route(sample.route);

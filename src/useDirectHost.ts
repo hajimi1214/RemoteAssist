@@ -135,9 +135,16 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         const gate = new InputEventGate(result.controllerToken, () => live(session));
         peer = new HostPeer(pending.id, pending.hostToken, socket, [], {
           onCaptureFrameRate: source.setFrameRate,
-          onTelemetry: sample => { if (live(session)) setTelemetry({ ...sample, captureTiming }); },
+          onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming } : null); },
+          onConnectionStatus: status => {
+            if (!live(session)) return;
+            setState(previous => ({
+              ...previous,
+              error: status === "recovering" ? "连接暂时中断，正在尝试恢复…" : previous.error === "连接暂时中断，正在尝试恢复…" ? "" : previous.error,
+            }));
+          },
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
-        }, { preference: "auto", gameInput: device.osName === "Windows", loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
+        }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
         session.peer = peer;
         socket.onclose = () => stopInBackground(session); socket.onerror = () => stopInBackground(session);
         socket.onmessage = event => {

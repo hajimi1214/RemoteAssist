@@ -144,6 +144,9 @@ export function useCodeAssistHost(
       const peer = new HostPeer(current.code.id, current.code.hostToken, current.socket, [], {
         onCaptureFrameRate: capture.setFrameRate,
         onConnectionStatus: status => {
+          if (status === "recovering" && !current.stopped && running.current === current) {
+            setControllerName("协助者连接暂时中断，正在恢复");
+          }
           if (status === "connected" && !current.stopped && running.current === current) {
             current.recorder?.connected();
             setControllerName("协助者已连接，本码已使用");
@@ -151,7 +154,7 @@ export function useCodeAssistHost(
           }
         },
         onFailure: () => { void stop("Connection lost").catch(() => undefined); }
-      }, { gameInput: true, loadIceServers: () => signaling.iceServers(latestAuth.current.accessToken) });
+      }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => signaling.iceServers(latestAuth.current.accessToken) });
       current.peer = peer;
       await peer.start(capture.stream, gate);
       if (mounted.current && !current.stopped && running.current === current) setBusy(false);
