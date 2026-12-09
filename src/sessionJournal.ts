@@ -1,5 +1,6 @@
 export type SessionRole = "share" | "control";
 export type SessionOutcome = "completed" | "interrupted" | "cancelled" | "expired";
+export type SessionResult = "completed" | "failed" | "interrupted" | "cancelled" | "expired";
 export interface SessionSummary {
   id: string;
   role: SessionRole;
@@ -44,6 +45,15 @@ export function sessionOutcome(reason:string, connected:boolean):SessionOutcome 
   if(/expired/i.test(reason))return"expired";
   if(["Connection lost","Connection failed","Disconnected","failed","Invalid signaling message"].includes(reason))return"interrupted";
   return connected?"completed":"cancelled";
+}
+
+export function sessionResult(summary:SessionSummary):SessionResult {
+  if(summary.outcome==="interrupted")return summary.connectedAt==null?"failed":"interrupted";
+  return summary.outcome;
+}
+
+export function filterSessionSummaries(records:SessionSummary[],role:SessionRole|"all",result:SessionResult|"all"):SessionSummary[] {
+  return records.filter(record=>(role==="all"||record.role===role)&&(result==="all"||sessionResult(record)===result));
 }
 
 export function sessionDuration(summary:SessionSummary):string {

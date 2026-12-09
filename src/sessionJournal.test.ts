@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSessionRecorder, sanitizeSummaries, sessionDuration, sessionOutcome } from "./sessionJournal.ts";
-import type { SessionSummary } from "./sessionJournal.ts";
+import { createSessionRecorder, filterSessionSummaries, sanitizeSummaries, sessionDuration, sessionOutcome, sessionResult } from "./sessionJournal.ts";
+import type { SessionRole, SessionSummary } from "./sessionJournal.ts";
+
+function makeSummary(id:string,role:SessionRole,outcome:SessionSummary["outcome"],connectedAt:number|null):SessionSummary {
+  return{id,role,startedAt:1000,connectedAt,endedAt:2000,outcome,route:"Unknown"};
+}
 
 test("session summary is emitted once even if close callbacks race",()=>{
   let clock=1000;const results:SessionSummary[]=[];
@@ -14,6 +18,31 @@ test("unconnected attempts and failed connected sessions remain distinct",()=>{
   const second=createSessionRecorder("control",s=>results.push(s),()=>1000,()=>"local-attempt-002");second.connected();second.finish("Connection lost");
   assert.equal(results[0].outcome,"cancelled");assert.equal(results[1].outcome,"interrupted");
   assert.equal(sessionOutcome("Disconnected",true),"interrupted");assert.equal(sessionOutcome("Session expired",true),"expired");
+});
+test("session results distinguish failed connection attempts from interrupted connections",()=>{
+  assert.equal(sessionResult(makeSummary("local-failed-001","control","interrupted",null)),"failed");
+  assert.equal(sessionResult(makeSummary("local-interrupted-001","control","interrupted",1500)),"interrupted");
+});
+test("session result classification preserves completed, cancelled, and expired outcomes",()=>{
+  assert.equal(sessionResult(makeSummary("local-completed-001","control","completed",1500)),"completed");
+  assert.equal(sessionResult(makeSummary("local-cancelled-001","share","cancelled",null)),"cancelled");
+  assert.equal(sessionResult(makeSummary("local-expired-001","control","expired",1500)),"expired");
+});
+test("session history filters combine role and result and all selections preserve existing records",()=>{
+  const records=[
+    makeSummary("local-control-failed-01","control","interrupted",null),
+    makeSummary("local-control-broke-001","control","interrupted",1500),
+    makeSummary("local-share-failed-001","share","interrupted",null),
+    makeSummary("local-share-done-001","share","completed",1500),
+    makeSummary("local-control-done-001","control","completed",1500),
+    makeSummary("local-control-cancel-01","control","cancelled",null),
+    makeSummary("local-control-expired-01","control","expired",1500)
+  ];
+  assert.deepEqual(filterSessionSummaries(records,"control","failed").map(record=>record.id),["local-control-failed-01"]);
+  assert.deepEqual(filterSessionSummaries(records,"control","interrupted").map(record=>record.id),["local-control-broke-001"]);
+  assert.deepEqual(filterSessionSummaries(records,"all","completed").map(record=>record.id),["local-share-done-001","local-control-done-001"]);
+  assert.deepEqual(filterSessionSummaries(records,"all","all"),records);
+  assert.deepEqual(filterSessionSummaries(records,"share","all").map(record=>record.id),["local-share-failed-001","local-share-done-001"]);
 });
 test("clock rollback does not produce an invalid connection timestamp",()=>{
   let clock=2000;const out:SessionSummary[]=[];const r=createSessionRecorder("control",s=>out.push(s),()=>clock,()=>"local-clock-test");
