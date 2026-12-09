@@ -3,27 +3,13 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$HealthCheckUrl = "",
-  [switch]$RequireHealthy
+  [switch]$RequireHealthy,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$healthCheckUri = $null
-if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) {
-  $parsedHealthCheckUri = $null
-  $hasHealthCheckUri = $HealthCheckUrl -ceq $HealthCheckUrl.Trim() -and
-    [Uri]::TryCreate($HealthCheckUrl, [UriKind]::Absolute, [ref]$parsedHealthCheckUri)
-  if (!$hasHealthCheckUri -or $parsedHealthCheckUri.Scheme -cne "https" -or
-      !$parsedHealthCheckUri.AbsolutePath.EndsWith("/healthz", [StringComparison]::Ordinal) -or
-      ![string]::IsNullOrEmpty($parsedHealthCheckUri.UserInfo) -or
-      ![string]::IsNullOrEmpty($parsedHealthCheckUri.Query) -or
-      ![string]::IsNullOrEmpty($parsedHealthCheckUri.Fragment) -or
-      $HealthCheckUrl.Contains("?") -or $HealthCheckUrl.Contains("#")) {
-    throw "Health check URL must be an absolute HTTPS URL ending in /healthz without user information, query, or fragment."
-  }
-  $healthCheckUri = $parsedHealthCheckUri
-}
 
 function Test-HealthEndpoint([Uri]$Uri) {
   $handler = $null
@@ -86,8 +72,24 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   return [System.IO.Path]::GetFullPath($Path)
 }
 
+$healthCheckUri = $null
+try {
 $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
+if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) {
+  $parsedHealthCheckUri = $null
+  $hasHealthCheckUri = $HealthCheckUrl -ceq $HealthCheckUrl.Trim() -and
+    [Uri]::TryCreate($HealthCheckUrl, [UriKind]::Absolute, [ref]$parsedHealthCheckUri)
+  if (!$hasHealthCheckUri -or $parsedHealthCheckUri.Scheme -cne "https" -or
+      !$parsedHealthCheckUri.AbsolutePath.EndsWith("/healthz", [StringComparison]::Ordinal) -or
+      ![string]::IsNullOrEmpty($parsedHealthCheckUri.UserInfo) -or
+      ![string]::IsNullOrEmpty($parsedHealthCheckUri.Query) -or
+      ![string]::IsNullOrEmpty($parsedHealthCheckUri.Fragment) -or
+      $HealthCheckUrl.Contains("?") -or $HealthCheckUrl.Contains("#")) {
+    throw "Health check URL must be an absolute HTTPS URL ending in /healthz without user information, query, or fragment."
+  }
+  $healthCheckUri = $parsedHealthCheckUri
+}
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
 if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry." }
@@ -175,44 +177,84 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
 # The migration container is a one-shot maintenance task, not a long-running service.
 $expectedServices = @("postgres", "signaling", "coturn", "caddy")
 $healthy = $true
-Write-Output "RemoteAssist self-hosted service status (read-only):"
+$serviceResults = @()
+if (!$Json) { Write-Output "RemoteAssist self-hosted service status (read-only):" }
 foreach ($service in $expectedServices) {
   $instances = @($containers | Where-Object { $_.Service -ceq $service })
   if (!$instances.Count) {
-    Write-Output ("  {0}: MISSING; health=unknown; status=no container is present" -f $service)
+    $serviceResults += [pscustomobject][ordered]@{ name = $service; state = "missing"; health = "unknown"; required = $true; present = $false }
+    if (!$Json) { Write-Output ("  {0}: MISSING; health=unknown; status=no container is present" -f $service) }
     $healthy = $false
     continue
   }
 
   foreach ($instance in $instances) {
     $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
-    $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not reported" } else { $instance.Health.ToLowerInvariant() }
-    $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
-    Write-Output ("  {0}: state={1}; health={2}; status={3}" -f $service, $state, $health, $status)
+    $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
+    $serviceResults += [pscustomobject][ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
+    if (!$Json) {
+      $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
+      $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
+      Write-Output ("  {0}: state={1}; health={2}; status={3}" -f $service, $state, $displayHealth, $status)
+    }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
 }
 
 foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expectedServices })) {
   $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
-  $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not reported" } else { $instance.Health.ToLowerInvariant() }
-  $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
-  $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
-  Write-Output ("  {0}: state={1}; health={2}; status={3}{4} (non-runtime service)" -f $instance.Service, $state, $health, $status, $exitCode)
+  $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
+  $serviceResult = [ordered]@{ name = $instance.Service; state = $state; health = $health; required = $false; present = $true }
+  if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
+  $serviceResults += [pscustomobject]$serviceResult
+  if (!$Json) {
+    $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
+    $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
+    $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
+    Write-Output ("  {0}: state={1}; health={2}; status={3}{4} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode)
+  }
 }
 
+$healthEndpoint = [ordered]@{ status = "not_checked" }
 if ($healthCheckUri) {
   $healthEndpointHealthy = Test-HealthEndpoint $healthCheckUri
-  Write-Output ("  HTTPS /healthz endpoint: {0}" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" }))
+  $healthEndpoint.status = if ($healthEndpointHealthy) { "healthy" } else { "unhealthy" }
+  if (!$Json) { Write-Output ("  HTTPS /healthz endpoint: {0}" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" })) }
   if (!$healthEndpointHealthy) { $healthy = $false }
 }
 
-if ($healthy) {
-  Write-Output "Deployment runtime services: HEALTHY"
+if ($Json) {
+  $jsonResult = [ordered]@{
+    status = if ($healthy) { "HEALTHY" } else { "DEGRADED" }
+    healthy = $healthy
+    services = @($serviceResults)
+    healthEndpoint = $healthEndpoint
+    error = $null
+  }
+  Write-Output (ConvertTo-Json -InputObject $jsonResult -Depth 8 -Compress)
 } else {
-  Write-Output "Deployment runtime services: DEGRADED"
+  if ($healthy) {
+    Write-Output "Deployment runtime services: HEALTHY"
+  } else {
+    Write-Output "Deployment runtime services: DEGRADED"
+  }
+  Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
 }
-Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
 if (!$healthy -and $RequireHealthy) {
+  if ($Json) { exit 1 }
   throw "Deployment runtime services are degraded."
+}
+} catch {
+  if ($Json) {
+    $jsonErrorResult = [ordered]@{
+      status = "ERROR"
+      healthy = $false
+      services = @()
+      healthEndpoint = [ordered]@{ status = "not_checked" }
+      error = "status_check_failed"
+    }
+    Write-Output (ConvertTo-Json -InputObject $jsonErrorResult -Depth 8 -Compress)
+    exit 1
+  }
+  throw
 }

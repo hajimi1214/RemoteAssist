@@ -26,7 +26,8 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL",
-  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE"
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_JSON"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -62,6 +63,14 @@ function Read-StatusFixtureCalls([string]$Path) {
 function Get-StatusFixtureTranscript($Result) {
   $failure = if ($null -ne $Result.Failure) { $Result.Failure.Exception.Message } else { "" }
   return [string]::Join("`n", [string[]]$Result.Output) + "`n" + $failure
+}
+
+function Read-StatusFixtureJson($Result, [string]$CaseName) {
+  try {
+    return ConvertFrom-Json -InputObject $Result.Stdout -ErrorAction Stop
+  } catch {
+    throw "$CaseName did not emit a single parseable JSON document. stdout=$($Result.Stdout) stderr=$($Result.Stderr)"
+  }
 }
 
 function Invoke-StatusFixture(
@@ -100,6 +109,7 @@ function Invoke-StatusFixtureProcess(
   [int]$HealthStatus = 200,
   [string]$HealthBody = '{"status":"ok"}',
   [string]$HealthFailure = "",
+  [switch]$Json,
   [switch]$RequireHealthy
 ) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -113,6 +123,7 @@ function Invoke-StatusFixtureProcess(
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY = $HealthBody
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL = $HealthCheckUrl
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON = if ($Json) { "true" } else { "false" }
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $PowerShellExecutable
@@ -130,6 +141,8 @@ function Invoke-StatusFixtureProcess(
     $process.WaitForExit()
     return @{
       ExitCode = $process.ExitCode
+      Stdout = $stdout
+      Stderr = $stderr
       Transcript = $stdout + "`n" + $stderr
       Calls = @(Read-StatusFixtureCalls $logPath)
     }
@@ -272,7 +285,10 @@ function global:docker {
 $scriptArguments = @{}
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") { $scriptArguments.RequireHealthy = $true }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL)) { $scriptArguments.HealthCheckUrl = $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON -ceq "true") { $scriptArguments.Json = $true }
 & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT @scriptArguments
+$scriptExitCode = $LASTEXITCODE
+if ($scriptExitCode -ne 0) { exit $scriptExitCode }
 exit 0
 '@
   [System.IO.File]::WriteAllText($processProbeScript, $processProbeSource, [System.Text.UTF8Encoding]::new($false))
@@ -415,6 +431,59 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $informationalDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json
   Assert-StatusFixture ($informationalDegraded.ExitCode -eq 0 -and $informationalDegraded.Transcript -match "Deployment runtime services: DEGRADED") "A degraded status without -RequireHealthy must remain informational. Exit=$($informationalDegraded.ExitCode); output=$($informationalDegraded.Transcript)"
   Write-Host "PASS degraded status remains informational without -RequireHealthy"
+
+  $jsonHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json
+  $jsonHealthyDocument = Read-StatusFixtureJson $jsonHealthy "healthy JSON status"
+  Assert-StatusFixture ($jsonHealthy.ExitCode -eq 0) "Healthy JSON status exited nonzero: $($jsonHealthy.ExitCode); stderr=$($jsonHealthy.Stderr)"
+  Assert-StatusFixture ($jsonHealthyDocument.status -ceq "HEALTHY" -and $jsonHealthyDocument.healthy -eq $true) "Healthy JSON status did not report HEALTHY/healthy=true. stdout=$($jsonHealthy.Stdout)"
+  Assert-StatusFixture ($jsonHealthyDocument.healthEndpoint.status -ceq "not_checked") "JSON status without an endpoint did not report healthEndpoint.status=not_checked. stdout=$($jsonHealthy.Stdout)"
+  $jsonExpectedServices = @("postgres", "signaling", "coturn", "caddy")
+  foreach ($serviceName in $jsonExpectedServices) {
+    $serviceRow = @($jsonHealthyDocument.services | Where-Object { $_.name -ceq $serviceName })
+    Assert-StatusFixture ($serviceRow.Count -eq 1 -and $serviceRow[0].required -eq $true -and $serviceRow[0].present -eq $true -and $serviceRow[0].state -ceq "running" -and $serviceRow[0].health -ceq "healthy") "Healthy JSON status omitted or misreported required service '$serviceName'. stdout=$($jsonHealthy.Stdout)"
+  }
+  Assert-StatusFixture (!$jsonHealthy.Stdout.Contains($secret) -and !$jsonHealthy.Stdout.Contains("synthetic diagnostic")) "Healthy JSON status exposed synthetic secrets or diagnostics. stdout=$($jsonHealthy.Stdout)"
+  Write-Host "PASS -Json emits parseable healthy service state with endpoint not_checked"
+
+  $jsonDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json -Json
+  $jsonDegradedDocument = Read-StatusFixtureJson $jsonDegraded "degraded JSON status"
+  Assert-StatusFixture ($jsonDegraded.ExitCode -eq 0) "Degraded JSON status without -RequireHealthy exited nonzero: $($jsonDegraded.ExitCode); stderr=$($jsonDegraded.Stderr)"
+  Assert-StatusFixture ($jsonDegradedDocument.status -ceq "DEGRADED" -and $jsonDegradedDocument.healthy -eq $false) "Degraded JSON status did not report DEGRADED/healthy=false. stdout=$($jsonDegraded.Stdout)"
+  $missingServiceRow = @($jsonDegradedDocument.services | Where-Object { $_.name -ceq "caddy" })
+  Assert-StatusFixture ($missingServiceRow.Count -eq 1 -and $missingServiceRow[0].required -eq $true -and $missingServiceRow[0].present -eq $false) "Degraded JSON status did not represent the missing required caddy service. stdout=$($jsonDegraded.Stdout)"
+  Assert-StatusFixture ($jsonDegradedDocument.healthEndpoint.status -ceq "not_checked") "Degraded JSON status without an endpoint did not report not_checked. stdout=$($jsonDegraded.Stdout)"
+  Assert-StatusFixture (!$jsonDegraded.Stdout.Contains($secret) -and !$jsonDegraded.Stdout.Contains("synthetic diagnostic")) "Degraded JSON status exposed synthetic secrets or diagnostics. stdout=$($jsonDegraded.Stdout)"
+  Write-Host "PASS -Json emits parseable degraded service state without changing default exit behavior"
+
+  $jsonRequiredDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json -Json -RequireHealthy
+  $jsonRequiredDegradedDocument = Read-StatusFixtureJson $jsonRequiredDegraded "required degraded JSON status"
+  Assert-StatusFixture ($jsonRequiredDegraded.ExitCode -ne 0) "-Json -RequireHealthy accepted degraded services. stdout=$($jsonRequiredDegraded.Stdout)"
+  Assert-StatusFixture ($jsonRequiredDegradedDocument.status -ceq "DEGRADED" -and $jsonRequiredDegradedDocument.healthy -eq $false) "-Json -RequireHealthy did not emit the degraded document before failing. stdout=$($jsonRequiredDegraded.Stdout)"
+  Write-Host "PASS -Json -RequireHealthy emits degraded JSON before nonzero exit"
+
+  $jsonHealthProbeUrl = "https://health.example.test/healthz"
+  $jsonEndpointHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $jsonHealthProbeUrl -Json -RequireHealthy
+  $jsonEndpointHealthyDocument = Read-StatusFixtureJson $jsonEndpointHealthy "healthy endpoint JSON status"
+  Assert-StatusFixture ($jsonEndpointHealthy.ExitCode -eq 0 -and $jsonEndpointHealthyDocument.status -ceq "HEALTHY" -and $jsonEndpointHealthyDocument.healthy -eq $true -and $jsonEndpointHealthyDocument.healthEndpoint.status -ceq "healthy") "-Json did not include a healthy HTTPS endpoint result. stdout=$($jsonEndpointHealthy.Stdout)"
+  Write-Host "PASS -Json includes healthy HTTPS endpoint result"
+
+  $jsonEndpointFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $jsonHealthProbeUrl -HealthStatus 503 -HealthBody '{"status":"unavailable"}' -Json -RequireHealthy
+  $jsonEndpointFailureDocument = Read-StatusFixtureJson $jsonEndpointFailure "failed endpoint JSON status"
+  Assert-StatusFixture ($jsonEndpointFailure.ExitCode -ne 0 -and $jsonEndpointFailureDocument.status -ceq "DEGRADED" -and $jsonEndpointFailureDocument.healthy -eq $false -and $jsonEndpointFailureDocument.healthEndpoint.status -ceq "unhealthy") "-Json -RequireHealthy did not represent the failed endpoint as DEGRADED/unhealthy. stdout=$($jsonEndpointFailure.Stdout)"
+  Assert-StatusFixture (!$jsonEndpointFailure.Stdout.Contains($secret) -and !$jsonEndpointFailure.Stdout.Contains("unavailable")) "Failed endpoint JSON exposed response content or secrets. stdout=$($jsonEndpointFailure.Stdout)"
+  Write-Host "PASS -Json -RequireHealthy emits unhealthy endpoint JSON before nonzero exit"
+
+  $jsonEngineFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -EngineExit 19 -Json
+  $jsonEngineFailureDocument = Read-StatusFixtureJson $jsonEngineFailure "Docker engine error JSON status"
+  Assert-StatusFixture ($jsonEngineFailure.ExitCode -ne 0 -and $jsonEngineFailureDocument.status -ceq "ERROR" -and $jsonEngineFailureDocument.healthy -eq $false) "JSON Docker engine failure did not emit ERROR/healthy=false with nonzero exit. stdout=$($jsonEngineFailure.Stdout)"
+  Assert-StatusFixture (!$jsonEngineFailure.Stdout.Contains($secret) -and !$jsonEngineFailure.Stdout.Contains("raw engine diagnostic")) "JSON Docker engine error exposed raw diagnostics. stdout=$($jsonEngineFailure.Stdout)"
+  Write-Host "PASS -Json sanitizes Docker engine errors"
+
+  $jsonComposeFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeExit 37 -ComposeJson $statusJson -Json
+  $jsonComposeFailureDocument = Read-StatusFixtureJson $jsonComposeFailure "Compose query error JSON status"
+  Assert-StatusFixture ($jsonComposeFailure.ExitCode -ne 0 -and $jsonComposeFailureDocument.status -ceq "ERROR" -and $jsonComposeFailureDocument.healthy -eq $false) "JSON Compose query failure did not emit ERROR/healthy=false with nonzero exit. stdout=$($jsonComposeFailure.Stdout)"
+  Assert-StatusFixture (!$jsonComposeFailure.Stdout.Contains($secret) -and !$jsonComposeFailure.Stdout.Contains("raw compose diagnostic")) "JSON Compose query error exposed raw diagnostics. stdout=$($jsonComposeFailure.Stdout)"
+  Write-Host "PASS -Json sanitizes Compose query errors"
 
   $healthSource = [System.IO.File]::ReadAllText($sourceScript)
   Assert-StatusFixture ($healthSource -notmatch "ServerCertificateCustomValidationCallback|DangerousAcceptAnyServerCertificateValidator|SkipCertificateCheck") "The production probe must not install a certificate bypass."
