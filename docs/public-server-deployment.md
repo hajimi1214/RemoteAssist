@@ -61,13 +61,25 @@ If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates
 .\scripts\stop-self-hosted.ps1
 ```
 
-The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop another deployment, pass its paths; relative paths are resolved from the repository root:
+By default, the wrapper stops all services in the selected Compose project. To stop only one service—for example, stop signaling before database maintenance—use `-Service`:
+
+```powershell
+.\scripts\stop-self-hosted.ps1 -Service signaling
+```
+
+You can select multiple services with a comma-separated list. Supported runtime services are `postgres`, `signaling`, `coturn`, and `caddy`:
+
+```powershell
+.\scripts\stop-self-hosted.ps1 -Service signaling,coturn
+```
+
+The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop services in another deployment, pass its paths; relative paths are resolved from the repository root:
 
 ```powershell
 .\scripts\stop-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
 ```
 
-This command only stops the selected Compose services. It does not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
+Both modes only stop the selected Compose services. They do not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
 
 ## Upgrade
 

@@ -1,12 +1,22 @@
 [CmdletBinding()]
 param(
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string[]]$Service = @()
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$allowedServices = @("postgres", "signaling", "coturn", "caddy")
+$selectedServices = @()
+$seenServices = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($serviceName in $Service) {
+  if ([string]::IsNullOrWhiteSpace($serviceName) -or $serviceName -notin $allowedServices -or !$seenServices.Add($serviceName)) {
+    throw "Service names must be unique runtime services: postgres, signaling, coturn, caddy."
+  }
+  $selectedServices += $serviceName.ToLowerInvariant()
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -38,6 +48,7 @@ $composeArguments = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile, "stop"
 )
+if ($selectedServices.Count -gt 0) { $composeArguments += $selectedServices }
 try {
   docker @composeArguments
 } catch {
@@ -46,4 +57,8 @@ try {
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "Docker Compose stop failed (exit $exitCode)." }
 
-Write-Host "RemoteAssist self-hosted services stopped. PostgreSQL data volumes were preserved."
+if ($selectedServices.Count -gt 0) {
+  Write-Host ("RemoteAssist self-hosted services stopped: {0}. PostgreSQL data volumes were preserved." -f ($selectedServices -join ", "))
+} else {
+  Write-Host "RemoteAssist self-hosted services stopped. PostgreSQL data volumes were preserved."
+}

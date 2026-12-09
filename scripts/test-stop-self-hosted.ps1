@@ -81,10 +81,10 @@ function Assert-EngineInfoCall([object[]]$Arguments, [string]$CaseName) {
   Assert-StopFixture (($Arguments.Count -eq 1) -and ($Arguments[0] -ceq "info")) "$CaseName did not run exactly the read-only Docker Engine info check."
 }
 
-function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @()) {
   Assert-StopFixture ($Calls.Count -eq 2) "$CaseName must invoke Docker info once and Compose stop once."
   Assert-EngineInfoCall @($Calls[0].arguments) $CaseName
-  Assert-StopCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $CaseName
+  Assert-StopCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $CaseName $ExpectedServices
 }
 
 function Assert-SanitizedEngineFailure($Result, [string]$CaseName) {
@@ -96,13 +96,14 @@ function Assert-SanitizedEngineFailure($Result, [string]$CaseName) {
   Assert-StopFixture (!$diagnostic.Contains("SYNTHETIC_DOCKER_INFO_RAW_DIAGNOSTIC_7f31")) "$CaseName exposed the raw Docker Engine diagnostic."
 }
 
-function Assert-StopCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+function Assert-StopCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @()) {
   $expected = @(
     "compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy),
     "--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "stop"
   )
+  $expected += @($ExpectedServices)
   Assert-StopFixture (($Arguments.Count -eq $expected.Count) -and [string]::Join("`n", $Arguments) -ceq [string]::Join("`n", $expected)) "$CaseName issued an unexpected Docker command. Expected: $($expected -join ' | '); received: $($Arguments -join ' | ')."
-  Assert-StopFixture ($Arguments[-1] -ceq "stop") "$CaseName did not use the non-destructive Compose stop operation."
+  Assert-StopFixture ($Arguments -contains "stop") "$CaseName did not use the non-destructive Compose stop operation."
   Assert-StopFixture ($Arguments -notcontains "down" -and $Arguments -notcontains "rm" -and
     !($Arguments -contains "volume" -and $Arguments -contains "rm")) "$CaseName attempted a Docker removal operation."
 }
@@ -122,6 +123,32 @@ try {
   Assert-EngineThenStopCalls $defaultResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Default paths"
   Assert-StopFixture (([string]::Join("`n", [string[]]$defaultResult.Output)).Contains("PostgreSQL data volumes were preserved")) "Successful stop did not confirm that PostgreSQL data volumes were preserved."
   Write-Host "PASS default paths preflight Docker Engine then issue exactly one non-destructive Compose stop command"
+
+  $signalingResult = Invoke-StopFixture -Parameters @{ Service = @("signaling") }
+  Assert-StopFixture ($null -eq $signalingResult.Failure) "Stopping only signaling failed unexpectedly: $($signalingResult.Failure.Exception.Message)"
+  Assert-EngineThenStopCalls $signalingResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Single service signaling" @("signaling")
+  Assert-StopFixture (([string]::Join("`n", [string[]]$signalingResult.Output)).Contains("stopped: signaling")) "The selected-service success message did not identify signaling."
+  Write-Host "PASS -Service signaling stops only the signaling Compose service"
+
+  $multipleServices = @("signaling", "coturn")
+  $multipleServicesResult = Invoke-StopFixture -Parameters @{ Service = $multipleServices }
+  Assert-StopFixture ($null -eq $multipleServicesResult.Failure) "Stopping selected services failed unexpectedly: $($multipleServicesResult.Failure.Exception.Message)"
+  Assert-EngineThenStopCalls $multipleServicesResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Multiple services" $multipleServices
+  Assert-StopFixture (([string]::Join("`n", [string[]]$multipleServicesResult.Output)).Contains("stopped: signaling, coturn")) "The selected-service success message did not identify both services."
+  Write-Host "PASS -Service accepts multiple names and passes only those services to Compose stop"
+
+  $invalidServiceCases = @(
+    @{ Name = "blank"; Service = " " },
+    @{ Name = "unsupported"; Service = "not-a-compose-service" },
+    @{ Name = "one-shot migration"; Service = "signaling-migrate" },
+    @{ Name = "duplicate"; Service = @("signaling", "SIGNALING") }
+  )
+  foreach ($invalidServiceCase in $invalidServiceCases) {
+    $invalidServiceResult = Invoke-StopFixture -Parameters @{ Service = $invalidServiceCase.Service }
+    Assert-StopFixture ($null -ne $invalidServiceResult.Failure) "Invalid $($invalidServiceCase.Name) service request was accepted."
+    Assert-StopFixture ($invalidServiceResult.Calls.Count -eq 0) "Docker was invoked before rejecting invalid $($invalidServiceCase.Name) service request."
+  }
+  Write-Host "PASS blank, unsupported, one-shot migration, and duplicate services are rejected before Docker"
 
   $customDirectory = Join-Path $fixtureDeploy "operator deployment"
   New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
