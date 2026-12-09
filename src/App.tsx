@@ -486,6 +486,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
       runIfCurrentGeneration(generationRef.current, generation, callback);
     setBusy(true); setError(""); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
+    if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
       const joined = joinCode
         ? await signaling.joinCodeSession(latestAuth.current.accessToken, joinCode)

@@ -8,24 +8,35 @@ export interface SessionSummary {
   endedAt: number;
   outcome: SessionOutcome;
   route: "P2P" | "TURN Relay" | "Unknown";
+  targetName?: string;
 }
 const retentionMs=30*24*60*60*1000;
 const maxEntries=50;
+const maxTargetNameLength=120;
 
-// Whitelist fields when loading or saving: never persist connection codes,
-// session/access tokens, SDP, addresses, screen contents, or input events.
+function sanitizeTargetName(value: unknown): string | undefined {
+  if(typeof value!=="string")return undefined;
+  const name=value.trim();
+  if(!name||Array.from(name).length>maxTargetNameLength||/[\u0000-\u001f\u007f]/.test(name))return undefined;
+  return name;
+}
+
+// Whitelist fields when loading or saving: only control summaries may also
+// carry the target's display name. Never persist codes, IDs, tokens, addresses,
+// SDP, screen contents, or input events.
 export function sanitizeSummaries(value: unknown, now=Date.now()): SessionSummary[] {
   if(!Array.isArray(value))return[];
   const unique=new Set<string>();
   return value.slice(0,500).flatMap((item):SessionSummary[]=>{
     if(!item||typeof item!=="object")return[];
-    const {id,role,startedAt,connectedAt,endedAt,outcome,route}=item as SessionSummary;
+    const {id,role,startedAt,connectedAt,endedAt,outcome,route,targetName:rawTargetName}=item as SessionSummary;
     if(typeof id!=="string"||!/^local-[a-zA-Z0-9-]{8,80}$/.test(id)||unique.has(id))return[];
     if(!["share","control"].includes(role)||!["completed","interrupted","cancelled","expired"].includes(outcome)||!["P2P","TURN Relay","Unknown"].includes(route))return[];
     if(!Number.isSafeInteger(startedAt)||!Number.isSafeInteger(endedAt)||startedAt<0||endedAt>8.64e15||endedAt<startedAt||endedAt>now+60_000||endedAt<now-retentionMs)return[];
     if(connectedAt!==null&&(!Number.isFinite(connectedAt)||connectedAt<startedAt||connectedAt>endedAt))return[];
     unique.add(id);
-    return[{id,role,startedAt,connectedAt,endedAt,outcome,route}];
+    const targetName=role==="control"?sanitizeTargetName(rawTargetName):undefined;
+    return[{id,role,startedAt,connectedAt,endedAt,outcome,route,...(targetName?{targetName}:{})}];
   }).sort((a,b)=>b.endedAt-a.endedAt).slice(0,maxEntries);
 }
 
@@ -45,9 +56,11 @@ export function sessionDuration(summary:SessionSummary):string {
 export function createSessionRecorder(role:SessionRole,emit:(summary:SessionSummary)=>void,now=()=>Date.now(),id=()=>`local-${crypto.randomUUID()}`) {
   const startedAt=now();const localId=id();let connectedAt:number|null=null;let ended=false;
   let route:SessionSummary["route"]="Unknown";
+  let targetName:string|undefined;
   return {
     connected(){if(!ended&&connectedAt==null)connectedAt=Math.max(startedAt,now());},
     route(next:SessionSummary["route"]){if(!ended)route=next;},
-    finish(reason:string){if(ended)return;ended=true;const endedAt=Math.max(startedAt,connectedAt??0,now());emit({id:localId,role,startedAt,connectedAt,endedAt,outcome:sessionOutcome(reason,connectedAt!=null),route});}
+    targetName(name:string){if(!ended&&role==="control")targetName=sanitizeTargetName(name);},
+    finish(reason:string){if(ended)return;ended=true;const endedAt=Math.max(startedAt,connectedAt??0,now());emit({id:localId,role,startedAt,connectedAt,endedAt,outcome:sessionOutcome(reason,connectedAt!=null),route,...(targetName?{targetName}:{})});}
   };
 }

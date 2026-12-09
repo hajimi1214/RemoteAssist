@@ -19,6 +19,46 @@ test("clock rollback does not produce an invalid connection timestamp",()=>{
   let clock=2000;const out:SessionSummary[]=[];const r=createSessionRecorder("control",s=>out.push(s),()=>clock,()=>"local-clock-test");
   clock=1000;r.connected();clock=3000;r.finish("Closed");assert.equal(sanitizeSummaries(out,3000).length,1);
 });
+test("control sessions snapshot a target name while share and code sessions stay generic",()=>{
+  const results:SessionSummary[]=[];
+  const direct=createSessionRecorder("control",s=>results.push(s),()=>1000,()=>"local-target-name-001");
+  const target={deviceName:"机房电脑",note:"机房控制机"};
+  direct.targetName(target.note||target.deviceName);target.note="更新后的备注";direct.finish("Closed");
+  const code=createSessionRecorder("control",s=>results.push(s),()=>1000,()=>"local-code-session-001");code.finish("Closed");
+  const share=createSessionRecorder("share",s=>results.push(s),()=>1000,()=>"local-share-session-001");share.targetName("ignored");share.finish("Closed");
+  assert.equal(results[0].targetName,"机房控制机");
+  assert.equal(Object.hasOwn(results[1],"targetName"),false);
+  assert.equal(Object.hasOwn(results[2],"targetName"),false);
+});
+test("legacy and invalid target names fall back safely and sensitive fields stay outside the whitelist",()=>{
+  const now=40*86400_000;
+  const base={role:"control",startedAt:now-1000,connectedAt:null,endedAt:now,outcome:"cancelled",route:"Unknown"};
+  const clean=sanitizeSummaries([
+    {...base,id:"local-legacy-record-001"},
+    {...base,id:"local-valid-name-001",targetName:"  Workstation  ",deviceId:"private-id",code:"12345678",token:"private-token",address:"https://private"},
+    {...base,id:"local-empty-name-001",targetName:"   "},
+    {...base,id:"local-long-name-001",targetName:"x".repeat(121)},
+    {...base,id:"local-non-string-name-001",targetName:42},
+    {...base,id:"local-control-name-001",targetName:"name\nwith line break"},
+    {...base,id:"local-share-name-001",role:"share",targetName:"must be omitted"}
+  ],now);
+  assert.equal(Object.hasOwn(clean.find(record=>record.id==="local-legacy-record-001")!,"targetName"),false);
+  assert.equal(clean.find(record=>record.id==="local-valid-name-001")?.targetName,"Workstation");
+  for(const id of ["local-empty-name-001","local-long-name-001","local-non-string-name-001","local-control-name-001","local-share-name-001"]){
+    assert.equal(Object.hasOwn(clean.find(record=>record.id===id)!,"targetName"),false);
+  }
+  const serialized=JSON.stringify(clean);
+  for(const secret of ["private-id","12345678","private-token","https://private","must be omitted"])assert.equal(serialized.includes(secret),false);
+  const sensitive=sanitizeSummaries([{
+    ...base,id:"local-sensitive-fields-01",role:"control",targetName:"值班控制机",
+    assistCode:"12345678",controllerToken:"controller-secret",accessToken:"access-secret",
+    refreshToken:"refresh-secret",credentials:"turn-secret",sdp:"private-sdp"
+  }],now);
+  assert.equal(sensitive[0].targetName,"值班控制机");
+  for(const key of ["assistCode","controllerToken","accessToken","refreshToken","credentials","sdp"]){
+    assert.equal(Object.hasOwn(sensitive[0],key),false,`${key} must not be persisted`);
+  }
+});
 test("saved records are bounded, time limited, deduplicated, and strip unknown fields",()=>{
   const now=40*86400_000;
   const base={role:"share",startedAt:now-1000,connectedAt:null,endedAt:now,outcome:"cancelled",route:"Unknown"};
