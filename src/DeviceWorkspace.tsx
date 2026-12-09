@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Device } from "./signaling";
 import { ConfirmDialog, Icon } from "./ui";
 import { activateDeviceFromList, canDirectControl, classifyDirectControlClient } from "./deviceActivation";
+import { removeDeviceFavorite } from "./deviceFavorites";
 import { formatDeviceLastSeen } from "./deviceLastSeen";
 import { sortDevices, type DeviceSort } from "./deviceSort";
 
@@ -84,11 +85,16 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
     setRevokeDialog(current => current?.deviceId === item.id ? { ...current,error:"" } : current);
     try {
       await onRevokeDevice(item.id);
+      const remainingFavorites = removeDeviceFavorite(favorites,item.id);
+      const favoriteSaved = remainingFavorites.length === favorites.length || (() => {
+        setFavoriteState(current => current.owner === owner ? { owner,ids:remainingFavorites } : current);
+        try { localStorage.setItem(`remoteassist.favoriteDevices.${encodeURIComponent(owner)}`,JSON.stringify(remainingFavorites));return true; } catch { return false; }
+      })();
       setRevokeDialog(current => current?.deviceId === item.id ? null : current);
       setSelected(current => current === item.id ? "" : current);
       setNoteEditor(current => current?.deviceId === item.id ? null : current);
       setShowDetails(false);
-      setMessage(`${pending.name} 已撤销。`);
+      setMessage(favoriteSaved ? `${pending.name} 已撤销。` : `${pending.name} 已撤销，但本机收藏记录未能清理。`);
     } catch {
       const error = "设备撤销失败，请重试。";
       setRevokeDialog(current => current?.deviceId === item.id ? { ...current,error } : current);
