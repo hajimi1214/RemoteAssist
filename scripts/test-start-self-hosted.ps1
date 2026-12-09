@@ -241,6 +241,30 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture (($customDockerPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Custom startup did not probe the Docker Engine before running its Compose phases."
   Write-Host "PASS optional relative paths are resolved and passed to validation"
 
+  $quotedEnvPath = Join-Path $fixtureDeploy "operator's-legacy.env"
+  $quotedComposePath = Join-Path $fixtureDeploy "operator's-compose.yml"
+  Copy-Item -LiteralPath $absoluteEnvFile -Destination $quotedEnvPath
+  Copy-Item -LiteralPath $absoluteComposeFile -Destination $quotedComposePath
+  $quotedPathResult = Invoke-StartFixture -PreflightOutput "remoteassist_roles_missing" -Parameters @{
+    EnvFile = "deploy\operator's-legacy.env"
+    ComposeFile = "deploy\operator's-compose.yml"
+  }
+  Assert-StartFixture ($null -ne $quotedPathResult.Failure) "The wrapper continued when the custom deployment was missing PostgreSQL roles."
+  $quotedPathDocker = @($quotedPathResult.Calls | Where-Object kind -CEQ "docker")
+  $quotedPathPhases = @($quotedPathDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+  Assert-StartFixture (($quotedPathPhases -join ",") -ceq "engine,postgres,preflight") "The missing-role upgrade hint did not stop before build, migration, or service startup."
+  $quotedPathVerifier = @($quotedPathResult.Calls | Where-Object kind -CEQ "verify")
+  Assert-StartFixture ($quotedPathVerifier.Count -eq 1 -and
+    $quotedPathVerifier[0].envFile -ceq [System.IO.Path]::GetFullPath($quotedEnvPath) -and
+    $quotedPathVerifier[0].composeFile -ceq [System.IO.Path]::GetFullPath($quotedComposePath)) "The missing-role scenario did not validate the same custom deployment paths."
+  $quotedPathTranscript = [string]::Join("`n", [string[]]$quotedPathResult.Output) + [string]$quotedPathResult.Failure.Exception.Message
+  $escapedEnvArgument = "'" + [System.IO.Path]::GetFullPath($quotedEnvPath).Replace("'", "''") + "'"
+  $escapedComposeArgument = "'" + [System.IO.Path]::GetFullPath($quotedComposePath).Replace("'", "''") + "'"
+  Assert-StartFixture ($quotedPathTranscript.Contains("-EnvFile $escapedEnvArgument") -and
+    $quotedPathTranscript.Contains("-ComposeFile $escapedComposeArgument")) "The upgrade hint did not preserve and PowerShell-escape both custom paths."
+  Assert-StartFixture (!$quotedPathTranscript.Contains($syntheticSecret)) "The custom-path upgrade hint exposed a synthetic deployment secret."
+  Write-Host "PASS missing-role upgrade hint preserves escaped custom env/Compose paths and stops before later startup phases"
+
   foreach ($phase in @("postgres", "build", "migrate", "services")) {
     $failedResult = Invoke-StartFixture -FailPhase $phase
     Assert-StartFixture ($null -ne $failedResult.Failure) "The wrapper accepted a failing '$phase' phase."

@@ -148,7 +148,13 @@ foreach ($phase in $phases) {
     }
     $roleCheckResult = [string]$roleCheckOutput[0]
     if ($roleCheckResult -ceq "remoteassist_roles_missing") {
-      Stop-StartupFailure "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md using scripts/upgrade-postgres-roles.ps1. This preflight made no database changes."
+      $upgradeScriptPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "upgrade-postgres-roles.ps1"))
+      $upgradeCommand = "& '{0}' -EnvFile '{1}' -ComposeFile '{2}'" -f @(
+        $upgradeScriptPath.Replace("'", "''"),
+        $EnvFile.Replace("'", "''"),
+        $ComposeFile.Replace("'", "''")
+      )
+      Stop-StartupFailure "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md. To use this deployment's configuration, run: $upgradeCommand. This preflight made no database changes."
     }
     if ($roleCheckResult -ceq "remoteassist_migration_credentials_invalid") {
       Stop-StartupFailure "The configured migration database role could not connect. Check MIGRATION_DB_USER and MIGRATION_DB_PASSWORD; no role or database data was changed by this preflight."
