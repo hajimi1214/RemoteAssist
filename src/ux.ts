@@ -69,7 +69,7 @@ export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean)
 export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay" | "Unknown"): string {
   if (route === "P2P") return "设备直连";
   if (route === "TURN Relay") return "中继连接";
-  if (status === "connected") return "路径暂不可用";
+  if (status === "connected") return "路径信息待获取";
   if (["connecting", "new", "Waiting for device"].includes(status)) return "等待路径检测";
   if ([
     "Idle", "failed", "disconnected", "closed", "Closed", "Disconnected", "Connection failed", "Connection lost",

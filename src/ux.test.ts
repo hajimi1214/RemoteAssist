@@ -19,7 +19,7 @@ test("error text never reflects server payloads or credentials", () => {
 test("connection route text distinguishes connection progress from an unavailable path", () => {
   assert.equal(connectionRouteLabel("connecting", "Unknown"), "等待路径检测");
   assert.equal(connectionRouteLabel("new", "Unknown"), "等待路径检测");
-  assert.equal(connectionRouteLabel("connected", "Unknown"), "路径暂不可用");
+  assert.equal(connectionRouteLabel("connected", "Unknown"), "路径信息待获取");
   assert.equal(connectionRouteLabel("disconnected", "Unknown"), "无活动路径");
   assert.equal(connectionRouteLabel("Session ended", "Unknown"), "无活动路径");
   assert.equal(connectionRouteLabel("connected", "P2P"), "设备直连");
