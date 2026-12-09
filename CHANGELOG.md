@@ -15,6 +15,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Add single-owner PostgreSQL cancellation with one bounded pq CancelRequest attempt, terminal primary-socket disposal, and explicit source-provenance and nested-module race checks. Source `dc1da8b345ecf9eec85740f3f12caf7be240a02a` passes local automated checks, independent source/test review and all eight jobs in hosted run `47880876877`, including the mandatory isolated-PostgreSQL regression and isolated Compose/deployment validation. Canceled writes retain uncertain remote outcomes. See the [repair report](docs/g1-postgres-bounded-cancel-progress-2026-12-07.md) for exact evidence and limits.
 - Require a successful anonymous health check of the candidate signaling service before saving and switching to that address; reconcile the current device's successful heartbeat with refreshed device lists.
 - Treat a normalized save of the current signaling address as a no-op, avoiding unnecessary sign-out and reload.
+- Fail self-hosted startup before signaling build/migrations when a read-only check finds a missing migration or runtime role in an existing PostgreSQL volume.
 - Physical two-Windows and public-network acceptance remain pending; no new Release is published.
 
 ## 0.15.1-alpha

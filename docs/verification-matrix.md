@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-09 self-hosted legacy PostgreSQL role preflight
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Detect missing migration/runtime roles before normal self-hosted migration startup | **AUTOMATED — Docker-mock fixture and PowerShell parsing PASS** | `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` passes all default/custom path, existing phase-failure, missing-role, query-failure, malformed/extra-output and secret-redaction fixtures. PowerShell AST parsing and `git diff --check` pass. The preflight runs after PostgreSQL health and before signaling build/migration, performs only a bounded read-only `pg_roles` query over container-local TCP, and fails closed. It confirms role existence only, not role-password validity. Docker Desktop's Linux engine was unavailable, so actual PostgreSQL volume/credential state and the explicit legacy-volume upgrade remain NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |

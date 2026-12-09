@@ -33,6 +33,24 @@ $composeBase = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile
 )
+$rolePreflight = @'
+set -eu
+export PGPASSWORD="$POSTGRES_PASSWORD"
+export PGCONNECT_TIMEOUT=5
+export PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000'
+result=$(psql --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
+  --no-psqlrc --no-password --tuples-only --no-align --quiet --set ON_ERROR_STOP=on \
+  --set migration_user="$MIGRATION_DB_USER" --set signaling_user="$SIGNALING_DB_USER" <<'SQL'
+SELECT CASE WHEN
+  EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'migration_user') AND
+  EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'signaling_user')
+THEN 'remoteassist_roles_ready'
+ELSE 'remoteassist_roles_missing'
+END;
+SQL
+)
+printf '%s\n' "$result"
+'@
 $phases = @(
   @{ Name = "PostgreSQL startup"; Arguments = @("up", "-d", "--wait", "postgres") },
   @{ Name = "Signaling image build"; Arguments = @("build", "signaling") },
@@ -46,6 +64,26 @@ foreach ($phase in $phases) {
   docker @arguments
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) { throw "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
+
+  if ($phase.Name -ceq "PostgreSQL startup") {
+    Write-Host "Checking PostgreSQL migration and runtime roles..."
+    $roleCheckArguments = $composeBase + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
+    $roleCheckOutput = @(docker @roleCheckArguments 2>$null)
+    $roleCheckExitCode = $LASTEXITCODE
+    if ($roleCheckExitCode -ne 0) {
+      throw "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
+    }
+    if ($roleCheckOutput.Count -ne 1) {
+      throw "PostgreSQL role preflight returned an unexpected result; this preflight made no database changes."
+    }
+    $roleCheckResult = [string]$roleCheckOutput[0]
+    if ($roleCheckResult -ceq "remoteassist_roles_missing") {
+      throw "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md using scripts/upgrade-postgres-roles.ps1. This preflight made no database changes."
+    }
+    if ($roleCheckResult -cne "remoteassist_roles_ready") {
+      throw "PostgreSQL role preflight could not confirm role readiness; this preflight made no database changes."
+    }
+  }
 }
 
 Write-Host "RemoteAssist self-hosted services are healthy."

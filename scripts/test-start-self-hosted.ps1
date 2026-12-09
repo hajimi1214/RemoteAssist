@@ -24,6 +24,8 @@ $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
 $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_LOG",
   "REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE",
+  "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT",
+  "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT"
 )
 $previousEnvironment = @{}
@@ -40,6 +42,7 @@ function Read-StartFixtureLog([string]$Path) {
 }
 
 function Get-StartFixturePhase([object[]]$Arguments) {
+  if (($Arguments -contains "exec") -and ($Arguments -contains "-T") -and ($Arguments -contains "postgres")) { return "preflight" }
   if ($Arguments -contains "build" -and $Arguments -contains "signaling") { return "build" }
   if ($Arguments -contains "run" -and $Arguments -contains "signaling-migrate") { return "migrate" }
   if ($Arguments -contains "up" -and $Arguments -contains "postgres") { return "postgres" }
@@ -52,6 +55,14 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
   switch ($Phase) {
     "postgres" {
       Assert-StartFixture (($Arguments -contains "up") -and ($Arguments -contains "-d") -and ($Arguments -contains "--wait") -and ($Arguments -contains "postgres")) "The PostgreSQL startup command omitted its wait or service target."
+    }
+    "preflight" {
+      Assert-StartFixture (($Arguments -contains "exec") -and ($Arguments -contains "-T") -and ($Arguments -contains "postgres") -and ($Arguments -contains "sh") -and ($Arguments -contains "-c")) "The role preflight must run a non-interactive shell command inside the PostgreSQL container."
+      $scriptArgument = [string]$Arguments[-1]
+      Assert-StartFixture ($scriptArgument -match "(?i)\bpsql\b" -and $scriptArgument -match "(?i)\bpg_roles\b") "The role preflight must query PostgreSQL roles using psql."
+      Assert-StartFixture ($scriptArgument -match "PGCONNECT_TIMEOUT" -and $scriptArgument -match "statement_timeout" -and $scriptArgument -match "default_transaction_read_only=on") "The role preflight omitted bounded or read-only query settings."
+      Assert-StartFixture ($scriptArgument -match "--host=127\.0\.0\.1") "The role preflight must use a bounded TCP connection to the PostgreSQL container."
+      Assert-StartFixture ($scriptArgument -notmatch "(?i)10-remoteassist-roles\.sh|upgrade-postgres-roles|\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|CALL)\b") "The startup preflight must inspect roles without provisioning or upgrading them."
     }
     "build" {
       Assert-StartFixture (($Arguments -contains "build") -and ($Arguments -contains "signaling")) "The signaling build command was incomplete."
@@ -70,10 +81,12 @@ function Assert-StartFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
-function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [hashtable]$Parameters = @{}) {
+function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
+  $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT = $PreflightOutput
+  $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT = [string]$PreflightExit
   $failure = $null
   $output = @()
   try {
@@ -93,12 +106,23 @@ function global:docker {
   $record = [ordered]@{ kind = "docker"; arguments = $arguments }
   $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
   [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-  if (($arguments -contains "up") -and ($arguments -contains "postgres")) { $phase = "postgres" }
+  if (($arguments -contains "exec") -and ($arguments -contains "-T") -and ($arguments -contains "postgres")) { $phase = "preflight" }
+  elseif (($arguments -contains "up") -and ($arguments -contains "postgres")) { $phase = "postgres" }
   elseif (($arguments -contains "build") -and ($arguments -contains "signaling")) { $phase = "build" }
   elseif (($arguments -contains "run") -and ($arguments -contains "signaling-migrate")) { $phase = "migrate" }
   elseif (($arguments -contains "up") -and ($arguments -contains "--no-build")) { $phase = "services" }
   else { $phase = "unknown" }
-  $global:LASTEXITCODE = if ($phase -ceq $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE) { 23 } else { 0 }
+  if ($phase -ceq "preflight") {
+    $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT } else { 0 }
+    $mockOutput = $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT
+    if ($mockOutput -ceq "remoteassist_roles_ready") { Write-Output "remoteassist_roles_ready" }
+    elseif ($mockOutput -ceq "remoteassist_roles_missing") { Write-Output "remoteassist_roles_missing" }
+    elseif ($mockOutput -ceq "multiple_lines") { Write-Output "remoteassist_roles_ready"; Write-Output "unexpected diagnostic" }
+    elseif ($mockOutput -ceq "blank_line") { Write-Output "remoteassist_roles_ready"; Write-Output "" }
+    elseif ($mockOutput -ne "") { Write-Output $mockOutput }
+  } else {
+    $global:LASTEXITCODE = if ($phase -ceq $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE) { 23 } else { 0 }
+  }
 }
 
 try {
@@ -131,7 +155,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ([System.IO.Path]::IsPathRooted($defaultVerifier[0].composeFile)) "The verifier did not receive an absolute default Compose path."
   $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
   $defaultPhases = @($defaultDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-  Assert-StartFixture (($defaultPhases -join ",") -ceq "postgres,build,migrate,services") "Default startup did not run PostgreSQL, build, migration, and services in order."
+  Assert-StartFixture (($defaultPhases -join ",") -ceq "postgres,preflight,build,migrate,services") "Default startup did not run PostgreSQL, role preflight, build, migration, and services in order."
   foreach ($entry in $defaultDocker) {
     Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments)
     Assert-StartFixture ($entry.arguments -contains "--env-file") "A Compose startup phase omitted --env-file."
@@ -163,7 +187,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $failedResult.Failure) "The wrapper accepted a failing '$phase' phase."
     $failedDocker = @($failedResult.Calls | Where-Object kind -CEQ "docker")
     $failedPhases = @($failedDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    $expectedThroughFailure = @("postgres", "build", "migrate", "services")[0..([Array]::IndexOf(@("postgres", "build", "migrate", "services"), $phase))]
+    $expectedThroughFailure = if ($phase -ceq "postgres") { @("postgres") } else { @("postgres", "preflight") + @("build", "migrate", "services")[0..([Array]::IndexOf(@("build", "migrate", "services"), $phase))] }
     Assert-StartFixture (($failedPhases -join ",") -ceq ($expectedThroughFailure -join ",")) "The wrapper continued after the '$phase' phase failed."
     foreach ($entry in $failedDocker) { Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments) }
     $failedVerifier = @($failedResult.Calls | Where-Object kind -CEQ "verify")
@@ -178,6 +202,40 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture (@($verifyFailure.Calls | Where-Object kind -CEQ "verify").Count -eq 1) "The validation failure did not come from the verifier."
   Assert-StartFixture (@($verifyFailure.Calls | Where-Object kind -CEQ "docker").Count -eq 0) "The wrapper started Docker services after config validation failed."
   Write-Host "PASS config validation failure prevents all Compose startup calls"
+
+  foreach ($case in @(
+    @{ Name = "missing roles"; Output = "remoteassist_roles_missing"; Exit = 0; ExpectedClass = "upgrade" },
+    @{ Name = "query failure"; Output = "remoteassist_roles_ready"; Exit = 17; ExpectedClass = "unavailable" },
+    @{ Name = "unexpected output"; Output = "multiple_lines"; Exit = 0; ExpectedClass = "unavailable" },
+    @{ Name = "blank extra line"; Output = "blank_line"; Exit = 0; ExpectedClass = "unavailable" },
+    @{ Name = "empty output"; Output = ""; Exit = 0; ExpectedClass = "unavailable" },
+    @{ Name = "unexpected secret output"; Output = $syntheticSecret; Exit = 0; ExpectedClass = "unavailable" }
+  )) {
+    $preflightResult = Invoke-StartFixture -PreflightOutput $case.Output -PreflightExit $case.Exit
+    Assert-StartFixture ($null -ne $preflightResult.Failure) "The wrapper accepted the '$($case.Name)' role preflight result."
+    $preflightDocker = @($preflightResult.Calls | Where-Object kind -CEQ "docker")
+    $preflightPhases = @($preflightDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+    Assert-StartFixture (($preflightPhases -join ",") -ceq "postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    $preflightCommand = @($preflightDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "preflight" })
+    Assert-StartFixture ($preflightCommand.Count -eq 1) "The '$($case.Name)' scenario did not run exactly one read-only preflight."
+    $preflightTranscript = [string]::Join("`n", [string[]]$preflightResult.Output) + [string]$preflightResult.Failure.Exception.Message
+    Assert-StartFixture (!$preflightTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight failure exposed a synthetic deployment secret."
+    if ($case.ExpectedClass -ceq "upgrade") {
+      Assert-StartFixture ($preflightTranscript -match "upgrade-postgres-roles\.ps1" -and $preflightTranscript -match "public-server-deployment\.md") "Missing roles were not classified with the existing-volume upgrade instructions. Output: $preflightTranscript"
+      Assert-StartFixture ($preflightTranscript -notmatch "preflight could not complete|health check failed|query failed") "Missing roles were misclassified as a failed inspection."
+    } else {
+      Assert-StartFixture ($preflightTranscript -match "preflight|role.*check|inspection") "The '$($case.Name)' result lacked a clear inspection failure message."
+      Assert-StartFixture ($preflightTranscript -notmatch "upgrade-postgres-roles\.ps1|public-server-deployment\.md") "The '$($case.Name)' result was incorrectly reported as a confirmed old volume."
+    }
+    $fixtureLogText = [System.IO.File]::ReadAllText($logPath)
+    Assert-StartFixture (!$fixtureLogText.Contains($syntheticSecret)) "The '$($case.Name)' fixture log exposed a synthetic deployment secret."
+    Write-Host "PASS '$($case.Name)' preflight fails closed before later startup phases"
+  }
+
+  $multipleLinesAccepted = Invoke-StartFixture -PreflightOutput "remoteassist_roles_ready`nremoteassist_roles_missing"
+  Assert-StartFixture ($null -ne $multipleLinesAccepted.Failure) "The role preflight accepted multiple status lines."
+  Assert-StartFixture (@($multipleLinesAccepted.Calls | Where-Object kind -CEQ "docker" | Where-Object { (Get-StartFixturePhase @($_.arguments)) -in @("build", "migrate", "services") }).Count -eq 0) "Multiple preflight status lines allowed a later startup phase."
+  Write-Host "PASS multiple preflight status lines are rejected"
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {
