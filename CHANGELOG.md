@@ -12,6 +12,7 @@ This file records user-visible changes. Versions remain alpha unless a release r
 - Keep up to five recently switched, normalized service addresses for quick selection; selecting one still requires a fresh health check, and no authentication data is saved with the history.
 - Check Docker Engine availability with a read-only `docker info` call before the self-hosted startup wrapper starts services; report a fixed Docker Desktop/context hint without exposing raw CLI errors.
 - Give WebRTC `connectionState=failed` a fixed media-network troubleshooting hint that suggests checking both networks and self-hosted STUN/TURN settings without assigning a definite cause; ordinary `disconnected`/`connection_lost` feedback and safe session cleanup remain unchanged.
+- Add a read-only current-service health check in Settings using the anonymous `/healthz` endpoint; it is available without signing in, does not change address/auth/session state, and reports health separately from device or media connectivity.
 - Reject incomplete saved account data before rendering the restored session, keeping recovery and explicit sign-in available.
 - Reject trailing JSON documents, garbage and oversized suffixes before applying API changes.
 - Reject Compose database URL overrides and ambiguous paths before backup/restore target selection.

@@ -86,6 +86,29 @@ test("candidate health check sends an anonymous GET to /healthz without mutating
   }
 });
 
+test("current service health check remains anonymous and leaves the configured address unchanged", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ status: "ok" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    await signaling.testServerHealth(signaling.serviceURL());
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://current.example.test/healthz");
+    assert.equal(calls[0].init?.method, "GET");
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(new Headers(calls[0].init?.headers).has("Authorization"), false);
+    assert.equal(signaling.serviceURL(), "https://current.example.test");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("candidate health check rejects unhealthy, non-200, and malformed responses", async () => {
   const originalFetch = globalThis.fetch;
   let response: Response;

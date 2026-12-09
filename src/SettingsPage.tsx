@@ -12,6 +12,7 @@ import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
+import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -78,6 +79,10 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetNotice, setResetNotice] = useState("");
   const [serviceCopyNotice, setServiceCopyNotice] = useState("");
+  const [serviceHealthCheckPending, setServiceHealthCheckPending] = useState(false);
+  const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string } | null>(null);
+  const serviceHealthCheckGeneration = useRef(0);
+  const serviceHealthCheckBusy = useRef(false);
   const [adminState, setAdminState] = useState<{ status: string; identityStorage: string; requiresHostConsent: boolean } | null>(null);
   const [adminError, setAdminError] = useState("");
   const storageState = useSyncExternalStore(subscribePreferenceStorage, getPreferenceStorageState, getPreferenceStorageState);
@@ -86,7 +91,16 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const active = sections.find(item => item.id === section)!;
   const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
   const serviceAddressCopyable = canCopyServiceAddress(serviceURL, serviceProfile);
+  const serviceHealthCheckAvailable = serviceURL.trim() !== "" && serviceProfile !== "unconfigured" && serviceProfile !== "invalid";
   const serviceLabel = !user ? "登录后检查连接状态" : serviceStatus === "Connected" ? "信令服务在线" : serviceStatus === "Connecting" ? "正在连接信令服务…" : "信令服务暂时无法连接";
+
+  useEffect(() => {
+    serviceHealthCheckGeneration.current += 1;
+    serviceHealthCheckBusy.current = false;
+    setServiceHealthCheckPending(false);
+    setServiceHealthCheckResult(null);
+    return () => { serviceHealthCheckGeneration.current += 1; };
+  }, [serviceURL]);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,6 +152,30 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
       setServiceCopyNotice(copied ? "已复制当前服务地址。" : "复制失败，请检查剪贴板权限，或手动选择服务地址。");
     } catch {
       setServiceCopyNotice("复制失败，请检查剪贴板权限，或手动选择服务地址。");
+    }
+  }
+
+  async function checkCurrentServiceHealth() {
+    if (!serviceHealthCheckAvailable || serviceHealthCheckBusy.current) return;
+    const address = serviceURL;
+    const generation = ++serviceHealthCheckGeneration.current;
+    serviceHealthCheckBusy.current = true;
+    setServiceHealthCheckPending(true);
+    setServiceHealthCheckResult(null);
+    try {
+      await signaling.testServerHealth(address);
+      if (generation === serviceHealthCheckGeneration.current) {
+        setServiceHealthCheckResult({ address, ok: true, message: "健康检查通过。仅表示当前服务的信令健康端点已就绪，不代表设备在线或远程桌面媒体连接正常。" });
+      }
+    } catch (error: unknown) {
+      if (generation === serviceHealthCheckGeneration.current) {
+        setServiceHealthCheckResult({ address, ok: false, message: serviceHealthCheckMessage(error) });
+      }
+    } finally {
+      if (generation === serviceHealthCheckGeneration.current) {
+        serviceHealthCheckBusy.current = false;
+        setServiceHealthCheckPending(false);
+      }
     }
   }
 
@@ -195,6 +233,9 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
           <Panel icon="grid" title="连接服务" description="手机、平板和电脑需要使用同一个服务地址。">
             <div className="settings-service-card"><span className={`settings-service-mark ${user && serviceStatus === "Connected" ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong>{serviceLabel}</strong><small>{serviceURL || serviceProfileLabel(serviceProfile)}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small></div><button id={`${id}-copy-server`} className="secondary-action" type="button" onClick={() => void copyCurrentServiceAddress()} disabled={!serviceAddressCopyable}>复制当前服务地址</button><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
             {serviceCopyNotice && <p className="field-hint" role="status" aria-live="polite">{serviceCopyNotice}</p>}
+            <div className="settings-action-row"><button id={`${id}-check-server`} type="button" className="secondary-action" onClick={() => void checkCurrentServiceHealth()} disabled={!serviceHealthCheckAvailable || serviceHealthCheckPending}>{serviceHealthCheckPending ? "正在检查当前服务…" : "检查当前服务"}</button></div>
+            {serviceHealthCheckPending && <p className="field-hint" role="status" aria-live="polite">正在匿名检查当前服务健康状态…</p>}
+            {serviceHealthCheckResult?.address === serviceURL && <p className="field-hint" role={serviceHealthCheckResult.ok ? "status" : "alert"} aria-live={serviceHealthCheckResult.ok ? "polite" : "assertive"}>{serviceHealthCheckResult.message}</p>}
             <Note>{serviceProfileDescription(serviceProfile)} 社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。切换服务将退出当前账号并重新载入，请先结束正在进行的远程连接。</Note>
           </Panel>
           <Panel icon="shield" title="连接与隐私" description="访问状态保持可见，电脑端可随时暂停远程访问。">
