@@ -227,6 +227,8 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-postgres-maintenance.ps1
         shell: pwsh
+      - run: .\scripts\test-prune-postgres-backups.ps1
+        shell: pwsh
       - name: Prepare server dependencies for the offline migration fixture
         run: go mod download
         working-directory: server

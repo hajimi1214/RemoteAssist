@@ -74,6 +74,20 @@ The [original responsive-lock evidence](g1-postgres-revalidation-fault-progress-
 
 When `-Output` is omitted, every successful run creates a unique archive under the repository's ignored `.local` directory using the form `remoteassist-backup-<UTC timestamp>-<random id>.dump`, together with a `.sha256` sidecar. The script does not automatically prune these files. `.local` is local working storage; copy backups you need to retain to an access-restricted, encrypted location.
 
+To review which old default backups exceed the ten-archive retention limit, run the pruner without `-Apply`:
+
+```powershell
+.\scripts\prune-postgres-backups.ps1 -Keep 10
+```
+
+This is a preview and does not change files. To apply the same plan, add `-Apply`:
+
+```powershell
+.\scripts\prune-postgres-backups.ps1 -Keep 10 -Apply
+```
+
+The pruner only considers default-named archives in `.local` that have a matching `.sha256` sidecar whose checksum verifies. It retains the newest requested number of valid archives and removes older excess archives together with their sidecars only when `-Apply` is specified. Missing, malformed or mismatched checksums, active backup locks, orphan sidecars, custom-named backups and temporary files are skipped. Existing `.lock` marker files are retained. Copy backups you need to keep to an access-restricted, encrypted location before applying cleanup.
+
 To choose a fixed destination explicitly:
 
 ```powershell
