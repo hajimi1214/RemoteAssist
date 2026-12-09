@@ -2,9 +2,23 @@ import type { Device } from "./signaling.ts";
 
 export type DeviceActivationTarget = Pick<Device, "id" | "current" | "online" | "osName" | "appVersion">;
 
+export type DirectControlClientCompatibility = "supported" | "outdated" | "unknown";
+
+const directControlClientVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+export function classifyDirectControlClient(target: Pick<Device, "appVersion">): DirectControlClientCompatibility {
+  if (typeof target.appVersion !== "string") return "unknown";
+  const match = directControlClientVersionPattern.exec(target.appVersion);
+  if (!match) return "unknown";
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) return "unknown";
+  return major > 0 || minor >= 10 ? "supported" : "outdated";
+}
+
 export function supportsDirectControlClient(target: Pick<Device, "appVersion">): boolean {
-  const [major, minor] = target.appVersion.split(".").map(Number);
-  return major > 0 || (major === 0 && minor >= 10);
+  return classifyDirectControlClient(target) === "supported";
 }
 
 export function canDirectControl(target: DeviceActivationTarget, currentDevice: Device | null): boolean {

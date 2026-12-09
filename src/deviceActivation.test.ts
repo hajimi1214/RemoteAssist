@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activateDeviceFromList, canDirectControl } from "./deviceActivation.ts";
+import { activateDeviceFromList, canDirectControl, classifyDirectControlClient } from "./deviceActivation.ts";
 import type { Device } from "./signaling.ts";
 
 function device(overrides: Partial<Device> = {}): Device {
@@ -42,4 +42,27 @@ test("offline, current, unsupported, and non-Windows devices do not start contro
 
   for (const target of unavailable) assert.equal(canDirectControl(target, controller), false);
   assert.equal(canDirectControl(device(), null), false);
+});
+
+test("classifies versions below the direct-control minimum as outdated", () => {
+  assert.equal(classifyDirectControlClient({ appVersion: "0.9.9" }), "outdated");
+});
+
+test("classifies the minimum version forms and newer clients as supported", () => {
+  for (const appVersion of ["0.10", "0.10.0-alpha", "0.10.0", "0.11.2", "1.0.0"]) {
+    assert.equal(classifyDirectControlClient({ appVersion }), "supported", appVersion);
+  }
+});
+
+test("classifies missing and malformed versions as unknown", () => {
+  for (const appVersion of ["", "   ", "unknown", "0.10.x", "0.10.0.1", "9007199254740992.0.0"]) {
+    assert.equal(classifyDirectControlClient({ appVersion }), "unknown", JSON.stringify(appVersion));
+  }
+});
+
+test("unknown client versions remain ineligible for direct control", () => {
+  const controller = device({ id: "controller-device", current: true });
+  for (const appVersion of ["", "unknown", "0.10.x"]) {
+    assert.equal(canDirectControl(device({ appVersion }), controller), false, JSON.stringify(appVersion));
+  }
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Device } from "./signaling";
 import { Icon } from "./ui";
-import { activateDeviceFromList, canDirectControl, supportsDirectControlClient } from "./deviceActivation";
+import { activateDeviceFromList, canDirectControl, classifyDirectControlClient } from "./deviceActivation";
 import { formatDeviceLastSeen } from "./deviceLastSeen";
 
 type Layout = "focus" | "grid" | "list";
@@ -25,7 +25,12 @@ function readLayout(owner: string): Layout {
 }
 function deviceTitle(item: Device) { return item.note || item.deviceName; }
 function readyToConnect(item: Device, currentDevice: Device | null) { return canDirectControl(item,currentDevice); }
-function stateLabel(item: Device) { return item.current ? "当前设备" : item.osName !== "Windows" ? item.osName === "Android" ? "移动控制端" : "浏览器控制端" : !supportsDirectControlClient(item) ? "需要升级" : item.online ? "可连接" : "离线"; }
+function clientCompatibility(item: Device) { return item.current || item.osName !== "Windows" ? "supported" : classifyDirectControlClient(item); }
+function clientVersionHint(item: Device) {
+  const compatibility = clientCompatibility(item);
+  return compatibility === "outdated" ? "请将电脑客户端升级到 0.10 或更新版本。" : compatibility === "unknown" ? "无法确认客户端版本，请刷新设备信息或更新电脑客户端。" : "";
+}
+function stateLabel(item: Device) { const compatibility = clientCompatibility(item);return item.current ? "当前设备" : item.osName !== "Windows" ? item.osName === "Android" ? "移动控制端" : "浏览器控制端" : compatibility === "outdated" ? "需要升级" : compatibility === "unknown" ? "版本待确认" : item.online ? "可连接" : "离线"; }
 function DesktopArtwork({ compact = false, platform = "Windows" }: { compact?: boolean; platform?: string }) {
   return <div className={`device-desktop-scenery${compact ? " compact-scenery" : ""}`} aria-hidden="true"><span className="desktop-orb"/><span className="desktop-orb small-orb"/><span className="desktop-wallpaper-ribbon"/><div className="device-preview-monitor"><div className="preview-monitor-top"><i/><i/><i/><span/></div><div className="preview-monitor-workspace"><span className="preview-window-nav"/><div><b/><section><i/><i/></section><em/><em/></div></div><div className="preview-monitor-dock"><i/><i/><i/><i/></div></div><div className="preview-device-accent"><Icon name={platform === "Windows" ? "monitor" : "devices"}/><span>{platform}<span>{platform === "Windows" ? "远程电脑" : "控制端设备"}</span></span></div></div>;
 }
@@ -87,8 +92,8 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
     const inputId = `device-note-input-${encodeURIComponent(item.id)}`;
     return <form className="note-form" style={layout === "list" ? { gridColumn: "1 / -1" } : undefined} onSubmit={event=>saveNote(event,item.id)}><label htmlFor={inputId}>设备备注<input id={inputId} type="text" value={noteEditor.draft} disabled={noteSaving} autoFocus onChange={event=>setNoteEditor(current=>current?.deviceId===item.id?{...current,draft:event.target.value,error:""}:current)}/></label><div><button className="primary-action" type="submit" disabled={noteSaving}>{noteSaving?"保存中…":"保存备注"}</button><button className="secondary-action" type="button" disabled={noteSaving} onClick={()=>setNoteEditor(null)}>取消</button></div>{noteEditor.error&&<p className="field-error" role="alert">{noteEditor.error}</p>}</form>;
   };
-  const title = !target ? "" : target.current ? "这是当前设备" : target.osName !== "Windows" ? "移动与浏览器控制端" : !supportsDirectControlClient(target) ? "需要升级电脑端" : !target.online ? "设备已离线" : "进入桌面";
-  const subtitle = !target ? "" : target.current ? "保持登录，即可从其他设备连接这台电脑" : target.osName !== "Windows" ? "使用此设备连接同账号的在线电脑" : !supportsDirectControlClient(target) ? "请将电脑客户端升级到 0.10 或更新版本" : !target.online ? "请在电脑上打开 RemoteAssist 并登录" : "同账号直连，无需连接码";
+  const title = !target ? "" : target.current ? "这是当前设备" : target.osName !== "Windows" ? "移动与浏览器控制端" : clientCompatibility(target) === "outdated" ? "需要升级电脑端" : clientCompatibility(target) === "unknown" ? "版本待确认" : !target.online ? "设备已离线" : "进入桌面";
+  const subtitle = !target ? "" : target.current ? "保持登录，即可从其他设备连接这台电脑" : target.osName !== "Windows" ? "使用此设备连接同账号的在线电脑" : clientVersionHint(target) || (!target.online ? "请在电脑上打开 RemoteAssist 并登录" : "同账号直连，无需连接码");
   const resetFilters = () => { setQuery("");setFilter("all");if(group === "favorites" && !favoriteDevices.length)setGroup("all"); };
   const connectButton = (item: Device) => <button className="device-connect-button" disabled={!readyToConnect(item,currentDevice)} aria-label={`全屏操控 ${deviceTitle(item)}`} onClick={()=>onConnect(item)}><Icon name="monitor"/>进入桌面</button>;
   return <section className={`device-workspace layout-${layout}`}>
@@ -113,7 +118,7 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
       </div> : <div className={layout === "grid" ? "device-card-grid" : "device-table-list"}>{visible.map(item=><article className={`device-overview-item${item.current?" current-device-item":""}`} key={item.id}>
         {layout === "grid"&&<button className="device-grid-preview" onClick={()=>activateDevice(item)} aria-label={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:`查看设备 ${deviceTitle(item)}`}><DesktopArtwork compact platform={item.osName}/><span className={`device-mini-presence ${item.online?"online":""}`}><i/>{item.online?"在线":"离线"}</span><span className="device-grid-preview-label">{readyToConnect(item,currentDevice)?"进入桌面 · 全屏操控":item.osName==="Windows"?"Windows 桌面":"控制端设备"}</span></button>}
         <div className="device-overview-heading"><PlatformIcon device={item}/><button className="device-overview-name" onClick={()=>activateDevice(item)} title={readyToConnect(item,currentDevice)?`进入桌面并操控 ${deviceTitle(item)}`:deviceTitle(item)}><strong>{deviceTitle(item)}</strong><small>{item.current?"本机":item.osName}</small></button><button className="device-quick-favorite" aria-label={`编辑 ${deviceTitle(item)} 的备注`} title={`编辑备注：${deviceTitle(item)}`} disabled={noteSaving} onClick={()=>editNote(item)}><Icon name="settings"/></button><button className="device-quick-favorite" aria-label={`${favorites.includes(item.id)?"取消收藏":"收藏"} ${deviceTitle(item)}`} aria-pressed={favorites.includes(item.id)} onClick={()=>toggleFavorite(item)}><FavoriteIcon filled={favorites.includes(item.id)}/></button></div>
-        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span>{!item.online&&<small className="device-last-seen">最近在线：{formatDeviceLastSeen(item.lastSeenAt)}</small>}</div><div className="device-overview-actions">{connectButton(item)}</div>{noteForm(item)}
+        <div className="device-overview-status"><span className={`device-state-label${item.online?" online":""}`}><i/>{stateLabel(item)}</span><span>{item.appVersion}</span>{clientVersionHint(item)&&<small className="device-version-guidance">{clientVersionHint(item)}</small>}{!item.online&&<small className="device-last-seen">最近在线：{formatDeviceLastSeen(item.lastSeenAt)}</small>}</div><div className="device-overview-actions">{connectButton(item)}</div>{noteForm(item)}
       </article>)}</div>}
       </div>
       <p className="device-workspace-status" role="status" aria-live="polite">{message}</p>
