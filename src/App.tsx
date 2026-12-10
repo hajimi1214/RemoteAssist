@@ -34,7 +34,7 @@ import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
-import { serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
+import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { bootstrapRetryDelay, isRetryableBootstrapFailure } from "./bootstrapRetry";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
@@ -80,6 +80,7 @@ export function App() {
   const [assistCode,setAssistCode]=useState<string|null>(null);
   const [serviceStatus, setServiceStatus] = useState("Disconnected");
   const [error, setError] = useState("");
+  const [deviceRefreshError, setDeviceRefreshError] = useState("");
   const [notice, setNotice] = useState("");
   const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
   const [assistHostActivity, setAssistHostActivity] = useState<OwnedActivity>({ owner: null, active: false });
@@ -121,7 +122,7 @@ export function App() {
     return () => { cancelled = true; };
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
-  function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]);  setServiceStatus("Disconnected"); setView("My Devices"); }
+  function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
     const initialAuth = authRef.current;
     if (!initialAuth) return null;
@@ -245,9 +246,10 @@ export function App() {
         }
         if (results[1].status === "fulfilled") {
           setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
+          setDeviceRefreshError(deviceRefreshErrorAfterListResult(true));
         } else {
           setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
-          setError(friendlyError(results[1].reason));
+          setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
         }
       });
     });
@@ -501,8 +503,13 @@ export function App() {
           results[1].status === "fulfilled"
         ) ? "Connected" : "Disconnected");
         if (heartbeatDevice) setDevice(heartbeatDevice);
-        if (results[1].status === "fulfilled") setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
-        else setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+        if (results[1].status === "fulfilled") {
+          setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
+          setDeviceRefreshError(deviceRefreshErrorAfterListResult(true));
+        } else {
+          setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+          setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
+        }
       });
       timer = window.setTimeout(() => { void poll(); },12_000);
     };
@@ -512,7 +519,7 @@ export function App() {
 
   async function handleAuth(result: AuthResult, remember: boolean) {
     const destination = loginTarget;setTargetDevice(null);setAssistCode(null);
-    setDevice(null); setDevices([]);  setServiceStatus("Connecting");
+    setDevice(null); setDevices([]); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
     setNotice("登录成功，选择在线电脑即可直接进入桌面。");
     if (destination) setView(destination.view);
@@ -537,6 +544,7 @@ export function App() {
     setUser(null);
     setDevice(null);
     setDevices([]);
+    setDeviceRefreshError("");
     setView("My Devices");
     setNotice(credentialsCleared ? "已退出登录，可以继续浏览。" : "已退出登录，但本机保存的登录凭据尚未删除。请查看提示并重试。"); setError(""); setServiceStatus("Disconnected");
     if (current) await signaling.logout(current.refreshToken).catch(() => undefined);
@@ -618,6 +626,7 @@ export function App() {
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
+        {view === "My Devices" && deviceRefreshError && <StatusMessage error>{deviceRefreshError}</StatusMessage>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice}/>}

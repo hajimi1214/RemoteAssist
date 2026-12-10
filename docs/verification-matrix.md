@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-10 device-list refresh error recovery
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Clear an old device-list error when a later list refresh succeeds | **AUTOMATED — focused Node tests 6/6 PASS; production build PASS** | Manual refresh and background polling store list failures in dedicated device-page feedback. A later successful list response clears only that feedback; heartbeat success does not hide a failed list, and heartbeat failure does not prevent a successful list from clearing an old error. Authentication, credential, session and other global errors remain separate. User switching and sign-out clear the device-specific state. Actual server and UI rendering remain **NOT VERIFIED**. |
+
 ## 2026-12-10 LAN client CA expiry warning
 
 | Area | Status | Evidence and limits |
