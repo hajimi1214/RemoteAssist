@@ -112,7 +112,7 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
       State = [string]$stateProperty.Value
       Health = if ($healthProperty) { [string]$healthProperty.Value } else { "" }
       Status = if ($statusProperty) { [string]$statusProperty.Value } else { "" }
-      ExitCode = if ($exitCodeProperty) { [int]$exitCodeProperty.Value } else { $null }
+      ExitCode = if ($exitCodeProperty -and $null -ne $exitCodeProperty.Value) { [int]$exitCodeProperty.Value } else { $null }
     }
   }
 }
@@ -134,7 +134,9 @@ foreach ($service in $expectedServices) {
   foreach ($instance in $instances) {
     $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
     $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
-    $serviceResults += [pscustomobject][ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
+    $serviceResult = [ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
+    if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
+    $serviceResults += [pscustomobject]$serviceResult
     if (!$Json) {
       $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
       $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }

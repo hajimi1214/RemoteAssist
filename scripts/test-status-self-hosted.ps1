@@ -512,9 +512,28 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   foreach ($serviceName in $jsonExpectedServices) {
     $serviceRow = @($jsonHealthyDocument.services | Where-Object { $_.name -ceq $serviceName })
     Assert-StatusFixture ($serviceRow.Count -eq 1 -and $serviceRow[0].required -eq $true -and $serviceRow[0].present -eq $true -and $serviceRow[0].state -ceq "running" -and $serviceRow[0].health -ceq "healthy") "Healthy JSON status omitted or misreported required service '$serviceName'. stdout=$($jsonHealthy.Stdout)"
+    Assert-StatusFixture ($null -eq $serviceRow[0].PSObject.Properties["exitCode"]) "JSON status invented an exitCode for '$serviceName' when Compose omitted it. stdout=$($jsonHealthy.Stdout)"
   }
   Assert-StatusFixture (!$jsonHealthy.Stdout.Contains($secret) -and !$jsonHealthy.Stdout.Contains("synthetic diagnostic")) "Healthy JSON status exposed synthetic secrets or diagnostics. stdout=$($jsonHealthy.Stdout)"
   Write-Host "PASS -Json emits parseable healthy service state with endpoint not_checked"
+
+  $exitCodeComposeJson = @(
+    [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "coturn"; State = "exited"; Health = ""; ExitCode = 137 },
+    [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+  ) | ConvertTo-Json -Compress -Depth 4
+  $jsonExitCode = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $exitCodeComposeJson -Json
+  $jsonExitCodeDocument = Read-StatusFixtureJson $jsonExitCode "exit-code JSON status"
+  Assert-StatusFixture ($jsonExitCode.ExitCode -eq 0 -and $jsonExitCodeDocument.status -ceq "DEGRADED" -and $jsonExitCodeDocument.healthy -eq $false) "Including an exit code changed the existing degraded health classification or informational exit behavior. stdout=$($jsonExitCode.Stdout)"
+  $coturnExitCodeRow = @($jsonExitCodeDocument.services | Where-Object { $_.name -ceq "coturn" })
+  $coturnExitCodeProperty = if ($coturnExitCodeRow.Count -eq 1) { $coturnExitCodeRow[0].PSObject.Properties["exitCode"] } else { $null }
+  Assert-StatusFixture ($null -ne $coturnExitCodeProperty -and $coturnExitCodeProperty.Value -is [System.ValueType] -and $coturnExitCodeProperty.Value -eq 137) "JSON status did not preserve Compose ExitCode 137 as a number. stdout=$($jsonExitCode.Stdout)"
+  foreach ($serviceName in @("postgres", "signaling", "caddy")) {
+    $serviceRow = @($jsonExitCodeDocument.services | Where-Object { $_.name -ceq $serviceName })
+    Assert-StatusFixture ($serviceRow.Count -eq 1 -and $null -eq $serviceRow[0].PSObject.Properties["exitCode"]) "JSON status fabricated an exitCode for '$serviceName' when Compose omitted it. stdout=$($jsonExitCode.Stdout)"
+  }
+  Write-Host "PASS -Json includes numeric Compose exitCode and preserves service health classification"
 
   $jsonDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json -Json
   $jsonDegradedDocument = Read-StatusFixtureJson $jsonDegraded "degraded JSON status"
