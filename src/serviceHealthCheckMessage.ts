@@ -12,6 +12,7 @@ export function serviceHealthCheckMessage(error: unknown): string {
   if (error instanceof Error) {
     if (error.message === "signaling_health_invalid_response") return "服务已响应，但响应格式不符合健康检查要求。请确认地址指向 RemoteAssist 服务。";
     if (error.message === "signaling_health_unhealthy") return "服务已响应，但健康检查报告未就绪。请检查服务和数据库状态后重试。";
+    if (error.name === "TimeoutError") return "健康检查等待超时。服务可能响应较慢；请检查服务状态、网络和防火墙后重试。";
   }
-  return "无法连接或服务未就绪。请检查地址、网络和 HTTPS 证书。";
+  return "无法连接或服务未就绪。请检查 HTTPS 地址、证书信任、网络和防火墙设置。";
 }

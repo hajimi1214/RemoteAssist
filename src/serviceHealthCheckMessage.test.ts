@@ -108,10 +108,17 @@ test("HTTP feedback never exposes remote response text", () => {
   );
 });
 
-test("network, timeout, and certificate errors use the generic connection message", () => {
+test("timeout errors explain the bounded wait and suggest actionable checks", () => {
   assert.equal(
-    serviceHealthCheckMessage(new TypeError("synthetic certificate or timeout details")),
-    "无法连接或服务未就绪。请检查地址、网络和 HTTPS 证书。",
+    serviceHealthCheckMessage(new DOMException("synthetic timeout detail", "TimeoutError")),
+    "健康检查等待超时。服务可能响应较慢；请检查服务状态、网络和防火墙后重试。",
+  );
+});
+
+test("fetch network or TLS errors suggest connection checks without guessing the cause", () => {
+  assert.equal(
+    serviceHealthCheckMessage(new TypeError("synthetic fetch failure detail")),
+    "无法连接或服务未就绪。请检查 HTTPS 地址、证书信任、网络和防火墙设置。",
   );
 });
 
@@ -119,7 +126,7 @@ test("non-Error and absent error values use the generic connection message", () 
   for (const error of ["synthetic network failure", null, undefined]) {
     assert.equal(
       serviceHealthCheckMessage(error),
-      "无法连接或服务未就绪。请检查地址、网络和 HTTPS 证书。",
+      "无法连接或服务未就绪。请检查 HTTPS 地址、证书信任、网络和防火墙设置。",
     );
   }
 });
