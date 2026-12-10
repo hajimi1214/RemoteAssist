@@ -8,10 +8,18 @@ $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-start-
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureDeploy = Join-Path $fixtureRoot "deploy"
 $fixtureScript = Join-Path $fixtureScripts "start-selected-self-hosted.ps1"
+$healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+$healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health.ps1"
 $verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "docker-calls.jsonl"
+$statusLogPath = Join-Path $fixtureRoot "docker-status-calls.jsonl"
+$mockDockerPath = Join-Path $fixtureScripts "docker.exe"
 $environmentNames = @(
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT",
@@ -23,6 +31,7 @@ foreach ($name in $environmentNames) {
 }
 $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+$previousPath = $env:PATH
 
 function Assert-StartSelectedFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
@@ -35,8 +44,19 @@ function Read-StartSelectedFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
+function Read-StartSelectedStatusCalls([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+  return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
+    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+  })
+}
+
+function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [int]$StatusExit = 0, [int]$StatusDelayMilliseconds = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($statusLogPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON = $StatusJson
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT = [string]$StatusExit
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS = [string]$StatusDelayMilliseconds
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_EXIT = [string]$InfoExit
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT = [string]$StartExit
@@ -93,6 +113,13 @@ function Assert-PreflightThenStart([object[]]$Calls, [string]$ExpectedEnvFile, [
   Assert-StartCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName $ExpectedProjectName
 }
 
+function Assert-HealthQuery([object]$Call, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [object]$ExpectedProjectName = $null) {
+  $expected = @("compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy))
+  if ($null -ne $ExpectedProjectName) { $expected += @("--project-name", $ExpectedProjectName) }
+  $expected += @("--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "ps", "--all", "--format", "json")
+  Assert-StartSelectedFixture (($Call.arguments.Count -eq $expected.Count) -and [string]::Join("`n", $Call.arguments) -ceq [string]::Join("`n", $expected)) "$CaseName queried health with configuration different from the start command."
+}
+
 function Assert-EngineFailure($Result, [string]$CaseName) {
   Assert-StartSelectedFixture ($null -ne $Result.Failure) "$CaseName accepted an unavailable Docker Engine."
   Assert-StartSelectedFixture ($Result.Calls.Count -eq 1) "$CaseName continued to Compose after Docker Engine preflight failed."
@@ -105,17 +132,72 @@ function Assert-EngineFailure($Result, [string]$CaseName) {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  Assert-StartSelectedFixture (Test-Path -LiteralPath $healthHelperSource -PathType Leaf) "The shared self-hosted health helper is missing."
+  Copy-Item -LiteralPath $healthHelperSource -Destination $healthHelperFixture
   $verifierSource = @'
 param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT
 '@
   [System.IO.File]::WriteAllText($verifyFixture, $verifierSource, [System.Text.UTF8Encoding]::new($false))
+  $mockDockerSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistStartSelectedDockerFixture
+{
+    private static string Quote(string value)
+    {
+        return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    }
+
+    public static int Main(string[] args)
+    {
+        var arguments = new StringBuilder();
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (index > 0) arguments.Append(',');
+            arguments.Append(Quote(args[index]));
+        }
+        var record = "{\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
+        File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG"), record, new UTF8Encoding(false));
+        if (Array.IndexOf(args, "ps") < 0) return 0;
+
+        var delay = 0;
+        Int32.TryParse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS"), out delay);
+        if (delay > 0)
+        {
+            Console.WriteLine("SYNTHETIC_START_STATUS_STDOUT_SENTINEL_27bd");
+            Console.Error.WriteLine("SYNTHETIC_START_STATUS_STDERR_SENTINEL_73ce");
+            Thread.Sleep(delay);
+        }
+        var exitCode = 0;
+        Int32.TryParse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT"), out exitCode);
+        if (exitCode == 0) Console.WriteLine(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON"));
+        else Console.Error.WriteLine("SYNTHETIC_START_STATUS_RAW_DIAGNOSTIC_827a");
+        return exitCode;
+    }
+}
+'@
+  $mockDockerSourcePath = Join-Path $fixtureScripts "docker-fixture.cs"
+  [System.IO.File]::WriteAllText($mockDockerSourcePath, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+  $csharpCompiler = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+  if (!(Test-Path -LiteralPath $csharpCompiler -PathType Leaf)) {
+    $csharpCompiler = Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe"
+  }
+  Assert-StartSelectedFixture (Test-Path -LiteralPath $csharpCompiler -PathType Leaf) "A Windows C# compiler was not available for the synthetic Compose status fixture."
+  $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $mockDockerPath) $mockDockerSourcePath 2>&1)
+  if ($LASTEXITCODE -ne 0) { throw ("The synthetic Docker status fixture could not be compiled: " + [string]::Join("`n", [string[]]$compileOutput)) }
   $defaultEnv = Join-Path $fixtureDeploy ".env"
   $defaultCompose = Join-Path $fixtureDeploy "docker-compose.yml"
   [System.IO.File]::WriteAllText($defaultEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($defaultCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG = $logPath
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG = $statusLogPath
+  $env:PATH = $fixtureScripts + [System.IO.Path]::PathSeparator + $previousPath
 
   $customDirectory = Join-Path $fixtureDeploy "operator deployment"
   New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
@@ -135,7 +217,31 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_
   }
   Assert-StartSelectedFixture ($null -eq $selectedResult.Failure) "Starting selected services failed unexpectedly: $($selectedResult.Failure.Exception.Message)"
   Assert-PreflightThenStart $selectedResult.Calls $customEnvPath $customComposePath $selectedServices "Selected services with custom paths" "tenant_one"
-  Write-Host "PASS selected services and custom paths reach one Compose start after Engine preflight"
+  Assert-StartSelectedFixture (([string]::Join("`n", [string[]]$selectedResult.Output) -match "signaling=running/healthy") -and ([string]::Join("`n", [string[]]$selectedResult.Output) -match "coturn=running/healthy")) "Successful start omitted selected-service health confirmation."
+  $statusCalls = @(Read-StartSelectedStatusCalls $statusLogPath)
+  Assert-StartSelectedFixture ($statusCalls.Count -eq 1) "A healthy start must query Compose status exactly once."
+  Assert-HealthQuery $statusCalls[0] $customEnvPath $customComposePath "Selected services with custom paths" "tenant_one"
+  Write-Host "PASS selected services become healthy with the same deployment paths and project name"
+
+  $timeoutClock = [System.Diagnostics.Stopwatch]::StartNew()
+  $timeoutResult = Invoke-StartSelectedFixture -StatusDelayMilliseconds 60000 -Parameters @{
+    EnvFile = "deploy\operator deployment\custom.env"
+    ComposeFile = "deploy\operator deployment\compose override.yml"
+    ProjectName = "tenant_one"
+    Service = @("coturn")
+    HealthTimeoutSeconds = 1
+  }
+  $timeoutClock.Stop()
+  Assert-StartSelectedFixture ($null -ne $timeoutResult.Failure) "A hanging start health query was accepted."
+  $timeoutDiagnostic = $timeoutResult.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$timeoutResult.Output)
+  Assert-StartSelectedFixture ($timeoutDiagnostic -match '(?i)health|readiness|deadline' -and !$timeoutDiagnostic.Contains("SYNTHETIC_START_STATUS_STDOUT_SENTINEL_27bd") -and !$timeoutDiagnostic.Contains("SYNTHETIC_START_STATUS_STDERR_SENTINEL_73ce")) "The bounded start failure omitted readiness context or leaked Docker output."
+  Assert-StartSelectedFixture ($timeoutClock.Elapsed.TotalSeconds -lt 10) "The start health query exceeded its bounded deadline (elapsed $($timeoutClock.Elapsed.TotalSeconds)s)."
+  Assert-PreflightThenStart $timeoutResult.Calls $customEnvPath $customComposePath @("coturn") "Timed-out selected service" "tenant_one"
+  $statusCalls = @(Read-StartSelectedStatusCalls $statusLogPath)
+  Assert-StartSelectedFixture ($statusCalls.Count -eq 1) "A timed-out start must launch exactly one health query."
+  Assert-HealthQuery $statusCalls[0] $customEnvPath $customComposePath "Timed-out selected service" "tenant_one"
+  Assert-StartSelectedFixture ($null -eq (Get-Process -Id ([int]$statusCalls[0].pid) -ErrorAction SilentlyContinue)) "The timed-out Compose status process remained alive."
+  Write-Host "PASS a hanging start health query is bounded, terminated, and redacted"
 
   foreach ($invalidCase in @(
     @{ Name = "missing service argument"; Parameters = @{} },
@@ -195,6 +301,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_
   Assert-StartSelectedFixture ($startFailure.Failure.Exception.Message -match "37") "The start failure diagnostic did not preserve Docker's exit code."
   Write-Host "PASS Compose start failure is reported with its exit code"
 } finally {
+  $env:PATH = $previousPath
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {
       Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue

@@ -11,6 +11,8 @@ $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-restar
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureDeploy = Join-Path $fixtureRoot "deploy"
 $fixtureScript = Join-Path $fixtureScripts "restart-self-hosted.ps1"
+$healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+$healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health.ps1"
 $verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "docker-calls.jsonl"
 $environmentNames = @(
@@ -123,6 +125,8 @@ function Assert-EngineFailure($Result, [string]$CaseName) {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The shared self-hosted health helper is missing." }
+  Copy-Item -LiteralPath $healthHelperSource -Destination $healthHelperFixture
   $verifierSource = @'
 param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT

@@ -3,12 +3,15 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$ProjectName,
-  [string[]]$Service = @()
+  [string[]]$Service = @(),
+  [ValidateRange(1, 300)]
+  [int]$HealthTimeoutSeconds = 60
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
@@ -66,15 +69,16 @@ if (!$dockerEngineAvailable) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
-$composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
-if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
-$composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "start") + $selectedServices
+$composePrefix = @("compose", "--project-directory", (Join-Path $root "deploy"))
+if ($projectNameSpecified) { $composePrefix += @("--project-name", $ProjectName) }
+$composePrefix += @("--env-file", $EnvFile, "-f", $ComposeFile)
+$composeArguments = $composePrefix + @("start") + $selectedServices
 try {
-  docker @composeArguments
+  $null = @(docker @composeArguments 2>&1)
 } catch {
   throw "Docker Compose start could not be invoked. Check Docker Compose access and retry."
 }
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "Docker Compose start failed (exit $exitCode). Confirm that the selected containers already exist, then retry." }
 
-Write-Host ("Start command succeeded for existing containers: {0}; service health was not checked." -f ($selectedServices -join ", "))
+Wait-SelfHostedServicesHealthy -Action "Start" -DockerArguments $composePrefix -SelectedServices $selectedServices -TimeoutSeconds $HealthTimeoutSeconds

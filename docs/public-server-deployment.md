@@ -115,7 +115,7 @@ Start existing stopped containers without creating missing containers, building 
 .\scripts\start-selected-self-hosted.ps1 -Service postgres,signaling
 ```
 
-Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helper uses `deploy/.env` and `deploy/docker-compose.yml` by default; pass `-EnvFile` and `-ComposeFile` for another deployment. Starting `signaling` can restore the service, but it cannot recover sessions that ended when signaling was stopped. A successful command confirms that Compose accepted the start request; it does not confirm service health.
+Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helper starts only the selected existing containers; it does not create missing containers, build images, or run migrations. It uses `deploy/.env` and `deploy/docker-compose.yml` by default; pass `-EnvFile` and `-ComposeFile` for another deployment. After Compose accepts the start request, the helper checks the selected containers until each reports `running` and `healthy`, for up to 60 seconds by default. Set `-HealthTimeoutSeconds` to a value from 1 through 300 to change the deadline. If the deadline expires or Compose cannot return status, the command fails without rolling back the start; containers may already be running while readiness remains unconfirmed. Starting `signaling` can restore the service, but it cannot recover sessions that ended when signaling was stopped. This confirms only the selected containers' Compose health checks; it does not verify HTTPS reachability, client connectivity, or end-to-end service behavior.
 
 ## Upgrade
 
