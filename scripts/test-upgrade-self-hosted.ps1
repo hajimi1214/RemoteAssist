@@ -23,7 +23,7 @@ $secretBytes = New-Object byte[] 32
 $randomGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
 try { $randomGenerator.GetBytes($secretBytes) } finally { $randomGenerator.Dispose() }
 $syntheticSecret = ([BitConverter]::ToString($secretBytes)).Replace("-", "").ToLowerInvariant()
-$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "PATH")
+$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE", "REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS", "REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY", "PATH")
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
@@ -36,28 +36,87 @@ function Assert-UpgradeFixture([bool]$Condition, [string]$Message) {
 function Read-UpgradeFixtureEvents([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
   return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
-    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    if ($_ -cmatch '^health-mock:') {
+      $fields = [System.Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($_.Substring(12))).Split([char]9)
+      [pscustomobject]@{ phase = "health"; arguments = @(); method = $fields[0]; url = $fields[1]; allowAutoRedirect = $fields[2]; useDefaultCredentials = $fields[3]; credentialsNull = $fields[4]; authorizationPresent = $fields[5] }
+    } else {
+      ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    }
   })
 }
 
-function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60) {
+function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}') {
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT = $PreflightResult
   $env:REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET = $syntheticSecret
+  $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE = $HealthFailure
+  $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS = $HealthStatus
+  $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY = $HealthBody
   $global:LASTEXITCODE = 0
   $failure = $null
   $output = @()
   try {
-    $output = @(& $fixtureUpgrade -EnvFile $relativeEnvFile -ComposeFile $relativeComposeFile -BackupPath $fixtureBackupFile -HealthTimeoutSeconds $HealthTimeoutSeconds *>&1)
+    $arguments = @{ EnvFile = $relativeEnvFile; ComposeFile = $relativeComposeFile; BackupPath = $fixtureBackupFile; HealthTimeoutSeconds = $HealthTimeoutSeconds }
+    if (![string]::IsNullOrEmpty($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
+    $output = @(& $fixtureUpgrade @arguments *>&1)
   } catch { $failure = $_ }
   return @{ Failure = $failure; Output = $output; Events = @(Read-UpgradeFixtureEvents $fixtureLog) }
 }
+
+$healthHandlerSource = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RemoteAssist.UpgradeFixture {
+  public sealed class MockHandler : HttpMessageHandler {
+    public bool AllowAutoRedirect { get; set; }
+    public bool UseDefaultCredentials { get; set; }
+    public ICredentials Credentials { get; set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+      var fields = new string[] {
+        request.Method.Method,
+        request.RequestUri.AbsoluteUri,
+        AllowAutoRedirect.ToString(),
+        UseDefaultCredentials.ToString(),
+        (Credentials == null).ToString(),
+        (request.Headers.Authorization != null).ToString()
+      };
+      var record = "health-mock:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(String.Join("\t", fields)));
+      File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_LOG"), record + Environment.NewLine, new UTF8Encoding(false));
+
+      var failure = Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE");
+      if (failure == "timeout") throw new TaskCanceledException("synthetic endpoint timeout");
+      if (failure == "network") throw new HttpRequestException("synthetic endpoint failure");
+      var status = (HttpStatusCode)Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS"));
+      var body = Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY") ?? "";
+      return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+    }
+  }
+}
+'@
 
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureBin, $fixtureDeployment, (Split-Path -Parent $fixtureBackupFile) -Force | Out-Null
   Copy-Item -LiteralPath $upgradeSource -Destination $fixtureUpgrade
   Copy-Item -LiteralPath $rolePreflightSource -Destination (Join-Path $fixtureScripts "postgres-role-preflight.ps1")
+  $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
+  if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
+  $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
+  $healthHelperOriginal = [System.IO.File]::ReadAllText($healthHelperSource)
+  $healthHelperText = $healthHelperOriginal.Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.UpgradeFixture.MockHandler]::new()")
+  if ($healthHelperText -ceq $healthHelperOriginal) { throw "The health helper did not expose the expected mockable handler constructor." }
+  [System.IO.File]::WriteAllText($healthHelperFixture, $healthHelperText, [System.Text.UTF8Encoding]::new($false))
+  Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+  $healthHandlerParameters = @{ TypeDefinition = $healthHandlerSource; ErrorAction = "Stop" }
+  if ($PSVersionTable.PSEdition -eq "Desktop") { $healthHandlerParameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
+  Add-Type @healthHandlerParameters
   [System.IO.File]::WriteAllText($fixtureEnvFile, "POSTGRES_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($fixtureComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
@@ -144,6 +203,7 @@ func main() {
   $actualPhases = @($success.Events | ForEach-Object { [string]$_.phase })
   $expectedPhases = @("verify", "backup", "preflight", "build", "stop", "migrate", "start")
   Assert-UpgradeFixture (($actualPhases -join ",") -ceq ($expectedPhases -join ",")) "Upgrade phases ran out of order. Expected '$($expectedPhases -join ',')'; got '$($actualPhases -join ',')'."
+  Assert-UpgradeFixture (@($success.Events | Where-Object phase -CEQ "health").Count -eq 0) "Upgrade unexpectedly probed an HTTPS endpoint when -HealthCheckUrl was omitted."
   Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "The successful upgrade did not produce a verified mock backup."
   foreach ($phase in @("verify", "backup")) {
     $event = @($success.Events | Where-Object phase -CEQ $phase)[0]
@@ -196,6 +256,48 @@ func main() {
   $successText = [string]::Join("`n", [string[]]$success.Output) + [System.IO.File]::ReadAllText($fixtureLog)
   Assert-UpgradeFixture (!$successText.Contains($syntheticSecret)) "Successful upgrade output or logs exposed the synthetic deployment secret."
   Write-Host "PASS custom deployment paths stay consistent through ordered validation, backup, role preflight, build, stop, migration and health-gated start"
+
+  foreach ($invalidHealthUrl in @("http://health.synthetic.invalid/healthz", "https://health.synthetic.invalid/healthz?token=synthetic")) {
+    if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+    $invalidHealth = Invoke-UpgradeFixture -HealthCheckUrl $invalidHealthUrl
+    Assert-UpgradeFixture ($null -ne $invalidHealth.Failure) "Invalid health URL '$invalidHealthUrl' was accepted."
+    Assert-UpgradeFixture ($invalidHealth.Events.Count -eq 0) "Invalid health URL reached validation, backup, or Docker before rejection."
+    Assert-UpgradeFixture (!(Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf)) "Invalid health URL created a backup before rejection."
+    $invalidHealthText = [string]$invalidHealth.Failure.Exception.Message + [string]::Join("`n", [string[]]$invalidHealth.Output)
+    Assert-UpgradeFixture (!$invalidHealthText.Contains($invalidHealthUrl) -and !$invalidHealthText.Contains($syntheticSecret)) "Invalid health URL diagnostics leaked the URL or a synthetic secret."
+  }
+  Write-Host "PASS invalid HTTPS health URLs are rejected before backup or Docker side effects"
+
+  $healthUrl = "https://health.synthetic.invalid/healthz"
+  $healthSuccess = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl
+  Assert-UpgradeFixture ($null -eq $healthSuccess.Failure) "Upgrade with a successful HTTPS health endpoint failed: $($healthSuccess.Failure.Exception.Message)"
+  $healthSuccessPhases = @($healthSuccess.Events | ForEach-Object { [string]$_.phase })
+  Assert-UpgradeFixture (($healthSuccessPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "The external endpoint was not checked exactly after the final Compose startup phase."
+  $healthEvent = @($healthSuccess.Events | Where-Object phase -CEQ "health")
+  Assert-UpgradeFixture ($healthEvent.Count -eq 1 -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "Upgrade did not make exactly one anonymous HTTPS health GET."
+  Assert-UpgradeFixture ($healthEvent[0].allowAutoRedirect -ceq "False" -and $healthEvent[0].useDefaultCredentials -ceq "False" -and $healthEvent[0].credentialsNull -ceq "True" -and $healthEvent[0].authorizationPresent -ceq "False") "The endpoint check followed redirects or sent credentials."
+  $healthSuccessText = [string]::Join("`n", [string[]]$healthSuccess.Output)
+  Assert-UpgradeFixture ($healthSuccessText -match "External HTTPS /healthz verification passed" -and !$healthSuccessText.Contains($healthUrl) -and !$healthSuccessText.Contains($syntheticSecret)) "Successful endpoint output omitted confirmation or disclosed endpoint/secret data."
+  Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "Successful endpoint verification did not retain the verified database backup."
+  Write-Host "PASS optional anonymous HTTPS endpoint is checked once after upgrade startup and backup is retained"
+
+  foreach ($failureCase in @(@{ Name = "unhealthy response"; Failure = ""; Status = "503" }, @{ Name = "timeout"; Failure = "timeout"; Status = "200" })) {
+    if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+    $failedHealth = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl -HealthFailure $failureCase.Failure -HealthStatus $failureCase.Status
+    Assert-UpgradeFixture ($null -ne $failedHealth.Failure) "Upgrade accepted endpoint $($failureCase.Name)."
+    $failedHealthPhases = @($failedHealth.Events | ForEach-Object { [string]$_.phase })
+    Assert-UpgradeFixture (($failedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "Endpoint $($failureCase.Name) did not fail after startup or issued follow-up operations."
+    Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "Endpoint $($failureCase.Name) failure did not retain the verified backup."
+    $failedHealthText = [string]::Join("`n", [string[]]$failedHealth.Output) + [string]$failedHealth.Failure.Exception.Message
+    Assert-UpgradeFixture ($failedHealthText -match "External HTTPS /healthz verification failed" -and $failedHealthText -match "does not automatically stop or roll back services") "Endpoint $($failureCase.Name) lacked partial-start/no-rollback guidance."
+    Assert-UpgradeFixture (!$failedHealthText.Contains($healthUrl) -and !$failedHealthText.Contains($syntheticSecret) -and $failedHealthText -notmatch '(?i)upgrade completed|health checks passed') "Endpoint $($failureCase.Name) output claimed success or leaked endpoint/secret data."
+    foreach ($event in @($failedHealth.Events | Where-Object { $_.phase -in @("preflight", "build", "stop", "migrate", "start") })) {
+      $arguments = @($event.arguments | ForEach-Object { [string]$_ })
+      Assert-UpgradeFixture ($arguments -notcontains "down" -and $arguments -notcontains "rm") "Endpoint $($failureCase.Name) failure attempted a destructive rollback."
+    }
+    Assert-UpgradeFixture (@($failedHealth.Events | Where-Object phase -CEQ "stop").Count -eq 1) "Endpoint $($failureCase.Name) failure issued an extra stop after the health check."
+    Write-Host "PASS endpoint $($failureCase.Name) fails after upgrade without rollback and retains the verified backup"
+  }
 
   $preflightExpectations = @(
     @{ Name = "missing roles"; Result = "remoteassist_roles_missing"; Hint = "existing-volume upgrade procedure" },

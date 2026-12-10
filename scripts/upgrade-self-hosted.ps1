@@ -5,6 +5,7 @@ param(
   [Alias("Output")]
   [string]$BackupPath = "",
   [string]$ProjectName,
+  [string]$HealthCheckUrl = "",
   [ValidateRange(1, 300)]
   [int]$HealthTimeoutSeconds = 60
 )
@@ -13,8 +14,13 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+$healthCheckUrlSpecified = $PSBoundParameters.ContainsKey("HealthCheckUrl")
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
+if ($healthCheckUrlSpecified) {
+  . (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
+  $healthCheckUri = Resolve-HealthCheckUri $HealthCheckUrl
 }
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
@@ -128,5 +134,13 @@ Invoke-ComposeStage "Building the signaling image" @("build", "signaling") "The 
 Invoke-ComposeStage "Stopping signaling" @("stop", "signaling") "Do not run migrations yet. Inspect the selected Compose signaling status, keep the verified backup, and resolve the stop failure before retrying."
 Invoke-ComposeStage "Applying database migrations" @("run", "--rm", "--no-deps", "signaling-migrate") "Signaling remains stopped. Inspect migration status and service logs, then repair forward or follow the documented restore procedure using the retained backup at $BackupPath. No automatic rollback was attempted."
 Invoke-ComposeStage "Starting services and waiting for health checks" @("up", "-d", "--wait", "--wait-timeout", [string]$HealthTimeoutSeconds, "--no-build") "Inspect the selected Compose project status and logs, correct the unhealthy service, then retry. Some services may already be running after a partial upgrade; this script does not automatically stop or roll back services. Keep the verified backup at $BackupPath."
+
+if ($healthCheckUrlSpecified) {
+  Write-Host "Checking the external HTTPS /healthz endpoint..."
+  if (!(Test-HealthEndpoint $healthCheckUri)) {
+    throw "External HTTPS /healthz verification failed. Some services may already be running; this script does not automatically stop or roll back services. The verified database backup is retained at $BackupPath. Check DNS, certificate trust, and service health before retrying."
+  }
+  Write-Host "External HTTPS /healthz verification passed."
+}
 
 Write-Host "RemoteAssist self-hosted upgrade completed; Compose health checks passed. Backup retained at $BackupPath"

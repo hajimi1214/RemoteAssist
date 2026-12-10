@@ -3,6 +3,7 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$ProjectName,
+  [string]$HealthCheckUrl = "",
   [ValidateRange(1, 300)]
   [int]$HealthTimeoutSeconds = 60
 )
@@ -12,8 +13,13 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+$healthCheckUrlSpecified = $PSBoundParameters.ContainsKey("HealthCheckUrl")
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
+if ($healthCheckUrlSpecified) {
+  . (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
+  $healthCheckUri = Resolve-HealthCheckUri $HealthCheckUrl
 }
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
@@ -124,6 +130,14 @@ foreach ($phase in $phases) {
       Stop-StartupFailure "PostgreSQL role preflight could not confirm role readiness; this preflight made no database changes."
     }
   }
+}
+
+if ($healthCheckUrlSpecified) {
+  Write-Host "Checking the external HTTPS /healthz endpoint..."
+  if (!(Test-HealthEndpoint $healthCheckUri)) {
+    Stop-StartupFailure "External HTTPS /healthz verification failed. Check DNS, certificate trust, and service health before retrying."
+  }
+  Write-Host "External HTTPS /healthz verification passed."
 }
 
 Write-Host "RemoteAssist self-hosted services are healthy."

@@ -32,6 +32,9 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT",
+  "REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE",
+  "REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS",
+  "REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY",
   "COMPOSE_PROJECT_NAME"
 )
 $previousEnvironment = @{}
@@ -43,7 +46,12 @@ $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction 
 function Read-StartFixtureLog([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
   return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
-    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    if ($_ -cmatch '^health-mock:') {
+      $fields = [System.Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($_.Substring(12))).Split([char]9)
+      [pscustomobject]@{ kind = "health"; method = $fields[0]; url = $fields[1]; allowAutoRedirect = $fields[2]; useDefaultCredentials = $fields[3]; credentialsNull = $fields[4]; authorizationPresent = $fields[5] }
+    } else {
+      ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    }
   })
 }
 
@@ -134,13 +142,16 @@ function Assert-PartialStartupFailure($Result, [string]$CaseName) {
   }
 }
 
-function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [int]$EngineExit = 0, [hashtable]$Parameters = @{}) {
+function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [int]$EngineExit = 0, [hashtable]$Parameters = @{}, [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}') {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT = $PreflightOutput
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT = [string]$PreflightExit
+  $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
+  $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS = $HealthStatus
+  $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY = $HealthBody
   $failure = $null
   $output = @()
   try {
@@ -153,6 +164,51 @@ function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [str
     Output = $output
     Calls = @(Read-StartFixtureLog $logPath)
   }
+}
+
+$healthHandlerSource = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RemoteAssist.StartFixture {
+  public sealed class MockHandler : HttpMessageHandler {
+    public bool AllowAutoRedirect { get; set; }
+    public bool UseDefaultCredentials { get; set; }
+    public ICredentials Credentials { get; set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+      var fields = new string[] {
+        request.Method.Method,
+        request.RequestUri.AbsoluteUri,
+        AllowAutoRedirect.ToString(),
+        UseDefaultCredentials.ToString(),
+        (Credentials == null).ToString(),
+        (request.Headers.Authorization != null).ToString()
+      };
+      var record = "health-mock:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(String.Join("\t", fields)));
+      File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_LOG"), record + Environment.NewLine, new UTF8Encoding(false));
+
+      var failure = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE");
+      if (failure == "timeout") throw new TaskCanceledException("synthetic endpoint timeout");
+      if (failure == "network") throw new HttpRequestException("synthetic endpoint failure");
+      var status = (HttpStatusCode)Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS"));
+      var body = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY") ?? "";
+      return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+    }
+  }
+}
+'@
+
+function Initialize-StartHealthMock {
+  Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+  $parameters = @{ TypeDefinition = $healthHandlerSource; ErrorAction = "Stop" }
+  if ($PSVersionTable.PSEdition -eq "Desktop") { $parameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
+  Add-Type @parameters
 }
 
 function global:docker {
@@ -190,6 +246,13 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $wrapperSource -Destination $wrapperFixture
   Copy-Item -LiteralPath $rolePreflightSource -Destination (Join-Path $fixtureScripts "postgres-role-preflight.ps1")
+  $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
+  if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
+  $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
+  $healthHelperText = [System.IO.File]::ReadAllText($healthHelperSource).Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.StartFixture.MockHandler]::new()")
+  if ($healthHelperText -ceq [System.IO.File]::ReadAllText($healthHelperSource)) { throw "The health helper did not expose the expected mockable handler constructor." }
+  [System.IO.File]::WriteAllText($healthHelperFixture, $healthHelperText, [System.Text.UTF8Encoding]::new($false))
+  Initialize-StartHealthMock
   [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -219,6 +282,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
   $defaultPhases = @($defaultDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
   Assert-StartFixture (($defaultPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Default startup did not check Docker Engine before PostgreSQL, role preflight, build, migration, and services in order."
+  Assert-StartFixture (@($defaultResult.Calls | Where-Object kind -CEQ "health").Count -eq 0) "Startup unexpectedly probed an HTTPS endpoint when -HealthCheckUrl was omitted."
   Assert-StartFixture (@($defaultDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "engine" }).Count -eq 1) "Default startup did not check Docker Engine exactly once."
   Assert-StartFixture ($defaultResult.Calls[0].kind -ceq "verify" -and $defaultResult.Calls[1].kind -ceq "docker" -and (Get-StartFixturePhase @($defaultResult.Calls[1].arguments)) -ceq "engine") "The Docker Engine check did not run immediately after deployment configuration validation."
   foreach ($entry in $defaultDocker) {
@@ -233,6 +297,37 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $defaultTranscript = [string]::Join("`n", [string[]]$defaultResult.Output)
   Assert-StartFixture (!$defaultTranscript.Contains($syntheticSecret)) "Startup output exposed a synthetic deployment secret."
   Write-Host "PASS default paths validate before startup and run Compose phases in order"
+
+  foreach ($invalidHealthUrl in @("http://health.synthetic.invalid/healthz", "https://health.synthetic.invalid/healthz?token=synthetic")) {
+    $invalidHealth = Invoke-StartFixture -Parameters @{ HealthCheckUrl = $invalidHealthUrl }
+    Assert-StartFixture ($null -ne $invalidHealth.Failure) "Invalid health URL '$invalidHealthUrl' was accepted."
+    Assert-StartFixture ($invalidHealth.Calls.Count -eq 0) "Invalid health URL reached config validation or Docker before rejection."
+    $invalidHealthText = [string]$invalidHealth.Failure.Exception.Message + [string]::Join("`n", [string[]]$invalidHealth.Output)
+    Assert-StartFixture (!$invalidHealthText.Contains($invalidHealthUrl) -and !$invalidHealthText.Contains($syntheticSecret)) "Invalid health URL diagnostics leaked the URL or a synthetic secret."
+  }
+  Write-Host "PASS invalid HTTPS health URLs are rejected before validation or Docker side effects"
+
+  $healthUrl = "https://health.synthetic.invalid/healthz"
+  $healthSuccess = Invoke-StartFixture -Parameters @{ HealthCheckUrl = $healthUrl }
+  Assert-StartFixture ($null -eq $healthSuccess.Failure) "Startup with a successful HTTPS health endpoint failed: $($healthSuccess.Failure.Exception.Message)"
+  $healthEvent = @($healthSuccess.Calls | Where-Object kind -CEQ "health")
+  Assert-StartFixture ($healthEvent.Count -eq 1) "Startup did not make exactly one HTTPS health check after Compose completed."
+  Assert-StartFixture ($healthSuccess.Calls[-1].kind -ceq "health" -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "The anonymous HTTPS health GET did not follow the final Compose health phase."
+  Assert-StartFixture ($healthEvent[0].allowAutoRedirect -ceq "False" -and $healthEvent[0].useDefaultCredentials -ceq "False" -and $healthEvent[0].credentialsNull -ceq "True" -and $healthEvent[0].authorizationPresent -ceq "False") "The endpoint check followed redirects or sent credentials."
+  $healthSuccessText = [string]::Join("`n", [string[]]$healthSuccess.Output)
+  Assert-StartFixture ($healthSuccessText -match "External HTTPS /healthz verification passed" -and !$healthSuccessText.Contains($healthUrl) -and !$healthSuccessText.Contains($syntheticSecret)) "Successful endpoint output omitted confirmation or disclosed endpoint/secret data."
+  Write-Host "PASS optional anonymous HTTPS endpoint is checked once after the final Compose health phase"
+
+  foreach ($failureCase in @(@{ Name = "unhealthy response"; Failure = ""; Status = "503" }, @{ Name = "timeout"; Failure = "timeout"; Status = "200" })) {
+    $failedHealth = Invoke-StartFixture -Parameters @{ HealthCheckUrl = $healthUrl } -HealthFailure $failureCase.Failure -HealthStatus $failureCase.Status
+    Assert-StartFixture ($null -ne $failedHealth.Failure) "Startup accepted endpoint $($failureCase.Name)."
+    Assert-StartFixture ($failedHealth.Calls[-1].kind -ceq "health") "Endpoint $($failureCase.Name) did not fail after the final Compose phase."
+    $failedHealthText = [string]::Join("`n", [string[]]$failedHealth.Output) + [string]$failedHealth.Failure.Exception.Message
+    Assert-StartFixture ($failedHealthText -match "External HTTPS /healthz verification failed" -and $failedHealthText -match "does not automatically stop or roll back services") "Endpoint $($failureCase.Name) lacked partial-start/no-rollback guidance."
+    Assert-StartFixture (!$failedHealthText.Contains($healthUrl) -and !$failedHealthText.Contains($syntheticSecret)) "Endpoint $($failureCase.Name) output leaked the URL or synthetic deployment secret."
+    Assert-PartialStartupFailure $failedHealth "Endpoint $($failureCase.Name)"
+    Write-Host "PASS endpoint $($failureCase.Name) fails without rollback and keeps diagnostics redacted"
+  }
 
   $engineFailure = Invoke-StartFixture -EngineExit 1
   Assert-StartFixture ($null -ne $engineFailure.Failure) "The wrapper continued when Docker Engine was unavailable."
