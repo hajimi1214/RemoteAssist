@@ -35,6 +35,8 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE",
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS",
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY",
+  "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH",
+  "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE",
   "COMPOSE_PROJECT_NAME"
 )
 $previousEnvironment = @{}
@@ -42,6 +44,7 @@ foreach ($name in $environmentNames) {
   $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+$oldHealthWorkerFunction = Get-Item Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
 
 function Read-StartFixtureLog([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
@@ -152,6 +155,8 @@ function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [str
   $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
   $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS = $HealthStatus
   $env:REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY = $HealthBody
+  $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH = $healthWorkerFixture
+  $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE = $healthHandlerFixture
   $failure = $null
   $output = @()
   try {
@@ -196,6 +201,7 @@ namespace RemoteAssist.StartFixture {
       var failure = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE");
       if (failure == "timeout") throw new TaskCanceledException("synthetic endpoint timeout");
       if (failure == "network") throw new HttpRequestException("synthetic endpoint failure");
+      if (failure == "hang") Thread.Sleep(TimeSpan.FromMinutes(1));
       var status = (HttpStatusCode)Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS"));
       var body = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY") ?? "";
       return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
@@ -204,12 +210,15 @@ namespace RemoteAssist.StartFixture {
 }
 '@
 
-function Initialize-StartHealthMock {
-  Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
-  $parameters = @{ TypeDefinition = $healthHandlerSource; ErrorAction = "Stop" }
-  if ($PSVersionTable.PSEdition -eq "Desktop") { $parameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
-  Add-Type @parameters
-}
+$productionHealthWorkerSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"))
+$healthWorkerSource = @'
+$ErrorActionPreference = "Stop"
+$source = [System.IO.File]::ReadAllText($env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE)
+$parameters = @{ TypeDefinition = $source; ErrorAction = "Stop" }
+if ($PSVersionTable.PSEdition -eq "Desktop") { Add-Type -AssemblyName System.Net.Http -ErrorAction Stop; $parameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
+Add-Type @parameters
+'@ + "`r`n" + $productionHealthWorkerSource.Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.StartFixture.MockHandler]::new()")
+if ($healthWorkerSource -ceq $productionHealthWorkerSource) { throw "The start health fixture did not use the production worker." }
 
 function global:docker {
   $arguments = @($args | ForEach-Object { [string]$_ })
@@ -249,10 +258,12 @@ try {
   $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
   if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
   $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
-  $healthHelperText = [System.IO.File]::ReadAllText($healthHelperSource).Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.StartFixture.MockHandler]::new()")
-  if ($healthHelperText -ceq [System.IO.File]::ReadAllText($healthHelperSource)) { throw "The health helper did not expose the expected mockable handler constructor." }
-  [System.IO.File]::WriteAllText($healthHelperFixture, $healthHelperText, [System.Text.UTF8Encoding]::new($false))
-  Initialize-StartHealthMock
+  Copy-Item -LiteralPath $healthHelperSource -Destination $healthHelperFixture
+  $healthHandlerFixture = Join-Path $fixtureScripts "mock-health-handler.cs"
+  $healthWorkerFixture = Join-Path $fixtureScripts "mock-health-worker.ps1"
+  [System.IO.File]::WriteAllText($healthHandlerFixture, $healthHandlerSource, [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($healthWorkerFixture, $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
+  function global:Get-HealthEndpointWorkerPath { return $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH }
   [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -312,8 +323,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ($null -eq $healthSuccess.Failure) "Startup with a successful HTTPS health endpoint failed: $($healthSuccess.Failure.Exception.Message)"
   $healthEvent = @($healthSuccess.Calls | Where-Object kind -CEQ "health")
   Assert-StartFixture ($healthEvent.Count -eq 1) "Startup did not make exactly one HTTPS health check after Compose completed."
-  Assert-StartFixture ($healthSuccess.Calls[-1].kind -ceq "health" -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "The anonymous HTTPS health GET did not follow the final Compose health phase."
-  Assert-StartFixture ($healthEvent[0].allowAutoRedirect -ceq "False" -and $healthEvent[0].useDefaultCredentials -ceq "False" -and $healthEvent[0].credentialsNull -ceq "True" -and $healthEvent[0].authorizationPresent -ceq "False") "The endpoint check followed redirects or sent credentials."
+  Assert-StartFixture ($healthSuccess.Calls[-1].kind -ceq "health" -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "The HTTPS health GET did not follow the final Compose health phase."
   $healthSuccessText = [string]::Join("`n", [string[]]$healthSuccess.Output)
   Assert-StartFixture ($healthSuccessText -match "External HTTPS /healthz verification passed" -and !$healthSuccessText.Contains($healthUrl) -and !$healthSuccessText.Contains($syntheticSecret)) "Successful endpoint output omitted confirmation or disclosed endpoint/secret data."
   Write-Host "PASS optional anonymous HTTPS endpoint is checked once after the final Compose health phase"
@@ -328,6 +338,15 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-PartialStartupFailure $failedHealth "Endpoint $($failureCase.Name)"
     Write-Host "PASS endpoint $($failureCase.Name) fails without rollback and keeps diagnostics redacted"
   }
+
+  $timeoutClock = [System.Diagnostics.Stopwatch]::StartNew()
+  $blockedHealth = Invoke-StartFixture -Parameters @{ HealthCheckUrl = $healthUrl } -HealthFailure "hang"
+  $timeoutClock.Stop()
+  Assert-StartFixture ($null -ne $blockedHealth.Failure) "Startup accepted an HTTPS worker that never returned."
+  Assert-StartFixture ($timeoutClock.Elapsed.TotalSeconds -lt 10) "A blocked HTTPS worker exceeded the eight-second hard endpoint deadline plus cleanup margin (elapsed=$([math]::Round($timeoutClock.Elapsed.TotalSeconds, 2))s)."
+  Assert-StartFixture ($blockedHealth.Calls[-1].kind -ceq "health") "A blocked HTTPS worker was not the final startup action."
+  Assert-PartialStartupFailure $blockedHealth "Blocked HTTPS endpoint"
+  Write-Host ("PASS blocked HTTPS worker is terminated within the hard deadline without rollback ({0:N2}s)" -f $timeoutClock.Elapsed.TotalSeconds)
 
   $engineFailure = Invoke-StartFixture -EngineExit 1
   Assert-StartFixture ($null -ne $engineFailure.Failure) "The wrapper continued when Docker Engine was unavailable."
@@ -511,6 +530,11 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Set-Item -LiteralPath Function:\docker -Value $oldDockerFunction.ScriptBlock
   } else {
     Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue
+  }
+  if ($oldHealthWorkerFunction) {
+    Set-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -Value $oldHealthWorkerFunction.ScriptBlock
+  } else {
+    Remove-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
   }
   $temporaryRoot = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
   $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)

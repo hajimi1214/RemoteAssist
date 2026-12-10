@@ -23,11 +23,12 @@ $secretBytes = New-Object byte[] 32
 $randomGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
 try { $randomGenerator.GetBytes($secretBytes) } finally { $randomGenerator.Dispose() }
 $syntheticSecret = ([BitConverter]::ToString($secretBytes)).Replace("-", "").ToLowerInvariant()
-$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE", "REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS", "REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY", "PATH")
+$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE", "REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS", "REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE", "PATH")
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+$oldHealthWorkerFunction = Get-Item Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
 
 function Assert-UpgradeFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
@@ -53,6 +54,8 @@ function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE = $HealthFailure
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS = $HealthStatus
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY = $HealthBody
+  $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH = $healthWorkerFixture
+  $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE = $healthHandlerFixture
   $global:LASTEXITCODE = 0
   $failure = $null
   $output = @()
@@ -94,6 +97,7 @@ namespace RemoteAssist.UpgradeFixture {
       var failure = Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE");
       if (failure == "timeout") throw new TaskCanceledException("synthetic endpoint timeout");
       if (failure == "network") throw new HttpRequestException("synthetic endpoint failure");
+      if (failure == "hang") Thread.Sleep(TimeSpan.FromMinutes(1));
       var status = (HttpStatusCode)Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS"));
       var body = Environment.GetEnvironmentVariable("REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY") ?? "";
       return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
@@ -102,6 +106,16 @@ namespace RemoteAssist.UpgradeFixture {
 }
 '@
 
+$productionHealthWorkerSource = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"))
+$healthWorkerSource = @'
+$ErrorActionPreference = "Stop"
+$source = [System.IO.File]::ReadAllText($env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE)
+$parameters = @{ TypeDefinition = $source; ErrorAction = "Stop" }
+if ($PSVersionTable.PSEdition -eq "Desktop") { Add-Type -AssemblyName System.Net.Http -ErrorAction Stop; $parameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
+Add-Type @parameters
+'@ + "`r`n" + $productionHealthWorkerSource.Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.UpgradeFixture.MockHandler]::new()")
+if ($healthWorkerSource -ceq $productionHealthWorkerSource) { throw "The upgrade health fixture did not use the production worker." }
+
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureBin, $fixtureDeployment, (Split-Path -Parent $fixtureBackupFile) -Force | Out-Null
   Copy-Item -LiteralPath $upgradeSource -Destination $fixtureUpgrade
@@ -109,14 +123,12 @@ try {
   $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
   if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
   $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
-  $healthHelperOriginal = [System.IO.File]::ReadAllText($healthHelperSource)
-  $healthHelperText = $healthHelperOriginal.Replace("[System.Net.Http.HttpClientHandler]::new()", "[RemoteAssist.UpgradeFixture.MockHandler]::new()")
-  if ($healthHelperText -ceq $healthHelperOriginal) { throw "The health helper did not expose the expected mockable handler constructor." }
-  [System.IO.File]::WriteAllText($healthHelperFixture, $healthHelperText, [System.Text.UTF8Encoding]::new($false))
-  Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
-  $healthHandlerParameters = @{ TypeDefinition = $healthHandlerSource; ErrorAction = "Stop" }
-  if ($PSVersionTable.PSEdition -eq "Desktop") { $healthHandlerParameters.ReferencedAssemblies = @([System.Net.Http.HttpMessageHandler].Assembly.Location) }
-  Add-Type @healthHandlerParameters
+  Copy-Item -LiteralPath $healthHelperSource -Destination $healthHelperFixture
+  $healthHandlerFixture = Join-Path $fixtureScripts "mock-health-handler.cs"
+  $healthWorkerFixture = Join-Path $fixtureScripts "mock-health-worker.ps1"
+  [System.IO.File]::WriteAllText($healthHandlerFixture, $healthHandlerSource, [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($healthWorkerFixture, $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
+  function global:Get-HealthEndpointWorkerPath { return $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH }
   [System.IO.File]::WriteAllText($fixtureEnvFile, "POSTGRES_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($fixtureComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
@@ -299,6 +311,21 @@ func main() {
     Write-Host "PASS endpoint $($failureCase.Name) fails after upgrade without rollback and retains the verified backup"
   }
 
+  if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+  $blockedHealthClock = [System.Diagnostics.Stopwatch]::StartNew()
+  $blockedHealth = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl -HealthFailure "hang"
+  $blockedHealthClock.Stop()
+  Assert-UpgradeFixture ($null -ne $blockedHealth.Failure) "Upgrade accepted an HTTPS worker that never returned."
+  Assert-UpgradeFixture ($blockedHealthClock.Elapsed.TotalSeconds -lt 10) "A blocked HTTPS worker exceeded the eight-second hard endpoint deadline plus cleanup margin (elapsed=$([math]::Round($blockedHealthClock.Elapsed.TotalSeconds, 2))s)."
+  $blockedHealthPhases = @($blockedHealth.Events | ForEach-Object { [string]$_.phase })
+  Assert-UpgradeFixture (($blockedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "A blocked HTTPS worker did not remain the final upgrade action."
+  Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "A blocked HTTPS probe did not retain the verified backup."
+  $blockedHealthText = [string]::Join("`n", [string[]]$blockedHealth.Output) + [string]$blockedHealth.Failure.Exception.Message
+  Assert-UpgradeFixture ($blockedHealthText -match "External HTTPS /healthz verification failed" -and $blockedHealthText -match "does not automatically stop or roll back services") "A blocked HTTPS probe lacked safe no-rollback guidance."
+  Assert-UpgradeFixture (!$blockedHealthText.Contains($healthUrl) -and !$blockedHealthText.Contains($syntheticSecret)) "A blocked HTTPS probe exposed its endpoint URL or a synthetic secret."
+  Assert-UpgradeFixture (@($blockedHealth.Events | Where-Object phase -CEQ "stop").Count -eq 1) "A blocked HTTPS probe caused an extra stop after the probe."
+  Write-Host ("PASS blocked HTTPS worker is terminated within the hard deadline without rollback; backup retained ({0:N2}s)" -f $blockedHealthClock.Elapsed.TotalSeconds)
+
   $preflightExpectations = @(
     @{ Name = "missing roles"; Result = "remoteassist_roles_missing"; Hint = "existing-volume upgrade procedure" },
     @{ Name = "invalid migration credentials"; Result = "remoteassist_migration_credentials_invalid"; Hint = "MIGRATION_DB_USER" },
@@ -358,6 +385,8 @@ func main() {
   $global:LASTEXITCODE = $previousLastExitCode
   if ($oldDockerFunction) { Set-Item -LiteralPath Function:\docker -Value $oldDockerFunction.ScriptBlock }
   else { Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue }
+  if ($oldHealthWorkerFunction) { Set-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -Value $oldHealthWorkerFunction.ScriptBlock }
+  else { Remove-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue }
   $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
   $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)
   if ($resolvedFixtureRoot.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -and

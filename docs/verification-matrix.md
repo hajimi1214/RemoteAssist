@@ -18,6 +18,12 @@
 |---|---|---|
 | Verify an external HTTPS `/healthz` endpoint after self-hosted startup or upgrade | **AUTOMATED — PowerShell 5.1/7 wrapper fixtures PASS; diff-check PASS** | `start-self-hosted.ps1` and `upgrade-self-hosted.ps1` validate an explicitly supplied absolute HTTPS `/healthz` URL before configuration, backup, Docker, or service side effects. After Compose health checks pass, the optional probe performs one bounded anonymous GET with normal certificate validation, no default credentials, and redirects disabled; it accepts only HTTP 200 with JSON `{"status":"ok"}`. Endpoint failure returns nonzero without stopping or rolling back services; upgrade failures retain the verified backup. Fixtures cover omitted URLs, invalid URLs, successful probes, HTTP 503, timeout, call order, redacted diagnostics, and no rollback. Real DNS, certificate-chain validation, Docker runtime, and public reachability remain **NOT VERIFIED**. |
 
+## 2026-12-10 hard deadline for self-hosted HTTPS health probes
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Bound DNS, request and response-body time for optional HTTPS `/healthz` probes | **IMPLEMENTED — PowerShell 5.1 blocking-worker smoke PASS in 7.62s; start/upgrade fixtures PASS on PowerShell 7; PowerShell 5.1 status fixture NOT VERIFIED** | The shared helper runs the existing anonymous GET in a separate PowerShell worker and terminates it within an eight-second total deadline; normal TLS validation, redirect rejection, and the 4096-byte response cap remain in the worker. Start and upgrade fixtures on PowerShell 5.1/7 cover a worker that never returns, no rollback, and backup retention. A direct PowerShell 5.1 smoke confirms a never-returning worker yields bounded failure in 7.62 seconds. The PowerShell 5.1 status fixture fails its healthy-endpoint JSON assertion because its synthetic healthy response is reported as `DEGRADED`; the status fixture did not reach the new never-returning-worker assertion. Real DNS/TLS behavior and live Docker deployments remain **NOT VERIFIED**. |
+
 ## 2026-12-10 signaling version in connection diagnostics
 
 | Area | Status | Evidence and limits |
