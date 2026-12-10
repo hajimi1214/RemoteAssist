@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import type { AuthResult, Device, SignalingClient, User } from "./signaling";
 import { ConfirmDialog, Icon, StatusMessage } from "./ui";
@@ -84,6 +84,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string } | null>(null);
   const serviceHealthCheckGeneration = useRef(0);
   const serviceHealthCheckBusy = useRef(false);
+  const autoCheckedServiceAddresses = useRef(new Set<string>());
   const [serviceVersionResult, setServiceVersionResult] = useState<{ address: string; userId: string; version: string | null } | null>(null);
   const [adminState, setAdminState] = useState<{ status: string; identityStorage: string; requiresHostConsent: boolean } | null>(null);
   const [adminError, setAdminError] = useState("");
@@ -92,6 +93,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
   const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
+  const previousServiceURL = useRef(serviceURL);
   const serviceAddressCopyable = canCopyServiceAddress(serviceURL, serviceProfile);
   const serviceHealthCheckAvailable = serviceURL.trim() !== "" && serviceProfile !== "unconfigured" && serviceProfile !== "invalid";
   const serviceHealthStatus = serviceHealthCheckStatus({
@@ -106,11 +108,12 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     : null;
 
   useEffect(() => {
+    if (previousServiceURL.current === serviceURL) return;
+    previousServiceURL.current = serviceURL;
     serviceHealthCheckGeneration.current += 1;
     serviceHealthCheckBusy.current = false;
     setServiceHealthCheckPending(false);
     setServiceHealthCheckResult(null);
-    return () => { serviceHealthCheckGeneration.current += 1; };
   }, [serviceURL]);
 
   useEffect(() => {
@@ -177,7 +180,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     }
   }
 
-  async function checkCurrentServiceHealth() {
+  const checkCurrentServiceHealth = useCallback(async () => {
     if (!serviceHealthCheckAvailable || serviceHealthCheckBusy.current) return;
     const address = serviceURL;
     const generation = ++serviceHealthCheckGeneration.current;
@@ -199,7 +202,13 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
         setServiceHealthCheckPending(false);
       }
     }
-  }
+  }, [serviceHealthCheckAvailable, serviceURL, signaling]);
+
+  useEffect(() => {
+    if (user !== null || section !== "connection" || !serviceHealthCheckAvailable || autoCheckedServiceAddresses.current.has(serviceURL)) return;
+    autoCheckedServiceAddresses.current.add(serviceURL);
+    void checkCurrentServiceHealth();
+  }, [user, section, serviceURL, serviceHealthCheckAvailable, checkCurrentServiceHealth]);
 
   return <section className="settings-experience" aria-label="设置中心">
     <aside className="settings-sidebar">
