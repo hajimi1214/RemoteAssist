@@ -71,7 +71,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Edit the note for a same-account device | **AUTOMATED — `node --test src/signaling.test.ts` 12/12 PASS; `npm run build` PASS** | The device details menu opens an editor for the selected device. Saving trims surrounding whitespace; saving an empty value clears the note, so the device name is shown again. A failed PATCH leaves app state unchanged and the UI retains the draft with a fixed retry message. The signaling test covers the authenticated PATCH request and returned device; browser/UI interaction and a real service response remain NOT VERIFIED. |
+| Edit the note for a same-account device | **AUTOMATED — `node --test src/signaling.test.ts` 12/12 PASS; `node --experimental-transform-types --test src/deviceRefreshEpoch.test.ts` 4/4 PASS; current `npm run build` PASS** | The device details menu opens an editor for the selected device. Saving trims surrounding whitespace; saving an empty value clears the note, so the device name is shown again. A successful note update invalidates pending device-list responses so an older response cannot overwrite the newly saved note; a later refresh remains allowed. A failed PATCH leaves app state unchanged and the UI retains the draft with a fixed retry message. The signaling test covers the authenticated PATCH request and returned device; browser/UI interaction and a real service response remain NOT VERIFIED. |
 
 ## 2026-12-09 selectable PostgreSQL maintenance configuration
 
