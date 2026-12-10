@@ -306,6 +306,9 @@ jobs:
       - name: Test LAN host quick-start preflight
         run: .\scripts\test-start-lan-host.ps1
         shell: pwsh
+      - name: Test LAN host diagnostics
+        run: pwsh -NoProfile -File scripts/test-check-lan-host.ps1
+        shell: pwsh
       - name: Test LAN HTTPS endpoint preflight
         run: pwsh -NoProfile -File scripts/test-check-lan-endpoint.ps1
         shell: pwsh
