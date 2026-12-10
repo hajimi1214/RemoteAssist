@@ -60,8 +60,9 @@
         <a href="__CRL_URL__" download>短期吊销列表（CRL）</a>
       </div>
       <p>CA SHA-256：<code>__CA_SHA256__</code></p>
+      <p>Manifest 声称的 CA 到期时间（UTC，仅供参考）：<code>__CA_EXPIRES_UTC__</code></p>
       <p>安装包 SHA-256：<code>__INSTALLER_SHA256__</code></p>
-      <p>请用主机通过独立可信渠道提供的值进行比对，不能只比较本页面显示的值。</p>
+      <p>本页和 manifest 均通过 HTTP 提供，不能证明该时间真实或证书有效。核对 CA 文件 SHA-256 后，还应查看证书中的实际 NotAfter；不能只依赖页面或 manifest。</p>
     </section>
 
     <section aria-labelledby="scope-title">

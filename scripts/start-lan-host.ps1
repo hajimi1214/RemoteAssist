@@ -101,6 +101,16 @@ foreach ($name in $certificatePublicFiles + @("server.cert.pem", "server.key.pem
 }
 $manifest = Get-Content -LiteralPath (Join-Path $certificateDirectory "manifest.json") -Raw | ConvertFrom-Json
 if ($manifest.ip -cne $Address) { throw "Generated LAN certificate does not match the selected address." }
+$manifestExpiry = [DateTimeOffset]::MinValue
+if (![DateTimeOffset]::TryParse(
+    [string]$manifest.expiresAt,
+    [System.Globalization.CultureInfo]::InvariantCulture,
+    [System.Globalization.DateTimeStyles]::AssumeUniversal,
+    [ref]$manifestExpiry
+  )) {
+  throw "Generated LAN certificate manifest has an invalid expiry value."
+}
+$manifestExpiryUtc = $manifestExpiry.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", [System.Globalization.CultureInfo]::InvariantCulture)
 
 New-Item -ItemType Directory -Path $shareDirectory | Out-Null
 $downloader = $null
@@ -127,6 +137,7 @@ try {
     "__MANIFEST_URL__" = "./manifest.json"
     "__CRL_URL__" = "./lan-ca.crl"
     "__CA_SHA256__" = [string]$manifest.caSha256
+    "__CA_EXPIRES_UTC__" = $manifestExpiryUtc
     "__INSTALLER_SHA256__" = $installerHash
   }
   foreach ($token in $replacements.Keys) {

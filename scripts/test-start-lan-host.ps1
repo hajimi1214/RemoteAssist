@@ -77,12 +77,14 @@ try {
   }
   Assert-LanFixture ([regex]::Matches($landingPage, "(?is)<a\b").Count -eq 5) "The LAN landing page must link only the five approved public downloads."
   Assert-LanFixture (!$landingPage.Contains("server.key.pem")) "The LAN landing page must never link or name the private server key."
-  foreach ($token in @("__SERVICE_URL__", "__CA_SHA256__", "__INSTALLER_SHA256__")) {
+  foreach ($token in @("__SERVICE_URL__", "__CA_SHA256__", "__CA_EXPIRES_UTC__", "__INSTALLER_SHA256__")) {
     Assert-LanFixture ($landingPage.Contains($token)) "The LAN landing page is missing its $token value."
   }
   foreach ($requirement in @(
     "独立可信渠道.*SHA-256|SHA-256.*独立可信渠道",
     "manifest.*不能证明文件来自可信主机|manifest.*不能替代独立核对",
+    "Manifest.*到期时间.*UTC.*仅供参考",
+    "不能证明该时间真实或证书有效.*实际 NotAfter|实际 NotAfter.*不能只依赖页面或 manifest",
     "手动.*受信任的根证书|受信任的根证书.*手动",
     "不会安装证书",
     "账号信息.*认证令牌.*屏幕画面.*远程输入",
@@ -108,7 +110,13 @@ try {
   Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)new-lan-test-cert\.py.*?--crl-port\s+\$DownloadPort')) "The selected download port is not passed to certificate generation for its CRL URL."
   Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)-m\s+http\.server\s+\$DownloadPort') -and [regex]::IsMatch($startSource, '(?is)Get-NetTCPConnection.*?-LocalPort\s+\$downloadPort')) "The download server and readiness check do not share the selected port."
   Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)Public installer:\s+http://\$\{Address\}:\$DownloadPort/')) "The printed installer URL does not use the selected download port."
+  Assert-LanFixture ($startSource.Contains('[string]$manifest.expiresAt')) "The LAN host wrapper does not read the manifest expiry value."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '\$manifestExpiry\.ToUniversalTime\(\)\.ToString\("yyyy-MM-dd HH:mm:ss ''UTC''"')) "The manifest expiry is not formatted as an explicit UTC timestamp."
+  Assert-LanFixture ($startSource.Contains('"__CA_EXPIRES_UTC__" = $manifestExpiryUtc') -and $startSource.Contains('[System.Net.WebUtility]::HtmlEncode')) "The manifest expiry is not injected through the HTML-encoded replacement map."
+  Assert-LanFixture ([regex]::Matches($landingPage, "(?is)<a\b").Count -eq 5) "Adding the expiry display changed the approved public download link count."
+  Assert-LanFixture ($startSource.Contains('$certificatePublicFiles = @("ca.cert.cer", "manifest.json", "lan-ca.crl")')) "Adding the expiry display changed the public certificate file set."
   Write-Host "PASS one configurable download port reaches CRL certificate generation, HTTP listening, readiness checks, and the printed URL"
+  Write-Host "PASS LAN landing page displays manifest expiry as a reference-only UTC value without changing public downloads"
 
   $conflictingPort = 19090
   $message = Invoke-LanPreflight $testAddress @{ Port = $conflictingPort; DownloadPort = $conflictingPort }
