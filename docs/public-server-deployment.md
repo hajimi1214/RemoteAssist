@@ -61,15 +61,15 @@ The ICE configuration endpoint requires a valid access token. `STUN_URLS` is opt
 .\scripts\new-self-hosted-env.ps1
 notepad deploy/.env
 .\scripts\verify-deploy-config.ps1
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait postgres
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --wait-timeout 60 postgres
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml build signaling
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps signaling-migrate
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --no-build
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --wait-timeout 60 --no-build
 ```
 
 The PostgreSQL initialization hook creates the migration and runtime roles only when a new data volume is initialized. The one-shot migrator runs embedded migrations and applies the runtime ACLs. Signaling only verifies the applied migration versions at startup and refuses to serve if they are incomplete.
 
-If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates the configuration first and then runs the read-only `docker info` check before starting PostgreSQL or any other service. If Docker Engine is unavailable, the wrapper asks you to start Docker Desktop or check the active Docker context; it does not display Docker's raw error output, start services, or remove deployment resources.
+If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates the configuration first and then runs the read-only `docker info` check before starting PostgreSQL or any other service. Each Compose health-wait stage has a 60-second limit by default; set `-HealthTimeoutSeconds` to a value from 1 through 300 to change that limit, for example `start-self-hosted.ps1 -HealthTimeoutSeconds 120`. If a stage times out or fails, later startup steps do not run. Some services may already be running after a partial startup; the wrapper does not stop or roll back services automatically. A successful wait reports only Compose health-check readiness, not end-to-end service availability. If Docker Engine is unavailable, the wrapper asks you to start Docker Desktop or check the active Docker context; it does not display Docker's raw error output or remove deployment resources.
 
 ## Stop
 

@@ -57,7 +57,7 @@ function Get-StartFixturePhase([object[]]$Arguments) {
   return "unknown"
 }
 
-function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [object]$ExpectedProjectName = $null) {
+function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [object]$ExpectedProjectName = $null, [int]$ExpectedHealthTimeoutSeconds = 60) {
   switch ($Phase) {
     "engine" {
       Assert-StartFixture ($Arguments.Count -eq 1 -and $Arguments[0] -ceq "info") "The Docker Engine preflight must be a read-only docker info command."
@@ -105,16 +105,23 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [obje
       Assert-StartFixture ($projectNameIndex -ge 0 -and $projectNameIndex + 1 -lt $operationIndex -and $Arguments[$projectNameIndex + 1] -ceq $ExpectedProjectName) "$Phase did not select the expected Compose project before its operation."
     }
   }
+  $waitTimeoutIndex = [Array]::IndexOf([object[]]$Arguments, "--wait-timeout")
+  if ($Phase -in @("postgres", "services")) {
+    $waitTimeoutCount = @($Arguments | Where-Object { $_ -ceq "--wait-timeout" }).Count
+    Assert-StartFixture ($waitTimeoutCount -eq 1 -and $waitTimeoutIndex -ge 0 -and $waitTimeoutIndex + 1 -lt $Arguments.Count -and $Arguments[$waitTimeoutIndex + 1] -ceq [string]$ExpectedHealthTimeoutSeconds) "$Phase did not pass the expected bounded Compose health wait of $ExpectedHealthTimeoutSeconds seconds."
+  } else {
+    Assert-StartFixture ($waitTimeoutIndex -eq -1) "$Phase unexpectedly received a Compose health wait timeout."
+  }
 }
 
 function Assert-StartFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
-$partialStartupHint = "PostgreSQL may still be running; inspect Docker Compose service status, fix the reported issue, then rerun startup."
+$partialStartupHint = "Some services may already be running after a partial startup; inspect Docker Compose service status. This script does not automatically stop or roll back services."
 function Assert-PartialStartupFailure($Result, [string]$CaseName) {
   $transcript = [string]::Join("`n", [string[]]$Result.Output) + [string]$Result.Failure.Exception.Message
-  Assert-StartFixture ($transcript.Contains($partialStartupHint)) "$CaseName did not explain that PostgreSQL may still be running."
+  Assert-StartFixture ($transcript.Contains($partialStartupHint)) "$CaseName did not explain partial-start state and the no-rollback behavior."
   Assert-StartFixture (!$transcript.Contains($syntheticSecret)) "$CaseName failure output exposed a synthetic deployment secret."
 
   foreach ($entry in @($Result.Calls | Where-Object kind -CEQ "docker")) {
@@ -244,7 +251,8 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $customComposePath = Join-Path $fixtureDeploy "alternate-compose.yml"
   Copy-Item -LiteralPath $absoluteEnvFile -Destination $customEnvPath
   Copy-Item -LiteralPath $absoluteComposeFile -Destination $customComposePath
-  $customResult = Invoke-StartFixture -Parameters @{ EnvFile = "deploy\alternate.env"; ComposeFile = "deploy\alternate-compose.yml"; ProjectName = "tenant_one" }
+  $customHealthTimeoutSeconds = 37
+  $customResult = Invoke-StartFixture -Parameters @{ EnvFile = "deploy\alternate.env"; ComposeFile = "deploy\alternate-compose.yml"; ProjectName = "tenant_one"; HealthTimeoutSeconds = $customHealthTimeoutSeconds }
   if ($null -ne $customResult.Failure) { throw "Custom startup paths failed unexpectedly: $($customResult.Failure.Exception.Message)" }
   $customVerifier = @($customResult.Calls | Where-Object kind -CEQ "verify")
   Assert-StartFixture ($customVerifier.Count -eq 1) "The custom-path startup did not validate configuration exactly once."
@@ -254,7 +262,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $customDocker = @($customResult.Calls | Where-Object kind -CEQ "docker")
   foreach ($entry in $customDocker) {
     $phase = Get-StartFixturePhase @($entry.arguments)
-    Assert-StartCommandContract $phase @($entry.arguments) "tenant_one"
+    Assert-StartCommandContract $phase @($entry.arguments) "tenant_one" $customHealthTimeoutSeconds
     if ($phase -ne "engine") {
       Assert-StartFixture (($entry.arguments -contains [System.IO.Path]::GetFullPath($customEnvPath)) -and ($entry.arguments -contains [System.IO.Path]::GetFullPath($customComposePath))) "A Compose phase did not reuse the validated custom paths."
     }
@@ -269,6 +277,13 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($invalidProjectResult.Calls.Count -eq 0) "Docker or config validation was invoked before rejecting project name '$invalidProjectName'."
   }
   Write-Host "PASS invalid Compose project names fail before verifier or Docker"
+
+  foreach ($invalidHealthTimeout in @(0, 301)) {
+    $invalidTimeoutResult = Invoke-StartFixture -Parameters @{ HealthTimeoutSeconds = $invalidHealthTimeout }
+    Assert-StartFixture ($null -ne $invalidTimeoutResult.Failure) "Out-of-range health timeout '$invalidHealthTimeout' was accepted."
+    Assert-StartFixture ($invalidTimeoutResult.Calls.Count -eq 0) "Verifier or Docker was invoked before rejecting health timeout '$invalidHealthTimeout'."
+  }
+  Write-Host "PASS health timeout values outside 1-300 seconds fail before verifier or Docker"
 
   $secondProjectResult = Invoke-StartFixture -Parameters @{ ProjectName = "tenant_two" }
   Assert-StartFixture ($null -eq $secondProjectResult.Failure) "A second explicit Compose project failed unexpectedly."
@@ -314,11 +329,10 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($failedVerifier.Count -eq 1) "The wrapper skipped config validation before '$phase'."
     $failureTranscript = [string]::Join("`n", [string[]]$failedResult.Output) + [string]$failedResult.Failure.Exception.Message
     Assert-StartFixture (!$failureTranscript.Contains($syntheticSecret)) "The '$phase' failure output exposed a synthetic deployment secret."
-    if ($phase -ceq "postgres") {
-      Assert-StartFixture (!$failureTranscript.Contains($partialStartupHint)) "A failed PostgreSQL startup was incorrectly reported as a partially started stack."
-    } else {
-      Assert-PartialStartupFailure $failedResult "'$phase' failure"
-    }
+    Assert-StartFixture ($failureTranscript.Contains("does not automatically stop or roll back services")) "The '$phase' failure did not explain that startup is not automatically stopped or rolled back."
+    Assert-StartFixture ($failureTranscript -notmatch "(?i)self-hosted services are healthy") "The '$phase' failure incorrectly claimed the deployment is healthy."
+    Assert-StartFixture ($failureTranscript.Contains("later startup steps were not run")) "The '$phase' failure did not state that later startup stages were skipped."
+    Assert-PartialStartupFailure $failedResult "'$phase' failure"
     Write-Host "PASS '$phase' failure stops later startup phases"
   }
 

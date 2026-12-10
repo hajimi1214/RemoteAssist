@@ -2,7 +2,9 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
-  [string]$ProjectName
+  [string]$ProjectName,
+  [ValidateRange(1, 300)]
+  [int]$HealthTimeoutSeconds = 60
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,18 +58,16 @@ $rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
 if (!(Test-Path -LiteralPath $rolePreflightPath -PathType Leaf)) { throw "PostgreSQL role preflight helper not found: $rolePreflightPath" }
 . $rolePreflightPath
 $rolePreflight = Get-PostgresRolePreflightScript
+$waitTimeoutArguments = @("--wait-timeout", [string]$HealthTimeoutSeconds)
 $phases = @(
-  @{ Name = "PostgreSQL startup"; Arguments = @("up", "-d", "--wait", "postgres") },
+  @{ Name = "PostgreSQL startup"; Arguments = (@("up", "-d", "--wait") + $waitTimeoutArguments + @("postgres")) },
   @{ Name = "Signaling image build"; Arguments = @("build", "signaling") },
   @{ Name = "One-shot database migration"; Arguments = @("run", "--rm", "--no-deps", "signaling-migrate") },
-  @{ Name = "Service startup"; Arguments = @("up", "-d", "--wait", "--no-build") }
+  @{ Name = "Service startup"; Arguments = (@("up", "-d", "--wait") + $waitTimeoutArguments + @("--no-build")) }
 )
 
-$script:postgresStartupSucceeded = $false
 function Stop-StartupFailure([string]$Message) {
-  if ($script:postgresStartupSucceeded) {
-    $Message += " PostgreSQL may still be running; inspect Docker Compose service status, fix the reported issue, then rerun startup."
-  }
+  $Message += " Some services may already be running after a partial startup; inspect Docker Compose service status. This script does not automatically stop or roll back services."
   throw $Message
 }
 
@@ -83,7 +83,6 @@ foreach ($phase in $phases) {
   if ($exitCode -ne 0) { Stop-StartupFailure "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
 
   if ($phase.Name -ceq "PostgreSQL startup") {
-    $script:postgresStartupSucceeded = $true
     Write-Host "Checking PostgreSQL migration and runtime roles..."
     $roleCheckArguments = $composeBase + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
     try {
