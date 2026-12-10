@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { InputEventGate } from "./inputEvents.ts";
+import { ControllerPeer, HostPeer } from "./webrtc.ts";
+
+type Description = RTCSessionDescriptionInit;
+
+class FakeChannel {
+  readonly label: string;
+  readyState = "open";
+  bufferedAmount = 0;
+  bufferedAmountLowThreshold = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onbufferedamountlow: (() => void) | null = null;
+  readonly sent: Record<string, unknown>[] = [];
+  constructor(label: string) { this.label = label; }
+  send(value: string) { this.sent.push(JSON.parse(value)); }
+  close() { this.readyState = "closed"; }
+}
+
+class FakePeerConnection {
+  connectionState: RTCPeerConnectionState = "new";
+  signalingState: RTCSignalingState = "stable";
+  localDescription: Description | null = null;
+  remoteDescription: Description | null = null;
+  onicecandidate: ((event: RTCPeerConnectionIceEvent) => void) | null = null;
+  onconnectionstatechange: ((event: Event) => void) | null = null;
+  ontrack: ((event: RTCTrackEvent) => void) | null = null;
+  ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
+  readonly channels: FakeChannel[] = [];
+  readonly offerOptions: (RTCOfferOptions | undefined)[] = [];
+  readonly remoteDescriptions: Description[] = [];
+  readonly configuration: RTCConfiguration;
+  answerCount = 0;
+  closed = false;
+  rejectRestartOffer = false;
+  deferredRestartOffer?: { promise: Promise<Description>; resolve: (value: Description) => void };
+  private deliveredChannels = false;
+  private restartOffers = 0;
+  private readonly sender = {
+    getParameters: () => ({ encodings: [{}] }),
+    setParameters: async () => undefined,
+  };
+
+  constructor(configuration: RTCConfiguration) { this.configuration = configuration; }
+  getConfiguration() { return this.configuration; }
+  setConfiguration(configuration: RTCConfiguration) { Object.assign(this.configuration, configuration); }
+  addTransceiver() { return { sender: this.sender }; }
+  addTrack() { return {} as RTCRtpSender; }
+  createDataChannel(label: string) {
+    const channel = new FakeChannel(label);
+    this.channels.push(channel);
+    return channel as unknown as RTCDataChannel;
+  }
+  async createOffer(options?: RTCOfferOptions): Promise<Description> {
+    this.offerOptions.push(options);
+    if (options?.iceRestart) {
+      this.restartOffers++;
+      if (this.rejectRestartOffer) throw new Error("synthetic restart failure");
+      if (this.deferredRestartOffer) return this.deferredRestartOffer.promise;
+      return this.description("offer", "host-restart");
+    }
+    return this.description("offer", "host-initial");
+  }
+  async createAnswer(): Promise<Description> {
+    this.answerCount++;
+    const ufrag = this.remoteDescription?.sdp?.includes("host-restart") ? "controller-restart" : `controller-${this.answerCount}`;
+    return this.description("answer", ufrag);
+  }
+  async setLocalDescription(description: Description) {
+    this.localDescription = description;
+    this.signalingState = description.type === "offer" ? "have-local-offer" : "stable";
+    const ufrag = description.sdp?.match(/^a=ice-ufrag:([^\r\n]+)/m)?.[1];
+    if (ufrag) {
+      if (description.type === "offer" && ufrag === "host-restart") this.emitCandidate("host-initial");
+      this.emitCandidate(ufrag);
+    }
+  }
+  async setRemoteDescription(description: Description) {
+    this.remoteDescription = description;
+    this.remoteDescriptions.push(description);
+    this.signalingState = description.type === "offer" ? "have-remote-offer" : "stable";
+    if (description.type === "offer" && !this.deliveredChannels && this.ondatachannel) {
+      this.deliveredChannels = true;
+      for (const label of ["input", "pointer"]) {
+        const channel = this.createDataChannel(label);
+        this.ondatachannel({ channel } as unknown as RTCDataChannelEvent);
+      }
+    }
+  }
+  async addIceCandidate() { return undefined; }
+  async getStats() { return new Map(); }
+  close() { this.closed = true; this.connectionState = "closed"; }
+  emitState(state: RTCPeerConnectionState) {
+    this.connectionState = state;
+    this.onconnectionstatechange?.({} as Event);
+  }
+  emitCandidate(ufrag: string) {
+    const candidate: RTCIceCandidateInit = {
+      candidate: `candidate:1 1 udp 1 192.0.2.1 5000 typ host ufrag ${ufrag}`,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      usernameFragment: ufrag,
+    };
+    this.onicecandidate?.({ candidate: { toJSON: () => candidate } } as unknown as RTCPeerConnectionIceEvent);
+  }
+  private description(type: "offer" | "answer", ufrag: string): Description {
+    return { type, sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` };
+  }
+}
+
+class FakeSocket {
+  static OPEN = 1;
+  readyState = FakeSocket.OPEN;
+  bufferedAmount = 0;
+  readonly sent: Array<Record<string, unknown>> = [];
+  send(value: string) { this.sent.push(JSON.parse(value)); }
+}
+
+async function withBrowserGlobals(run: () => Promise<void>) {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const oldWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  let timer = 0;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      setTimeout: () => ++timer,
+      clearTimeout: () => undefined,
+      setInterval: () => ++timer,
+      clearInterval: () => undefined,
+    },
+  });
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeSocket });
+  try { await run(); }
+  finally {
+    if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
+    else delete globals.window;
+    if (oldWebSocket) Object.defineProperty(globalThis, "WebSocket", oldWebSocket);
+    else delete globals.WebSocket;
+  }
+}
+
+async function settle() {
+  for (let i = 0; i < 12; i++) await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+async function until(predicate: () => boolean) {
+  for (let i = 0; i < 40 && !predicate(); i++) await settle();
+  assert.ok(predicate(), "expected asynchronous peer operation to reach its checkpoint");
+}
+
+function hostStream(): MediaStream {
+  const track = {
+    kind: "video",
+    readyState: "live",
+    contentHint: "",
+    getSettings: () => ({ width: 1920, height: 1080, frameRate: 60 }),
+  } as unknown as MediaStreamTrack;
+  return { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream;
+}
+
+function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["handleSignal"]>[0] {
+  return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
+}
+
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = []) {
+  const token = "host-session-token";
+  const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
+    onFailure: reason => failures.push(reason),
+  }, {
+    inputSessionToken: token,
+    loadIceServers: async () => [],
+    createPeerConnection: () => pc as unknown as RTCPeerConnection,
+  });
+  const delivered: string[] = [];
+  const gate = new InputEventGate(token, () => true, 120, async command => { delivered.push(command); });
+  await host.start(hostStream(), gate);
+  await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-initial\r\n" } });
+  pc.emitState("connected");
+  return { host, delivered, input: pc.channels.find(channel => channel.label === "input")! };
+}
+
+function sendHostPing(input: FakeChannel) {
+  input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
+}
+
+test("host starts one ICE-restart offer, sends its SDP before matching candidates, and waits for a connected transition", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    const { host, delivered, input } = await startedHost(pc, socket);
+    sendHostPing(input);
+    await settle();
+    assert.equal(delivered.filter(command => command === "renew_input_lease").length, 1);
+
+    pc.emitState("disconnected");
+    pc.emitState("disconnected");
+    await until(() => pc.offerOptions.some(options => options?.iceRestart === true));
+    await settle();
+
+    assert.equal(pc.offerOptions.filter(options => options?.iceRestart === true).length, 1);
+    const restartIndex = socket.sent.findIndex(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart"));
+    assert.ok(restartIndex >= 0, "host must signal the restart offer");
+    const restartCandidates = socket.sent.map((message, index) => ({ message, index }))
+      .filter(({ message }) => message.type === "ice" && (message.payload as RTCIceCandidateInit).usernameFragment === "host-restart");
+    assert.equal(restartCandidates.length, 1, "stale ICE credentials must not be sent");
+    assert.ok(restartIndex < restartCandidates[0].index, "restart SDP must precede its candidates");
+
+    pc.connectionState = "connected"; // State value alone is not a post-restart transition.
+    await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-restart\r\n" } });
+    sendHostPing(input);
+    await settle();
+    assert.equal(delivered.filter(command => command === "renew_input_lease").length, 1);
+
+    pc.emitState("connected");
+    sendHostPing(input);
+    await settle();
+    assert.equal(delivered.filter(command => command === "renew_input_lease").length, 2);
+    host.close();
+  });
+});
+
+test("controller answers a second ICE-restart offer on its existing peer and resumes only after connection transition", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    let factoryCalls = 0;
+    const controller = new ControllerPeer("session", "controller-token", socket as unknown as WebSocket, [], {}, {
+      loadIceServers: async () => [],
+      createPeerConnection: () => { factoryCalls++; return pc as unknown as RTCPeerConnection; },
+    });
+
+    await controller.handleSignal(offer("session", "host-initial"));
+    pc.emitState("connected");
+    const input = pc.channels.find(channel => channel.label === "input")!;
+    const before = input.sent.length;
+    pc.emitState("disconnected");
+    pc.connectionState = "connected"; // No connected event has arrived for this recovery yet.
+    await controller.handleSignal(offer("session", "host-restart"));
+
+    assert.equal(factoryCalls, 1, "restart must reuse the existing PeerConnection");
+    assert.equal(pc.remoteDescriptions.length, 2);
+    assert.equal(pc.answerCount, 2);
+    assert.equal(socket.sent.filter(message => message.type === "answer").length, 2);
+    assert.equal(input.sent.slice(before).some(message => message.type === "release_all"), false);
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
+
+    pc.emitState("connected");
+    assert.equal(input.sent.slice(before).some(message => message.type === "release_all"), true);
+    controller.close();
+  });
+});
+
+test("restart offer failure closes the peer", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    const failures: string[] = [];
+    const { host } = await startedHost(pc, socket, failures);
+    pc.rejectRestartOffer = true;
+    pc.emitState("disconnected");
+    await until(() => pc.closed);
+    assert.deepEqual(failures, ["negotiation_failed"]);
+    assert.equal(socket.sent.filter(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart")).length, 0);
+    host.close();
+  });
+});
+
+test("closing during asynchronous ICE restart prevents the late offer from being signaled", async () => {
+  await withBrowserGlobals(async () => {
+    let resolveOffer!: (value: Description) => void;
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.deferredRestartOffer = { promise: new Promise(resolve => { resolveOffer = resolve; }), resolve: value => resolveOffer(value) };
+    const socket = new FakeSocket();
+    const { host } = await startedHost(pc, socket);
+    const initialOfferCount = socket.sent.filter(message => message.type === "offer").length;
+    pc.emitState("disconnected");
+    await until(() => pc.offerOptions.some(options => options?.iceRestart === true));
+    host.close();
+    pc.deferredRestartOffer.resolve({ type: "offer", sdp: "v=0\r\na=ice-ufrag:host-restart\r\n" });
+    await settle();
+    assert.equal(socket.sent.filter(message => message.type === "offer").length, initialOfferCount);
+    assert.equal(pc.closed, true);
+  });
+});

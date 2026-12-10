@@ -48,6 +48,7 @@ export interface PeerOptions {
   inputSessionToken?: string;
   // Refresh only at negotiation time, after any potentially long approval wait.
   loadIceServers?: () => Promise<IceServer[]>;
+  createPeerConnection?: (configuration: RTCConfiguration) => RTCPeerConnection;
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_INPUT_BUFFER = 64 * 1024;
@@ -64,17 +65,56 @@ function parseMessage(data: unknown): Record<string, unknown> | undefined {
 
 class RemoteIceQueue {
   private pending: RTCIceCandidateInit[] = [];
+  private remoteUfrags = new Set<string>();
+  private remoteDescriptionSet = false;
+  private requireUfrag = false;
+
+  hasNewIceUfrags(sdp?: string | null) {
+    const next = localIceUfrags(sdp);
+    return next.size > 0 && (this.remoteUfrags.size === 0 || [...next].some(ufrag => !this.remoteUfrags.has(ufrag)));
+  }
+
+  private matchesCurrentDescription(candidate: RTCIceCandidateInit) {
+    const ufrag=candidateUfrag(candidate);
+    if(this.requireUfrag&&!ufrag)return false;
+    return !ufrag || this.remoteUfrags.size === 0 || this.remoteUfrags.has(ufrag);
+  }
+
   async accept(pc: RTCPeerConnection | undefined, candidate: RTCIceCandidateInit) {
-    if (!pc?.remoteDescription) {
+    if (!this.matchesCurrentDescription(candidate)) return;
+    if (!pc || !this.remoteDescriptionSet) {
       if (this.pending.length >= 128) throw new Error("too_many_ice_candidates");
       this.pending.push(candidate);
     } else await pc.addIceCandidate(candidate);
   }
+
+  beginRemoteDescription(restart = false) {
+    if(restart)this.pending = [];
+    this.remoteUfrags.clear();
+    this.remoteDescriptionSet = false;
+    this.requireUfrag = restart;
+  }
+
+  setRemoteDescription(sdp?: string | null) {
+    this.remoteUfrags = new Set(sdp?.match(/^a=ice-ufrag:([^\r\n]+)/gm)?.map(line => line.slice("a=ice-ufrag:".length)) ?? []);
+    this.remoteDescriptionSet = true;
+    this.pending = this.pending.filter(candidate => this.matchesCurrentDescription(candidate));
+  }
+
   async flush(pc: RTCPeerConnection) {
     const candidates=this.pending;this.pending=[];
-    for (const candidate of candidates) await pc.addIceCandidate(candidate);
+    for (const candidate of candidates) if (this.matchesCurrentDescription(candidate)) await pc.addIceCandidate(candidate);
   }
-  clear() { this.pending=[]; }
+  clear() { this.pending=[];this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
+}
+
+function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {
+  if(candidate.usernameFragment)return candidate.usernameFragment;
+  return candidate.candidate?.match(/(?:^|\s)ufrag\s+([^\s]+)/)?.[1];
+}
+
+function localIceUfrags(sdp?: string | null): Set<string> {
+  return new Set(sdp?.match(/^a=ice-ufrag:([^\r\n]+)/gm)?.map(line => line.slice("a=ice-ufrag:".length)) ?? []);
 }
 
 abstract class SessionPeer {
@@ -89,6 +129,13 @@ abstract class SessionPeer {
   private negotiationTimer?: number;
   protected transportReady=false;
   private readonly recovery = new PeerRecoveryWindow(() => this.fail("connection_lost"));
+  private recoveryGeneration=0;
+  private recoverySuspension: Promise<void> = Promise.resolve();
+  protected connectedDuringRecovery=false;
+  private localCandidateBatch?: { candidates: RTCIceCandidateInit[]; ufrags: Set<string>; requireUfrag: boolean };
+  private localUfrags = new Set<string>();
+  private requireLocalUfrag = false;
+  protected everConnected=false;
 
   constructor(
     protected readonly sessionId: string,
@@ -110,9 +157,60 @@ abstract class SessionPeer {
     return this.signals;
   }
   protected abstract processSignal(msg: SignalMessage): Promise<void>;
-  protected onTransportSuspended() {}
+  protected onTransportSuspended(): void | Promise<void> {}
   protected onTransportConnected() {}
   protected onTransportResumed() {}
+  protected async onRecoveryWindowStarted(_generation: number) {}
+  protected shouldDeferRecoveryCompletion() { return false; }
+
+  protected enterRecoveryWindow(force = false): number | undefined {
+    if(this.closed)return;
+    if(this.recovery.recovering)return this.recoveryGeneration;
+    if(!force&&this.pc?.connectionState!=="disconnected")return;
+    if(!this.recovery.disconnected())return;
+    const generation=++this.recoveryGeneration;
+    this.connectedDuringRecovery=false;
+    this.transportReady=false;
+    this.callbacks.onConnectionStatus?.("recovering");
+    try { this.recoverySuspension=Promise.resolve(this.onTransportSuspended()); }
+    catch { this.fail("input_authorization_lost");return; }
+    void this.recoverySuspension.then(async()=>{
+      if(!this.isRecoveryPending(generation))return;
+      try { await this.onRecoveryWindowStarted(generation); }
+      catch { if(!this.closed)this.fail("negotiation_failed"); }
+    }).catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
+    return generation;
+  }
+
+  protected isCurrentRecovery(generation: number) { return !this.closed && generation === this.recoveryGeneration; }
+  protected isRecoveryPending(generation: number) { return this.isCurrentRecovery(generation) && this.recovery.recovering; }
+  protected async waitForRecoverySuspension(generation: number) {
+    await this.recoverySuspension;
+    return this.isCurrentRecovery(generation);
+  }
+
+  protected beginLocalCandidateBatch() {
+    if(this.localCandidateBatch)throw new Error("local_negotiation_already_pending");
+    this.localCandidateBatch={candidates:[],ufrags:new Set(),requireUfrag:false};
+  }
+
+  protected prepareLocalCandidateBatch(sdp: string | null | undefined, requireUfrag = false) {
+    if(!this.localCandidateBatch)throw new Error("local_negotiation_not_started");
+    this.localCandidateBatch.ufrags=localIceUfrags(sdp);
+    if(requireUfrag&&this.localCandidateBatch.ufrags.size===0)throw new Error("ice_restart_ufrag_missing");
+    this.localCandidateBatch.requireUfrag=requireUfrag;
+    this.localUfrags=this.localCandidateBatch.ufrags;
+    this.requireLocalUfrag=requireUfrag;
+  }
+
+  protected flushLocalCandidateBatch() {
+    const candidates=this.localCandidateBatch?.candidates;
+    this.localCandidateBatch=undefined;
+    if(!candidates)return;
+    for(const candidate of candidates)if(!this.sendSignal("ice",candidate))return;
+  }
+
+  protected discardLocalCandidateBatch() { this.localCandidateBatch=undefined; }
 
   protected beginNegotiation() {
     if(this.negotiationTimer!=null)return;
@@ -120,20 +218,35 @@ abstract class SessionPeer {
   }
   protected installPeerHandlers() {
     if(!this.pc)return;
-    this.pc.onicecandidate=(ev)=>{if(ev.candidate)this.sendSignal("ice",ev.candidate.toJSON());};
+    this.pc.onicecandidate=(ev)=>{
+      if(!ev.candidate||this.closed)return;
+      const candidate=ev.candidate.toJSON();
+      const ufrag=candidateUfrag(candidate);
+      if(this.localCandidateBatch){
+        if((this.localCandidateBatch.requireUfrag&&!ufrag)||(ufrag&&!this.localCandidateBatch.ufrags.has(ufrag)))return;
+        this.localCandidateBatch.candidates.push(candidate);
+      } else {
+        if((this.requireLocalUfrag&&!ufrag)||(ufrag&&this.localUfrags.size>0&&!this.localUfrags.has(ufrag)))return;
+        this.sendSignal("ice",candidate);
+      }
+    };
     this.pc.onconnectionstatechange=()=>{
       if(this.closed)return;
       const state=this.pc!.connectionState;
       if(state==="failed"){this.fail("media_network_failed");return;}
       if(state==="disconnected"){
-        if(this.recovery.disconnected()){
-          this.transportReady=false;
-          this.callbacks.onConnectionStatus?.("recovering");
-          this.onTransportSuspended();
-        }
+        this.enterRecoveryWindow();
         return;
       }
       if(state==="connected"){
+        if(this.recovery.recovering){
+          this.connectedDuringRecovery=true;
+          if(this.shouldDeferRecoveryCompletion()){
+            this.transportReady=false;
+            this.callbacks.onConnectionStatus?.("recovering");
+            return;
+          }
+        }
         this.markTransportConnected();
         return;
       }
@@ -142,8 +255,10 @@ abstract class SessionPeer {
       this.callbacks.onConnectionStatus?.(state);
     };
   }
-  private markTransportConnected() {
+  protected markTransportConnected() {
     if(this.closed)return;
+    if(this.recovery.recovering&&!this.connectedDuringRecovery)return;
+    this.everConnected=true;
     const recovering=this.recovery.connected();
     const wasReady=this.transportReady;
     this.transportReady=true;
@@ -164,13 +279,17 @@ abstract class SessionPeer {
   protected async freshIceServers(): Promise<IceServer[]> {
     return this.options.loadIceServers ? this.options.loadIceServers() : this.iceServers;
   }
-  protected sendSignal(type: SignalType,payload?:unknown) {
-    if(this.closed)return;
-    if(this.ws.readyState!==WebSocket.OPEN){this.fail("signaling_unavailable");return;}
+  protected sendSignal(type: SignalType,payload?:unknown): boolean {
+    if(this.closed)return false;
+    if(this.ws.readyState!==WebSocket.OPEN){this.fail("signaling_unavailable");return false;}
     try {
-      if(this.ws.bufferedAmount>256*1024){this.fail("signaling_congested");return;}
+      if(this.ws.bufferedAmount>256*1024){this.fail("signaling_congested");return false;}
       this.ws.send(JSON.stringify({type,sessionId:this.sessionId,sessionToken:this.sessionToken,ts:Date.now(),payload}));
-    } catch { this.fail("signaling_unavailable"); }
+      return true;
+    } catch { this.fail("signaling_unavailable");return false; }
+  }
+  protected createPeerConnection(configuration: RTCConfiguration) {
+    return this.options.createPeerConnection?.(configuration) ?? new RTCPeerConnection(configuration);
   }
   protected sendReliable(value: unknown): boolean {
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
@@ -186,10 +305,12 @@ abstract class SessionPeer {
   close() {
     if(this.closed)return;
     this.closed=true;
+    this.recoveryGeneration++;
     this.transportReady=false;
     this.recovery.close();
     window.clearTimeout(this.negotiationTimer);
     this.remoteIce.clear();
+    this.discardLocalCandidateBatch();
     if(this.pc){this.pc.onconnectionstatechange=null;this.pc.onicecandidate=null;this.pc.ontrack=null;this.pc.ondatachannel=null;}
     for(const channel of [this.inputChannel,this.pointerChannel]){
       if(channel){channel.onopen=null;channel.onmessage=null;channel.onclose=null;channel.onerror=null;channel.onbufferedamountlow=null;channel.close();}
@@ -199,6 +320,7 @@ abstract class SessionPeer {
 }
 
 export class HostPeer extends SessionPeer {
+  private restartAttempt?: { generation: number; localDescriptionApplied: boolean; answerApplied: boolean };
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
   private qualityTimer?: number;
@@ -237,7 +359,7 @@ export class HostPeer extends SessionPeer {
       const servers=await this.freshIceServers();
       if(this.closed)return;
       if(!stream.getVideoTracks().some(track=>track.readyState==="live"))throw new Error("capture_ended");
-      this.pc=new RTCPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
+      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
       stream.getTracks().forEach(track=>{
         if(track.kind==="video"){
           this.videoTrack=track;track.contentHint=this.preference==="motion"?"motion":this.preference==="text"?"text":"detail";
@@ -297,7 +419,8 @@ export class HostPeer extends SessionPeer {
       if(this.closed)return;
       await this.applyVideoProfile();
       if(this.closed)return;
-      this.sendSignal("offer",offer);
+      const localDescription=this.pc.localDescription;
+      this.sendSignal("offer",{type:localDescription?.type??offer.type,sdp:localDescription?.sdp??offer.sdp});
       this.startQualityMonitor();
     } catch {
       if(!this.closed)this.fail("negotiation_failed");
@@ -306,23 +429,60 @@ export class HostPeer extends SessionPeer {
   protected async processSignal(msg:SignalMessage){
     if(msg.type==="answer"){
       if(!this.pc)return;
+      const attempt=this.restartAttempt;
+      const attemptPending=()=>!attempt||(this.isRecoveryPending(attempt.generation)&&this.restartAttempt===attempt);
+      if(this.everConnected&&(!attempt||!this.isRecoveryPending(attempt.generation)))return;
+      if(attempt&&this.pc.signalingState!=="have-local-offer")return;
+      this.remoteIce.beginRemoteDescription(attempt!==undefined);
       await this.pc.setRemoteDescription(msg.payload as RTCSessionDescriptionInit);
-      if(!this.closed){await this.remoteIce.flush(this.pc);await this.applyVideoProfile();}
+      if(this.closed||!attemptPending())return;
+      this.remoteIce.setRemoteDescription(this.pc.remoteDescription?.sdp ?? (msg.payload as RTCSessionDescriptionInit).sdp);
+      await this.remoteIce.flush(this.pc);
+      if(this.closed||!attemptPending())return;
+      await this.applyVideoProfile();
+      if(this.closed||!attemptPending())return;
+      if(attempt){
+        attempt.answerApplied=true;
+        if(this.connectedDuringRecovery&&this.pc.connectionState==="connected")this.markTransportConnected();
+      }
     }else if(msg.type==="ice"&&msg.payload){
       await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
     }
   }
-  protected override onTransportSuspended(){
+  protected override async onTransportSuspended(){
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer=undefined;
     if(this.inputGate&&this.inputSessionToken){
-      void this.inputGate.suspend().catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
+      await this.inputGate.suspend();
     }
+  }
+  protected override shouldDeferRecoveryCompletion(){
+    return this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
+  }
+  protected override async onRecoveryWindowStarted(generation:number){
+    const pc=this.pc;
+    if(!this.everConnected||!pc||pc.signalingState!=="stable")return;
+    const attempt={generation,localDescriptionApplied:false,answerApplied:false};
+    this.restartAttempt=attempt;
+    const servers=await this.freshIceServers();
+    if(!this.isRecoveryPending(generation)||this.restartAttempt!==attempt)return;
+    pc.setConfiguration({...pc.getConfiguration(),iceServers:servers});
+    const offer=await pc.createOffer({iceRestart:true});
+    if(!this.isRecoveryPending(generation)||this.restartAttempt!==attempt)return;
+    this.beginLocalCandidateBatch();
+    this.prepareLocalCandidateBatch(offer.sdp,true);
+    attempt.localDescriptionApplied=true;
+    await pc.setLocalDescription(offer);
+    if(!this.isRecoveryPending(generation)||this.restartAttempt!==attempt){this.discardLocalCandidateBatch();return;}
+    this.prepareLocalCandidateBatch(pc.localDescription?.sdp ?? offer.sdp,true);
+    const localDescription=pc.localDescription;
+    if(this.sendSignal("offer",{type:localDescription?.type??offer.type,sdp:localDescription?.sdp??offer.sdp}))this.flushLocalCandidateBatch();
   }
   protected override onTransportConnected(){
     if(this.inputChannel?.readyState==="open")this.startHeartbeatMonitor();
   }
   protected override onTransportResumed(){
+    this.restartAttempt=undefined;
     this.lastHeartbeat=performance.now();
     this.startHeartbeatMonitor();
   }
@@ -415,6 +575,8 @@ export class HostPeer extends SessionPeer {
 }
 
 export class ControllerPeer extends SessionPeer {
+  private remoteRestartGeneration?: number;
+  private remoteRestartOfferHandledGeneration?: number;
   private inputSequence=0;
   private pingTimer?:number;
   private telemetryTimer?:number;
@@ -453,11 +615,14 @@ export class ControllerPeer extends SessionPeer {
 
   protected async processSignal(msg:SignalMessage){
     if(msg.type==="offer"){
-      if(this.pc)return;
+      if(this.pc){
+        await this.answerRestartOffer(msg);
+        return;
+      }
       this.beginNegotiation();
       const servers=await this.freshIceServers();
       if(this.closed)return;
-      this.pc=new RTCPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
+      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
       this.installPeerHandlers();
       this.pc.ontrack=(ev)=>{
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.
@@ -500,8 +665,10 @@ export class ControllerPeer extends SessionPeer {
         this.inputChannel.onopen=open;
         if(this.inputChannel.readyState==="open")open();
       };
+      this.remoteIce.beginRemoteDescription();
       await this.pc.setRemoteDescription(msg.payload as RTCSessionDescriptionInit);
       if(this.closed)return;
+      this.remoteIce.setRemoteDescription(this.pc.remoteDescription?.sdp ?? (msg.payload as RTCSessionDescriptionInit).sdp);
       await this.remoteIce.flush(this.pc);
       const answer=await this.pc.createAnswer();
       if(this.closed)return;
@@ -513,6 +680,39 @@ export class ControllerPeer extends SessionPeer {
       await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
     }
   }
+  private async answerRestartOffer(msg:SignalMessage){
+    const pc=this.pc;
+    const description=msg.payload as RTCSessionDescriptionInit;
+    if(!this.everConnected||!pc||pc.signalingState!=="stable"||!this.remoteIce.hasNewIceUfrags(description.sdp))return;
+    const generation=this.enterRecoveryWindow(true);
+    if(generation===undefined||this.remoteRestartOfferHandledGeneration===generation)return;
+    this.remoteRestartOfferHandledGeneration=generation;
+    this.remoteRestartGeneration=generation;
+    this.remoteRestartAnswerApplied=false;
+    if(!await this.waitForRecoverySuspension(generation)||!this.isRecoveryPending(generation))return;
+    if(pc.signalingState!=="stable")return;
+    this.remoteIce.beginRemoteDescription(true);
+    await pc.setRemoteDescription(description);
+    if(!this.isRecoveryPending(generation))return;
+    this.remoteIce.setRemoteDescription(pc.remoteDescription?.sdp ?? description.sdp);
+    await this.remoteIce.flush(pc);
+    if(!this.isRecoveryPending(generation))return;
+    const answer=await pc.createAnswer();
+    if(!this.isRecoveryPending(generation))return;
+    this.beginLocalCandidateBatch();
+    this.prepareLocalCandidateBatch(answer.sdp,true);
+    await pc.setLocalDescription(answer);
+    if(!this.isRecoveryPending(generation)){this.discardLocalCandidateBatch();return;}
+    this.prepareLocalCandidateBatch(pc.localDescription?.sdp ?? answer.sdp,true);
+    const localDescription=pc.localDescription;
+    if(this.sendSignal("answer",{type:localDescription?.type??answer.type,sdp:localDescription?.sdp??answer.sdp})){
+      this.flushLocalCandidateBatch();
+      this.remoteRestartAnswerApplied=true;
+      if(this.connectedDuringRecovery&&pc.connectionState==="connected")this.markTransportConnected();
+    }
+  }
+  private remoteRestartAnswerApplied=false;
+  protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
@@ -567,6 +767,8 @@ export class ControllerPeer extends SessionPeer {
     if(this.inputChannel?.readyState==="open")this.startLatencyProbe();
   }
   protected override onTransportResumed(){
+    this.remoteRestartGeneration=undefined;
+    this.remoteRestartAnswerApplied=false;
     this.pointer.discard();
     this.relativePointer.discard();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});

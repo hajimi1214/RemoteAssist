@@ -316,7 +316,7 @@ Run a 5-minute moving pattern first, then a 30-minute desktop/game session. Repe
 - Pause/stop on the host and close the controller independently.
 - Unplug/reconnect one network interface or disable/enable Wi-Fi only if this is safe for the test PC. Confirm the session ends fail-closed and held inputs are released.
 - Revoke a device or let the session expire. Confirm input stops and old-session packets cannot affect a newly started session.
-- If the route changes or the WebSocket drops, record whether the client reports an ended session. Automatic ICE restart/reconnect is not implemented.
+- If the media route changes while signaling remains available and ICE enters `disconnected`, the host attempts one ICE restart in the existing five-second recovery window; the controller answers on the existing peer. Input remains suspended until recovery and the release barrier complete. A failed or expired restart ends the session. WebSocket loss may prevent renegotiation. Real two-PC network-switch recovery remains **NOT VERIFIED**; record the observed outcome and tested build.
 
 ## Results record
 
