@@ -10,6 +10,9 @@ $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-new-se
 $launcherPath = Join-Path $fixtureRoot "invoke-initializer.ps1"
 $templatePath = Join-Path $fixtureRoot "env.example"
 $outputPath = Join-Path $fixtureRoot "env.generated"
+$aclParentDirectory = Join-Path $fixtureRoot "acl-parent"
+$aclOutputPath = Join-Path $aclParentDirectory "env.generated"
+$verificationFailureScript = Join-Path $fixtureRoot "env.verification-failure.ps1"
 $existingPath = Join-Path $fixtureRoot "env.existing"
 $malformedTemplatePath = Join-Path $fixtureRoot "env.malformed"
 $malformedOutputPath = Join-Path $fixtureRoot "env.malformed-output"
@@ -48,7 +51,8 @@ function Get-UniqueEnvValue([hashtable]$Values, [string]$Name) {
   return [string]$Values[$Name]
 }
 
-function Invoke-Initializer([string]$Template, [string]$Output) {
+function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script = $sourceScript) {
+  $env:REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT = $Script
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE = $Template
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT = $Output
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
@@ -98,6 +102,65 @@ try {
     $outputMode = [int][System.IO.File]::GetUnixFileMode($outputPath)
     Assert-EnvFixture ($outputMode -eq 384) ("The generated env file mode was {0}, expected 0600 (user read/write only)." -f [Convert]::ToString($outputMode, 8))
     Write-Host "PASS generated Unix env file mode is 0600"
+  } else {
+    $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $parentSid = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-11")
+    New-Item -ItemType Directory -Path $aclParentDirectory | Out-Null
+    $parentSecurity = [System.Security.AccessControl.DirectorySecurity]::new()
+    $parentSecurity.SetAccessRuleProtection($true, $false)
+    $parentSecurity.SetOwner($userSid)
+    $parentSecurity.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+      $userSid,
+      [System.Security.AccessControl.FileSystemRights]::FullControl,
+      [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+      [System.Security.AccessControl.PropagationFlags]::None,
+      [System.Security.AccessControl.AccessControlType]::Allow
+    ))
+    $parentSecurity.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+      $parentSid,
+      [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+      [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+      [System.Security.AccessControl.PropagationFlags]::None,
+      [System.Security.AccessControl.AccessControlType]::Allow
+    ))
+    Set-Acl -LiteralPath $aclParentDirectory -AclObject $parentSecurity
+
+    $aclGenerated = Invoke-Initializer $templatePath $aclOutputPath
+    Assert-EnvFixture ($aclGenerated.ExitCode -eq 0 -and (Test-Path -LiteralPath $aclOutputPath -PathType Leaf)) "A Windows env file could not be generated in a directory with a broad inherited read ACE."
+    $outputSecurity = Get-Acl -LiteralPath $aclOutputPath
+    $outputRules = @($outputSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    Assert-EnvFixture ($outputSecurity.AreAccessRulesProtected) "The generated Windows env ACL still inherits permissions from its parent directory."
+    Assert-EnvFixture ($outputRules.Count -eq 1 -and
+      $outputRules[0].IdentityReference.Value -ceq $userSid.Value -and
+      !$outputRules[0].IsInherited -and
+      $outputRules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+      (($outputRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadData) -eq [System.Security.AccessControl.FileSystemRights]::ReadData) -and
+      (($outputRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::WriteData) -eq [System.Security.AccessControl.FileSystemRights]::WriteData)) "The generated Windows env ACL does not grant only the current user the required read/write access."
+    $aclGeneratedValues = Read-EnvValues $aclOutputPath
+    foreach ($secretName in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")) {
+      $secretValue = Get-UniqueEnvValue $aclGeneratedValues $secretName
+      Assert-EnvFixture (!$aclGenerated.Stdout.Contains($secretValue) -and !$aclGenerated.Stderr.Contains($secretValue)) "Windows ACL setup output exposed a generated secret."
+    }
+    Write-Host "PASS Windows env file disables broad parent ACL inheritance and grants only the current user access"
+
+    $verificationSource = [System.IO.File]::ReadAllText($sourceScript)
+    $verificationNeedle = 'if (!$aclIsPrivate) { throw "The created environment file did not receive the expected user-only access rules." }'
+    if ([regex]::Matches($verificationSource, [regex]::Escape($verificationNeedle)).Count -ne 1) {
+      throw "Could not isolate the ACL verification failure path for its cleanup fixture."
+    }
+    $verificationSource = $verificationSource.Replace($verificationNeedle, 'if ($true) { throw "The created environment file did not receive the expected user-only access rules." }')
+    [System.IO.File]::WriteAllText($verificationFailureScript, $verificationSource, [System.Text.UTF8Encoding]::new($false))
+    $verificationFailurePath = Join-Path $aclParentDirectory "env.verification-failure"
+    $verificationFailure = Invoke-Initializer $templatePath $verificationFailurePath $verificationFailureScript
+    Assert-EnvFixture ($verificationFailure.ExitCode -ne 0) "A simulated Windows ACL verification failure was not rejected."
+    Assert-EnvFixture (!(Test-Path -LiteralPath $verificationFailurePath)) "A Windows ACL verification failure left the newly created empty output file behind."
+    foreach ($secretName in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")) {
+      if ($templateValues.ContainsKey($secretName)) {
+        Assert-EnvFixture (!$verificationFailure.Stdout.Contains([string]$templateValues[$secretName]) -and !$verificationFailure.Stderr.Contains([string]$templateValues[$secretName])) "ACL verification diagnostics exposed a template credential value."
+      }
+    }
+    Assert-EnvFixture (!$verificationFailure.Stdout.Contains("does not receive the expected user-only access rules") -and !$verificationFailure.Stderr.Contains("does not receive the expected user-only access rules")) "ACL verification diagnostics exposed internal detail instead of the safe initializer failure."
+    Write-Host "PASS simulated ACL verification failure deletes the newly created file before any environment contents are written"
   }
 
   $generatedValues = Read-EnvValues $outputPath

@@ -68,7 +68,44 @@ function New-DatabaseUrl([string]$Url, [string]$ExpectedUser, [string]$Database,
 
 function New-EnvironmentFileStream([string]$Path, [bool]$UseWindowsFileSemantics) {
   if ($UseWindowsFileSemantics) {
-    return [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $userSid = $identity.User
+    if ($null -eq $userSid) { throw "Could not identify the current Windows user." }
+    $icaclsPath = Join-Path $env:SystemRoot "System32\icacls.exe"
+    if (!(Test-Path -LiteralPath $icaclsPath -PathType Leaf)) { throw "Could not locate the Windows ACL utility." }
+    $stream = $null
+    $created = $false
+    try {
+      # Create an empty file first; never write secrets before removing inherited access.
+      $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+      $created = $true
+      $stream.Dispose()
+      $stream = $null
+
+      $null = & $icaclsPath $Path "/inheritance:r" "/grant:r" "*$($userSid.Value):(R,W)" 2>$null
+      if ($LASTEXITCODE -ne 0) { throw "The environment file ACL could not be restricted." }
+
+      $actualSecurity = Get-Acl -LiteralPath $Path -ErrorAction Stop
+      $rules = @($actualSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+      $aclIsPrivate = $actualSecurity.AreAccessRulesProtected -and
+        $actualSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ceq $userSid.Value -and
+        $rules.Count -eq 1 -and
+        $rules[0].IdentityReference.Value -ceq $userSid.Value -and
+        !$rules[0].IsInherited -and
+        $rules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+        (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Read) -eq [System.Security.AccessControl.FileSystemRights]::Read) -and
+        (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write) -eq [System.Security.AccessControl.FileSystemRights]::Write)
+      if (!$aclIsPrivate) { throw "The created environment file did not receive the expected user-only access rules." }
+
+      return [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    } catch {
+      if ($stream) {
+        $stream.Dispose()
+        $stream = $null
+      }
+      if ($created) { try { [System.IO.File]::Delete($Path) } catch {} }
+      throw
+    }
   }
 
   $optionsType = [type]::GetType("System.IO.FileStreamOptions, System.Private.CoreLib", $false)
