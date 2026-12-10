@@ -1,3 +1,6 @@
+[CmdletBinding()]
+param([switch]$TimeoutOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -15,6 +18,8 @@ $environmentNames = @(
   "REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_RESTART_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_RESTART_SELF_HOSTED_RESTART_EXIT",
+  "REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_EXIT",
+  "REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON",
   "REMOTEASSIST_RESTART_SELF_HOSTED_INFO_THROW"
 )
 $previousEnvironment = @{}
@@ -35,11 +40,13 @@ function Read-RestartFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-RestartFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$RestartExit = 0, [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
+function Invoke-RestartFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$RestartExit = 0, [int]$StatusExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_INFO_EXIT = [string]$InfoExit
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_RESTART_EXIT = [string]$RestartExit
+  $env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_EXIT = [string]$StatusExit
+  $env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON = $StatusJson
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_INFO_THROW = if ($InfoThrows) { "1" } else { "0" }
   $failure = $null
   $output = @()
@@ -63,7 +70,14 @@ function global:docker {
     return
   }
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose") {
+    if ($arguments -contains "ps") {
+      $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_EXIT
+      if ($global:LASTEXITCODE -eq 0) { Write-Output $env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON }
+      else { Write-Output "SYNTHETIC_DOCKER_STATUS_RAW_DIAGNOSTIC_91ac" }
+      return
+    }
     $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_RESTART_EXIT
+    if ($global:LASTEXITCODE -ne 0) { Write-Output "SYNTHETIC_DOCKER_RESTART_RAW_DIAGNOSTIC_91ac" }
     return
   }
   throw "Unexpected Docker mock command: $($arguments -join ' ')"
@@ -88,9 +102,13 @@ function Assert-RestartCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [
 }
 
 function Assert-PreflightThenRestart([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName, [object]$ExpectedProjectName = $null) {
-  Assert-RestartFixture ($Calls.Count -eq 2) "$CaseName must invoke Docker info once and Compose restart once."
+  Assert-RestartFixture ($Calls.Count -eq 3) "$CaseName must invoke Docker info once, Compose restart once, and one health query."
   Assert-EngineInfoCall @($Calls[0].arguments) $CaseName
   Assert-RestartCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName $ExpectedProjectName
+  $expectedStatus = @("compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy))
+  if ($null -ne $ExpectedProjectName) { $expectedStatus += @("--project-name", $ExpectedProjectName) }
+  $expectedStatus += @("--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "ps", "--all", "--format", "json")
+  Assert-RestartFixture ((@($Calls[2].arguments).Count -eq $expectedStatus.Count) -and [string]::Join("`n", @($Calls[2].arguments)) -ceq [string]::Join("`n", $expectedStatus)) "$CaseName queried health with paths or project different from the restart."
 }
 
 function Assert-EngineFailure($Result, [string]$CaseName) {
@@ -126,6 +144,77 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT
   $customEnvPath = [System.IO.Path]::GetFullPath($customEnv)
   $customComposePath = [System.IO.Path]::GetFullPath($customCompose)
 
+  if ($TimeoutOnly) {
+    $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
+    $mockDockerSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistHangingDockerFixture
+{
+    private static string Quote(string value)
+    {
+        return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    }
+
+    public static int Main(string[] args)
+    {
+        var arguments = new StringBuilder();
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (index > 0) arguments.Append(',');
+            arguments.Append(Quote(args[index]));
+        }
+        var record = "{\"kind\":\"process\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
+        File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_RESTART_SELF_HOSTED_LOG"), record, new UTF8Encoding(false));
+        if (Array.IndexOf(args, "ps") >= 0)
+        {
+            Console.WriteLine("SYNTHETIC_TIMEOUT_STDOUT_SECRET_3c81");
+            Console.Error.WriteLine("SYNTHETIC_TIMEOUT_STDERR_SECRET_68a2");
+            Thread.Sleep(60000);
+        }
+        return 0;
+    }
+}
+'@
+    $mockDockerSourcePath = Join-Path $fixtureScripts "docker-fixture.cs"
+    [System.IO.File]::WriteAllText($mockDockerSourcePath, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    $csharpCompiler = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (!(Test-Path -LiteralPath $csharpCompiler -PathType Leaf)) {
+      $csharpCompiler = Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    }
+    Assert-RestartFixture (Test-Path -LiteralPath $csharpCompiler -PathType Leaf) "A Windows C# compiler was not available for the hanging-process fixture."
+    $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $mockDockerPath) $mockDockerSourcePath 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw ("The hanging Docker fixture could not be compiled: " + [string]::Join("`n", [string[]]$compileOutput)) }
+
+    $previousPath = $env:PATH
+    try {
+      $env:PATH = $fixtureScripts + [System.IO.Path]::PathSeparator + $previousPath
+      $application = Get-Command docker -CommandType Application -ErrorAction Stop | Select-Object -First 1
+      Assert-RestartFixture ([System.IO.Path]::GetFullPath($application.Source) -ceq [System.IO.Path]::GetFullPath($mockDockerPath)) "The hanging Docker executable was not first on PATH."
+      $timeoutClock = [System.Diagnostics.Stopwatch]::StartNew()
+      $timeoutResult = Invoke-RestartFixture -Parameters @{ Service = @("postgres"); HealthTimeoutSeconds = 1 }
+      $timeoutClock.Stop()
+      Assert-RestartFixture ($null -ne $timeoutResult.Failure) "A hanging Compose status process was accepted as ready."
+      Assert-RestartFixture ($timeoutResult.Failure.Exception.Message -match '(?i)exceeded.*deadline') "A hanging status process did not report a bounded readiness timeout."
+      $timeoutDiagnostic = $timeoutResult.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$timeoutResult.Output)
+      Assert-RestartFixture (!$timeoutDiagnostic.Contains("SYNTHETIC_TIMEOUT_STDOUT_SECRET_3c81") -and !$timeoutDiagnostic.Contains("SYNTHETIC_TIMEOUT_STDERR_SECRET_68a2")) "A hanging Docker process leaked captured stdout or stderr."
+      Assert-RestartFixture ($timeoutClock.Elapsed.TotalSeconds -lt 10) "The status query did not return within its bounded deadline (elapsed $($timeoutClock.Elapsed.TotalSeconds)s)."
+      Assert-PreflightThenRestart $timeoutResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("postgres") "Hanging status process"
+      $runnerCalls = @($timeoutResult.Calls | Where-Object { $_.kind -ceq "process" })
+      Assert-RestartFixture ($runnerCalls.Count -eq 1 -and $runnerCalls[0].arguments -contains "ps") "The hanging status process was not launched exactly once."
+      $survivingProcess = Get-Process -Id ([int]$runnerCalls[0].pid) -ErrorAction SilentlyContinue
+      Assert-RestartFixture ($null -eq $survivingProcess) "The timed-out Docker process was left running."
+      Write-Host "PASS hanging Compose status process is killed within the deadline and its output remains redacted"
+    } finally {
+      $env:PATH = $previousPath
+    }
+    return
+  }
+
   $selectedServices = @("signaling", "coturn")
   $selectedResult = Invoke-RestartFixture -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
@@ -134,8 +223,33 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT
     Service = $selectedServices
   }
   Assert-RestartFixture ($null -eq $selectedResult.Failure) "Restarting selected services failed unexpectedly: $($selectedResult.Failure.Exception.Message)"
+  Assert-RestartFixture (!$selectedResult.Output.Contains("SYNTHETIC_DOCKER_RESTART_RAW_DIAGNOSTIC_91ac")) "Successful restart exposed raw Docker output."
   Assert-PreflightThenRestart $selectedResult.Calls $customEnvPath $customComposePath $selectedServices "Selected services with custom paths" "tenant_one"
-  Write-Host "PASS selected services and custom paths reach one Compose restart after Engine preflight"
+  Assert-RestartFixture (([string]::Join("`n", [string[]]$selectedResult.Output) -match "signaling=running/healthy") -and ([string]::Join("`n", [string[]]$selectedResult.Output) -match "coturn=running/healthy")) "Successful restart omitted the selected services' health summary."
+  Write-Host "PASS selected services restart and report healthy status using matching deployment paths"
+
+  $unhealthyJson = '[{"Service":"caddy","State":"running","Health":"unhealthy"}]'
+  $unhealthyResult = Invoke-RestartFixture -StatusJson $unhealthyJson -Parameters @{ Service = @("caddy"); HealthTimeoutSeconds = 1 }
+  Assert-RestartFixture ($null -ne $unhealthyResult.Failure) "An unhealthy service passed the bounded post-restart health check."
+  Assert-PreflightThenRestart $unhealthyResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("caddy") "Unhealthy service timeout"
+  Assert-RestartFixture ($unhealthyResult.Failure.Exception.Message -match "did not become healthy" -and $unhealthyResult.Failure.Exception.Message -match "caddy=running/unhealthy") "The unhealthy timeout omitted its safe final health summary."
+  Write-Host "PASS unhealthy services fail at the configured health deadline with a fixed summary"
+
+  $untrustedStatus = '[{"Service":"caddy","State":"running SYNTHETIC_STATE_LEAK_91ac","Health":"SYNTHETIC_HEALTH_LEAK_91ac"}]'
+  $untrustedResult = Invoke-RestartFixture -StatusJson $untrustedStatus -Parameters @{ Service = @("caddy"); HealthTimeoutSeconds = 1 }
+  Assert-RestartFixture ($null -ne $untrustedResult.Failure) "Unrecognized Docker status values passed as healthy."
+  $untrustedDiagnostic = $untrustedResult.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$untrustedResult.Output)
+  Assert-RestartFixture ($untrustedDiagnostic.Contains("caddy=unknown/unknown")) "Unrecognized state values were not mapped to fixed unknown enums."
+  Assert-RestartFixture (!$untrustedDiagnostic.Contains("SYNTHETIC_STATE_LEAK_91ac") -and !$untrustedDiagnostic.Contains("SYNTHETIC_HEALTH_LEAK_91ac")) "Unrecognized Docker status values were exposed in the health summary."
+  Write-Host "PASS unexpected state and health strings map to fixed safe enums"
+
+  $statusFailure = Invoke-RestartFixture -StatusExit 23 -Parameters @{ Service = @("caddy") }
+  Assert-RestartFixture ($null -ne $statusFailure.Failure) "A failed service health query was accepted."
+  Assert-RestartFixture (!$statusFailure.Output.Contains("SYNTHETIC_DOCKER_STATUS_RAW_DIAGNOSTIC_91ac")) "A failed health query exposed raw Docker output."
+  Assert-PreflightThenRestart $statusFailure.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("caddy") "Failed health query"
+  $statusFailureDiagnostic = $statusFailure.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$statusFailure.Output)
+  Assert-RestartFixture ($statusFailureDiagnostic -match "health query failed" -and !$statusFailureDiagnostic.Contains("SYNTHETIC_DOCKER_STATUS_RAW_DIAGNOSTIC_91ac")) "The health query failure was not reported without raw Docker output."
+  Write-Host "PASS health-query failures are sanitized and stop readiness reporting"
 
   foreach ($invalidCase in @(
     @{ Name = "empty list"; Parameters = @{ Service = @() } },
@@ -190,7 +304,10 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT
 
   $restartFailure = Invoke-RestartFixture -RestartExit 37 -Parameters @{ Service = @("caddy") }
   Assert-RestartFixture ($null -ne $restartFailure.Failure) "A failing Compose restart was accepted."
-  Assert-PreflightThenRestart $restartFailure.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("caddy") "Failed Compose restart"
+  Assert-RestartFixture (!$restartFailure.Output.Contains("SYNTHETIC_DOCKER_RESTART_RAW_DIAGNOSTIC_91ac")) "A failed restart exposed raw Docker output."
+  Assert-RestartFixture ($restartFailure.Calls.Count -eq 2) "A failed Compose restart must not query service health."
+  Assert-EngineInfoCall @($restartFailure.Calls[0].arguments) "Failed Compose restart"
+  Assert-RestartCommand @($restartFailure.Calls[1].arguments) ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("caddy") "Failed Compose restart"
   Assert-RestartFixture ($restartFailure.Failure.Exception.Message -match "37") "The restart failure diagnostic did not preserve Docker's exit code."
   Write-Host "PASS Compose restart failure is reported with its exit code"
 } finally {

@@ -105,7 +105,7 @@ Restart one or more runtime services without rebuilding images or running migrat
 .\scripts\restart-self-hosted.ps1 -Service signaling
 ```
 
-Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helper uses `deploy/.env` and `deploy/docker-compose.yml` by default; pass `-EnvFile` and `-ComposeFile` to select another deployment, with relative paths resolved from the repository root. Restarting `signaling` interrupts active sessions, and clients must create or join a new session. A successful command confirms that Compose accepted the restart request; it does not confirm service health.
+Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helper uses `deploy/.env` and `deploy/docker-compose.yml` by default; pass `-EnvFile` and `-ComposeFile` to select another deployment, with relative paths resolved from the repository root. Restarting `signaling` interrupts active sessions, and clients must create or join a new session. After Compose accepts the restart, the helper checks the selected containers until each reports `running` and `healthy`, up to 60 seconds by default. Set `-HealthTimeoutSeconds` to a value from 1 through 300 to change the deadline. If the deadline expires or Compose cannot return status, the command fails and reports a safe state summary or that readiness could not be checked. This confirms only the selected containers' Compose health checks; it does not verify HTTPS reachability, client connectivity, or end-to-end service behavior.
 
 ## Start selected services
 
