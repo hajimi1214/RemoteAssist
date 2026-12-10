@@ -46,6 +46,42 @@ function Get-TcpProtocolNote {
   return "TCP applicability unconfirmed"
 }
 
+function Get-FirewallRuleProfileMatch {
+  param(
+    [object]$RuleProfile,
+    [object[]]$ActiveNetworkProfiles
+  )
+
+  $activeCategories = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  $hasUnknownActiveCategory = $false
+  foreach ($networkProfile in $ActiveNetworkProfiles) {
+    $category = [string]$networkProfile.NetworkCategory
+    if ([string]::IsNullOrWhiteSpace($category)) {
+      $hasUnknownActiveCategory = $true
+      continue
+    }
+    if ($category -eq "DomainAuthenticated") { $category = "Domain" }
+    if ($category -in @("Domain", "Private", "Public")) {
+      $null = $activeCategories.Add($category)
+    } else {
+      $hasUnknownActiveCategory = $true
+    }
+  }
+  if (!$activeCategories.Count) { return "unknown" }
+
+  $ruleProfiles = @($RuleProfile | ForEach-Object {
+    ([string]$_ -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+  })
+  if (!$ruleProfiles.Count) { return "unknown" }
+  if ($ruleProfiles -contains "Any") { return "match" }
+  foreach ($ruleProfile in $ruleProfiles) {
+    if ($activeCategories.Contains($ruleProfile)) { return "match" }
+  }
+  if ($hasUnknownActiveCategory) { return "unknown" }
+  if (@($ruleProfiles | Where-Object { $_ -notin @("Domain", "Private", "Public") }).Count) { return "unknown" }
+  return "no_match"
+}
+
 try {
 $diagnosticStage = "active network profiles"
 $ports = @($HttpsPort)
@@ -106,10 +142,12 @@ foreach ($rule in $rules) {
   $displayPorts = @($matchedPorts + $rangeCandidates | Select-Object -Unique)
   if (!$displayPorts.Count) { continue }
 
+  $profileMatch = Get-FirewallRuleProfileMatch -RuleProfile $rule.Profile -ActiveNetworkProfiles $networkProfiles
   $ruleRows += [pscustomobject]@{
     Name = $rule.DisplayName
     Action = $rule.Action
     Profile = ($rule.Profile -join ',')
+    profileMatch = $profileMatch
     Protocol = $portFilter.Protocol
     ProtocolNote = Get-TcpProtocolNote -Protocol $portFilter.Protocol
     LocalPort = ($displayPorts -join ',')
@@ -243,7 +281,12 @@ if (!$ruleRows.Count) {
   foreach ($row in $ruleRows) {
     $portDescription = $row.LocalPort
     if ($row.RangeCandidate) { $portDescription += " (range candidate; overlap not verified)" }
-    Write-Output ("  {0}: Action={1}; Profile={2}; Protocol={3} ({4}); LocalPort={5}; RemoteAddress={6}" -f $row.Name, $row.Action, $row.Profile, $row.Protocol, $row.ProtocolNote, $portDescription, $row.RemoteAddress)
+    $profileMatch = switch ($row.profileMatch) {
+      "match" { "MATCH" }
+      "no_match" { "NO_MATCH" }
+      default { "UNKNOWN" }
+    }
+    Write-Output ("  {0}: Action={1}; Profile={2}; ActiveProfileMatch={3}; Protocol={4} ({5}); LocalPort={6}; RemoteAddress={7}" -f $row.Name, $row.Action, $row.Profile, $profileMatch, $row.Protocol, $row.ProtocolNote, $portDescription, $row.RemoteAddress)
   }
 }
 

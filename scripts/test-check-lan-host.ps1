@@ -207,11 +207,11 @@ try {
   Assert-LanFixture ($result.Output -match "Private: Enabled=True; DefaultInboundAction=Block") "The firewall profile and enabled state were not shown."
   Assert-LanFixture ($result.Output -match "HTTPS signaling port 8443: 192\.168\.50\.10:8443; PID=101; process=signaling") "The HTTPS listener or owning process was not reported."
   Assert-LanFixture ($result.Output -match "optional download port 8090: 0\.0\.0\.0:8090; PID=202; process=python") "The optional download listener or owning process was not reported."
-  Assert-LanFixture ($result.Output -match "Allow-HTTPS: Action=Allow; Profile=Private; Protocol=TCP \(TCP-compatible\); LocalPort=8443; RemoteAddress=LocalSubnet") "The exact-port allow rule was not reported."
-  Assert-LanFixture ($result.Output -match "Block-any: Action=Block; Profile=Public; Protocol=TCP \(TCP-compatible\); LocalPort=Any; RemoteAddress=Any") "The Any-port block rule was not reported."
-  Assert-LanFixture ($result.Output -match "Allow-download: Action=Allow; Profile=Private; Protocol=TCP \(TCP-compatible\); LocalPort=8090; RemoteAddress=LocalSubnet") "The download-port rule was not reported."
-  Assert-LanFixture ($result.Output -match "UDP-HTTPS:.*Protocol=UDP \(does not match TCP listener\); LocalPort=8443") "A UDP firewall rule was not distinguished from a TCP listener rule."
-  Assert-LanFixture ($result.Output -match "Allow-range:.*8440-8450 \(range candidate; overlap not verified\)") "The port-range rule was not clearly labeled as an unverified candidate."
+  Assert-LanFixture ($result.Output -match "Allow-HTTPS: Action=Allow; Profile=Private; ActiveProfileMatch=MATCH; Protocol=TCP \(TCP-compatible\); LocalPort=8443; RemoteAddress=LocalSubnet") "The exact-port allow rule was not reported with its matching profile."
+  Assert-LanFixture ($result.Output -match "Block-any: Action=Block; Profile=Public; ActiveProfileMatch=NO_MATCH; Protocol=TCP \(TCP-compatible\); LocalPort=Any; RemoteAddress=Any") "The Any-port block rule was not reported with its non-matching profile."
+  Assert-LanFixture ($result.Output -match "Allow-download: Action=Allow; Profile=Private; ActiveProfileMatch=MATCH; Protocol=TCP \(TCP-compatible\); LocalPort=8090; RemoteAddress=LocalSubnet") "The download-port rule was not reported with its matching profile."
+  Assert-LanFixture ($result.Output -match "UDP-HTTPS:.*ActiveProfileMatch=MATCH; Protocol=UDP \(does not match TCP listener\); LocalPort=8443") "A UDP firewall rule was not distinguished from a TCP listener rule."
+  Assert-LanFixture ($result.Output -match "Allow-range:.*ActiveProfileMatch=MATCH;.*8440-8450 \(range candidate; overlap not verified\)") "The port-range rule was not clearly labeled as an unverified candidate."
   Assert-LanFixture ($result.Output -notmatch "Irrelevant-rule") "An unrelated port rule was included in the diagnostic."
   Assert-LanFixture ($result.Output -match "This report reflects this computer only; verify actual LAN reachability from a second device") "The output implied local checks prove LAN reachability."
   Assert-NoLanWrites $result.Calls
@@ -235,6 +235,37 @@ try {
   Assert-LanFixture (@($jsonSuccessDocument.firewallRules | Where-Object { $_.name -ceq "Allow-HTTPS" }).Count -eq 1 -and @($jsonSuccessDocument.firewallRules | Where-Object { $_.name -ceq "Allow-download" }).Count -eq 1 -and $jsonSuccessDocument.warnings.Count -eq 0) "JSON omitted selected-port firewall rules or reported a warning for the valid fixture. Output=$($jsonSuccess.Output)"
   Assert-NoLanWrites $jsonSuccess.Calls
   Write-Host "PASS -Json emits one structured local success result and selected-port observations without claiming remote reachability"
+
+  $profileMatchMock = New-LanMockData
+  Add-LanRule $profileMatchMock "Private-HTTPS" "Allow" 8443 -Profile "Private"
+  Add-LanRule $profileMatchMock "Public-HTTPS" "Allow" 8443 -Profile "Public"
+  Add-LanRule $profileMatchMock "Any-HTTPS" "Allow" 8443 -Profile "Any"
+  $profileMatchResult = Invoke-LanDiagnostic $profileMatchMock @{ HttpsPort = 8443 }
+  Assert-LanFixture ($null -eq $profileMatchResult.Failure) "Text firewall profile applicability fixture failed: $($profileMatchResult.Failure)"
+  Assert-LanFixture ($profileMatchResult.Output -match 'Private-HTTPS:.*ActiveProfileMatch=MATCH') "A Private rule was not matched to the active Private network profile. Output=$($profileMatchResult.Output)"
+  Assert-LanFixture ($profileMatchResult.Output -match 'Public-HTTPS:.*ActiveProfileMatch=NO_MATCH') "A Public-only rule was not distinguished from the active Private network profile. Output=$($profileMatchResult.Output)"
+  Assert-LanFixture ($profileMatchResult.Output -match 'Any-HTTPS:.*ActiveProfileMatch=MATCH') "An Any-profile rule was not matched to the active Private network profile. Output=$($profileMatchResult.Output)"
+  Assert-LanFixture ($profileMatchResult.Output -match "This report reflects this computer only; verify actual LAN reachability from a second device") "Profile applicability text implied LAN reachability was verified."
+  Assert-NoLanWrites $profileMatchResult.Calls
+  Write-Host "PASS text diagnostic distinguishes matching, non-matching and Any firewall profiles without changing host state"
+
+  $profileMatchJsonMock = New-LanMockData
+  Add-LanRule $profileMatchJsonMock "Private-HTTPS" "Allow" 8443 -Profile "Private"
+  Add-LanRule $profileMatchJsonMock "Public-HTTPS" "Allow" 8443 -Profile "Public"
+  Add-LanRule $profileMatchJsonMock "Any-HTTPS" "Allow" 8443 -Profile "Any"
+  $profileMatchJson = Invoke-LanDiagnostic $profileMatchJsonMock @{ HttpsPort = 8443; Json = $true }
+  $profileMatchJsonDocument = Convert-LanJsonResult $profileMatchJson "Firewall profile applicability JSON diagnostic"
+  Assert-LanFixture ($null -eq $profileMatchJson.Failure -and $profileMatchJsonDocument.remoteReachabilityVerified -eq $false) "JSON firewall profile applicability fixture failed or implied remote reachability. Output=$($profileMatchJson.Output); failure=$($profileMatchJson.Failure)"
+  foreach ($expectedMatch in @(
+    @{ Name = "Private-HTTPS"; Match = "match" },
+    @{ Name = "Public-HTTPS"; Match = "no_match" },
+    @{ Name = "Any-HTTPS"; Match = "match" }
+  )) {
+    $ruleRow = @($profileMatchJsonDocument.firewallRules | Where-Object { $_.name -ceq $expectedMatch.Name })
+    Assert-LanFixture ($ruleRow.Count -eq 1 -and $ruleRow[0].profileMatch -ceq $expectedMatch.Match) "JSON did not report profileMatch '$($expectedMatch.Match)' for $($expectedMatch.Name). Output=$($profileMatchJson.Output)"
+  }
+  Assert-NoLanWrites $profileMatchJson.Calls
+  Write-Host "PASS JSON reports profileMatch values for Private, Public and Any rules without asserting remote reachability"
 
   $loopbackMock = New-LanMockData
   $loopbackMock.Listeners = @(
