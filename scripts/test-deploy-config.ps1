@@ -1,3 +1,5 @@
+param([switch]$AclOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -45,14 +47,122 @@ $fixture = @(
   "TURN_CREDENTIAL_TTL=10m"
 )
 
+$isWindowsPlatform = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+
+function Set-TestProtectedEnvFileAcl([string]$Path) {
+  if (!$isWindowsPlatform) { return }
+  $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  $icaclsPath = Join-Path $env:SystemRoot "System32\icacls.exe"
+  $null = & $icaclsPath $Path "/reset" "/q" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "Could not reset the synthetic env-file ACL fixture." }
+  $null = & $icaclsPath $Path "/inheritance:r" "/grant:r" "*$($identity.Value):(R,W)" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "Could not create the synthetic protected env-file ACL fixture." }
+}
+
+function Set-TestExtraPrincipalEnvFileAcl([string]$Path) {
+  if (!$isWindowsPlatform) { return }
+  $icaclsPath = Join-Path $env:SystemRoot "System32\icacls.exe"
+  $null = & $icaclsPath $Path "/grant:r" "*S-1-1-0:(R)" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "Could not create the synthetic extra-principal ACL fixture." }
+}
+
+function Get-TestEnvFileSddl([string]$Path) {
+  if (!$isWindowsPlatform) { return $null }
+  return (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All)
+}
+
+function Assert-TestEnvAclRejected([string]$CaseName) {
+  if (!$isWindowsPlatform) { return }
+  $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
+  $before = Get-TestEnvFileSddl $envFile
+  $sentinelPath = Join-Path $fixtureRoot ("docker-called-" + $CaseName + ".txt")
+  $sentinelVariable = "REMOTEASSIST_ACL_TEST_DOCKER_SENTINEL"
+  $previousSentinel = [Environment]::GetEnvironmentVariable($sentinelVariable, "Process")
+  $oldDocker = Get-Item Function:\docker -ErrorAction SilentlyContinue
+  $failureMessage = $null
+  try {
+    [Environment]::SetEnvironmentVariable($sentinelVariable, $sentinelPath, "Process")
+    function global:docker {
+      [System.IO.File]::WriteAllText($env:REMOTEASSIST_ACL_TEST_DOCKER_SENTINEL, "called", [System.Text.UTF8Encoding]::new($false))
+      throw "synthetic docker call $($envFile) {{SECRET_acl_sentinel}}"
+    }
+    try {
+      & $verifier -EnvFile $envFile
+    } catch {
+      $failureMessage = [string]$_.Exception.Message
+    }
+  } finally {
+    [Environment]::SetEnvironmentVariable($sentinelVariable, $previousSentinel, "Process")
+    if ($oldDocker) {
+      Set-Item Function:\docker -Value $oldDocker.ScriptBlock
+    } else {
+      Remove-Item Function:\docker -ErrorAction SilentlyContinue
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($failureMessage)) {
+    throw "The verifier accepted $CaseName env-file ACLs."
+  }
+  if ($failureMessage -notmatch '(?i)(ACL|access|permission|inherit)') {
+    throw "The verifier rejected $CaseName for a non-ACL reason: $failureMessage"
+  }
+  if ($failureMessage -match '{{SECRET_acl_sentinel}}') {
+    throw "The $CaseName ACL rejection exposed a synthetic secret."
+  }
+  if (Test-Path -LiteralPath $sentinelPath -PathType Leaf) {
+    throw "The verifier contacted Docker before rejecting $CaseName env-file ACLs."
+  }
+  $after = Get-TestEnvFileSddl $envFile
+  if ($before -cne $after) {
+    throw "The verifier modified the $CaseName env-file ACL while checking it."
+  }
+  Write-Host "PASS $CaseName env-file ACL is rejected before Docker without changing permissions"
+}
+
 New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
 try {
-  [System.IO.File]::WriteAllLines($envFile, $fixture, [System.Text.UTF8Encoding]::new($false))
+  $initialEnvContent = if ($AclOnly) { @("SYNTHETIC_ACL_MARKER=do-not-display") } else { $fixture }
+  [System.IO.File]::WriteAllLines($envFile, $initialEnvContent, [System.Text.UTF8Encoding]::new($false))
+  if ($isWindowsPlatform) {
+    # A newly created file inherits the temp-directory ACL. Prove that the
+    # verifier rejects that shape before tightening the fixture for the
+    # normal-path validation below.
+    Assert-TestEnvAclRejected "inherited"
+    Set-TestProtectedEnvFileAcl $envFile
+
+    # The guard must reject every other principal before Docker is queried.
+    Set-TestExtraPrincipalEnvFileAcl $envFile
+    Assert-TestEnvAclRejected "extra-principal"
+    Set-TestProtectedEnvFileAcl $envFile
+  }
+  if ($AclOnly) {
+    if (!$isWindowsPlatform) {
+      Write-Host "SKIP Windows env-file ACL fixtures on non-Windows PowerShell"
+      return
+    }
+    $failureMessage = $null
+    try {
+      & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+    } catch {
+      $failureMessage = [string]$_.Exception.Message
+    }
+    if ($failureMessage -cne "PUBLIC_DOMAIN is empty or still contains a template value.") {
+      throw "The private env-file ACL did not reach configuration validation: $failureMessage"
+    }
+    if ($failureMessage.Contains("SYNTHETIC_ACL_MARKER")) {
+      throw "The private env-file fixture marker appeared in the validation error."
+    }
+    Write-Host "PASS private env-file ACL reaches configuration validation without calling Docker"
+    return
+  }
   & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
   if ($LASTEXITCODE -ne 0) {
     throw "Valid synthetic deployment configuration failed with exit code $LASTEXITCODE."
   }
   Write-Host "PASS valid synthetic deployment configuration"
+
+  if (!$isWindowsPlatform) {
+    Write-Host "SKIP Windows env-file ACL fixtures on non-Windows PowerShell"
+  }
 
   $version = "fixture-" + [Guid]::NewGuid().ToString("N")
   $versionFixture = @($fixture | ForEach-Object {
@@ -342,9 +452,12 @@ try {
     }
   }
 
+  $templateFixture = Join-Path $fixtureRoot "env.example"
+  Copy-Item -LiteralPath (Join-Path $projectRoot "deploy/.env.example") -Destination $templateFixture
+  Set-TestProtectedEnvFileAcl $templateFixture
   $templateRejected = $false
   try {
-    & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile (Join-Path $projectRoot "deploy/.env.example")
+    & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $templateFixture
   } catch {
     $templateRejected = $_.Exception.Message -match "PUBLIC_DOMAIN is empty or still contains a template value"
   }

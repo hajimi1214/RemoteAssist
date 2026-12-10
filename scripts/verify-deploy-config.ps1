@@ -28,6 +28,30 @@ if (!(Test-Path -LiteralPath $EnvFile)) {
   throw "Deployment env file not found: $EnvFile. Copy deploy/.env.example to deploy/.env and replace every placeholder first."
 }
 
+if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+  $envFileAclIsPrivate = $false
+  try {
+    $currentUserSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    if ($null -ne $currentUserSid) {
+      $envFileSecurity = Get-Acl -LiteralPath $EnvFile -ErrorAction Stop
+      $envFileRules = @($envFileSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+      $envFileAclIsPrivate = $envFileSecurity.AreAccessRulesProtected -and
+        $envFileSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ceq $currentUserSid.Value -and
+        $envFileRules.Count -eq 1 -and
+        $envFileRules[0].IdentityReference.Value -ceq $currentUserSid.Value -and
+        !$envFileRules[0].IsInherited -and
+        $envFileRules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+        (($envFileRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Read) -eq [System.Security.AccessControl.FileSystemRights]::Read) -and
+        (($envFileRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write) -eq [System.Security.AccessControl.FileSystemRights]::Write)
+    }
+  } catch {
+    $envFileAclIsPrivate = $false
+  }
+  if (!$envFileAclIsPrivate) {
+    throw "Deployment env file access is not restricted. On Windows, disable ACL inheritance and grant read/write access only to the current user, then retry."
+  }
+}
+
 $values = @{}
 foreach ($line in Get-Content -LiteralPath $EnvFile) {
   if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$') {
