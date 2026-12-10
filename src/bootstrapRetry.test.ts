@@ -3,16 +3,12 @@ import test from "node:test";
 import { SignalingHttpError } from "./signaling.ts";
 import { bootstrapRetryDelay, isRetryableBootstrapFailure } from "./bootstrapRetry.ts";
 
-test("bootstrap retry delays increase to the configured maximum", () => {
+test("bootstrap retry delays increase and stay capped after repeated failures", () => {
   assert.deepEqual(
-    [0, 1, 2, 3].map(bootstrapRetryDelay),
-    [1_000, 2_000, 4_000, 8_000],
+    [0, 1, 2, 3, 4, 5, 6].map(bootstrapRetryDelay),
+    [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000],
   );
-});
-
-test("bootstrap retry policy returns null after its finite retry budget", () => {
-  assert.equal(bootstrapRetryDelay(4), null);
-  assert.equal(bootstrapRetryDelay(Number.MAX_SAFE_INTEGER), null);
+  assert.equal(bootstrapRetryDelay(Number.MAX_SAFE_INTEGER), 30_000);
 });
 
 test("bootstrap retry policy rejects invalid attempt indexes", () => {
