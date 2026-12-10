@@ -305,6 +305,14 @@ To restore the newest timestamp-named backup from the repository's `.local` dire
 
 If the selected directory has no timestamp-named archive or its SHA-256 sidecar is missing or invalid, restore stops before changing the database. Without `-BackupDirectory`, `-Latest` continues to use `.local`.
 
+For an explicitly selected `-Input` archive, the default remains compatible with older archives that have no sidecar. To require an adjacent `.sha256` file with a valid matching hash before Docker copies the archive, add `-RequireChecksum`:
+
+```powershell
+.\scripts\restore-postgres.ps1 -Input .\.local\staging-backup.dump -RequireChecksum
+```
+
+`-Latest` already requires the matching sidecar, so `-RequireChecksum` is only needed for explicit input paths.
+
 For an isolated recovery database, create an empty, dedicated database that will contain only RemoteAssist objects, and provide its name explicitly. Signaling can continue using its configured database during this restore:
 
 ```powershell

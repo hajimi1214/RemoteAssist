@@ -165,6 +165,12 @@
 | Detect accidental backup corruption with a companion checksum | **AUTOMATED — PostgreSQL maintenance Docker-mock fixture PASS** | `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` covers creation of a matching `.sha256` sidecar, preservation of the prior archive and checksum when `pg_dump` fails, successful restore with a matching sidecar, compatibility for older backups without a sidecar, and rejection of malformed or mismatching sidecars before Docker copy/container operations. This checksum detects accidental corruption only; it does not authenticate the backup source or provide encryption. Real Docker/PostgreSQL backup, restore and data-volume behavior were NOT VERIFIED. |
 | Report the published PostgreSQL backup SHA-256 without losing the prior snapshot on verification failure | **AUTOMATED — focused backup Docker-mock fixtures PASS** | The backup command reports the final archive SHA-256 only after matching it to the `.sha256` sidecar. `-DefaultBackupOutputOnly` previously confirmed the reported hash matched both files and no hash was printed on a `pg_dump` failure. `-BackupPublicationRollbackOnly` passed a post-publication hash-mismatch case that restored the previous archive and sidecar, and a rollback-failure case that retained both recovery files. The hash detects accidental corruption only; it does not authenticate the source. Real Docker/PostgreSQL behavior remains **NOT VERIFIED**. |
 
+## 2026-12-11 optional checksum enforcement for explicit PostgreSQL restore inputs
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Require a matching SHA-256 sidecar for an explicitly selected restore archive | **AUTOMATED — `pwsh -NoLogo -NoProfile -NonInteractive -File scripts/test-postgres-maintenance.ps1 -LatestBackupRestoreOnly` PASS** | With `-RequireChecksum`, missing or mismatching adjacent `.sha256` sidecars are rejected before Docker archive copy or execution; a matching sidecar proceeds through the existing restore flow. Without the switch, explicit `-Input` remains compatible with legacy archives that have no sidecar. `-Latest` continues to require a valid matching sidecar. The run used synthetic Docker mocks; real Docker/PostgreSQL recovery remains **NOT VERIFIED**. |
+
 ## 2026-12-11 machine-readable PostgreSQL backup retention
 
 | Area | Status | Evidence and limits |

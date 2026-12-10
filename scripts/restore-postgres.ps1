@@ -2,6 +2,7 @@ param(
   [Alias("Input")]
   [string]$InputFile = "remoteassist-backup.dump",
   [switch]$Latest,
+  [switch]$RequireChecksum,
   [string]$BackupDirectory = "",
   [switch]$ValidateOnly,
   [string]$DatabaseName = "",
@@ -58,7 +59,7 @@ function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
     throw "Backup SHA-256 sidecar could not be inspected."
   }
   if ($null -eq $checksumAttributes) {
-    if ($RequireChecksum) { throw "Latest backup requires a SHA-256 sidecar: $checksumPath" }
+    if ($RequireChecksum) { throw "Backup input requires a SHA-256 sidecar: $checksumPath" }
     return
   }
   if (($checksumAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
@@ -192,6 +193,7 @@ $containerArchivePath = $null
 try {
   try {
     if ($Latest) { Assert-BackupInput $inputPath -RequireChecksum }
+    elseif ($RequireChecksum) { Assert-BackupInput $inputPath -RequireChecksum }
     else { Assert-BackupInput $inputPath }
 
     $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"

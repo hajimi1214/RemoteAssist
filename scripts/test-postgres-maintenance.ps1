@@ -1317,7 +1317,7 @@ try {
 
       $customNewestSidecar = "$customNewestArchive.sha256"
       foreach ($sidecarCase in @(
-        @{ Name = "missing"; Remove = $true; Expected = "Latest backup requires a SHA-256 sidecar" },
+        @{ Name = "missing"; Remove = $true; Expected = "requires a SHA-256 sidecar" },
         @{ Name = "mismatching"; Remove = $false; Expected = "Backup archive SHA-256 does not match its sidecar" }
       )) {
         $validChecksum = (Get-FileHash -LiteralPath $customNewestArchive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1407,6 +1407,37 @@ try {
       }
       $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $restoreLockPath
       Write-Host "PASS explicit restore creates and holds its initially absent archive lock during Docker copy"
+
+      $explicitChecksumPath = "$legacyInput.sha256"
+      if (Test-Path -LiteralPath $explicitChecksumPath) { Remove-Item -LiteralPath $explicitChecksumPath -Force }
+      Clear-LatestRestoreDockerLogs
+      Assert-ThrowsContaining {
+        & $latestRestoreScript -Input $legacyInput -DatabaseName "remoteassist_restore-v2" -RequireChecksum
+      } "requires a SHA-256 sidecar"
+      Assert-LatestRestoreDidNotStart "Explicit restore with required checksum and missing sidecar"
+      Write-Host "PASS explicit -RequireChecksum rejects a missing sidecar before Docker restore copy or execution"
+
+      [System.IO.File]::WriteAllText($explicitChecksumPath, ("0" * 64) + "`n", [System.Text.UTF8Encoding]::new($false))
+      Clear-LatestRestoreDockerLogs
+      Assert-ThrowsContaining {
+        & $latestRestoreScript -Input $legacyInput -DatabaseName "remoteassist_restore-v2" -RequireChecksum
+      } "does not match its sidecar"
+      Assert-LatestRestoreDidNotStart "Explicit restore with required checksum and mismatching sidecar"
+      Write-Host "PASS explicit -RequireChecksum rejects a mismatching sidecar before Docker restore copy or execution"
+
+      $explicitChecksum = (Get-FileHash -LiteralPath $legacyInput -Algorithm SHA256).Hash.ToLowerInvariant()
+      [System.IO.File]::WriteAllText($explicitChecksumPath, "$explicitChecksum`n", [System.Text.UTF8Encoding]::new($false))
+      Clear-LatestRestoreDockerLogs
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $explicitLockPath
+      & $latestRestoreScript -Input $legacyInput -DatabaseName "remoteassist_restore-v2" -RequireChecksum
+      if ($LASTEXITCODE -ne 0) { throw "Explicit restore rejected a matching sidecar when -RequireChecksum was enabled (exit $LASTEXITCODE)." }
+      $strictExplicitRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+      Assert-RestoreReachedPostgreSql $strictExplicitRestoreEvents "Explicit restore with required matching checksum"
+      $strictExplicitCopyEvents = @($strictExplicitRestoreEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      if ($strictExplicitCopyEvents.Count -ne 1 -or [string]$strictExplicitCopyEvents[0].args[1] -cne [System.IO.Path]::GetFullPath($legacyInput)) {
+        throw "Explicit restore with -RequireChecksum did not copy its matching verified archive into PostgreSQL."
+      }
+      Write-Host "PASS explicit -RequireChecksum permits a matching sidecar and reaches the existing restore flow"
     } else {
       Write-Host "SKIP successful Docker restore flow: existing maintenance JSON parser uses ConvertFrom-Json -NoEnumerate (PowerShell 6+); latest selection/fail-fast cases still run"
     }
@@ -1434,7 +1465,7 @@ try {
     Write-Host "PASS latest restore fails closed on a held archive lock without Docker restore operations or artifact changes"
 
     foreach ($sidecarCase in @(
-      @{ Name = "missing SHA-256 sidecar"; Remove = $true; Expected = "Latest backup requires a SHA-256 sidecar" },
+      @{ Name = "missing SHA-256 sidecar"; Remove = $true; Expected = "requires a SHA-256 sidecar" },
       @{ Name = "mismatching SHA-256 sidecar"; Remove = $false; Expected = "Backup archive SHA-256 does not match its sidecar" }
     )) {
       $validChecksum = (Get-FileHash -LiteralPath $newestArchive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1446,9 +1477,7 @@ try {
       Clear-LatestRestoreDockerLogs
       Assert-ThrowsContaining { & $latestRestoreScript -Latest } $sidecarCase.Expected
       Assert-LatestRestoreDidNotStart "Latest restore with $($sidecarCase.Name)"
-      if ($sidecarCase.Remove) {
-        [System.IO.File]::WriteAllText($newestSidecar, "$validChecksum`n", [System.Text.UTF8Encoding]::new($false))
-      }
+      [System.IO.File]::WriteAllText($newestSidecar, "$validChecksum`n", [System.Text.UTF8Encoding]::new($false))
       Write-Host "PASS latest restore rejects a $($sidecarCase.Name) before Docker restore operations"
     }
 
