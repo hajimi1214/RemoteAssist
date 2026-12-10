@@ -40,7 +40,7 @@ function Read-UpgradeFixtureEvents([string]$Path) {
   })
 }
 
-function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready") {
+function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60) {
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT = $PreflightResult
@@ -49,7 +49,7 @@ function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult
   $failure = $null
   $output = @()
   try {
-    $output = @(& $fixtureUpgrade -EnvFile $relativeEnvFile -ComposeFile $relativeComposeFile -BackupPath $fixtureBackupFile *>&1)
+    $output = @(& $fixtureUpgrade -EnvFile $relativeEnvFile -ComposeFile $relativeComposeFile -BackupPath $fixtureBackupFile -HealthTimeoutSeconds $HealthTimeoutSeconds *>&1)
   } catch { $failure = $_ }
   return @{ Failure = $failure; Output = $output; Events = @(Read-UpgradeFixtureEvents $fixtureLog) }
 }
@@ -159,6 +159,12 @@ func main() {
     Assert-UpgradeFixture ($envIndex -ge 0 -and $envIndex + 1 -lt $arguments.Count -and $arguments[$envIndex + 1] -ceq $expectedEnvFile) "$($event.phase) did not reuse the verified env path."
     Assert-UpgradeFixture ($composeIndex -ge 0 -and $composeIndex + 1 -lt $arguments.Count -and $arguments[$composeIndex + 1] -ceq $expectedComposeFile) "$($event.phase) did not reuse the verified Compose path."
     Assert-UpgradeFixture ($arguments -notcontains "down" -and $arguments -notcontains "rm") "$($event.phase) attempted a destructive Compose rollback."
+    $waitTimeoutIndex = [Array]::IndexOf([object[]]$arguments, "--wait-timeout")
+    if ($event.phase -ceq "start") {
+      Assert-UpgradeFixture (@($arguments | Where-Object { $_ -ceq "--wait-timeout" }).Count -eq 1 -and $waitTimeoutIndex -ge 0 -and $waitTimeoutIndex + 1 -lt $arguments.Count -and $arguments[$waitTimeoutIndex + 1] -ceq "60") "The default upgrade startup did not apply a 60-second Compose health wait."
+    } else {
+      Assert-UpgradeFixture ($waitTimeoutIndex -eq -1) "$($event.phase) unexpectedly received a Compose health wait timeout."
+    }
     if ($event.phase -ceq "preflight") {
       $preflightScript = [string]$arguments[-1]
       Assert-UpgradeFixture (($arguments -contains "exec") -and ($arguments -contains "-T") -and ($arguments -contains "postgres") -and ($arguments -contains "sh") -and ($arguments -contains "-c")) "Role preflight did not execute a non-interactive command in the selected PostgreSQL container."
@@ -170,6 +176,23 @@ func main() {
       Assert-UpgradeFixture ($preflightScript -notmatch "(?i)\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|GRANT|REVOKE|TRUNCATE|CALL)\b") "Role preflight included a database mutation statement."
     }
   }
+  $customTimeoutSuccess = Invoke-UpgradeFixture -HealthTimeoutSeconds 37
+  Assert-UpgradeFixture ($null -eq $customTimeoutSuccess.Failure) "A custom bounded upgrade health wait failed: $($customTimeoutSuccess.Failure.Exception.Message)"
+  $customTimeoutStart = @($customTimeoutSuccess.Events | Where-Object phase -CEQ "start")
+  Assert-UpgradeFixture ($customTimeoutStart.Count -eq 1) "The custom health timeout did not reach exactly one upgrade startup stage."
+  $customTimeoutArguments = @($customTimeoutStart[0].arguments | ForEach-Object { [string]$_ })
+  $customTimeoutIndex = [Array]::IndexOf([object[]]$customTimeoutArguments, "--wait-timeout")
+  Assert-UpgradeFixture (@($customTimeoutArguments | Where-Object { $_ -ceq "--wait-timeout" }).Count -eq 1 -and $customTimeoutIndex -ge 0 -and $customTimeoutIndex + 1 -lt $customTimeoutArguments.Count -and $customTimeoutArguments[$customTimeoutIndex + 1] -ceq "37") "The custom 37-second health timeout was not applied exactly once to upgrade startup."
+  Write-Host "PASS default and custom health wait limits apply only to the final Compose startup stage"
+
+  foreach ($invalidTimeout in @(0, 301)) {
+    if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+    $invalidTimeoutResult = Invoke-UpgradeFixture -HealthTimeoutSeconds $invalidTimeout
+    Assert-UpgradeFixture ($null -ne $invalidTimeoutResult.Failure) "The out-of-range health timeout '$invalidTimeout' was accepted."
+    Assert-UpgradeFixture ($invalidTimeoutResult.Events.Count -eq 0) "An out-of-range health timeout '$invalidTimeout' reached Docker or a preflight script."
+    Assert-UpgradeFixture (!(Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf)) "An out-of-range health timeout '$invalidTimeout' created a backup before rejection."
+  }
+  Write-Host "PASS health timeout values outside 1-300 seconds fail before backup or Docker"
   $successText = [string]::Join("`n", [string[]]$success.Output) + [System.IO.File]::ReadAllText($fixtureLog)
   Assert-UpgradeFixture (!$successText.Contains($syntheticSecret)) "Successful upgrade output or logs exposed the synthetic deployment secret."
   Write-Host "PASS custom deployment paths stay consistent through ordered validation, backup, role preflight, build, stop, migration and health-gated start"
@@ -207,7 +230,7 @@ func main() {
     @{ Phase = "build"; Through = "verify,backup,preflight,build"; Hint = "The deployment was not stopped" },
     @{ Phase = "stop"; Through = "verify,backup,preflight,build,stop"; Hint = "Do not run migrations yet" },
     @{ Phase = "migrate"; Through = "verify,backup,preflight,build,stop,migrate"; Hint = "No automatic rollback was attempted" },
-    @{ Phase = "start"; Through = "verify,backup,preflight,build,stop,migrate,start"; Hint = "no automatic rollback was attempted" }
+    @{ Phase = "start"; Through = "verify,backup,preflight,build,stop,migrate,start"; Hint = "does not automatically stop or roll back services" }
   )
   foreach ($case in $failureExpectations) {
     if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
@@ -218,6 +241,11 @@ func main() {
     $failureText = [string]::Join("`n", [string[]]$failureResult.Output) + [string]$failureResult.Failure.Exception.Message
     Assert-UpgradeFixture ($failureText.Contains($case.Hint)) "The '$($case.Phase)' failure omitted its recovery guidance."
     Assert-UpgradeFixture (!$failureText.Contains($syntheticSecret) -and ![System.IO.File]::ReadAllText($fixtureLog).Contains($syntheticSecret)) "The '$($case.Phase)' failure exposed the synthetic deployment secret."
+    if ($case.Phase -ceq "start") {
+      Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "A failed final startup did not retain the verified backup."
+      Assert-UpgradeFixture ($failureText -match '(?i)may already be running|partially started|partial startup' -and $failureText -match '(?i)no automatic rollback|does not automatically stop or roll back') "A failed final startup omitted partial-start and no-rollback guidance."
+      Assert-UpgradeFixture ($failureText -notmatch '(?i)upgrade completed|health checks passed') "A failed final startup claimed the deployment was healthy."
+    }
     Write-Host "PASS '$($case.Phase)' failure stops subsequent upgrade phases and gives a redacted recovery hint"
   }
 } finally {

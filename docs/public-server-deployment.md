@@ -142,10 +142,16 @@ docker tag $previousImageId remoteassist-signaling:previous
 notepad deploy/.env
 ```
 
-Set `REMOTEASSIST_VERSION` to the new version in the selected env file and add any required environment keys. The upgrade wrapper validates the effective configuration, creates and checks a PostgreSQL backup, then runs a read-only preflight to confirm the configured migration and runtime roles exist and can connect. A failed preflight makes no role or database changes and stops before building or stopping services; if a role is missing, complete the [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before retrying. After the preflight succeeds, the wrapper builds the signaling image, stops signaling, runs the one-shot migrator, then starts services and waits for their health checks. Migrations run in sorted filename order inside one PostgreSQL transaction; there are no automatic down-migrations. The wrapper stops at the first failed stage and does not attempt an automatic rollback. The default backup is written under `.local` with a unique name; it contains account, device and audit metadata, so restrict access and encrypt it for storage.
+Set `REMOTEASSIST_VERSION` to the new version in the selected env file and add any required environment keys. The upgrade wrapper validates the effective configuration, creates and checks a PostgreSQL backup, then runs a read-only preflight to confirm the configured migration and runtime roles exist and can connect. A failed preflight makes no role or database changes and stops before building or stopping services; if a role is missing, complete the [existing-volume upgrade](#upgrade-an-existing-postgresql-volume) before retrying. After the preflight succeeds, the wrapper builds the signaling image, stops signaling, runs the one-shot migrator, then starts services and waits for their health checks. That final Compose health wait defaults to 60 seconds; set `-HealthTimeoutSeconds` to a value from 1 through 300 to change the limit. If startup times out or fails, the upgrade stops at that stage and retains the verified backup, but services may already be partially running. The wrapper does not automatically stop or roll back services, and a failed wait does not indicate that the deployment is healthy. Migrations run in sorted filename order inside one PostgreSQL transaction; there are no automatic down-migrations. The default backup is written under `.local` with a unique name; it contains account, device and audit metadata, so restrict access and encrypt it for storage.
 
 ```powershell
 .\scripts\upgrade-self-hosted.ps1
+```
+
+To allow up to 120 seconds for the final health wait:
+
+```powershell
+./scripts/upgrade-self-hosted.ps1 -HealthTimeoutSeconds 120
 ```
 
 For another deployment, pass the same env and Compose files to the entire upgrade. Relative env/Compose paths are resolved from the repository root. `-BackupPath` optionally selects a backup destination; without it, the wrapper creates a timestamped file under `.local`.
