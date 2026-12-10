@@ -23,7 +23,11 @@ test("connection route text distinguishes connection progress from an unavailabl
   assert.equal(connectionRouteLabel("disconnected", "Unknown"), "无活动路径");
   assert.equal(connectionRouteLabel("Session ended", "Unknown"), "无活动路径");
   assert.equal(connectionRouteLabel("connected", "P2P"), "设备直连");
-  assert.equal(connectionRouteLabel("connected", "TURN Relay"), "中继连接");
+  assert.equal(connectionRouteLabel("connected", "P2P", "udp"), "设备直连");
+  assert.equal(connectionRouteLabel("connected", "TURN Relay", "udp"), "中继连接 · TURN UDP");
+  assert.equal(connectionRouteLabel("connected", "TURN Relay", "tcp"), "中继连接 · TURN TCP");
+  assert.equal(connectionRouteLabel("connected", "TURN Relay", "tls"), "中继连接 · TURN TLS");
+  assert.equal(connectionRouteLabel("connected", "TURN Relay"), "中继连接 · TURN 传输未知");
 });
 
 test("service going away gives a safe recovery prompt for each controller flow", () => {
