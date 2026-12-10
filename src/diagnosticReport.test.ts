@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
+import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
 
@@ -25,8 +26,9 @@ test("diagnostic export includes measured media, capture and presentation fields
     localCandidatePort: 54789,
     remoteCandidatePort: 54790,
     candidateSdp: "v=0\\r\\no=private-peer",
-  }), "0.16.0-alpha", new Date("2026-11-25T00:00:00Z"));
+  }), "0.16.0-alpha", new Date("2026-11-25T00:00:00Z"), undefined, "server-build_0.15.1-alpha");
   assert.match(report, /中继 UDP/);
+  assert.match(report, /信令服务版本：server-build_0\.15\.1-alpha/);
   assert.match(report, /ICE 候选类型（本机 \/ 远端）：relay \/ srflx/);
   assert.match(report, /RTT：24 ms/);
   assert.match(report, /连接发起至首帧呈现：742 ms/);
@@ -35,7 +37,33 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.match(report, /GPU 图像更新 P50\/P95\/P99\/最大：0\.8 ms \/ 1\.2 ms \/ 1\.8 ms \/ 2\.4 ms/);
   assert.match(report, /WebView 呈现回调 FPS：59\.9 fps/);
   assert.match(report, /端到端延迟/);
-  for (const sensitiveValue of ["sessionToken", "Authorization", "candidateAddress", "192.0.2.88", "198.51.100.99", "54789", "54790", "v=0", "private-peer", "画面像素", "键盘内容"]) assert.equal(report.includes(sensitiveValue), false);
+  for (const sensitiveValue of ["sessionToken", "Authorization", "candidateAddress", "192.0.2.88", "198.51.100.99", "54789", "54790", "v=0", "private-peer", "https://service.example.invalid", "account-id-secret", "device-id-secret", "access-token-secret", "画面像素", "键盘内容"]) assert.equal(report.includes(sensitiveValue), false);
+});
+
+test("diagnostic export labels missing or unsafe service versions as unknown", () => {
+  const unknown = createDiagnosticReport({ direction: "send", route: "Unknown" }, "0.16.0-alpha", undefined, undefined, null);
+  assert.match(unknown, /信令服务版本：未知/);
+
+  const unsafe = createDiagnosticReport({ direction: "send", route: "Unknown" }, "0.16.0-alpha", undefined, undefined, "build https://private.example.invalid?token=secret");
+  assert.match(unsafe, /信令服务版本：未知/);
+  assert.equal(unsafe.includes("private.example.invalid"), false);
+  assert.equal(unsafe.includes("token=secret"), false);
+});
+
+test("bound service version results are omitted after identity or service changes", async () => {
+  let resolveVersion!: (value: string | null) => void;
+  let current = true;
+  const signaling = { serviceVersion: () => new Promise<string | null>(resolve => { resolveVersion = resolve; }) };
+  const pending = loadBoundServiceVersion(signaling as never, "access-token-secret", "https://service-a.example.invalid", "user-a", () => current);
+  current = false;
+  resolveVersion("service-a-build");
+  assert.equal(await pending, null);
+
+  const result = { serviceAddress: "https://service-a.example.invalid", userId: "user-a", version: "service-a-build" };
+  assert.equal(selectBoundServiceVersion(result, "https://service-b.example.invalid", "user-a"), null);
+  assert.equal(selectBoundServiceVersion(result, "https://service-a.example.invalid", "user-b"), null);
+  assert.equal(selectBoundServiceVersion(result, "https://service-a.example.invalid", null), null);
+  assert.equal(selectBoundServiceVersion(result, "https://service-a.example.invalid", "user-a"), "service-a-build");
 });
 
 test("diagnostic export labels unavailable samples instead of inventing zero", () => {

@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-10 signaling version in connection diagnostics
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Include the authenticated current signaling build version in copied connection diagnostics | **AUTOMATED — focused Node tests 33/33 PASS; production build PASS** | The export includes only a validated version string; an unsupported endpoint, missing/invalid version or request failure shows `未知` and does not block copying. Results are bound to the current service address and signed-in user; a late result from a prior service/identity is omitted. Tests cover privacy exclusions for service URLs, identity/device markers, tokens, media and input. Actual clipboard interaction, a live self-hosted service and packaged WebView behavior remain **NOT VERIFIED**. |
+
 ## 2026-12-10 bounded signaling resume
 
 | Area | Status | Evidence and limits |

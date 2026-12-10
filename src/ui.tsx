@@ -36,7 +36,7 @@ function captureTimingValue(p50?: number, p95?: number, p99?: number, max?: numb
   return `${values.join(" / ")} ms`;
 }
 
-export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: {sample:VideoTelemetry|null;version?:string;serviceProfile?:ServiceProfile}) {
+export function ConnectionDiagnostics({sample,version="未知",serviceProfile,serviceVersion}: {sample:VideoTelemetry|null;version?:string;serviceProfile?:ServiceProfile;serviceVersion?:string|null}) {
   const [history,setHistory]=useState<TrendPoint[]>([]);
   const [updated,setUpdated]=useState(0);
   const [copyState,setCopyState]=useState<"idle"|"copied"|"unavailable">("idle");
@@ -45,14 +45,14 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: 
   const localCandidateType = isIceCandidateType(sample.localCandidateType) ? sample.localCandidateType : "不可用";
   const remoteCandidateType = isIceCandidateType(sample.remoteCandidateType) ? sample.remoteCandidateType : "不可用";
   const copyReport=async()=>{
-    try{await navigator.clipboard.writeText(createDiagnosticReport(sample,version,undefined,serviceProfile));setCopyState("copied");}
+    try{await navigator.clipboard.writeText(createDiagnosticReport(sample,version,undefined,serviceProfile,serviceVersion));setCopyState("copied");}
     catch{setCopyState("unavailable");}
     window.setTimeout(()=>setCopyState("idle"),1800);
   };
   const advice=connectionHealth(sample);
   const metric=(value:number|undefined,unit:string,decimals=0)=>value==null?"暂不可用":`${Number(value.toFixed(decimals))} ${unit}`;
   const limits:Record<string,string>={none:"未报告限制",cpu:"编码处理压力",bandwidth:"带宽压力",other:"其他限制"};
-  return <section className="diagnostics-card"><div className={`health-summary ${advice.severity}`}><span className="health-icon"><Icon name="shield"/></span><div><strong>{advice.title}</strong><p>{advice.detail}</p></div><span className="health-route">{routeDescription(sample)}</span></div><div className="diagnostic-export"><button type="button" className="secondary-action" onClick={()=>void copyReport()}><Icon name="copy"/>{copyState==="copied"?"诊断已复制":copyState==="unavailable"?"剪贴板不可用":"复制诊断摘要"}</button><small>只包含性能与连接汇总，不含地址、Token、画面或输入内容。</small></div>
+  return <section className="diagnostics-card"><div className={`health-summary ${advice.severity}`}><span className="health-icon"><Icon name="shield"/></span><div><strong>{advice.title}</strong><p>{advice.detail}</p></div><span className="health-route">{routeDescription(sample)}</span></div><div className="diagnostic-export"><button type="button" className="secondary-action" onClick={()=>void copyReport()}><Icon name="copy"/>{copyState==="copied"?"诊断已复制":copyState==="unavailable"?"剪贴板不可用":"复制诊断摘要"}</button><small>摘要包含客户端与信令服务版本及性能汇总，不含服务地址、账号、设备标识、Token、画面或输入内容。</small></div>
     <details className="connection-diagnostics"><summary><span>连接与画质详情</span><small>{sample.width&&sample.height?`${sample.width} × ${sample.height}`:"等待画面"}{updated?` · ${new Date(updated).toLocaleTimeString("zh-CN")} 采样`:""}</small></summary>
     <div className="trend-grid">{(["rttMs","bitrateKbps"] as const).map(field=><figure key={field}><figcaption><span>{field==="rttMs"?"网络往返趋势":"视频码率趋势"}</span><strong>{metric(field==="rttMs"?sample.rttMs==null?undefined:Math.round(sample.rttMs):sample.bitrateKbps,field==="rttMs"?"ms":"kbps")}</strong></figcaption><svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label={`${field==="rttMs"?"网络往返":"视频码率"}最近 ${history.length} 个采样，缺测不连线`}><path d="M0 36H100M0 20H100" className="trend-guide"/>{trendSegments(history,field).map((points,index)=><polyline key={index} points={points} className="trend-line"/>)}</svg><small>最近最多 30 个采样 · 自适应纵轴</small></figure>)}</div>
     <p>最近采样间隔的统计，仅保留在本机内存。编解码耗时为单帧平均值，不等于端到端操作延迟。</p><dl>

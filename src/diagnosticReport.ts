@@ -11,8 +11,12 @@ export function createDiagnosticReport(
   sample: VideoTelemetry,
   version: string,
   generatedAt: Date = new Date(),
-  serviceProfile?: ServiceProfile
+  serviceProfile?: ServiceProfile,
+  serviceVersion?: string | null
 ): string {
+  const safeServiceVersion = serviceVersion && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(serviceVersion)
+    ? serviceVersion
+    : "未知";
   const protocol = [sample.localProtocol, sample.remoteProtocol].filter(Boolean).join("/") || "未知";
   const route = sample.route === "TURN Relay"
     ? `中继 ${sample.relayProtocol?.toUpperCase() ?? "传输未知"} · 媒体 ${protocol}`
@@ -21,6 +25,7 @@ export function createDiagnosticReport(
   const report = [
     `RemoteAssist ${version} 连接诊断`,
     `生成时间：${generatedAt.toISOString()}`,
+    `信令服务版本：${safeServiceVersion}`,
     `服务类别：${serviceProfile === undefined ? "未知" : serviceProfileLabel(serviceProfile)}`,
     "服务类别按配置地址推断，不代表已验证服务的部署位置或可达性。",
     `采样方向：${sample.direction === "send" ? "发送端" : "接收端"}`,
