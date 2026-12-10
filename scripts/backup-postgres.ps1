@@ -81,11 +81,13 @@ try {
   $temporaryPath = Join-Path $outputDirectory ".$((Split-Path -Leaf $outputPath)).$PID.partial"
   $temporaryChecksumPath = "$temporaryPath.sha256"
   $previousOutputPath = "$temporaryPath.previous"
+  $previousChecksumPath = "$previousOutputPath.sha256"
   $ownsTemporaryPaths = $false
-  $preservePreviousOutput = $false
+  $preserveRecoveryFiles = $false
   if ((Test-Path -LiteralPath $temporaryPath) -or
       (Test-Path -LiteralPath $temporaryChecksumPath) -or
-      (Test-Path -LiteralPath $previousOutputPath)) {
+      (Test-Path -LiteralPath $previousOutputPath) -or
+      (Test-Path -LiteralPath $previousChecksumPath)) {
     throw "Temporary backup path already exists for output: $outputPath"
   }
   $ownsTemporaryPaths = $true
@@ -126,7 +128,12 @@ try {
 
     $hadPreviousOutput = Test-Path -LiteralPath $outputPath -PathType Leaf
     $archivePublished = $false
+    $hadPreviousChecksum = Test-Path -LiteralPath $checksumPath -PathType Leaf
+    $checksumPublished = $false
     try {
+      if ($hadPreviousChecksum) {
+        [System.IO.File]::Copy($checksumPath, $previousChecksumPath)
+      }
       if ($hadPreviousOutput) {
         [System.IO.File]::Replace($temporaryPath, $outputPath, $previousOutputPath)
       } else {
@@ -134,28 +141,60 @@ try {
       }
       $archivePublished = $true
       [System.IO.File]::Move($temporaryChecksumPath, $checksumPath, $true)
+      $checksumPublished = $true
+
+      $publishedChecksum = (Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant()
+      $publishedSidecarChecksum = [System.IO.File]::ReadAllText($checksumPath).Trim()
+      if ($publishedChecksum -cne $checksum -or $publishedSidecarChecksum -cne $publishedChecksum) {
+        throw "Published PostgreSQL backup did not match its SHA-256 sidecar."
+      }
     } catch {
       $publishError = $_
       $previousOutputExists = $hadPreviousOutput -and (Test-Path -LiteralPath $previousOutputPath -PathType Leaf)
-      if ($previousOutputExists -or ($archivePublished -and !$hadPreviousOutput)) {
+      $rollbackErrors = @()
+      if ($previousOutputExists) {
         try {
-          if ($previousOutputExists) {
-            [System.IO.File]::Move($previousOutputPath, $outputPath, $true)
-          } else {
-            [System.IO.File]::Delete($outputPath)
-          }
+          [System.IO.File]::Move($previousOutputPath, $outputPath, $true)
         } catch {
-          if ($previousOutputExists -and (Test-Path -LiteralPath $previousOutputPath -PathType Leaf)) {
-            $preservePreviousOutput = $true
-            throw "Backup publication failed and rollback could not restore the previous archive; it was preserved at $previousOutputPath."
-          }
-          throw "Backup publication failed and rollback could not remove the new archive at $outputPath."
+          $rollbackErrors += "previous archive at $previousOutputPath"
         }
+      } elseif ($archivePublished -and !$hadPreviousOutput) {
+        try {
+          [System.IO.File]::Delete($outputPath)
+        } catch {
+          $rollbackErrors += "new archive at $outputPath"
+        }
+      }
+
+      if ($hadPreviousChecksum) {
+        if (Test-Path -LiteralPath $previousChecksumPath -PathType Leaf) {
+          try {
+            [System.IO.File]::Move($previousChecksumPath, $checksumPath, $true)
+          } catch {
+            $rollbackErrors += "previous checksum at $previousChecksumPath"
+          }
+        } else {
+          $rollbackErrors += "previous checksum at $previousChecksumPath"
+        }
+      } elseif ($checksumPublished) {
+        try {
+          [System.IO.File]::Delete($checksumPath)
+        } catch {
+          $rollbackErrors += "new checksum at $checksumPath"
+        }
+      }
+
+      if ($rollbackErrors.Count -gt 0) {
+        $preserveRecoveryFiles = $true
+        $recoveryFiles = @($previousOutputPath, $previousChecksumPath) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+        $recoveryPaths = if ($recoveryFiles.Count) { $recoveryFiles -join ", " } else { "the current archive and checksum paths" }
+        throw "Backup publication failed and rollback was incomplete. Preserve recovery data at $recoveryPaths."
       }
       throw $publishError
     }
 
     Write-Host "PostgreSQL backup written to $outputPath"
+    Write-Host "SHA-256: $publishedChecksum (integrity check only; this does not prove the backup's source is trusted)."
   } finally {
     if ($containerId -and $containerDumpPath) {
       & $docker.Source exec -e "BACKUP_FILE=$containerDumpPath" $containerId sh -c 'rm -f "$BACKUP_FILE"' *> $null
@@ -163,8 +202,9 @@ try {
     if ($ownsTemporaryPaths) {
       Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
       Remove-Item -LiteralPath $temporaryChecksumPath -Force -ErrorAction SilentlyContinue
-      if (!$preservePreviousOutput) {
+      if (!$preserveRecoveryFiles) {
         Remove-Item -LiteralPath $previousOutputPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $previousChecksumPath -Force -ErrorAction SilentlyContinue
       }
     }
   }

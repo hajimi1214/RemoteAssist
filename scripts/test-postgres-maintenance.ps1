@@ -1,14 +1,16 @@
 param(
   [switch]$DefaultBackupOutputOnly,
-  [switch]$LatestBackupRestoreOnly
+  [switch]$LatestBackupRestoreOnly,
+  [switch]$BackupPublicationRollbackOnly
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
-$fixtureDirectory = if ($LatestBackupRestoreOnly) {
-  Join-Path ([System.IO.Path]::GetTempPath()) "remoteassist-postgres-maintenance-latest-restore-$([Guid]::NewGuid().ToString('N'))"
+$fixtureDirectory = if ($LatestBackupRestoreOnly -or $BackupPublicationRollbackOnly) {
+  $fixturePrefix = if ($LatestBackupRestoreOnly) { "remoteassist-postgres-maintenance-latest-restore-" } else { "remoteassist-postgres-maintenance-backup-rollback-" }
+  Join-Path ([System.IO.Path]::GetTempPath()) ($fixturePrefix + [Guid]::NewGuid().ToString('N'))
 } else {
   Join-Path $projectRoot ".local\postgres-maintenance-test"
 }
@@ -599,6 +601,163 @@ func main() {
 }
 '@
 
+if ($BackupPublicationRollbackOnly) {
+  $rollbackProjectRoot = Join-Path $fixtureDirectory "backup-publication-project"
+  $rollbackScripts = Join-Path $rollbackProjectRoot "scripts"
+  $rollbackDeploy = Join-Path $rollbackProjectRoot "deploy"
+  $rollbackOutputDirectory = Join-Path $rollbackProjectRoot "output"
+  $rollbackBackupScript = Join-Path $rollbackScripts "backup-postgres.ps1"
+  $rollbackMockRoot = Join-Path $fixtureDirectory "mock-docker"
+  $rollbackMockSource = Join-Path $rollbackMockRoot "main.go"
+  $rollbackMockExecutable = Join-Path $rollbackMockRoot "docker.exe"
+  $rollbackArgumentsPath = Join-Path $rollbackMockRoot "docker-args.log"
+  $rollbackEventsPath = Join-Path $rollbackMockRoot "docker-events.jsonl"
+  $rollbackEnvPath = Join-Path $rollbackDeploy ".env"
+  $rollbackComposePath = Join-Path $rollbackDeploy "docker-compose.yml"
+  $rollbackArchiveCache = Join-Path $fixtureDirectory "mock-backup-archive.dump"
+  $rollbackEnvironment = @(
+    "POSTGRES_USER=remoteassist_admin",
+    "POSTGRES_DB=remoteassist",
+    "POSTGRES_PASSWORD=$postgresPassword",
+    "MIGRATION_DB_USER=remoteassist_migrator",
+    "MIGRATION_DB_PASSWORD=$migrationPassword",
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$migrationPassword`@postgres:5432/remoteassist?sslmode=disable",
+    "SIGNALING_DB_USER=remoteassist_app",
+    "SIGNALING_DB_PASSWORD=$signalingPassword",
+    "DATABASE_URL=postgres://remoteassist_app:$signalingPassword`@postgres:5432/remoteassist?sslmode=disable"
+  )
+  $go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $previousPath = $env:PATH
+  $rollbackEnvironmentNames = @(
+    "REMOTEASSIST_TEST_DOCKER_MODE", "REMOTEASSIST_TEST_DOCKER_ARGS", "REMOTEASSIST_TEST_DOCKER_EVENTS",
+    "REMOTEASSIST_TEST_DEPLOYMENT_ENV", "REMOTEASSIST_TEST_DOCKER_SECRET_MARKER", "REMOTEASSIST_TEST_BACKUP_SENTINEL",
+    "REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE", "REMOTEASSIST_TEST_BACKUP_HASH_CASE", "REMOTEASSIST_TEST_BACKUP_HASH_OUTPUT",
+    "REMOTEASSIST_TEST_BACKUP_HASH_CHECKSUM"
+  ) + @($rollbackEnvironment | ForEach-Object { ($_ -split "=", 2)[0] })
+  $rollbackPreviousEnvironment = @{}
+  foreach ($name in $rollbackEnvironmentNames) {
+    $rollbackPreviousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+  }
+
+  try {
+    if (!$go) { throw "Go is required for the isolated Docker CLI mock check." }
+    New-Item -ItemType Directory -Force -Path $rollbackScripts, $rollbackDeploy, $rollbackOutputDirectory, $rollbackMockRoot | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "backup-postgres.ps1") -Destination $rollbackBackupScript
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $rollbackScripts
+    Copy-Item -LiteralPath (Join-Path $projectRoot "deploy\docker-compose.yml") -Destination $rollbackComposePath
+    [System.IO.File]::WriteAllLines($rollbackEnvPath, $rollbackEnvironment, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($rollbackMockSource, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    Push-Location $rollbackMockRoot
+    try {
+      & $go.Source build -trimpath -o $rollbackMockExecutable $rollbackMockSource
+      if ($LASTEXITCODE -ne 0) { throw "Docker CLI mock failed to build (exit $LASTEXITCODE)." }
+    } finally {
+      Pop-Location
+    }
+
+    $env:PATH = "$rollbackMockRoot;$previousPath"
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
+    $env:REMOTEASSIST_TEST_DOCKER_ARGS = $rollbackArgumentsPath
+    $env:REMOTEASSIST_TEST_DOCKER_EVENTS = $rollbackEventsPath
+    $env:REMOTEASSIST_TEST_DEPLOYMENT_ENV = $rollbackEnvPath
+    $env:REMOTEASSIST_TEST_DOCKER_SECRET_MARKER = $postgresPassword
+    $env:REMOTEASSIST_TEST_BACKUP_SENTINEL = "ROLLBACK_NEW_SNAPSHOT"
+    $env:REMOTEASSIST_TEST_BACKUP_ARCHIVE_CACHE = $rollbackArchiveCache
+    foreach ($name in @($rollbackEnvironment | ForEach-Object { ($_ -split "=", 2)[0] })) {
+      Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+    }
+
+    function Invoke-PublicationRollbackCase([string]$CaseName, [string]$HashCase) {
+      $outputPath = Join-Path $rollbackOutputDirectory "$CaseName.dump"
+      $checksumPath = "$outputPath.sha256"
+      $previousOutputPath = Join-Path $rollbackOutputDirectory (".{0}.{1}.partial.previous" -f (Split-Path -Leaf $outputPath), $PID)
+      $previousChecksumPath = "$previousOutputPath.sha256"
+      $oldArchive = [byte[]]@(0x50, 0x47, 0x44, 0x4d, 0x50, 0x4f, 0x4c, 0x44, 0x2d, 0x53, 0x4e, 0x41, 0x50, 0x53, 0x48, 0x4f, 0x54)
+      [System.IO.File]::WriteAllBytes($outputPath, $oldArchive)
+      $oldChecksum = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash.ToLowerInvariant()
+      [System.IO.File]::WriteAllText($checksumPath, "$oldChecksum`n", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($rollbackArgumentsPath, "", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($rollbackEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      $env:REMOTEASSIST_TEST_BACKUP_HASH_CASE = $HashCase
+      $env:REMOTEASSIST_TEST_BACKUP_HASH_OUTPUT = $outputPath
+      $env:REMOTEASSIST_TEST_BACKUP_HASH_CHECKSUM = $checksumPath
+
+      function Get-FileHash {
+        param([string]$LiteralPath, [string]$Algorithm)
+        $actualHash = Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
+        if ($LiteralPath -ceq $env:REMOTEASSIST_TEST_BACKUP_HASH_OUTPUT) {
+          if ($env:REMOTEASSIST_TEST_BACKUP_HASH_CASE -ceq "rollback-failure") {
+            Remove-Item -LiteralPath $env:REMOTEASSIST_TEST_BACKUP_HASH_OUTPUT -Force
+            Remove-Item -LiteralPath $env:REMOTEASSIST_TEST_BACKUP_HASH_CHECKSUM -Force
+            New-Item -ItemType Directory -Path $env:REMOTEASSIST_TEST_BACKUP_HASH_OUTPUT,$env:REMOTEASSIST_TEST_BACKUP_HASH_CHECKSUM -Force | Out-Null
+          }
+          return [pscustomobject]@{ Algorithm = $Algorithm; Hash = ("0" * 64); Path = $LiteralPath }
+        }
+        return $actualHash
+      }
+
+      $output = @()
+      $failure = $null
+      try {
+        $output = @(& $rollbackBackupScript -Output $outputPath -EnvFile $rollbackEnvPath -ComposeFile $rollbackComposePath *>&1 | ForEach-Object { [string]$_ })
+      } catch {
+        $failure = $_.Exception.Message
+      }
+      Remove-Item Function:\Get-FileHash -ErrorAction SilentlyContinue
+
+      if (@($output | Where-Object { $_ -match '^PostgreSQL backup written to ' -or $_ -match '^SHA-256: ' }).Count -ne 0) {
+        throw "$CaseName reported a successful backup or SHA-256 after publication failed. Output=$($output -join "`n")"
+      }
+      if ($null -eq $failure) { throw "$CaseName unexpectedly succeeded without a publication hash mismatch." }
+
+      if ($HashCase -ceq "mismatch") {
+        if ($failure -notmatch "Published PostgreSQL backup did not match its SHA-256 sidecar") {
+          throw "$CaseName reported an unexpected error: $failure"
+        }
+        if (!(Test-Path -LiteralPath $outputPath -PathType Leaf) -or
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($outputPath)) -cne [Convert]::ToBase64String($oldArchive) -or
+            [System.IO.File]::ReadAllText($checksumPath) -cne "$oldChecksum`n" -or
+            (Test-Path -LiteralPath $previousOutputPath) -or (Test-Path -LiteralPath $previousChecksumPath)) {
+          throw "$CaseName did not restore the previous archive and sidecar after the published hash mismatch. Error=$failure"
+        }
+        Write-Host "PASS final-path hash mismatch restores the prior archive and SHA-256 sidecar without success output"
+      } else {
+        if ($failure -notmatch "rollback was incomplete") { throw "$CaseName did not report incomplete rollback: $failure" }
+        if (!(Test-Path -LiteralPath $previousOutputPath -PathType Leaf) -or
+            [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($previousOutputPath)) -cne [Convert]::ToBase64String($oldArchive) -or
+            !(Test-Path -LiteralPath $previousChecksumPath -PathType Leaf) -or
+            [System.IO.File]::ReadAllText($previousChecksumPath) -cne "$oldChecksum`n") {
+          throw "$CaseName did not preserve both .previous recovery files. Error=$failure"
+        }
+        Remove-Item -LiteralPath $outputPath,$checksumPath -Recurse -Force
+        Write-Host "PASS failed rollback retains the prior archive and sidecar recovery copies"
+      }
+    }
+
+    Invoke-PublicationRollbackCase "hash-mismatch" "mismatch"
+    Invoke-PublicationRollbackCase "rollback-failure" "rollback-failure"
+  } finally {
+    $env:PATH = $previousPath
+    foreach ($name in $rollbackPreviousEnvironment.Keys) {
+      if ($null -eq $rollbackPreviousEnvironment[$name]) {
+        Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+      } else {
+        [Environment]::SetEnvironmentVariable($name, $rollbackPreviousEnvironment[$name], "Process")
+      }
+    }
+    if (Test-Path -LiteralPath $fixtureDirectory) {
+      $resolvedFixture = [System.IO.Path]::GetFullPath($fixtureDirectory)
+      $resolvedTemporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+      if (!$resolvedFixture.StartsWith(($resolvedTemporaryRoot + [System.IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) -or
+          (Split-Path -Leaf $resolvedFixture) -notmatch '^remoteassist-postgres-maintenance-backup-rollback-[0-9a-f]{32}$') {
+        throw "Refusing to remove a PostgreSQL rollback fixture outside its owned temporary directory: $resolvedFixture"
+      }
+      Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    }
+  }
+  return
+}
+
 if ($DefaultBackupOutputOnly) {
   $defaultProjectRoot = Join-Path $fixtureDirectory "default-output-project"
   $defaultScripts = Join-Path $defaultProjectRoot "scripts"
@@ -675,6 +834,9 @@ if ($DefaultBackupOutputOnly) {
 
       $writtenMessages = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^PostgreSQL backup written to ' })
       if ($writtenMessages.Count -ne 1) { throw "Default-output backup attempt $($attempt + 1) did not report exactly one output path." }
+      $checksumMessages = @($output | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^SHA-256: [0-9a-f]{64} \(integrity check only; this does not prove the backup''s source is trusted\)\.$' })
+      if ($checksumMessages.Count -ne 1) { throw "Default-output backup attempt $($attempt + 1) did not report exactly one SHA-256 integrity value." }
+      $reportedChecksum = [regex]::Match($checksumMessages[0], '^SHA-256: ([0-9a-f]{64}) ').Groups[1].Value
       $reportedPath = $writtenMessages[0].Substring("PostgreSQL backup written to ".Length)
       $archivePath = [System.IO.Path]::GetFullPath($reportedPath)
       $defaultBackupArtifacts.Add($archivePath)
@@ -697,6 +859,9 @@ if ($DefaultBackupOutputOnly) {
       if ([System.IO.File]::ReadAllText($checksumPath) -cne "$expectedChecksum`n") {
         throw "Default-output backup attempt $($attempt + 1) wrote an invalid SHA-256 sidecar."
       }
+      if ($reportedChecksum -cne $expectedChecksum) {
+        throw "Default-output backup attempt $($attempt + 1) reported a SHA-256 value that does not match the published archive and sidecar."
+      }
       Assert-NoProcessSecrets -CommandLines (Get-Content -LiteralPath $mockArgumentsPath) -Secrets @($postgresPassword, $migrationPassword, $signalingPassword)
     }
 
@@ -709,6 +874,28 @@ if ($DefaultBackupOutputOnly) {
       throw "The first default backup snapshot or its matching SHA-256 sidecar was not preserved after the second backup."
     }
     Write-Host "PASS consecutive default backups use distinct timestamped .local snapshots with matching sidecars and lock markers"
+
+    $firstArchiveContents = [System.IO.File]::ReadAllBytes($backupPaths[0])
+    $firstSidecarContents = [System.IO.File]::ReadAllText($firstChecksumPath)
+    $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup-failure"
+    $failedBackupOutput = @()
+    $failedBackupMessage = $null
+    try {
+      $failedBackupOutput = @(& $defaultBackupScript -Output $backupPaths[0] *>&1 | ForEach-Object { [string]$_ })
+    } catch {
+      $failedBackupMessage = $_.Exception.Message
+    }
+    if ($null -eq $failedBackupMessage -or $failedBackupMessage -notmatch "backup failed with exit code 9") {
+      throw "Failed default-output backup did not report the mocked pg_dump error. Output=$($failedBackupOutput -join "`n")"
+    }
+    if (@($failedBackupOutput | Where-Object { $_ -match '^PostgreSQL backup written to ' -or $_ -match '^SHA-256: ' }).Count -ne 0) {
+      throw "Failed default-output backup reported a success path or SHA-256 value. Output=$($failedBackupOutput -join "`n")"
+    }
+    if ([Convert]::ToBase64String($firstArchiveContents) -cne [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($backupPaths[0])) -or
+        [System.IO.File]::ReadAllText($firstChecksumPath) -cne $firstSidecarContents) {
+      throw "Failed default-output backup changed the previously published archive or sidecar."
+    }
+    Write-Host "PASS failed pg_dump reports no success path or SHA-256 and preserves the published archive and sidecar"
   } finally {
     foreach ($artifactPath in $defaultBackupArtifacts) {
       $resolvedArtifact = [System.IO.Path]::GetFullPath($artifactPath)
