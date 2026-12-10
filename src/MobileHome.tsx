@@ -6,7 +6,7 @@ import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
-import { readSavedServerAddresses, removeSavedServerAddress } from "./serverAddressStorage";
+import { readSavedServerAddresses, removeSavedServerAddress, setSavedServerAddressName } from "./serverAddressStorage";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
 import { Icon } from "./ui";
@@ -32,6 +32,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     try { return readSavedServerAddresses(window.localStorage); } catch { return []; }
   });
   const [selectedSavedAddress, setSelectedSavedAddress] = useState("");
+  const [selectedSavedName, setSelectedSavedName] = useState("");
   const [historyError, setHistoryError] = useState("");
   const { address: url, profile } = service;
   const transportHelp = lanTestBuild && developmentBuild
@@ -95,8 +96,30 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       return;
     }
 
-    setSavedAddresses(addresses => addresses.filter(address => address !== selectedSavedAddress));
+    setSavedAddresses(addresses => addresses.filter(saved => saved.address !== selectedSavedAddress));
     setSelectedSavedAddress("");
+    setSelectedSavedName("");
+    setHistoryError("");
+  }
+
+  function saveSelectedAddressName() {
+    if (busy || testing || !selectedSavedAddress) return;
+    const name = selectedSavedName.trim();
+    if (Array.from(name).length > 32) {
+      setHistoryError("服务名称最多 32 个字符。");
+      return;
+    }
+    try {
+      setSavedServerAddressName(window.localStorage, selectedSavedAddress, name);
+    } catch {
+      setHistoryError("无法保存服务名称，请检查本机存储后重试。");
+      return;
+    }
+
+    setSavedAddresses(addresses => addresses.map(saved => saved.address === selectedSavedAddress
+      ? { ...saved, name: name || saved.address }
+      : saved));
+    setSelectedSavedName(name);
     setHistoryError("");
   }
 
@@ -133,11 +156,15 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
       {savedAddresses.length > 0 && <>
-        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);setHistoryError("");if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(address=><option key={address} value={address}>{address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
+        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);setHistoryError("");const saved=savedAddresses.find(item=>item.address===address);setSelectedSavedName(saved&&saved.name!==saved.address?saved.name:"");if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
+        {selectedSavedAddress&&<>
+          <FloatingField label="服务名称（仅保存在本机）" help="最多 32 个字符；留空则用地址显示。名称不会发送到服务器。" value={selectedSavedName} onChange={event=>{setSelectedSavedName(event.target.value);setHistoryError("");}} autoComplete="off" disabled={busy||testing}/>
+          <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={saveSelectedAddressName}>保存名称</button>
+        </>}
         <button type="button" className="secondary-action wide-action" disabled={busy||testing||!selectedSavedAddress} onClick={removeSelectedAddress}>移除历史地址</button>
         {historyError&&<p className="field-hint" role="alert" aria-live="assertive">{historyError}</p>}
       </>}
-      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
+      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setSelectedSavedName("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
       {sameAsCurrent&&<p className="field-hint" role="status" aria-live="polite">当前服务地址已生效，无需切换或重新加载。</p>}
       {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
       {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}{testResult.elapsedMs!==undefined&&<> 健康检查耗时 {Math.round(testResult.elapsedMs)} ms（仅表示服务健康响应时间，不代表远程桌面或输入时延）。</>}</p>}

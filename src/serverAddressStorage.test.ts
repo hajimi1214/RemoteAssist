@@ -5,6 +5,7 @@ import {
   removeSavedServerAddress,
   rememberServerAddress,
   SAVED_SERVER_ADDRESSES_KEY,
+  setSavedServerAddressName,
   verifyServerAddressWritable
 } from "./serverAddressStorage.ts";
 
@@ -90,26 +91,99 @@ test("saved service addresses normalize, deduplicate, move to the front and keep
   rememberServerAddress(storage, "https://six.example.invalid/");
 
   assert.deepEqual(readSavedServerAddresses(storage), [
-    "https://six.example.invalid",
-    "https://one.example.invalid",
-    "https://five.example.invalid",
-    "https://four.example.invalid",
-    "https://three.example.invalid"
+    { address: "https://six.example.invalid", name: "https://six.example.invalid" },
+    { address: "https://one.example.invalid", name: "https://one.example.invalid" },
+    { address: "https://five.example.invalid", name: "https://five.example.invalid" },
+    { address: "https://four.example.invalid", name: "https://four.example.invalid" },
+    { address: "https://three.example.invalid", name: "https://three.example.invalid" }
   ]);
 });
 
-test("saved service address reads discard malformed or unsupported entries", () => {
+test("saved service address reads migrate legacy strings to address-named records and discard malformed entries", () => {
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage("not-json")), []);
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage("{}")), []);
   const mixedTypes = createHistoryStorage(JSON.stringify(["https://valid.example.invalid/", 12]));
-  assert.deepEqual(readSavedServerAddresses(mixedTypes), ["https://valid.example.invalid"]);
+  assert.deepEqual(readSavedServerAddresses(mixedTypes), [{
+    address: "https://valid.example.invalid",
+    name: "https://valid.example.invalid"
+  }]);
   assert.equal(mixedTypes.values.get(SAVED_SERVER_ADDRESSES_KEY), JSON.stringify(["https://valid.example.invalid/", 12]));
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify([
     "https://first.example.invalid",
     "http://public.example.invalid",
     "https://second.example.invalid"
-  ]))), ["https://first.example.invalid", "https://second.example.invalid"]);
+  ]))), [
+    { address: "https://first.example.invalid", name: "https://first.example.invalid" },
+    { address: "https://second.example.invalid", name: "https://second.example.invalid" }
+  ]);
   assert.deepEqual(readSavedServerAddresses(createHistoryStorage(JSON.stringify(["http://public.example.invalid"]))), []);
+});
+
+test("saved service address names round-trip with trimming and blank names fall back to the address", () => {
+  const storage = createHistoryStorage(JSON.stringify([
+    { address: "https://named.example.invalid", name: "Old label" },
+    { address: "https://other.example.invalid" }
+  ]));
+
+  assert.deepEqual(readSavedServerAddresses(storage), [
+    { address: "https://named.example.invalid", name: "Old label" },
+    { address: "https://other.example.invalid", name: "https://other.example.invalid" }
+  ]);
+
+  setSavedServerAddressName(storage, "https://named.example.invalid", "  Office LAN  ");
+  assert.deepEqual(readSavedServerAddresses(storage)[0], {
+    address: "https://named.example.invalid",
+    name: "Office LAN"
+  });
+
+  const maxLengthName = "x".repeat(32);
+  setSavedServerAddressName(storage, "https://named.example.invalid", maxLengthName);
+  assert.deepEqual(readSavedServerAddresses(storage)[0], {
+    address: "https://named.example.invalid",
+    name: maxLengthName
+  });
+
+  setSavedServerAddressName(storage, "https://named.example.invalid", "   ");
+  assert.deepEqual(readSavedServerAddresses(storage)[0], {
+    address: "https://named.example.invalid",
+    name: "https://named.example.invalid"
+  });
+});
+
+test("saved service address names reject more than 32 characters without overwriting the existing name", () => {
+  const storage = createHistoryStorage(JSON.stringify([
+    { address: "https://named.example.invalid", name: "Keep this label" }
+  ]));
+
+  assert.throws(
+    () => setSavedServerAddressName(storage, "https://named.example.invalid", "x".repeat(33)),
+    /saved_server_address_name_too_long/
+  );
+  assert.deepEqual(readSavedServerAddresses(storage), [{
+    address: "https://named.example.invalid",
+    name: "Keep this label"
+  }]);
+});
+
+test("remembering an address preserves its custom name while moving it to the front and retaining the five-address cap", () => {
+  const storage = createHistoryStorage(JSON.stringify([
+    { address: "https://one.example.invalid", name: "Primary" },
+    { address: "https://two.example.invalid", name: "Two" },
+    { address: "https://three.example.invalid", name: "Three" },
+    { address: "https://four.example.invalid", name: "Four" },
+    { address: "https://five.example.invalid", name: "Five" }
+  ]));
+
+  rememberServerAddress(storage, "https://ONE.example.invalid:443/");
+  rememberServerAddress(storage, "https://six.example.invalid/");
+
+  assert.deepEqual(readSavedServerAddresses(storage), [
+    { address: "https://six.example.invalid", name: "https://six.example.invalid" },
+    { address: "https://one.example.invalid", name: "Primary" },
+    { address: "https://two.example.invalid", name: "Two" },
+    { address: "https://three.example.invalid", name: "Three" },
+    { address: "https://four.example.invalid", name: "Four" }
+  ]);
 });
 
 test("saved service address read failures return an empty history", () => {
@@ -126,8 +200,13 @@ test("removing a saved service address deletes only its normalized match and cle
 
   removeSavedServerAddress(storage, "https://one.example.invalid");
 
-  assert.deepEqual(readSavedServerAddresses(storage), ["https://two.example.invalid"]);
-  assert.equal(storage.values.get(SAVED_SERVER_ADDRESSES_KEY), JSON.stringify(["https://two.example.invalid"]));
+  assert.deepEqual(readSavedServerAddresses(storage), [{
+    address: "https://two.example.invalid",
+    name: "https://two.example.invalid"
+  }]);
+  assert.deepEqual(JSON.parse(storage.values.get(SAVED_SERVER_ADDRESSES_KEY) ?? "null"), [
+    { address: "https://two.example.invalid" }
+  ]);
   assert.equal(storage.values.get("remoteassist.serverURL"), "https://active.example.invalid");
   assert.equal(storage.values.get("remoteassist.auth"), "unchanged-auth-state");
 });
@@ -150,7 +229,10 @@ test("remembering a service address leaves active address and auth storage untou
 
   assert.equal(storage.values.get("remoteassist.serverURL"), "https://active.example.invalid");
   assert.equal(storage.values.get("remoteassist.auth"), "unchanged-auth-state");
-  assert.deepEqual(readSavedServerAddresses(storage), ["https://next.example.invalid"]);
+  assert.deepEqual(readSavedServerAddresses(storage), [{
+    address: "https://next.example.invalid",
+    name: "https://next.example.invalid"
+  }]);
 });
 
 test("remembering a built-in address before a service switch keeps both normalized addresses", () => {
@@ -160,8 +242,8 @@ test("remembering a built-in address before a service switch keeps both normaliz
   rememberServerAddress(storage, "https://next.example.invalid/");
 
   assert.deepEqual(readSavedServerAddresses(storage), [
-    "https://next.example.invalid",
-    "https://builtin.example.invalid"
+    { address: "https://next.example.invalid", name: "https://next.example.invalid" },
+    { address: "https://builtin.example.invalid", name: "https://builtin.example.invalid" }
   ]);
 });
 
