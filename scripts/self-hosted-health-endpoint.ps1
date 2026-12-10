@@ -19,25 +19,42 @@ if (!(Get-Command Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue)) {
   }
 }
 
-function Test-HealthEndpoint([Uri]$Uri) {
+function Set-HealthEndpointDiagnostic([ref]$Diagnostic, [string]$Value) {
+  if ($null -ne $Diagnostic) { $Diagnostic.Value = $Value }
+}
+
+function Get-HealthEndpointDiagnostic([string]$Output) {
+  $lines = @($Output -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+  if ($lines.Count -ne 1) { return "worker_failed" }
+  $candidate = $lines[0]
+  if ($candidate -in @("healthy", "timeout", "tls_validation", "redirect", "response_too_large", "invalid_json", "unexpected_status", "connection_failed", "worker_failed")) {
+    return $candidate
+  }
+  if ($candidate -match '^http_status_(?:1[0-9]{2}|2[0-9]{2}|4[0-9]{2}|5[0-9]{2})$') { return $candidate }
+  return "worker_failed"
+}
+
+function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic) {
   $process = $null
   $deadline = [DateTime]::UtcNow.AddSeconds(8)
   $started = $false
+  $healthDiagnostic = "worker_failed"
   try {
     $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } elseif ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { "pwsh.exe" } else { "pwsh" }
     $shellPath = Join-Path $PSHOME $shellName
     $workerPath = Get-HealthEndpointWorkerPath
-    if (!(Test-Path -LiteralPath $shellPath -PathType Leaf) -or !(Test-Path -LiteralPath $workerPath -PathType Leaf)) { return $false }
+    if (!(Test-Path -LiteralPath $shellPath -PathType Leaf) -or !(Test-Path -LiteralPath $workerPath -PathType Leaf)) {
+      Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
+      return $false
+    }
 
     # Keep the endpoint out of command-line arguments; it crosses the private child
-    # stdin pipe only after the strict parser accepts it. The non-secret worker path
-    # is encoded with the launcher so no environment override is needed.
-    $workerLiteral = "'" + ([string]$workerPath).Replace("'", "''") + "'"
-    $launcher = "& $workerLiteral"
-    $encodedLauncher = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($launcher))
+    # stdin pipe only after the strict parser accepts it. Windows PowerShell 5.1 can
+    # leave an EncodedCommand child alive when its standard streams are redirected,
+    # so invoke the non-secret worker path directly with -File.
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $shellPath
-    $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encodedLauncher"
+    $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$workerPath`""
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardInput = $true
@@ -46,7 +63,10 @@ function Test-HealthEndpoint([Uri]$Uri) {
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $startInfo
 
-    if (!$process.Start()) { return $false }
+    if (!$process.Start()) {
+      Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
+      return $false
+    }
     $started = $true
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -59,12 +79,19 @@ function Test-HealthEndpoint([Uri]$Uri) {
       try { $process.Kill() } catch { }
       $remainingForCleanup = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
       if ($remainingForCleanup -gt 0) { $null = $process.WaitForExit($remainingForCleanup) }
+      $healthDiagnostic = "worker_timeout"
+      Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
       return $false
     }
-    $null = $stdoutTask.GetAwaiter().GetResult()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
     $null = $stderrTask.GetAwaiter().GetResult()
-    return $process.ExitCode -eq 0
+    $healthDiagnostic = Get-HealthEndpointDiagnostic $stdout
+    if ($process.ExitCode -ne 0 -and $healthDiagnostic -eq "healthy") { $healthDiagnostic = "worker_failed" }
+    Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
+    return $process.ExitCode -eq 0 -and $healthDiagnostic -eq "healthy"
   } catch {
+    $healthDiagnostic = "worker_failed"
+    Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
     return $false
   } finally {
     if ($process) {
@@ -76,4 +103,8 @@ function Test-HealthEndpoint([Uri]$Uri) {
       $process.Dispose()
     }
   }
+}
+
+function Test-HealthEndpoint([Uri]$Uri) {
+  return Test-HealthEndpointWithDiagnostic $Uri
 }

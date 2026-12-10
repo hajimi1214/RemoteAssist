@@ -206,7 +206,9 @@ $ErrorActionPreference = "Stop"
 $url = [Console]::In.ReadLine()
 $record = ConvertTo-Json -InputObject ([ordered]@{ kind = "health"; url = $url }) -Compress
 [System.IO.File]::AppendAllText($env:REMOTEASSIST_RESTART_SELF_HOSTED_HEALTH_LOG, "health:" + $record + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-exit ([int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_HEALTH_EXIT)
+$exitCode = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_HEALTH_EXIT
+if ($exitCode -eq 0) { [Console]::Out.WriteLine("healthy") }
+exit $exitCode
 '@
   [System.IO.File]::WriteAllText($healthEndpointWorkerFixture, $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
   $verifierSource = @'

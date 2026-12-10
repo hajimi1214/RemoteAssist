@@ -161,11 +161,13 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
   }
 }
 
-$healthEndpoint = [ordered]@{ status = "not_checked" }
+$healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
 if ($healthCheckUri) {
-  $healthEndpointHealthy = Test-HealthEndpoint $healthCheckUri
+  $healthDiagnostic = "worker_failed"
+  $healthEndpointHealthy = Test-HealthEndpointWithDiagnostic $healthCheckUri ([ref]$healthDiagnostic)
   $healthEndpoint.status = if ($healthEndpointHealthy) { "healthy" } else { "unhealthy" }
-  if (!$Json) { Write-Output ("  HTTPS /healthz endpoint: {0}" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" })) }
+  $healthEndpoint.diagnostic = $healthDiagnostic
+  if (!$Json) { Write-Output ("  HTTPS /healthz endpoint: {0} (diagnostic={1})" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" }), $healthDiagnostic) }
   if (!$healthEndpointHealthy) { $healthy = $false }
 }
 
@@ -196,7 +198,7 @@ if (!$healthy -and $RequireHealthy) {
       status = "ERROR"
       healthy = $false
       services = @()
-      healthEndpoint = [ordered]@{ status = "not_checked" }
+      healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
       error = "status_check_failed"
     }
     Write-Output (ConvertTo-Json -InputObject $jsonErrorResult -Depth 8 -Compress)
