@@ -818,6 +818,11 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         const ownsSocket = () => activeSocket === socket && socketGeneration === owner;
         const startResume = () => {
           if (!ownsSocket() || resumeHandshakePending || resumeAttempted) return;
+          if (joinCode) {
+            setError("远程协助信令已中断，请让主机重新生成操控码后再连接。");
+            disconnect("Connection lost", generation);
+            return;
+          }
           if (!peer.suspendSignaling()) { disconnect("Connection lost", generation); return; }
           resumeAttempted = true;
           resumeDeadline = Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS;

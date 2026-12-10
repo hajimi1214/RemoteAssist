@@ -10,7 +10,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Route one-time-code Remote Assist signaling to its active HostPeer | **AUTOMATED — local dispatch tests 13/13 PASS; production build PASS** | The host dispatches offer/answer/ICE to the current peer, activates once on the pre-peer ping, and treats `peer_suspended` as a fail-closed session stop so the existing native input cleanup runs. Tests cover session filtering, activation, termination and malformed messages. The React hook's live WebSocket wiring, native cleanup on a physical machine, one-time-code WebRTC operation and two-Windows behavior remain **NOT VERIFIED**. |
+| Route one-time-code Remote Assist signaling to its active HostPeer | **AUTOMATED — local dispatch tests 13/13 PASS; production build PASS** | The host dispatches offer/answer/ICE to the current peer, activates once on the pre-peer ping, and treats `peer_suspended` as a fail-closed session stop so the existing native input cleanup runs. The controller also ends the one-time session on signaling loss instead of attempting device-session resume. Tests cover host message dispatch, session filtering, activation, termination and malformed messages. The React hook's live WebSocket wiring, native cleanup on a physical machine, one-time-code WebRTC operation and two-Windows behavior remain **NOT VERIFIED**. |
 
 ## 2026-12-10 bounded signaling resume
 
