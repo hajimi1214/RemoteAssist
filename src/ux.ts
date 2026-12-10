@@ -1,6 +1,8 @@
 export type View = "Dashboard" | "My Devices" | "Remote Assist" | "Sessions" | "Settings";
 export type Theme = "system" | "light" | "dark";
 
+export const SERVICE_DISCONNECTED_BANNER_MESSAGE = "暂时无法连接信令服务。已有会话会在短暂中断时尝试恢复，恢复期间远程输入会暂停；如果会话已结束，请重新连接。";
+
 export const pages: Record<View, { title: string; description: string }> = {
   Dashboard: { title: "工作台", description: "设备、连接和协助入口，都在这里。" },
   "My Devices": { title: "我的设备", description: "选择同账号在线电脑，直接进入桌面。" },

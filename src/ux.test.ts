@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure } from "./ux.ts";
+import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -34,6 +34,11 @@ test("service going away gives a safe recovery prompt for each controller flow",
   assert.equal(connectionLabel("Service unavailable"), "信令服务已关闭");
   assert.equal(connectionCloseNotice(1001, false), "信令服务已关闭或正在重启，协助已停止。请确认服务恢复后重新连接设备。");
   assert.equal(connectionCloseNotice(1001, true), "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。");
+});
+
+test("service disconnect banner explains bounded recovery and paused input without promising success", () => {
+  assert.equal(SERVICE_DISCONNECTED_BANNER_MESSAGE, "暂时无法连接信令服务。已有会话会在短暂中断时尝试恢复，恢复期间远程输入会暂停；如果会话已结束，请重新连接。");
+  assert.doesNotMatch(SERVICE_DISCONNECTED_BANNER_MESSAGE, /不会自动重连|一定恢复|保证恢复/);
 });
 
 test("remote connection status distinguishes transport connection from the current frame readiness", () => {

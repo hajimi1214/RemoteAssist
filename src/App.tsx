@@ -55,7 +55,7 @@ import { AuthDialog } from "./AuthDialog";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
-import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure } from "./ux";
+import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
 type AuthMode = "signin" | "register";
 
@@ -622,7 +622,7 @@ export function App() {
           <div><span className="eyebrow">REMOTE ASSISTANCE WORKSPACE</span><h1 ref={headingRef} tabIndex={-1}>{pages[view].title}</h1><p>{pages[view].description}</p></div>
           {signedIn && device && <span className="device-badge"><i />{device.deviceName}</span>}
         </div>
-        {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>暂时无法连接信令服务。已建立的协助不会自动重连。</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
+        {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>{SERVICE_DISCONNECTED_BANNER_MESSAGE}</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button></div>}
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
