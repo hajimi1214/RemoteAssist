@@ -76,7 +76,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     setTestedAddress(null);
     setTesting(true);
     try {
-      const elapsedMs = await signaling.testServerHealth(candidate);
+      const measuredMs = await signaling.testServerHealth(candidate);
+      const elapsedMs = Number.isFinite(measuredMs) ? Math.max(0, Math.round(measuredMs)) : undefined;
       setTestedAddress(candidate);
       setTestResult({ ok: true, elapsedMs, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
     } catch (checkError: unknown) {
@@ -167,7 +168,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setSelectedSavedName("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
       {sameAsCurrent&&<p className="field-hint" role="status" aria-live="polite">当前服务地址已生效，无需切换或重新加载。</p>}
       {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
-      {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}{testResult.elapsedMs!==undefined&&<> 健康检查耗时 {Math.round(testResult.elapsedMs)} ms（仅表示服务健康响应时间，不代表远程桌面或输入时延）。</>}</p>}
+      {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}{testResult.elapsedMs!==undefined&&<> /healthz 健康检查耗时 {testResult.elapsedMs} ms（仅表示服务健康响应时间，不代表远程桌面或输入时延）。</>}</p>}
       <p className="field-hint">{sameAsCurrent?"测试连接只检查当前服务状态，不会保存地址或退出登录。":"切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。"}</p>
       <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
       <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>
