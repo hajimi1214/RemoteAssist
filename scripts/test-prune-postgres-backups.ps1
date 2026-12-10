@@ -185,6 +185,53 @@ try {
     if ($activeLock) { $activeLock.Dispose() }
   }
 
+  # JSON inventory must remain machine-readable and a preview must be read-only.
+  $jsonFixture = New-PruneFixture
+  $jsonArchives = @()
+  for ($i = 20; $i -lt 23; $i++) { $jsonArchives += Add-PruneFixtureArchive $jsonFixture.Local $i }
+  $invalidArchive = Add-PruneFixtureArchive $jsonFixture.Local 30
+  [System.IO.File]::WriteAllText(
+    (Join-Path $jsonFixture.Local "$invalidArchive.sha256"),
+    ("0" * 64) + "`n",
+    [System.Text.UTF8Encoding]::new($false)
+  )
+  $orphanSidecar = "remoteassist-backup-20261201T000099999Z-00000000000000000000000000000001.dump.sha256"
+  [System.IO.File]::WriteAllText((Join-Path $jsonFixture.Local $orphanSidecar), ("0" * 64) + "`n", [System.Text.UTF8Encoding]::new($false))
+  $jsonBeforePreview = @(Get-PruneFixtureSnapshot $jsonFixture.Local)
+  $jsonPreview = Invoke-PruneFixture $jsonFixture @{ Keep = 2; Json = $true }
+  Assert-PruneFixture ($null -eq $jsonPreview.Failure) "JSON retention preview failed: $($jsonPreview.Failure.Exception.Message)"
+  try { $jsonPreviewDocument = $jsonPreview.Transcript | ConvertFrom-Json -ErrorAction Stop }
+  catch { throw "JSON retention preview did not emit one valid JSON document: $($jsonPreview.Transcript)" }
+  $jsonAfterPreview = @(Get-PruneFixtureSnapshot $jsonFixture.Local)
+  Assert-PruneFixture (($jsonBeforePreview -join "`n") -ceq ($jsonAfterPreview -join "`n")) "JSON preview changed backup directory contents."
+  Assert-PruneFixture ($jsonPreviewDocument.healthy -eq $false -and $jsonPreviewDocument.summary.keep -eq 2 -and $jsonPreviewDocument.summary.apply -eq $false) "JSON preview summary omitted its unhealthy/retention/mode state."
+  Assert-PruneFixture ($jsonPreviewDocument.summary.valid -eq 3 -and $jsonPreviewDocument.summary.retained -eq 2 -and $jsonPreviewDocument.summary.candidates -eq 1 -and $jsonPreviewDocument.summary.deleted -eq 0 -and $jsonPreviewDocument.summary.skipped -ge 2) "JSON preview summary counts do not reflect valid, retained, candidate and skipped backups."
+  $validJsonEntry = @($jsonPreviewDocument.entries | Where-Object { $_.filename -ceq $jsonArchives[0] })
+  Assert-PruneFixture ($validJsonEntry.Count -eq 1 -and $validJsonEntry[0].sizeBytes -eq (Get-Item -LiteralPath (Join-Path $jsonFixture.Local $jsonArchives[0])).Length -and $validJsonEntry[0].sha256Verified -eq $true -and $validJsonEntry[0].decision -ceq "WOULD_DELETE") "JSON preview omitted verified archive metadata or the dry-run decision."
+  $keptJsonEntry = @($jsonPreviewDocument.entries | Where-Object { $_.filename -ceq $jsonArchives[2] })
+  Assert-PruneFixture ($keptJsonEntry.Count -eq 1 -and $keptJsonEntry[0].decision -ceq "KEEP") "JSON preview did not mark a retained archive KEEP."
+  $skippedJsonEntries = @($jsonPreviewDocument.entries | Where-Object { $_.decision -ceq "SKIP" })
+  Assert-PruneFixture (($skippedJsonEntries | Where-Object { $_.filename -ceq $invalidArchive -and $_.reason }) -and
+    ($skippedJsonEntries | Where-Object { $_.filename -ceq $orphanSidecar -and $_.reason })) "JSON preview omitted filename/reason for invalid or orphan sidecars."
+  Assert-PruneFixture (($jsonPreview.Transcript -match '(?i)(integrity|checksum)') -and ($jsonPreview.Transcript -match '(?i)(source|authentic)')) "JSON output must state that checksum verification is integrity-only, not source authentication."
+  Assert-PruneFixturePass "-Json preview emits one integrity-only inventory document and does not modify files"
+
+  # Apply JSON must distinguish completed deletions from retained entries.
+  $jsonApplyFixture = New-PruneFixture
+  $jsonApplyArchives = @()
+  for ($i = 40; $i -lt 43; $i++) { $jsonApplyArchives += Add-PruneFixtureArchive $jsonApplyFixture.Local $i }
+  $jsonApply = Invoke-PruneFixture $jsonApplyFixture @{ Keep = 2; Apply = $true; Json = $true }
+  Assert-PruneFixture ($null -eq $jsonApply.Failure) "Applying JSON retention failed: $($jsonApply.Failure.Exception.Message)"
+  try { $jsonApplyDocument = $jsonApply.Transcript | ConvertFrom-Json -ErrorAction Stop }
+  catch { throw "JSON retention apply did not emit one valid JSON document: $($jsonApply.Transcript)" }
+  Assert-PruneFixture ($jsonApplyDocument.summary.apply -eq $true -and $jsonApplyDocument.summary.valid -eq 3 -and $jsonApplyDocument.summary.retained -eq 2 -and $jsonApplyDocument.summary.deleted -eq 1) "JSON apply summary does not report the actual deletion and retained count."
+  $deletedJsonEntry = @($jsonApplyDocument.entries | Where-Object { $_.filename -ceq $jsonApplyArchives[0] })
+  Assert-PruneFixture ($deletedJsonEntry.Count -eq 1 -and $deletedJsonEntry[0].decision -ceq "DELETE" -and $deletedJsonEntry[0].removed -eq $true -and
+    !(Test-Path -LiteralPath (Join-Path $jsonApplyFixture.Local $jsonApplyArchives[0]))) "JSON apply marked an archive deleted before it was actually removed."
+  Assert-PruneFixture ((Test-Path -LiteralPath (Join-Path $jsonApplyFixture.Local $jsonApplyArchives[1]) -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $jsonApplyFixture.Local $jsonApplyArchives[2]) -PathType Leaf)) "JSON apply removed one of the newest Keep=2 archives."
+  Assert-PruneFixturePass "-Apply -Json reports only completed deletions and preserves the newest Keep entries"
+
   Write-Host "Prune fixture: $passCount focused assertions groups passed."
 } finally {
   $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar

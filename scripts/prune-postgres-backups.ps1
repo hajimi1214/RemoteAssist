@@ -3,16 +3,34 @@ param(
   [string]$BackupDirectory = "",
   [ValidateRange(1, 2147483647)]
   [int]$Keep = 10,
-  [switch]$Apply
+  [switch]$Apply,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $usesDefaultBackupDirectory = !$PSBoundParameters.ContainsKey("BackupDirectory")
+
+function Write-PruneJsonError([string]$Message, [string]$Directory) {
+  $result = [ordered]@{
+    status = "ERROR"
+    healthy = $false
+    summary = [ordered]@{ directory = $Directory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; deleted = 0; skipped = 0 }
+    entries = @()
+    error = $Message
+    integrityNotice = "SHA-256 sidecar matching checks archive integrity only; it does not authenticate the backup source."
+  }
+  Write-Output (ConvertTo-Json -InputObject $result -Depth 6 -Compress)
+  throw $Message
+}
+
 if ($usesDefaultBackupDirectory) {
   $backupDirectory = Join-Path $root ".local"
 } else {
-  if ([string]::IsNullOrWhiteSpace($BackupDirectory)) { throw "BackupDirectory must name an existing directory." }
+  if ([string]::IsNullOrWhiteSpace($BackupDirectory)) {
+    if ($Json) { Write-PruneJsonError "BackupDirectory must name an existing directory." $BackupDirectory; return }
+    throw "BackupDirectory must name an existing directory."
+  }
   if (![System.IO.Path]::IsPathRooted($BackupDirectory)) { $BackupDirectory = Join-Path $root $BackupDirectory }
   $backupDirectory = [System.IO.Path]::GetFullPath($BackupDirectory)
 }
@@ -37,6 +55,7 @@ function Get-BackupValidation([string]$Name) {
     Name = $Name
     Path = $path
     ChecksumPath = $checksumPath
+    SizeBytes = $null
     Valid = $false
     Reason = ""
   }
@@ -68,7 +87,7 @@ function Get-BackupValidation([string]$Name) {
   }
   try {
     $archiveInfo = [System.IO.FileInfo]::new($path)
-    $null = $archiveInfo.Length
+    $result.SizeBytes = [long]$archiveInfo.Length
   } catch {
     $result.Reason = "archive is unreadable"
     return $result
@@ -143,13 +162,13 @@ function Get-BackupInventory {
       if ($validated.Valid) {
         $backups += $validated
       } else {
-        $skipped += ("SKIP {0} ({1})" -f $entry.Name, $validated.Reason)
+        $skipped += [pscustomobject]@{ Name = $entry.Name; Reason = $validated.Reason }
       }
     } elseif ($entry.Name -cmatch '\Aremoteassist-backup-.*\.dump\.sha256\z') {
       $archiveName = $entry.Name.Substring(0, $entry.Name.Length - ".sha256".Length)
       $archivePath = Join-Path $backupDirectory $archiveName
       if (!(Test-Path -LiteralPath $archivePath)) {
-        $skipped += ("SKIP {0} (orphan checksum sidecar)" -f $entry.Name)
+        $skipped += [pscustomobject]@{ Name = $entry.Name; Reason = "orphan checksum sidecar" }
       }
     }
   }
@@ -159,84 +178,194 @@ function Get-BackupInventory {
   }
 }
 
-if (!(Assert-BackupDirectory)) {
+$backupDirectoryExists = $false
+try {
+  $backupDirectoryExists = Assert-BackupDirectory
+} catch {
+  if ($Json) { Write-PruneJsonError "The selected backup directory cannot be safely inspected." $backupDirectory; return }
+  throw
+}
+if (!$backupDirectoryExists) {
   if ($usesDefaultBackupDirectory) {
-    Write-Output "No default PostgreSQL backup directory exists; nothing to prune."
+    if ($Json) {
+      $emptyResult = [ordered]@{
+        status = "HEALTHY"
+        healthy = $true
+        summary = [ordered]@{ directory = $backupDirectory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; deleted = 0; skipped = 0 }
+        entries = @()
+        integrityNotice = "SHA-256 sidecar matching checks archive integrity only; it does not authenticate the backup source."
+      }
+      Write-Output (ConvertTo-Json -InputObject $emptyResult -Depth 6 -Compress)
+    } else {
+      Write-Output "No default PostgreSQL backup directory exists; nothing to prune."
+    }
     return
   }
+  if ($Json) { Write-PruneJsonError "Selected PostgreSQL backup directory does not exist." $backupDirectory; return }
   throw "Selected PostgreSQL backup directory does not exist: $backupDirectory"
 }
 
-$inventory = Get-BackupInventory
+try {
+  $inventory = Get-BackupInventory
+} catch {
+  if ($Json) { Write-PruneJsonError "The selected backup directory could not be inventoried." $backupDirectory; return }
+  throw
+}
 $backups = @($inventory.Backups)
-foreach ($skipped in $inventory.Skipped) { Write-Output $skipped }
+$pruneEntries = [System.Collections.Generic.List[object]]::new()
+$entryByName = @{}
+foreach ($skipped in $inventory.Skipped) {
+  if ($Json) {
+    $pruneEntries.Add([pscustomobject][ordered]@{
+      filename = $skipped.Name
+      sizeBytes = $null
+      sha256Verified = $false
+      decision = "SKIP"
+      reason = $skipped.Reason
+      removed = $false
+      valid = $false
+    })
+  } else {
+    Write-Output ("SKIP {0} ({1})" -f $skipped.Name, $skipped.Reason)
+  }
+}
 $deleteCandidates = @()
 for ($index = 0; $index -lt $backups.Count; $index++) {
   $backup = $backups[$index]
+  $entry = [pscustomobject][ordered]@{
+    filename = $backup.Name
+    sizeBytes = [long]$backup.SizeBytes
+    sha256Verified = $true
+    decision = if ($index -lt $Keep) { "KEEP" } elseif ($Apply) { "PENDING" } else { "WOULD_DELETE" }
+    reason = $null
+    removed = $false
+    valid = $true
+  }
+  $entryByName[$backup.Name] = $entry
+  if ($Json) { $pruneEntries.Add($entry) }
   if ($index -lt $Keep) {
-    Write-Output ("KEEP {0}" -f $backup.Name)
+    if (!$Json) { Write-Output ("KEEP {0}" -f $backup.Name) }
   } else {
     $deleteCandidates += $backup
-    if ($Apply) {
+    if (!$Json -and $Apply) {
       Write-Output ("CANDIDATE DELETE {0}" -f $backup.Name)
-    } else {
+    } elseif (!$Json) {
       Write-Output ("WOULD DELETE {0}" -f $backup.Name)
     }
   }
 }
 
-if (!$Apply -or $deleteCandidates.Count -eq 0) { return }
-
-foreach ($candidate in $deleteCandidates) {
-  if (!(Assert-BackupDirectory)) {
-    Write-Output ("SKIP {0} (selected backup directory is unavailable)" -f $candidate.Name)
-    continue
-  }
-
-  $lockPath = Join-Path $backupDirectory (".{0}.lock" -f $candidate.Name)
-  $backupLock = $null
-  try {
-    $backupLockAttributes = $null
-    try { $backupLockAttributes = [System.IO.File]::GetAttributes($lockPath) } catch [System.IO.FileNotFoundException] {} catch [System.IO.DirectoryNotFoundException] {}
-    if ($null -ne $backupLockAttributes -and (($backupLockAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
-        ($backupLockAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
-      Write-Output ("SKIP {0} (backup lock marker is not a regular file)" -f $candidate.Name)
+if ($Apply) {
+  foreach ($candidate in $deleteCandidates) {
+    $entry = $entryByName[$candidate.Name]
+    $directoryAvailable = $false
+    try {
+      $directoryAvailable = Assert-BackupDirectory
+    } catch {
+      if (!$Json) { throw }
+      $entry.decision = "SKIP"
+      $entry.reason = "selected backup directory cannot be safely inspected"
       continue
     }
-    $backupLock = [System.IO.File]::Open(
-      $lockPath,
-      [System.IO.FileMode]::OpenOrCreate,
-      [System.IO.FileAccess]::ReadWrite,
-      [System.IO.FileShare]::None
-    )
-  } catch {
-    Write-Output ("SKIP {0} (backup is locked or its lock marker is unavailable)" -f $candidate.Name)
-    continue
-  }
-
-  try {
-    $currentTarget = Get-BackupValidation $candidate.Name
-    if (!$currentTarget.Valid) {
-      Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $currentTarget.Reason)
-      continue
-    }
-    $currentBackups = @((Get-BackupInventory).Backups)
-    $currentIndex = -1
-    for ($index = 0; $index -lt $currentBackups.Count; $index++) {
-      if ($currentBackups[$index].Name -ceq $candidate.Name) { $currentIndex = $index; break }
-    }
-    if ($currentIndex -lt $Keep) {
-      Write-Output ("KEEP {0} (retention status changed)" -f $candidate.Name)
+    if (!$directoryAvailable) {
+      $entry.decision = "SKIP"
+      $entry.reason = "selected backup directory is unavailable"
+      if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
       continue
     }
 
-    # Remove the archive before its sidecar so an archive-delete failure leaves a valid pair.
-    [System.IO.File]::Delete($currentTarget.Path)
-    [System.IO.File]::Delete($currentTarget.ChecksumPath)
-    Write-Output ("DELETED {0}" -f $candidate.Name)
-  } catch {
-    Write-Output ("SKIP {0} (could not safely complete deletion)" -f $candidate.Name)
-  } finally {
-    $backupLock.Dispose()
+    $lockPath = Join-Path $backupDirectory (".{0}.lock" -f $candidate.Name)
+    $backupLock = $null
+    try {
+      $backupLockAttributes = $null
+      try { $backupLockAttributes = [System.IO.File]::GetAttributes($lockPath) } catch [System.IO.FileNotFoundException] {} catch [System.IO.DirectoryNotFoundException] {}
+      if ($null -ne $backupLockAttributes -and (($backupLockAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
+          ($backupLockAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        $entry.decision = "SKIP"
+        $entry.reason = "backup lock marker is not a regular file"
+        if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
+        continue
+      }
+      $backupLock = [System.IO.File]::Open(
+        $lockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+      )
+    } catch {
+      $entry.decision = "SKIP"
+      $entry.reason = "backup is locked or its lock marker is unavailable"
+      if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
+      continue
+    }
+
+    try {
+      $currentTarget = Get-BackupValidation $candidate.Name
+      if (!$currentTarget.Valid) {
+        $entry.decision = "SKIP"
+        $entry.reason = $currentTarget.Reason
+        if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
+        continue
+      }
+      $currentBackups = @((Get-BackupInventory).Backups)
+      $currentIndex = -1
+      for ($index = 0; $index -lt $currentBackups.Count; $index++) {
+        if ($currentBackups[$index].Name -ceq $candidate.Name) { $currentIndex = $index; break }
+      }
+      if ($currentIndex -lt $Keep) {
+        $entry.decision = "KEEP"
+        $entry.reason = "retention status changed"
+        if (!$Json) { Write-Output ("KEEP {0} (retention status changed)" -f $candidate.Name) }
+        continue
+      }
+
+      # Remove the archive before its sidecar so an archive-delete failure leaves a valid pair.
+      [System.IO.File]::Delete($currentTarget.Path)
+      $entry.removed = !(Test-Path -LiteralPath $currentTarget.Path -PathType Leaf)
+      [System.IO.File]::Delete($currentTarget.ChecksumPath)
+      if ($entry.removed -and !(Test-Path -LiteralPath $currentTarget.ChecksumPath -PathType Leaf)) {
+        $entry.decision = "DELETE"
+        if (!$Json) { Write-Output ("DELETED {0}" -f $candidate.Name) }
+      } else {
+        $entry.decision = "SKIP"
+        $entry.reason = "could not safely complete deletion"
+        if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
+      }
+    } catch {
+      $entry.removed = !(Test-Path -LiteralPath $candidate.Path -PathType Leaf)
+      $entry.decision = "SKIP"
+      $entry.reason = "could not safely complete deletion"
+      if (!$Json) { Write-Output ("SKIP {0} ({1})" -f $candidate.Name, $entry.reason) }
+    } finally {
+      $backupLock.Dispose()
+    }
   }
+}
+
+if ($Json) {
+  foreach ($entry in $pruneEntries) {
+    if ($entry.decision -ceq "PENDING") { $entry.decision = "SKIP"; $entry.reason = "deletion was not completed" }
+  }
+  $deletedCount = @($pruneEntries | Where-Object { $_.decision -ceq "DELETE" }).Count
+  $retainedCount = @($pruneEntries | Where-Object {
+    $_.valid -and ($_.decision -ceq "KEEP" -or ($_.decision -ceq "SKIP" -and !$_.removed -and (Test-Path -LiteralPath (Join-Path $backupDirectory $_.filename) -PathType Leaf)))
+  }).Count
+  $skippedCount = @($pruneEntries | Where-Object { $_.decision -ceq "SKIP" }).Count
+  $result = [ordered]@{
+    status = if ($skippedCount -eq 0) { "HEALTHY" } else { "DEGRADED" }
+    healthy = $skippedCount -eq 0
+    summary = [ordered]@{
+      directory = $backupDirectory
+      keep = $Keep
+      apply = [bool]$Apply
+      valid = $backups.Count
+      retained = $retainedCount
+      candidates = $deleteCandidates.Count
+      deleted = $deletedCount
+      skipped = $skippedCount
+    }
+    entries = @($pruneEntries.ToArray())
+    integrityNotice = "SHA-256 sidecar matching checks archive integrity only; it does not authenticate the backup source."
+  }
+  Write-Output (ConvertTo-Json -InputObject $result -Depth 8 -Compress)
 }

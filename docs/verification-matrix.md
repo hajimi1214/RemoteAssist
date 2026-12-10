@@ -142,6 +142,12 @@
 |---|---|---|
 | Detect accidental backup corruption with a companion checksum | **AUTOMATED — PostgreSQL maintenance Docker-mock fixture PASS** | `pwsh -NoProfile -File scripts/test-postgres-maintenance.ps1` covers creation of a matching `.sha256` sidecar, preservation of the prior archive and checksum when `pg_dump` fails, successful restore with a matching sidecar, compatibility for older backups without a sidecar, and rejection of malformed or mismatching sidecars before Docker copy/container operations. This checksum detects accidental corruption only; it does not authenticate the backup source or provide encryption. Real Docker/PostgreSQL backup, restore and data-volume behavior were NOT VERIFIED. |
 
+## 2026-12-11 machine-readable PostgreSQL backup retention
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Machine-readable retention inventory | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-prune-postgres-backups.ps1` 8 focused groups PASS** | The optional `-Json` output reports valid archives, SHA-256 sidecar integrity, retention decisions and skipped entries with reasons. Synthetic fixtures confirm preview leaves directory contents unchanged and `-Apply -Json` marks only completed archive/sidecar deletion while retaining the newest `Keep` valid archives. The JSON explicitly says sidecar matching does not authenticate backup source. Docker/PostgreSQL and real operator backup directories were not used. |
+
 ## 2026-12-09 client signaling reachability status
 
 | Area | Status | Evidence and limits |

@@ -95,6 +95,16 @@ To use a different existing backup directory, pass `-BackupDirectory`; relative 
 
 The selected directory must already exist. If `-BackupDirectory` is omitted, the pruner continues to use the repository's ignored `.local` directory. It only considers default-named archives in that directory that have a matching `.sha256` sidecar whose checksum verifies. It retains the newest requested number of valid archives and removes older excess archives together with their sidecars only when `-Apply` is specified. Missing, malformed or mismatched checksums, active backup locks, orphan sidecars, custom-named backups and temporary files are skipped. Existing `.lock` marker files are retained. Copy backups you need to keep to an access-restricted, encrypted location before applying cleanup.
 
+For automation, add `-Json` to emit one JSON document instead of the human-readable preview:
+
+```powershell
+$inventory = .\scripts\prune-postgres-backups.ps1 -Keep 10 -Json | ConvertFrom-Json
+$inventory.summary
+$inventory.entries | Where-Object decision -eq 'WOULD_DELETE'
+```
+
+The document reports `healthy`, summary counts, and entries with `filename`, `sizeBytes`, `sha256Verified`, `decision`, and, when skipped, `reason`. Preview decisions are `KEEP` or `WOULD_DELETE`; with `-Apply -Json`, `DELETE` and `removed: true` are reported only after removal completes, while unsuccessful candidates remain `SKIP`. A missing or unsafe selected directory returns an `ERROR` JSON document and a nonzero process status. The `integrityNotice` field clarifies that matching the SHA-256 sidecar detects archive changes but does not authenticate the backup source. Without `-Json`, the existing text output is unchanged.
+
 To choose a fixed destination explicitly:
 
 ```powershell
