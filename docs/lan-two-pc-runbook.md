@@ -157,24 +157,29 @@ $LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the 
 
 The preflight makes one bounded request for the page and bounded `HEAD` requests for its five listed public files; it does not download the installer or certificate files, install a certificate, change the trust store or firewall, or follow redirects. A **PASS** proves only that the HTTP endpoint and listed files were reachable from this PC. It does not prove file contents, publisher authenticity, HTTPS certificate trust, or a RemoteAssist connection. Before trusting the CA or running the installer, compare the actual files with the CA and installer SHA-256 values received from the host through a separate trusted channel.
 
-On the second PC, use the download URL printed by the host. Its filename is derived from the version in `src-tauri\tauri.conf.json`:
-
-```text
-http://<host-address>:<download-port>/RemoteAssist_<version>_x64-setup.exe
-```
-
-After downloading on the second PC, compare the file with the hash the host shared separately (for example, in person or through an authenticated private channel):
+On the second PC, use the repository's download helper from a trusted checkout. If that PC has no checkout, deliver `scripts/download-lan-client.ps1` through a separate trusted channel; the HTTP page, manifest, and files served by the host cannot authenticate the helper. Get both expected SHA-256 values from the host through a separate trusted channel, then download and verify the installer and public CA together:
 
 ```powershell
-$ExpectedInstallerSha256 = "<replace with the 64-character SHA-256 from the host>"
+$LanHostAddress = Read-Host "Enter the host's current private IPv4 address"
+$LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the host")
 $InstallerName = Read-Host "Enter the installer filename printed by the host"
-$DownloadedInstaller = Join-Path "." $InstallerName
-$ActualInstallerSha256 = (Get-FileHash -LiteralPath $DownloadedInstaller -Algorithm SHA256).Hash
-if ($ActualInstallerSha256 -cne $ExpectedInstallerSha256.Trim()) {
-  throw "Installer SHA-256 mismatch; do not run this file."
-}
-Write-Output "Installer SHA-256 verified: $ActualInstallerSha256"
+$ExpectedInstallerSha256 = Read-Host "Enter the installer SHA-256 received through a separate trusted channel"
+$ExpectedLanCaSha256 = Read-Host "Enter the CA SHA-256 received through a separate trusted channel"
+$DownloadDirectory = Join-Path $PWD "RemoteAssist-LAN-download"
+.\scripts\download-lan-client.ps1 -DownloadUrl "http://${LanHostAddress}:$LanDownloadPort/" `
+  -InstallerName $InstallerName -InstallerSha256 $ExpectedInstallerSha256 `
+  -CertificateName "ca.cert.cer" -CertificateSha256 $ExpectedLanCaSha256 `
+  -OutputDirectory $DownloadDirectory
 ```
+
+The helper accepts only a root HTTP URL with an explicit port on an RFC1918 private IPv4 address, does not follow redirects, and applies a bounded timeout. It downloads only the named installer and `ca.cert.cer`; it does not use the HTTP manifest or same-origin `.sha256` files as trust sources. Both files must match the independently supplied hashes before they are published in the output directory; the helper does not overwrite existing files, install the CA, or run the installer. After success, verify the downloaded CA with the existing read-only trust check, then import it manually only if appropriate:
+
+```powershell
+$ControllerCaFile = Join-Path $DownloadDirectory "ca.cert.cer"
+.\scripts\check-lan-client-trust.ps1 -CertificatePath $ControllerCaFile -ExpectedSha256 $ExpectedLanCaSha256
+```
+
+Continue with the manual CA trust procedure above. Run the downloaded installer from `$DownloadDirectory` only after its hash has been verified and the CA has been reviewed and imported as needed.
 
 If Windows Firewall asks, allow the foreground Go signaling process and optional Python download server on the trusted **Private** network only. Do not disable the firewall or create a router port-forward.
 
