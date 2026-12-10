@@ -14,6 +14,7 @@ import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } fr
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
 import { SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
+import { testTurnRelay, TURN_RELAY_CHECK_TIMEOUT_MS, type TurnRelayCheckResult } from "./turnRelayCheck";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -86,6 +87,11 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const serviceHealthCheckGeneration = useRef(0);
   const serviceHealthCheckBusy = useRef(false);
   const autoCheckedServiceAddresses = useRef(new Set<string>());
+  const turnRelayCheckGeneration = useRef(0);
+  const turnRelayCheckController = useRef<AbortController | null>(null);
+  const turnRelayPeerTask = useRef<Promise<TurnRelayCheckResult> | null>(null);
+  const [turnRelayCheckPending, setTurnRelayCheckPending] = useState(false);
+  const [turnRelayCheckResult, setTurnRelayCheckResult] = useState<{ status: TurnRelayCheckResult["status"] | "configuration_failed"; relayProtocol?: TurnRelayCheckResult["relayProtocol"] } | null>(null);
   const [serviceVersionResult, setServiceVersionResult] = useState<{ address: string; userId: string; version: string | null } | null>(null);
   const [adminState, setAdminState] = useState<{ status: string; identityStorage: string; requiresHostConsent: boolean } | null>(null);
   const [adminError, setAdminError] = useState("");
@@ -94,6 +100,11 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
   const active = sections.find(item => item.id === section)!;
   const { address: serviceURL, profile: serviceProfile } = readServiceAddress(signaling);
+  const turnRelayIdentity = `${user?.id ?? ""}\u0000${auth?.user.id ?? ""}\u0000${serviceURL}`;
+  const currentTurnRelayIdentity = useRef(turnRelayIdentity);
+  currentTurnRelayIdentity.current = turnRelayIdentity;
+  const currentTurnRelayAuth = useRef(auth);
+  currentTurnRelayAuth.current = auth;
   const previousServiceURL = useRef(serviceURL);
   const serviceAddressCopyable = canCopyServiceAddress(serviceURL, serviceProfile);
   const serviceHealthCheckAvailable = serviceURL.trim() !== "" && serviceProfile !== "unconfigured" && serviceProfile !== "invalid";
@@ -116,6 +127,16 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     setServiceHealthCheckPending(false);
     setServiceHealthCheckResult(null);
   }, [serviceURL]);
+
+  useEffect(() => {
+    setTurnRelayCheckPending(false);
+    setTurnRelayCheckResult(null);
+    return () => {
+      turnRelayCheckGeneration.current += 1;
+      turnRelayCheckController.current?.abort();
+      turnRelayCheckController.current = null;
+    };
+  }, [auth, turnRelayIdentity]);
 
   useEffect(() => {
     if (user !== null || section !== "connection" || !serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
@@ -215,6 +236,75 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     }
   }, [serviceHealthCheckAvailable, serviceURL, signaling]);
 
+  const checkTurnRelay = useCallback(() => {
+    if (!user || !auth || auth.user.id !== user.id || !serviceHealthCheckAvailable) return;
+    const generation = ++turnRelayCheckGeneration.current;
+    const identity = turnRelayIdentity;
+    const requestAuth = auth;
+    const previousPeerTask = turnRelayPeerTask.current;
+    turnRelayCheckController.current?.abort();
+    const controller = new AbortController();
+    turnRelayCheckController.current = controller;
+    setTurnRelayCheckPending(true);
+    setTurnRelayCheckResult(null);
+
+    const isCurrent = () => generation === turnRelayCheckGeneration.current &&
+      currentTurnRelayIdentity.current === identity && currentTurnRelayAuth.current === requestAuth;
+    let timedOut = false;
+    let rejectDeadline!: (reason: Error) => void;
+    const deadline = new Promise<never>((_, reject) => { rejectDeadline = reject; });
+    const cancelled = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(new Error("turn_check_cancelled")), { once: true });
+    });
+    // Either promise can settle before a slow prior task or ICE request reaches its race.
+    void deadline.catch(() => undefined);
+    void cancelled.catch(() => undefined);
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      rejectDeadline(new Error("turn_check_timeout"));
+    }, 15_000);
+    let peerTask: Promise<TurnRelayCheckResult> | null = null;
+    const task = (async () => {
+      try {
+        if (previousPeerTask) {
+          await Promise.race([previousPeerTask.then(() => undefined, () => undefined), deadline, cancelled]);
+        }
+        if (!isCurrent() || controller.signal.aborted) return;
+        const iceServers = await Promise.race([signaling.iceServers(requestAuth.accessToken), deadline, cancelled]);
+        if (!isCurrent() || controller.signal.aborted) return;
+        peerTask = testTurnRelay(iceServers, { signal: controller.signal, timeoutMs: TURN_RELAY_CHECK_TIMEOUT_MS });
+        turnRelayPeerTask.current = peerTask;
+        const result = await Promise.race([peerTask, deadline, cancelled]);
+        if (isCurrent() && !controller.signal.aborted) setTurnRelayCheckResult(result);
+      } catch {
+        if (isCurrent() && (!controller.signal.aborted || timedOut)) {
+          setTurnRelayCheckResult({ status: timedOut ? "timeout" : "configuration_failed" });
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        // Keep the allocation lock until the helper has completed its abort cleanup.
+        await peerTask?.catch(() => undefined);
+        if (peerTask && turnRelayPeerTask.current === peerTask) turnRelayPeerTask.current = null;
+        if (isCurrent()) {
+          turnRelayCheckController.current = null;
+          setTurnRelayCheckPending(false);
+        }
+      }
+    })();
+    void task;
+  }, [auth, serviceHealthCheckAvailable, signaling, turnRelayIdentity, user]);
+
+  const turnRelayResultMessage = turnRelayCheckResult?.status === "passed"
+    ? `本机 TURN 中继连通性测试通过${turnRelayCheckResult.relayProtocol ? `（${turnRelayCheckResult.relayProtocol.toUpperCase()}）` : ""}。`
+    : turnRelayCheckResult?.status === "turn_not_configured" ? "当前服务未配置 TURN 中继。"
+    : turnRelayCheckResult?.status === "allocation_failed" ? "无法分配 TURN 中继地址，请检查服务端 TURN 地址、凭据和防火墙配置。"
+    : turnRelayCheckResult?.status === "relay_connectivity_failed" ? "TURN 已分配中继，但本机连通性测试未通过；请检查 TURN 转发端口、防火墙或网络策略。"
+    : turnRelayCheckResult?.status === "timeout" ? "TURN 中继测试超时，请检查当前网络和服务端配置后重试。"
+    : turnRelayCheckResult?.status === "unsupported" ? "当前运行环境不支持 WebRTC 中继测试。"
+    : turnRelayCheckResult?.status === "configuration_failed" ? "无法取得服务端 ICE 配置，请检查登录状态和服务连接后重试。"
+    : null;
+
   useEffect(() => {
     if (user !== null || section !== "connection" || !serviceHealthCheckAvailable || autoCheckedServiceAddresses.current.has(serviceURL)) return;
     autoCheckedServiceAddresses.current.add(serviceURL);
@@ -278,6 +368,12 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
             <div className="settings-action-row"><button id={`${id}-check-server`} type="button" className="secondary-action" onClick={() => void checkCurrentServiceHealth()} disabled={!serviceHealthCheckAvailable || serviceHealthCheckPending}>{serviceHealthCheckPending ? "正在检查当前服务…" : "检查当前服务"}</button></div>
             {serviceHealthCheckPending && <p className="field-hint" role="status" aria-live="polite">正在匿名检查当前服务健康状态…</p>}
             {serviceHealthStatus.healthResult && <p className="field-hint" role={serviceHealthStatus.healthResult.ok ? "status" : "alert"} aria-live={serviceHealthStatus.healthResult.ok ? "polite" : "assertive"}>{serviceHealthStatus.healthResult.message}</p>}
+            {user && auth?.user.id === user.id && <>
+              <div className="settings-action-row"><button id={`${id}-check-turn`} type="button" className="secondary-action" onClick={() => checkTurnRelay()} disabled={!serviceHealthCheckAvailable}>{turnRelayCheckPending ? "重新测试 TURN 中继" : "测试 TURN 中继"}</button></div>
+              {turnRelayCheckPending && <p className="field-hint" role="status" aria-live="polite">正在测试本机 TURN 中继连通性…</p>}
+              {turnRelayResultMessage && <p className="field-hint" role={turnRelayCheckResult?.status === "passed" ? "status" : "alert"} aria-live={turnRelayCheckResult?.status === "passed" ? "polite" : "assertive"}>{turnRelayResultMessage}</p>}
+              <p className="field-hint">测试只在你点击后创建短时本机中继连接，会产生少量 TURN 流量。结果仅验证本机本次中继路径，不代表第二台设备或公网已验证。</p>
+            </>}
             <Note>{serviceProfileDescription(serviceProfile)} 社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。切换服务将退出当前账号并重新载入，请先结束正在进行的远程连接。</Note>
           </Panel>
           <Panel icon="shield" title="连接与隐私" description="访问状态保持可见，电脑端可随时暂停远程访问。">

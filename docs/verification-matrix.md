@@ -7,6 +7,12 @@
 | Restrict a newly generated Windows `.env` file to the current user before writing secrets | **AUTOMATED — PowerShell 7 fixture 6/6 PASS; initializer smoke PASS on Windows PowerShell 5.1 and PowerShell 7** | The initializer creates an empty file, removes inherited ACL entries with `icacls`, grants the current SID read/write, verifies the protected DACL, then writes generated secrets. On ACL failure it removes the new file; existing files are still refused. The empty file briefly exists with inherited permissions while the ACL is restricted. The Unix `0600` path and Docker Desktop bind-mount access were not exercised in this run. |
 | Read local LAN host diagnostics as JSON | **AUTOMATED — `scripts/test-check-lan-host.ps1` 13 assertion groups PASS on PowerShell 7** | `-Json` emits selected HTTPS/download ports, active network and firewall profiles, listeners/processes, matching enabled inbound-rule summaries, warnings, and `remoteReachabilityVerified: false`. Missing listeners and loopback-only HTTPS produce `WARNING`; query failures produce sanitized `ERROR` JSON and nonzero exit. The check is read-only. Synthetic system responses do not verify actual Windows firewall state or reachability from a second PC. |
 
+## 2026-12-11 explicit local TURN relay check
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Run an explicit relay-only TURN connectivity check from Settings | **AUTOMATED — fake-peer test `node --experimental-transform-types --test src/turnRelayCheck.test.ts` 8/8 PASS; `npm run build` PASS** | A signed-in user can click **Settings → Connection service → Test TURN relay**. The client fetches the current authenticated ICE configuration and keeps only TURN URLs, then creates two local `RTCPeerConnection`s using `iceTransportPolicy: "relay"` and performs a fixed DataChannel probe/ack round trip. Success requires both selected candidate pairs to use relay candidates at both ends. No configured TURN server creates no peer. Timeout, cancellation, and failures close created DataChannels and peers; the result contains only a fixed status and optional relay protocol, not credentials, candidates, addresses, SDP, or raw errors. This creates no RemoteAssist session and captures no media or remote input. The tests use fake peer connections and do not allocate a real Coturn relay. Real Coturn, public NAT/firewall behavior, second-device connectivity, and real media forwarding remain **NOT VERIFIED**. |
+
 ## 2026-12-10 device-list refresh error recovery
 
 | Area | Status | Evidence and limits |

@@ -308,6 +308,8 @@ After validating the restored data, set `DATABASE_URL`, `MIGRATION_DATABASE_URL`
 
 ## P2P and TURN Fallback Verification
 
+Before connecting a second device, a signed-in client can open **Settings → Connection service → Test TURN relay** and start a one-time local check. It uses the current service's authenticated ICE configuration and short-lived TURN credentials to test a temporary relay-only WebRTC connection, then closes the temporary connection. This creates a small amount of TURN traffic and may incur provider charges. It does not create a RemoteAssist session, capture screen or audio, or send remote input. A pass confirms only that this client completed this local relay check at that time; it does not verify another device, public NAT/firewall reachability, or media forwarding between real peers. Continue with the two-client checks below for those paths.
+
 1. Test two clients on a permissive LAN and confirm the UI shows `P2P`.
 2. Test clients behind restrictive NAT or block direct UDP between them and confirm the UI shows `TURN Relay`.
 3. Confirm no screen content, keyboard content, token, or TURN secret appears in logs.
