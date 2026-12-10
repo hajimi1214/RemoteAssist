@@ -2,7 +2,8 @@ param(
   [ValidateRange(1, 65535)]
   [int]$HttpsPort = 8443,
   [ValidateRange(0, 65535)]
-  [int]$DownloadPort = 0
+  [int]$DownloadPort = 0,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,7 @@ function Get-ReadOnlyQueryResult {
   try {
     return @(& $Query)
   } catch {
+    if ($Json) { throw "Could not read $Description." }
     throw "Could not read $Description. $($_.Exception.Message)"
   }
 }
@@ -44,6 +46,8 @@ function Get-TcpProtocolNote {
   return "TCP applicability unconfirmed"
 }
 
+try {
+$diagnosticStage = "active network profiles"
 $ports = @($HttpsPort)
 if ($DownloadPort -gt 0 -and $DownloadPort -ne $HttpsPort) { $ports += $DownloadPort }
 $portSet = @($ports | ForEach-Object { [string]$_ })
@@ -51,9 +55,11 @@ $portSet = @($ports | ForEach-Object { [string]$_ })
 $networkProfiles = @(Get-ReadOnlyQueryResult -Description "active network profiles" -Query {
   Get-NetConnectionProfile -ErrorAction Stop
 })
+$diagnosticStage = "active-store firewall profiles"
 $firewallProfiles = @(Get-ReadOnlyQueryResult -Description "active-store firewall profiles" -Query {
   Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop
 })
+$diagnosticStage = "TCP listeners"
 $listeners = Get-ReadOnlyQueryResult -Description "TCP listeners" -Query {
   try {
     Get-NetTCPConnection -State Listen -LocalPort $ports -ErrorAction Stop
@@ -69,16 +75,19 @@ $listeners = Get-ReadOnlyQueryResult -Description "TCP listeners" -Query {
   }
 }
 $listeners = @($listeners | Where-Object { [int]$_.LocalPort -in $ports })
+$diagnosticStage = "enabled active-store inbound firewall rules"
 $rules = Get-ReadOnlyQueryResult -Description "enabled active-store inbound firewall rules" -Query {
   Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -ErrorAction Stop
 }
 
 $ruleRows = @()
+$diagnosticStage = "port/address filters for enabled inbound firewall rules"
 foreach ($rule in $rules) {
   try {
     $portFilter = @($rule | Get-NetFirewallPortFilter -ErrorAction Stop)[0]
     $addressFilter = @($rule | Get-NetFirewallAddressFilter -ErrorAction Stop)[0]
   } catch {
+    if ($Json) { throw "Could not read firewall rule filters." }
     throw "Could not read port/address filters for enabled inbound firewall rule '$($rule.DisplayName)'. $($_.Exception.Message)"
   }
 
@@ -107,6 +116,74 @@ foreach ($rule in $rules) {
     RangeCandidate = [bool]$rangeCandidates.Count
     RemoteAddress = (@($addressFilter.RemoteAddress | ForEach-Object { [string]$_ }) -join ',')
   }
+}
+
+if ($Json) {
+  $warnings = @()
+  $listenerRows = @()
+  foreach ($port in $ports) {
+    $portListeners = @($listeners | Where-Object { [int]$_.LocalPort -eq $port })
+    $label = if ($port -eq $HttpsPort) { "https-signaling" } else { "optional-download" }
+    $loopbackOnly = $portListeners.Count -gt 0
+    $entries = @()
+    foreach ($listener in $portListeners) {
+      $address = [string]$listener.LocalAddress
+      if (!(Test-LoopbackAddress -Address $address)) { $loopbackOnly = $false }
+      $entries += [pscustomobject]@{
+        localAddress = $address
+        localPort = [int]$listener.LocalPort
+        processId = [int]$listener.OwningProcess
+        processName = Get-ListenerProcessName -ProcessId ([int]$listener.OwningProcess)
+      }
+    }
+    if (!$portListeners.Count) {
+      $warnings += "No TCP listener was found for $label port $port."
+    } elseif ($port -eq $HttpsPort -and $loopbackOnly) {
+      $warnings += "HTTPS signaling listens only on loopback; another LAN device cannot reach this listener."
+    }
+    $listenerRows += [pscustomobject]@{
+      purpose = $label
+      port = [int]$port
+      listening = [bool]$portListeners.Count
+      loopbackOnly = [bool]$loopbackOnly
+      endpoints = @($entries)
+    }
+  }
+  if (!$networkProfiles.Count) { $warnings += "No active network profile was returned." }
+  if (!$firewallProfiles.Count) { $warnings += "No active firewall profile was returned." }
+
+  $networkRows = @($networkProfiles | ForEach-Object {
+    [pscustomobject]@{
+      interfaceAlias = [string]$_.InterfaceAlias
+      networkCategory = [string]$_.NetworkCategory
+      ipv4Connectivity = [string]$_.IPv4Connectivity
+    }
+  })
+  $firewallProfileRows = @($firewallProfiles | ForEach-Object {
+    [pscustomobject]@{
+      name = [string]$_.Name
+      enabled = [bool]$_.Enabled
+      defaultInboundAction = [string]$_.DefaultInboundAction
+    }
+  })
+  $status = if ($warnings.Count) { "WARNING" } else { "OK" }
+  $downloadPortValue = $null
+  if ($DownloadPort -gt 0) { $downloadPortValue = [int]$DownloadPort }
+  $result = [pscustomobject]@{
+    status = $status
+    healthy = ($status -eq "OK")
+    httpsPort = [int]$HttpsPort
+    downloadPort = $downloadPortValue
+    networkProfiles = @($networkRows)
+    firewallProfiles = @($firewallProfileRows)
+    listeners = @($listenerRows)
+    firewallRules = @($ruleRows)
+    warnings = @($warnings)
+    remoteReachabilityVerified = $false
+  }
+  $diagnosticStage = "result serialization"
+  Write-Output (ConvertTo-Json -InputObject $result -Depth 8 -Compress)
+  return
 }
 
 Write-Output "LAN host diagnostics (read-only)"
@@ -172,3 +249,19 @@ if (!$ruleRows.Count) {
 
 Write-Output ""
 Write-Output "This report reflects this computer only; verify actual LAN reachability from a second device."
+} catch {
+  if (!$Json) { throw }
+  $downloadPortValue = $null
+  if ($DownloadPort -gt 0) { $downloadPortValue = [int]$DownloadPort }
+  $errorResult = [pscustomobject]@{
+    status = "ERROR"
+    healthy = $false
+    httpsPort = [int]$HttpsPort
+    downloadPort = $downloadPortValue
+    remoteReachabilityVerified = $false
+    warnings = @()
+    error = "Could not read $diagnosticStage."
+  }
+  Write-Output (ConvertTo-Json -InputObject $errorResult -Depth 4 -Compress)
+  throw "LAN host JSON diagnostics failed during $diagnosticStage."
+}

@@ -138,15 +138,15 @@ function Invoke-LanDiagnostic {
     [hashtable]$Arguments = @{}
   )
   $global:lanMock = $Mock
-  $output = @()
+  $captured = [System.Collections.Generic.List[object]]::new()
   $failure = $null
   try {
-    $output = @(& $diagnosticScript @Arguments 2>&1)
+    & $diagnosticScript @Arguments 2>&1 | ForEach-Object { [void]$captured.Add($_) }
   } catch {
     $failure = $_.Exception.Message
   }
   [pscustomobject]@{
-    Output = (($output | ForEach-Object { [string]$_ }) -join "`n")
+    Output = (($captured | ForEach-Object { [string]$_ }) -join "`n")
     Failure = $failure
     Calls = @($Mock.Calls)
   }
@@ -154,6 +154,16 @@ function Invoke-LanDiagnostic {
 
 function Assert-LanFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
+}
+
+function Convert-LanJsonResult([object]$Result, [string]$Name) {
+  $lines = @($Result.Output -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+  if ($lines.Count -ne 1) { throw "$Name did not emit exactly one JSON line. Output=$($Result.Output)" }
+  try {
+    return $lines[0] | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    throw "$Name did not emit parseable JSON. Output=$($Result.Output)"
+  }
 }
 
 function Assert-NoLanWrites([object[]]$Calls) {
@@ -207,6 +217,25 @@ try {
   Assert-NoLanWrites $result.Calls
   Write-Host "PASS valid LAN listener, profile and relevant allow/block rules are reported as read-only observations"
 
+  $jsonSuccessMock = New-LanMockData
+  $jsonSuccessMock.Listeners = @(
+    [pscustomobject]@{ LocalAddress = "192.168.50.10"; LocalPort = 8443; OwningProcess = 101 },
+    [pscustomobject]@{ LocalAddress = "0.0.0.0"; LocalPort = 8090; OwningProcess = 202 }
+  )
+  $jsonSuccessMock.Processes[101] = "signaling"
+  $jsonSuccessMock.Processes[202] = "python"
+  Add-LanRule $jsonSuccessMock "Allow-HTTPS" "Allow" 8443
+  Add-LanRule $jsonSuccessMock "Allow-download" "Allow" 8090
+  $jsonSuccess = Invoke-LanDiagnostic $jsonSuccessMock @{ HttpsPort = 8443; DownloadPort = 8090; Json = $true }
+  $jsonSuccessDocument = Convert-LanJsonResult $jsonSuccess "Successful JSON diagnostic"
+  Assert-LanFixture ($null -eq $jsonSuccess.Failure -and $jsonSuccessDocument.status -ceq "OK" -and $jsonSuccessDocument.healthy -eq $true) "A healthy local observation did not return status OK JSON. Output=$($jsonSuccess.Output); failure=$($jsonSuccess.Failure)"
+  Assert-LanFixture ($jsonSuccessDocument.httpsPort -eq 8443 -and $jsonSuccessDocument.downloadPort -eq 8090 -and $jsonSuccessDocument.remoteReachabilityVerified -eq $false) "JSON omitted selected ports or implied remote reachability was verified. Output=$($jsonSuccess.Output)"
+  Assert-LanFixture ($jsonSuccessDocument.networkProfiles.Count -eq 1 -and $jsonSuccessDocument.networkProfiles[0].interfaceAlias -ceq "Wi-Fi" -and $jsonSuccessDocument.firewallProfiles.Count -eq 1 -and $jsonSuccessDocument.firewallProfiles[0].defaultInboundAction -ceq "Block") "JSON omitted the active network or firewall profile observations. Output=$($jsonSuccess.Output)"
+  Assert-LanFixture ($jsonSuccessDocument.listeners.Count -eq 2 -and $jsonSuccessDocument.listeners[0].endpoints[0].localAddress -ceq "192.168.50.10" -and $jsonSuccessDocument.listeners[1].endpoints[0].processName -ceq "python") "JSON omitted listener endpoints or owning processes. Output=$($jsonSuccess.Output)"
+  Assert-LanFixture (@($jsonSuccessDocument.firewallRules | Where-Object { $_.name -ceq "Allow-HTTPS" }).Count -eq 1 -and @($jsonSuccessDocument.firewallRules | Where-Object { $_.name -ceq "Allow-download" }).Count -eq 1 -and $jsonSuccessDocument.warnings.Count -eq 0) "JSON omitted selected-port firewall rules or reported a warning for the valid fixture. Output=$($jsonSuccess.Output)"
+  Assert-NoLanWrites $jsonSuccess.Calls
+  Write-Host "PASS -Json emits one structured local success result and selected-port observations without claiming remote reachability"
+
   $loopbackMock = New-LanMockData
   $loopbackMock.Listeners = @(
     [pscustomobject]@{ LocalAddress = "127.0.0.2"; LocalPort = 8443; OwningProcess = 101 },
@@ -223,6 +252,18 @@ try {
   Assert-NoLanWrites $loopbackResult.Calls
   Write-Host "PASS IPv4/IPv6 loopback-only HTTPS listeners are flagged and omitted download port is skipped"
 
+  $jsonLoopbackMock = New-LanMockData
+  $jsonLoopbackMock.Listeners = @(
+    [pscustomobject]@{ LocalAddress = "127.0.0.2"; LocalPort = 8443; OwningProcess = 101 },
+    [pscustomobject]@{ LocalAddress = "::1"; LocalPort = 8443; OwningProcess = 101 }
+  )
+  $jsonLoopbackMock.Processes[101] = "signaling"
+  $jsonLoopback = Invoke-LanDiagnostic $jsonLoopbackMock @{ HttpsPort = 8443; Json = $true }
+  $jsonLoopbackDocument = Convert-LanJsonResult $jsonLoopback "Loopback-only JSON diagnostic"
+  Assert-LanFixture ($jsonLoopbackDocument.status -ceq "WARNING" -and $jsonLoopbackDocument.listeners[0].loopbackOnly -eq $true -and @($jsonLoopbackDocument.warnings | Where-Object { $_ -match "only on loopback" }).Count -eq 1 -and $jsonLoopbackDocument.remoteReachabilityVerified -eq $false) "JSON did not report the HTTPS loopback-only warning while keeping remote reachability unverified. Output=$($jsonLoopback.Output)"
+  Assert-NoLanWrites $jsonLoopback.Calls
+  Write-Host "PASS -Json warns when HTTPS signaling listens only on loopback"
+
   $missingMock = New-LanMockData
   $missingResult = Invoke-LanDiagnostic $missingMock @{ HttpsPort = 8443; DownloadPort = 8090 }
   Assert-LanFixture ($null -eq $missingResult.Failure) "Missing-listener fixture failed: $($missingResult.Failure)"
@@ -230,6 +271,13 @@ try {
   Assert-LanFixture ($missingResult.Output -match "optional download port 8090: NO LISTENER") "A missing optional download listener was not classified."
   Assert-NoLanWrites $missingResult.Calls
   Write-Host "PASS missing HTTPS and download listeners are identified"
+
+  $jsonMissingMock = New-LanMockData
+  $jsonMissing = Invoke-LanDiagnostic $jsonMissingMock @{ HttpsPort = 8443; DownloadPort = 8090; Json = $true }
+  $jsonMissingDocument = Convert-LanJsonResult $jsonMissing "Missing-listener JSON diagnostic"
+  Assert-LanFixture ($jsonMissingDocument.status -ceq "WARNING" -and $jsonMissingDocument.listeners.Count -eq 2 -and !$jsonMissingDocument.listeners[0].listening -and !$jsonMissingDocument.listeners[1].listening -and $jsonMissingDocument.warnings.Count -ge 2) "JSON did not mark missing listeners as warnings. Output=$($jsonMissing.Output)"
+  Assert-NoLanWrites $jsonMissing.Calls
+  Write-Host "PASS -Json warns when selected TCP listeners are missing"
 
   $notFoundMock = New-LanMockData
   $notFoundMock.ListenerFailure = "NotFound"
@@ -247,6 +295,15 @@ try {
   Assert-LanFixture ($listenerFailure.Failure -match "Could not read TCP listeners") "A non-NotFound listener-query failure was not surfaced."
   Assert-NoLanWrites $listenerFailure.Calls
   Write-Host "PASS unexpected TCP listener-query failures still fail the diagnostic"
+
+  $jsonFailureMock = New-LanMockData
+  $jsonFailureMock.FailCommand = "Get-NetConnectionProfile"
+  $jsonFailure = Invoke-LanDiagnostic $jsonFailureMock @{ HttpsPort = 8443; Json = $true }
+  $jsonFailureDocument = Convert-LanJsonResult $jsonFailure "Failed JSON diagnostic"
+  Assert-LanFixture ($null -ne $jsonFailure.Failure -and $jsonFailureDocument.status -ceq "ERROR" -and $jsonFailureDocument.healthy -eq $false -and $jsonFailureDocument.remoteReachabilityVerified -eq $false) "A failed query did not return an ERROR JSON result and nonzero invocation. Output=$($jsonFailure.Output); failure=$($jsonFailure.Failure)"
+  Assert-LanFixture ($jsonFailureDocument.error -match "active network profiles" -and $jsonFailure.Output -notmatch "synthetic network profile query failure" -and $jsonFailure.Failure -notmatch "synthetic network profile query failure") "JSON query failure leaked a raw exception or omitted the stable failure category. Output=$($jsonFailure.Output); failure=$($jsonFailure.Failure)"
+  Assert-NoLanWrites $jsonFailure.Calls
+  Write-Host "PASS -Json query failure returns ERROR/nonzero without raw exception details"
 
   $profileFailureMock = New-LanMockData
   $profileFailureMock.FailCommand = "Get-NetConnectionProfile"
