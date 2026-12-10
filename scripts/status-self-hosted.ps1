@@ -13,9 +13,6 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
-if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
-  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
-}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -27,17 +24,35 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
 }
 
 $healthCheckUri = $null
+$statusFailureCode = "status_check_failed"
 try {
+$statusFailureCode = "invalid_project_name"
+if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
+}
+$statusFailureCode = "status_check_failed"
 $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) {
+  $statusFailureCode = "invalid_health_check_url"
   $healthCheckUri = Resolve-HealthCheckUri $HealthCheckUrl
 }
-if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
-if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
-if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry." }
+$statusFailureCode = "status_check_failed"
+if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+  $statusFailureCode = "env_file_not_found"
+  throw "Deployment env file not found: $EnvFile"
+}
+if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) {
+  $statusFailureCode = "compose_file_not_found"
+  throw "Docker Compose file not found: $ComposeFile"
+}
+if (!(Get-Command docker -ErrorAction SilentlyContinue)) {
+  $statusFailureCode = "docker_cli_not_found"
+  throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry."
+}
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
+$statusFailureCode = "config_validation_failed"
 try {
   # The verifier renders effective Compose configuration, which can contain secrets.
   $verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
@@ -48,10 +63,12 @@ try {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 if ($validationExitCode -ne 0) {
+  $statusFailureCode = "config_validation_failed"
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 
 $dockerEngineAvailable = $false
+$statusFailureCode = "docker_engine_unavailable"
 try {
   docker info 1>$null 2>$null
   $dockerEngineAvailable = $LASTEXITCODE -eq 0
@@ -65,6 +82,7 @@ if (!$dockerEngineAvailable) {
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "ps", "--all", "--format", "json")
+$statusFailureCode = "compose_status_query_failed"
 try {
   $composeOutput = @((docker @composeArguments 2>$null) | ForEach-Object { [string]$_ }) -join "`n"
 } catch {
@@ -72,12 +90,15 @@ try {
 }
 $composeExitCode = $LASTEXITCODE
 if ($composeExitCode -ne 0) {
+  $statusFailureCode = "compose_status_query_failed"
   throw "Could not query the selected Compose service status (exit $composeExitCode). Check Docker Engine, Compose access, and the selected project."
 }
+$statusFailureCode = "status_check_failed"
 
 $containers = @()
 if (![string]::IsNullOrWhiteSpace($composeOutput)) {
   $records = @()
+  $statusFailureCode = "compose_status_invalid_json"
   try {
     $parsed = ConvertFrom-Json -InputObject $composeOutput -ErrorAction Stop
     if ($null -eq $parsed) {
@@ -90,6 +111,7 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
         ConvertFrom-Json -InputObject $_ -ErrorAction Stop
       })
     } catch {
+      $statusFailureCode = "compose_status_invalid_json"
       throw "Compose returned an invalid service-status response. No raw Docker output was displayed."
     }
   }
@@ -102,6 +124,7 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
     $serviceProperty = $record.PSObject.Properties["Service"]
     $stateProperty = $record.PSObject.Properties["State"]
     if (!$serviceProperty -or !$stateProperty -or [string]::IsNullOrWhiteSpace([string]$serviceProperty.Value)) {
+      $statusFailureCode = "compose_status_invalid_json"
       throw "Compose returned an invalid service-status response. No raw Docker output was displayed."
     }
     $healthProperty = $record.PSObject.Properties["Health"]
@@ -119,6 +142,7 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
     }
   }
 }
+$statusFailureCode = "status_check_failed"
 
 $restartCountById = @{}
 $inspectIds = @($containers | Where-Object { $_.Id -match '\A[0-9a-fA-F]{12,64}\z' } | ForEach-Object { $_.Id } | Select-Object -Unique)
@@ -238,7 +262,7 @@ if (!$healthy -and $RequireHealthy) {
       healthy = $false
       services = @()
       healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
-      error = "status_check_failed"
+      error = $statusFailureCode
     }
     Write-Output (ConvertTo-Json -InputObject $jsonErrorResult -Depth 8 -Compress)
     exit 1

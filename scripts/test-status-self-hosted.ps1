@@ -9,6 +9,7 @@ if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) {
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-status-self-hosted-test-" + [Guid]::NewGuid().ToString("N"))
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureDeploy = Join-Path $fixtureRoot "deploy"
+$emptyDockerPath = Join-Path $fixtureRoot "empty-path"
 $fixtureScript = Join-Path $fixtureScripts "status-self-hosted.ps1"
 $verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "calls.jsonl"
@@ -32,7 +33,12 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HANDLER_SOURCE",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_WORKER_PATH",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_HELPER_PATH",
-  "REMOTEASSIST_STATUS_SELF_HOSTED_JSON"
+  "REMOTEASSIST_STATUS_SELF_HOSTED_JSON",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -78,6 +84,15 @@ function Read-StatusFixtureJson($Result, [string]$CaseName) {
   }
 }
 
+function Assert-StatusJsonError($Result, [string]$CaseName, [string]$ExpectedCode) {
+  $document = Read-StatusFixtureJson $Result $CaseName
+  Assert-StatusFixture ($Result.ExitCode -ne 0 -and $document.status -ceq "ERROR" -and $document.healthy -eq $false) "$CaseName did not return a nonzero sanitized ERROR document. exit=$($Result.ExitCode) stdout=$($Result.Stdout) stderr=$($Result.Stderr)"
+  Assert-StatusFixture ($document.error -ceq $ExpectedCode) "$CaseName returned error '$($document.error)' instead of '$ExpectedCode'. stdout=$($Result.Stdout)"
+  Assert-StatusFixture ($document.services.Count -eq 0 -and $document.healthEndpoint.status -ceq "not_checked" -and $document.healthEndpoint.diagnostic -ceq "not_checked") "$CaseName changed the stable error-document shape. stdout=$($Result.Stdout)"
+  Assert-StatusFixture (!$Result.Transcript.Contains($secret) -and $Result.Transcript -notmatch "raw (engine|compose) diagnostic|validator diagnostic") "$CaseName exposed raw diagnostics or the synthetic secret. transcript=$($Result.Transcript)"
+  return $document
+}
+
 function Invoke-StatusFixture(
   [int]$VerifyExit = 0,
   [int]$EngineExit = 0,
@@ -120,6 +135,10 @@ function Invoke-StatusFixtureProcess(
   [int]$HealthStatus = 200,
   [string]$HealthBody = '{"status":"ok"}',
   [string]$HealthFailure = "",
+  [string]$EnvFile = "",
+  [string]$ComposeFile = "",
+  [string]$ProjectName = "",
+  [switch]$HideDockerCli,
   [switch]$Json,
   [switch]$RequireHealthy,
   [int]$ProcessTimeoutMilliseconds = 12000
@@ -138,7 +157,7 @@ $record = "health-mock:" + [Convert]::ToBase64String([System.Text.Encoding]::UTF
 [System.IO.File]::AppendAllText($logPath, $record + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 if ($healthFailure -ceq "hang") { Start-Sleep -Seconds 60; exit 1 }
 if ($healthFailure -in @("tls", "timeout")) { exit 1 }
-if ($healthStatus -eq 200 -and $healthBody -match '"status"\s*:\s*"ok"') { exit 0 }
+if ($healthStatus -eq 200 -and $healthBody -match '"status"\s*:\s*"ok"') { Write-Output "healthy"; exit 0 }
 exit 1
 '@
   $healthWorkerSource = $healthWorkerSource.Replace("__LOG__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($logPath)))
@@ -159,6 +178,11 @@ exit 1
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL = $HealthCheckUrl
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON = if ($Json) { "true" } else { "false" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE = $EnvFile
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE = $ComposeFile
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME = $ProjectName
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER = if ($HideDockerCli) { "true" } else { "false" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH = $emptyDockerPath
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $PowerShellExecutable
@@ -278,8 +302,7 @@ function Assert-RestartInspect([object[]]$Calls, [string[]]$ExpectedIds, [string
 }
 
 try {
-  New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
-  Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy, $emptyDockerPath -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
   $processProbeScript = Join-Path $fixtureScripts "invoke-status-process.ps1"
   $healthHandlerSource = @'
@@ -380,10 +403,17 @@ function global:docker {
   }
   throw "Unexpected synthetic Docker command: $($arguments -join ' ')"
 }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER -ceq "true") {
+  Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue
+  $env:PATH = $env:REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH
+}
 $scriptArguments = @{}
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") { $scriptArguments.RequireHealthy = $true }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL)) { $scriptArguments.HealthCheckUrl = $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL }
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON -ceq "true") { $scriptArguments.Json = $true }
+if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE)) { $scriptArguments.EnvFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE }
+if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE)) { $scriptArguments.ComposeFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE }
+if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME)) { $scriptArguments.ProjectName = $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME }
 & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT @scriptArguments
 $scriptExitCode = $LASTEXITCODE
 if ($scriptExitCode -ne 0) { exit $scriptExitCode }
@@ -653,7 +683,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $jsonHealthProbeUrl = "https://health.example.test/healthz"
   $jsonEndpointHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $jsonHealthProbeUrl -Json -RequireHealthy
   $jsonEndpointHealthyDocument = Read-StatusFixtureJson $jsonEndpointHealthy "healthy endpoint JSON status"
-  Assert-StatusFixture ($jsonEndpointHealthy.ExitCode -eq 0 -and $jsonEndpointHealthyDocument.status -ceq "HEALTHY" -and $jsonEndpointHealthyDocument.healthy -eq $true -and $jsonEndpointHealthyDocument.healthEndpoint.status -ceq "healthy") "-Json did not include a healthy HTTPS endpoint result. stdout=$($jsonEndpointHealthy.Stdout)"
+  Assert-StatusFixture ($jsonEndpointHealthy.ExitCode -eq 0 -and $jsonEndpointHealthyDocument.status -ceq "HEALTHY" -and $jsonEndpointHealthyDocument.healthy -eq $true -and $jsonEndpointHealthyDocument.healthEndpoint.status -ceq "healthy" -and $jsonEndpointHealthyDocument.healthEndpoint.diagnostic -ceq "healthy") "-Json did not include a healthy HTTPS endpoint result. stdout=$($jsonEndpointHealthy.Stdout)"
   Write-Host "PASS -Json includes healthy HTTPS endpoint result"
 
   $jsonEndpointFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $jsonHealthProbeUrl -HealthStatus 503 -HealthBody '{"status":"unavailable"}' -Json -RequireHealthy
@@ -673,6 +703,51 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   Assert-StatusFixture ($jsonComposeFailure.ExitCode -ne 0 -and $jsonComposeFailureDocument.status -ceq "ERROR" -and $jsonComposeFailureDocument.healthy -eq $false) "JSON Compose query failure did not emit ERROR/healthy=false with nonzero exit. stdout=$($jsonComposeFailure.Stdout)"
   Assert-StatusFixture (!$jsonComposeFailure.Stdout.Contains($secret) -and !$jsonComposeFailure.Stdout.Contains("raw compose diagnostic")) "JSON Compose query error exposed raw diagnostics. stdout=$($jsonComposeFailure.Stdout)"
   Write-Host "PASS -Json sanitizes Compose query errors"
+
+  $missingEnvJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -EnvFile "missing.env" -Json
+  Assert-StatusJsonError $missingEnvJson "missing env JSON status" "env_file_not_found"
+  Assert-StatusFixture ($missingEnvJson.Calls.Count -eq 0) "Missing env JSON status called the validator or Docker before rejecting the file."
+  Write-Host "PASS -Json classifies a missing env file before external operations"
+
+  $missingComposeJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeFile "missing-compose.yml" -Json
+  Assert-StatusJsonError $missingComposeJson "missing Compose JSON status" "compose_file_not_found"
+  Assert-StatusFixture ($missingComposeJson.Calls.Count -eq 0) "Missing Compose JSON status called the validator or Docker before rejecting the file."
+  Write-Host "PASS -Json classifies a missing Compose file before external operations"
+
+  $dockerCliMissingJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -HideDockerCli -Json
+  Assert-StatusJsonError $dockerCliMissingJson "missing Docker CLI JSON status" "docker_cli_not_found"
+  $dockerCliMissingPhases = ($dockerCliMissingJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+  Assert-StatusFixture ([string]::IsNullOrEmpty($dockerCliMissingPhases)) "Missing Docker CLI JSON status called the validator or Docker. phases=$dockerCliMissingPhases"
+  Write-Host "PASS -Json classifies an unavailable Docker CLI before validation or Docker calls"
+
+  $configFailureJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -VerifyExit 23 -Json
+  Assert-StatusJsonError $configFailureJson "config validation JSON status" "config_validation_failed"
+  $configFailurePhases = ($configFailureJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+  Assert-StatusFixture ($configFailurePhases -ceq "verify") "Config validation JSON status called Docker after validation failed. phases=$configFailurePhases"
+  Write-Host "PASS -Json classifies configuration validation failure without Docker"
+
+  $engineFailureJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -EngineExit 19 -Json
+  Assert-StatusJsonError $engineFailureJson "Docker Engine JSON status" "docker_engine_unavailable"
+  $engineFailurePhases = ($engineFailureJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+  Assert-StatusFixture ($engineFailurePhases -ceq "verify,engine") "Docker Engine JSON status continued after the read-only engine probe failed. phases=$engineFailurePhases"
+  Write-Host "PASS -Json classifies Docker Engine unavailability"
+
+  $composeFailureJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeExit 37 -ComposeJson $statusJson -Json
+  Assert-StatusJsonError $composeFailureJson "Compose query JSON status" "compose_status_query_failed"
+  $composeFailurePhases = ($composeFailureJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+  Assert-StatusFixture ($composeFailurePhases -ceq "verify,engine,status,compose-stderr") "Compose query JSON status issued an unexpected follow-up phase. phases=$composeFailurePhases"
+  Write-Host "PASS -Json classifies a failed Compose status query"
+
+  foreach ($invalidComposeOutput in @(
+    @{ Name = "malformed JSON"; Value = "not-json" },
+    @{ Name = "missing required state"; Value = '{"Service":"postgres","Health":"healthy"}' }
+  )) {
+    $invalidComposeJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $invalidComposeOutput.Value -Json
+    Assert-StatusJsonError $invalidComposeJson "$($invalidComposeOutput.Name) Compose JSON status" "compose_status_invalid_json"
+    $invalidComposePhases = ($invalidComposeJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+    Assert-StatusFixture ($invalidComposePhases -ceq "verify,engine,status,compose-stderr") "$($invalidComposeOutput.Name) Compose JSON status issued an unexpected follow-up phase. phases=$invalidComposePhases"
+    Write-Host "PASS -Json classifies $($invalidComposeOutput.Name) Compose output"
+  }
 
   $healthSource = [System.IO.File]::ReadAllText($healthHelperSource) + [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"))
   Assert-StatusFixture ($healthSource -notmatch "ServerCertificateCustomValidationCallback|DangerousAcceptAnyServerCertificateValidator|SkipCertificateCheck") "The production probe must not install a certificate bypass."
