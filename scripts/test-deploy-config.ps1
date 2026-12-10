@@ -54,6 +54,36 @@ try {
   }
   Write-Host "PASS valid synthetic deployment configuration"
 
+  $version = "fixture-" + [Guid]::NewGuid().ToString("N")
+  $versionFixture = @($fixture | ForEach-Object {
+    if ($_ -like "REMOTEASSIST_VERSION=*") { "REMOTEASSIST_VERSION=$version" } else { $_ }
+  })
+  [System.IO.File]::WriteAllLines($envFile, $versionFixture, [System.Text.UTF8Encoding]::new($false))
+  $hadVersionEnvironment = Test-Path Env:REMOTEASSIST_VERSION
+  $previousVersionEnvironment = [Environment]::GetEnvironmentVariable("REMOTEASSIST_VERSION", "Process")
+  try {
+    Remove-Item Env:REMOTEASSIST_VERSION -ErrorAction SilentlyContinue
+    $composeFile = Join-Path $projectRoot "deploy\docker-compose.yml"
+    $renderedCompose = & docker compose --project-directory (Join-Path $projectRoot "deploy") --env-file $envFile -f $composeFile --profile maintenance config --format json 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "Could not render the synthetic server-version Compose configuration (exit $LASTEXITCODE)." }
+    $renderedConfig = ($renderedCompose -join "`n") | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    foreach ($serviceName in @("signaling", "signaling-migrate")) {
+      $buildArgs = $renderedConfig.services.$serviceName.build.args
+      $versionArgument = $buildArgs.PSObject.Properties | Where-Object { $_.Name -ceq "REMOTEASSIST_VERSION" } | Select-Object -First 1
+      if (!$versionArgument -or [string]$versionArgument.Value -cne $version) {
+        throw "The $serviceName image build must receive the same REMOTEASSIST_VERSION from the selected env file."
+      }
+    }
+    Write-Host "PASS signaling and migration images render the same REMOTEASSIST_VERSION"
+  } finally {
+    if ($hadVersionEnvironment) {
+      [Environment]::SetEnvironmentVariable("REMOTEASSIST_VERSION", $previousVersionEnvironment, "Process")
+    } else {
+      Remove-Item Env:REMOTEASSIST_VERSION -ErrorAction SilentlyContinue
+    }
+  }
+  [System.IO.File]::WriteAllLines($envFile, $fixture, [System.Text.UTF8Encoding]::new($false))
+
   $privateProxyFixture = @($fixture | ForEach-Object {
     if ($_ -like "TRUSTED_PROXY_CIDRS=*") {
       "TRUSTED_PROXY_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd12:3456:789a::/48"

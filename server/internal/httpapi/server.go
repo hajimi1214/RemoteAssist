@@ -24,6 +24,8 @@ import (
 	"remoteassist/server/internal/session"
 )
 
+var buildVersion = "development"
+
 type Server struct {
 	cfg          config.Config
 	store        *session.Store
@@ -81,6 +83,7 @@ func NewServer(cfg config.Config, store *session.Store, logger *slog.Logger, ide
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /api/v1/service/version", s.serviceVersion)
 	mux.HandleFunc("POST /api/v1/auth/register", s.authRegister)
 	mux.HandleFunc("POST /api/v1/auth/login", s.authLogin)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.authRefresh)
@@ -186,6 +189,14 @@ func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) serviceVersion(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.identity.Me(r.Context(), bearerToken(r)); err != nil {
+		writeIdentityError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"version": buildVersion})
 }
 
 func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {

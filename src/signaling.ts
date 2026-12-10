@@ -151,6 +151,19 @@ export class SignalingClient {
     return this.request("/api/v1/admin/status",{},accessToken);
   }
 
+  async serviceVersion(accessToken: string): Promise<string | null> {
+    try {
+      const body = await this.request<unknown>("/api/v1/service/version", {}, accessToken);
+      if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+      const version = (body as { version?: unknown }).version;
+      return typeof version === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version)
+        ? version
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   async registerDevice(accessToken: string, refreshToken: string, device: Pick<Device, "deviceName" | "deviceFingerprint" | "osName" | "appVersion">): Promise<Device> {
     const body = await this.request<{ device: Device }>("/api/v1/devices/register", {
       method: "POST",

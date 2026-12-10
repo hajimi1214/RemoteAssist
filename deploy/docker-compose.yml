@@ -24,6 +24,8 @@ services:
   signaling-migrate:
     build:
       context: ../server
+      args:
+        REMOTEASSIST_VERSION: ${REMOTEASSIST_VERSION:-local}
     image: remoteassist-signaling:${REMOTEASSIST_VERSION:-local}
     entrypoint: ["/signaling-migrate"]
     profiles: ["maintenance"]
@@ -47,6 +49,8 @@ services:
   signaling:
     build:
       context: ../server
+      args:
+        REMOTEASSIST_VERSION: ${REMOTEASSIST_VERSION:-local}
     image: remoteassist-signaling:${REMOTEASSIST_VERSION:-local}
     restart: unless-stopped
     read_only: true

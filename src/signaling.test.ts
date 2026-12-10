@@ -476,6 +476,67 @@ test("candidate health check rejects redirects instead of following them", async
   }
 });
 
+test("service version uses the authenticated, current-service endpoint", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ version: "0.15.1-alpha" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    assert.equal(await signaling.serviceVersion("current-access-token"), "0.15.1-alpha");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://assist.example.test/api/v1/service/version");
+    assert.equal(calls[0].init?.method, undefined);
+    assert.equal(new Headers(calls[0].init?.headers).get("Authorization"), "Bearer current-access-token");
+    assert.equal(new Headers(calls[0].init?.headers).has("Cookie"), false);
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("service version treats old, missing, invalid, and overlong values as unknown", async () => {
+  const originalFetch = globalThis.fetch;
+  const payloads: unknown[] = [
+    { status: "ok" },
+    {},
+    { version: null },
+    { version: 15 },
+    { version: "" },
+    { version: "   " },
+    { version: "<script>alert(1)</script>" },
+    { version: "bad\nversion" },
+    { version: "v".repeat(129) },
+  ];
+  let index = 0;
+  globalThis.fetch = async () => new Response(JSON.stringify(payloads[index++]), { status: 200 });
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    for (let i = 0; i < payloads.length; i++) {
+      assert.equal(await signaling.serviceVersion("access-token"), null, `payload ${i} should be unknown`);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("service version request failure is non-fatal and reported as unknown", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("unavailable", { status: 503 });
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    assert.equal(await signaling.serviceVersion("access-token"), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 for (const status of [307, 308]) {
   test(`signaling login rejects cross-origin ${status} redirects without forwarding credentials`, async () => {
     const originalFetch = globalThis.fetch;
