@@ -45,6 +45,7 @@ if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectNa
 $signalingContainer = & $docker.Source @composeArguments ps --quiet signaling
 if ($LASTEXITCODE -ne 0) { throw "Could not inspect the Compose signaling service (exit $LASTEXITCODE)." }
 if ($signalingContainer) {
+  Write-Warning "Stopping signaling interrupts active RemoteAssist sessions. Clients must create or join a new session after signaling is available again."
   & $docker.Source @composeArguments stop signaling
   if ($LASTEXITCODE -ne 0) { throw "Could not stop signaling before the PostgreSQL role upgrade (exit $LASTEXITCODE)." }
 }
