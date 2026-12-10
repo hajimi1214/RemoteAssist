@@ -29,6 +29,22 @@ function Assert-LogsFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
+function Assert-LogsJsonRecords([object[]]$Output, [string]$CaseName) {
+  Assert-LogsFixture ($Output.Count -gt 0) "$CaseName emitted no JSON log records."
+  $records = @()
+  foreach ($item in $Output) {
+    $jsonLine = [string]$item
+    try {
+      $record = ConvertFrom-Json -InputObject $jsonLine -ErrorAction Stop
+    } catch {
+      throw "$CaseName emitted a non-JSON output line: $jsonLine"
+    }
+    Assert-LogsFixture ($record -and $record.PSObject.Properties.Name -contains "line" -and $record.line -is [string]) "$CaseName JSON output must contain a string line property."
+    $records += $record
+  }
+  return $records
+}
+
 function Read-LogsFixtureCalls([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
   return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
@@ -42,13 +58,13 @@ function Invoke-LogsFixture([int]$EngineExit = 0, [int]$ComposeExit = 0, [hashta
   $env:REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
   $failure = $null
-  $output = @()
+  $output = New-Object 'System.Collections.Generic.List[object]'
   try {
-    $output = @(& $fixtureScript @Parameters *>&1)
+    & $fixtureScript @Parameters *>&1 | ForEach-Object { [void]$output.Add($_) }
   } catch {
     $failure = $_
   }
-  return @{ Failure = $failure; Output = $output; Calls = @(Read-LogsFixtureCalls $logPath) }
+  return @{ Failure = $failure; Output = $output.ToArray(); Calls = @(Read-LogsFixtureCalls $logPath) }
 }
 
 function Get-LogsFixturePhase($Call) {
@@ -203,6 +219,21 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   Write-Host "PASS default paths use Docker Compose logs with a bounded default tail"
   Write-Host "PASS log lines retain normal events while redacting database, TURN, JWT, refresh-token, and URL credentials"
 
+  $jsonResult = Invoke-LogsFixture -Parameters @{ Json = $true; Service = @("signaling"); Tail = 23; Since = "15m" }
+  Assert-LogsFixture ($null -eq $jsonResult.Failure) "Non-follow JSON logs failed unexpectedly."
+  $jsonCall = @($jsonResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+  Assert-LogsFixture ($jsonCall.Count -eq 1) "Non-follow JSON mode did not issue exactly one logs operation."
+  Assert-LogsCommand @($jsonCall[0].arguments) $defaultEnvPath $defaultComposePath "23" $false @("signaling") "Non-follow JSON logs" "15m"
+  $jsonRecords = @(Assert-LogsJsonRecords @($jsonResult.Output) "Non-follow JSON logs")
+  Assert-LogsFixture ($jsonRecords.Count -eq 6) "Non-follow JSON logs did not preserve each of the six synthetic Docker records."
+  Assert-LogsFixture (@($jsonRecords | Where-Object { $_.line -ceq "2026-12-10T00:00:00Z service=signaling event=started synthetic-log-line" }).Count -eq 1) "Non-follow JSON logs did not preserve ordinary log text in line."
+  $jsonText = [string]::Join("`n", [string[]]@($jsonRecords | ForEach-Object { $_.line }))
+  foreach ($secret in @("mock_db_pw_Q8m2N7v5", "mock_turn_secret_C4p9W2h6", "mock_jwt_secret_X7n3K5r8", "mock_refresh_token_M2v6J9q4", "mock_url_pw_A5k8R1t3")) {
+    Assert-LogsFixture (!$jsonText.Contains($secret)) "Non-follow JSON log records leaked a synthetic secret ($secret)."
+  }
+  Assert-LogsFixture ($jsonText.Contains("DATABASE_URL=[REDACTED]") -and $jsonText.Contains("TURN_SECRET=[REDACTED]") -and $jsonText.Contains("JWT_SECRET=[REDACTED]") -and $jsonText.Contains("REFRESH_TOKEN=[REDACTED]")) "Non-follow JSON log records did not preserve the existing redaction markers."
+  Write-Host "PASS -Json emits one parseable JSON record per sanitized Docker log line and preserves non-sensitive content"
+
   $customDirectory = Join-Path $fixtureDeploy "operator deployment"
   New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
   $customEnv = Join-Path $customDirectory "custom.env"
@@ -218,6 +249,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     Service = @("signaling", "coturn")
     Tail = 37
     Follow = $true
+    Json = $true
   }
   Assert-LogsFixture ($null -eq $customResult.Failure) "Custom-path followed logs failed unexpectedly."
   Assert-LogsFixture (($customResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Custom logs issued an unexpected Docker operation."
@@ -226,7 +258,11 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   $customCall = @($customResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
   Assert-LogsFixture ($customCall.Count -eq 1) "Custom invocation did not issue exactly one logs operation."
   Assert-LogsCommand @($customCall[0].arguments) $customEnvPath $customComposePath "37" $true @("signaling", "coturn") "Custom followed logs" $null "tenant_one"
-  Write-Host "PASS custom paths, service filters, tail count, and follow mode reach Compose"
+  $followJsonRecords = @(Assert-LogsJsonRecords @($customResult.Output) "Follow JSON logs")
+  Assert-LogsFixture ($followJsonRecords.Count -eq 6) "Follow JSON logs did not preserve each of the six synthetic Docker records."
+  $followJsonText = [string]::Join("`n", [string[]]@($followJsonRecords | ForEach-Object { $_.line }))
+  Assert-LogsFixture ($followJsonText.Contains("event=started synthetic-log-line") -and !$followJsonText.Contains("mock_turn_secret_C4p9W2h6")) "Follow JSON logs lost normal content or leaked a synthetic credential."
+  Write-Host "PASS custom paths, service filters, tail count, -Since, and -Follow remain intact with -Json"
 
   foreach ($sinceCase in @(
     @{ Name = "without follow"; Parameters = @{ Since = "30m"; ProjectName = "tenant_two" }; Follow = $false },
@@ -290,15 +326,18 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     Write-Host "PASS invalid tail count $invalidTail fails before Docker"
   }
 
-  $composeFailure = Invoke-LogsFixture -ComposeExit 23
+  $composeFailure = Invoke-LogsFixture -ComposeExit 23 -Parameters @{ Json = $true }
   Assert-LogsFixture ($null -ne $composeFailure.Failure) "A nonzero Compose logs result was reported as success."
   Assert-LogsFixture (($composeFailure.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Compose log failure issued unexpected follow-up operations."
   $composeFailureText = $composeFailure.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$composeFailure.Output)
   foreach ($secret in @("mock_db_pw_Q8m2N7v5", "mock_turn_secret_C4p9W2h6", "mock_jwt_secret_X7n3K5r8", "mock_refresh_token_M2v6J9q4", "mock_url_pw_A5k8R1t3", "mock_stderr_token_P3s7L0w2")) {
     Assert-LogsFixture (!$composeFailureText.Contains($secret)) "Failed Compose log diagnostics leaked a synthetic secret ($secret)."
   }
+  $failedJsonRecords = @(Assert-LogsJsonRecords @($composeFailure.Output) "Failed JSON logs")
+  $failedJsonText = [string]::Join("`n", [string[]]@($failedJsonRecords | ForEach-Object { $_.line }))
+  Assert-LogsFixture ($failedJsonText.Contains("synthetic compose failure token=[REDACTED]")) "Failed JSON logs did not sanitize the synthetic stderr error record."
   Write-Host "PASS Compose logs failure is propagated without additional Docker operations"
-  Write-Host "PASS nonzero Compose logs diagnostics remain sanitized"
+  Write-Host "PASS nonzero JSON Compose logs diagnostics remain parseable and sanitized"
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {

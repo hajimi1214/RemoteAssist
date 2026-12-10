@@ -7,7 +7,8 @@ param(
   [ValidateRange(1, 2147483647)]
   [int]$Tail = 200,
   [string]$Since,
-  [switch]$Follow
+  [switch]$Follow,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,11 +99,20 @@ function ConvertTo-SafeComposeLogLine([object]$Record) {
   return Protect-ComposeLogLine $line
 }
 
+function Write-SafeComposeLogRecord([object]$Record) {
+  $line = ConvertTo-SafeComposeLogLine $Record
+  if ($Json) {
+    Write-Output (ConvertTo-Json -InputObject ([ordered]@{ line = $line }) -Compress -Depth 3)
+  } else {
+    Write-Output $line
+  }
+}
+
 try {
   if ($Follow) {
     # Keep follow mode streaming; each line is sanitized as it arrives.
     docker @composeArguments 2>&1 | ForEach-Object {
-      Write-Output (ConvertTo-SafeComposeLogLine $_)
+      Write-SafeComposeLogRecord $_
     }
     $exitCode = $LASTEXITCODE
   } else {
@@ -110,7 +120,7 @@ try {
     $composeOutput = @(& docker @composeArguments 2>&1)
     $exitCode = $LASTEXITCODE
     foreach ($record in $composeOutput) {
-      Write-Output (ConvertTo-SafeComposeLogLine $record)
+      Write-SafeComposeLogRecord $record
     }
   }
 } catch {

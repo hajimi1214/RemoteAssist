@@ -255,6 +255,14 @@ Use `-Since` to limit logs to a recent relative duration. It accepts a positive 
 .\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Follow
 ```
 
+Add `-Json` for one compact JSON object per log line. Each object has a `line` field containing the same credential-redacted text as the normal output. JSON mode also works with `-Follow`, so records can be consumed as a JSON Lines stream:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -Tail 200 -Json -Follow
+```
+
+Without `-Json`, the helper keeps its existing plain-text output. Service selection, `-Tail`, and `-Since` apply the same way in either output mode.
+
 For a deployment with custom configuration files, pass both paths just as you do to the other self-hosted helpers. Relative paths are resolved from the repository root; absolute paths are also accepted:
 
 ```powershell
