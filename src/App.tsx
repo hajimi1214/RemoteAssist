@@ -34,6 +34,7 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
+import { bootstrapRetryDelay, isRetryableBootstrapFailure } from "./bootstrapRetry";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
   AuthStateGuard,
@@ -364,25 +365,31 @@ export function App() {
   useEffect(() => {
     if (!authLoaded || !auth) return;
     let cancelled = false;
-    const bootstrapEpoch = deviceRefreshEpochs.current.beginRequest();
+    let retryTimer: number | undefined;
+    let retryAttempt = 0;
+    const identityGeneration = authRef.identityGeneration;
+    const serviceAddress = readServiceAddress(signaling).address;
+    const isCurrentBootstrap = () => !cancelled && authRef.current === auth &&
+      authRef.identityGeneration === identityGeneration && readServiceAddress(signaling).address === serviceAddress;
     setUser(auth.user);
     setServiceStatus("Connecting");
     async function bootstrap() {
+      const bootstrapEpoch = deviceRefreshEpochs.current.beginRequest();
       try {
         let activeAuth = auth!;
         let me: User;
         try {
           me = await signaling.me(activeAuth.accessToken);
         } catch (err) {
-          if (cancelled) return;
+          if (!isCurrentBootstrap()) return;
           if (!(err instanceof SignalingHttpError) || err.status !== 401) throw err;
           try {
             activeAuth = await signaling.refresh(activeAuth.refreshToken);
-            if (!cancelled && authRef.current === auth) await setAuth(activeAuth);
+            if (isCurrentBootstrap()) await setAuth(activeAuth);
             return;
           } catch (refreshError) {
             if (refreshError instanceof SignalingHttpError && refreshError.status === 401) {
-              if (cancelled || authRef.current !== auth) return;
+              if (!isCurrentBootstrap()) return;
               clearAccountData(); setNotice("登录已过期，请重新登录后继续使用。");
               await setAuth(null);
               return;
@@ -390,13 +397,13 @@ export function App() {
             throw refreshError;
           }
         }
-        if (cancelled) return;
+        if (!isCurrentBootstrap()) return;
         setUser(me);
         let localInfo: Awaited<ReturnType<typeof localDeviceInfo>>;
         try {
           localInfo = await localDeviceInfo();
         } catch {
-          if (cancelled || authRef.current !== auth) return;
+          if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => {
             setServiceStatus("Disconnected");
             setError("无法保存这台设备的稳定身份，设备尚未注册。请检查应用存储权限后重试。");
@@ -404,8 +411,9 @@ export function App() {
           return;
         }
         if(!controllerOnly){try{localInfo.deviceName=await invoke<string>("local_device_name");}catch{}}
+        if (!isCurrentBootstrap()) return;
         const registered = await signaling.registerDevice(activeAuth.accessToken, activeAuth.refreshToken, localInfo);
-        if (cancelled || authRef.current !== auth) return;
+        if (!isCurrentBootstrap()) return;
         const registrationEpoch = deviceRefreshEpochs.current.beginRequest();
         try {
           localStorage.setItem("remoteassist.deviceId", registered.id);
@@ -419,27 +427,38 @@ export function App() {
         const listRequestEpoch = deviceRefreshEpochs.current.beginRequest();
         try {
           const listed = await signaling.devices(activeAuth.accessToken, registered.id);
-          if (cancelled || authRef.current !== auth) return;
+          if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
             setDevices(devicesAfterListRefreshSuccess(listed, registered));
             setServiceStatus("Connected");
           });
         } catch {
-          if (cancelled || authRef.current !== auth) return;
+          if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
             setDevices(previous => devicesAfterListRefreshFailure(previous, registered));
             setServiceStatus("Disconnected");
           });
         }
-      } catch {
-        if (!cancelled && authRef.current === auth) {
+      } catch (bootstrapError) {
+        if (isCurrentBootstrap()) {
           deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => setServiceStatus("Disconnected"));
+          const delay = isRetryableBootstrapFailure(bootstrapError) ? bootstrapRetryDelay(retryAttempt) : null;
+          if (delay !== null) {
+            retryAttempt += 1;
+            retryTimer = window.setTimeout(() => {
+              retryTimer = undefined;
+              if (!isCurrentBootstrap()) return;
+              setServiceStatus("Connecting");
+              void bootstrap();
+            }, delay);
+          }
         }
       }
     }
     void bootstrap();
     return () => {
       cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [auth, authLoaded, retry]);
 
