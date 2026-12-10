@@ -1,13 +1,21 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
-  [string]$ServerUrl
+  [string]$ServerUrl,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
+$script:lanEndpointFailureCategory = "check_failed"
 
+function Stop-LanEndpointCheck([string]$Category, [string]$Message) {
+  $script:lanEndpointFailureCategory = $Category
+  throw $Message
+}
+
+try {
 if ([string]::IsNullOrWhiteSpace($ServerUrl)) {
-  throw "ServerUrl must be an HTTPS origin."
+  Stop-LanEndpointCheck "invalid_url" "ServerUrl must be an HTTPS origin."
 }
 
 $serverAddress = $ServerUrl.Trim()
@@ -19,7 +27,7 @@ if ($serverAddress -notmatch '^https://[^/?#@]+/?$' -or
   $uri.AbsolutePath -cne "/" -or
   ![string]::IsNullOrEmpty($uri.Query) -or
   ![string]::IsNullOrEmpty($uri.Fragment)) {
-  throw "ServerUrl must be an HTTPS origin without credentials, path, query, or fragment."
+  Stop-LanEndpointCheck "invalid_url" "ServerUrl must be an HTTPS origin without credentials, path, query, or fragment."
 }
 
 $healthUrl = $uri.GetLeftPart([System.UriPartial]::Authority) + "/healthz"
@@ -40,6 +48,7 @@ try {
   $response = Invoke-WebRequest @request
 } catch {
   $exception = $_.Exception
+  $isTimeout = $false
   while ($null -ne $exception) {
     $httpResponse = $null
     try { $httpResponse = $exception.Response } catch { }
@@ -52,10 +61,10 @@ try {
         $statusCode = 0
         try { $statusCode = [int]$statusProperty.Value } catch { }
         if ($statusCode -ge 300 -and $statusCode -lt 400) {
-          throw ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $statusCode)
+          Stop-LanEndpointCheck "redirect" ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $statusCode)
         }
         if ($statusCode -ne 0) {
-          throw ("LAN HTTPS health check returned HTTP {0}; expected HTTP 200." -f $statusCode)
+          Stop-LanEndpointCheck ("http_status_{0}" -f $statusCode) ("LAN HTTPS health check returned HTTP {0}; expected HTTP 200." -f $statusCode)
         }
       }
     }
@@ -63,7 +72,12 @@ try {
     if ($exception -is [System.Security.Authentication.AuthenticationException] -or
       ($exception -is [System.Net.WebException] -and
         $exception.Status -in @([System.Net.WebExceptionStatus]::TrustFailure, [System.Net.WebExceptionStatus]::SecureChannelFailure))) {
-      throw "TLS certificate validation failed. Check that this PC trusts the LAN CA and that the server certificate matches its address."
+      Stop-LanEndpointCheck "tls_validation" "TLS certificate validation failed. Check that this PC trusts the LAN CA and that the server certificate matches its address."
+    }
+    if ($exception -is [System.TimeoutException] -or
+      $exception -is [System.Threading.Tasks.TaskCanceledException] -or
+      ($exception -is [System.Net.WebException] -and $exception.Status -eq [System.Net.WebExceptionStatus]::Timeout)) {
+      $isTimeout = $true
     }
     $exception = $exception.InnerException
   }
@@ -82,34 +96,43 @@ try {
       } catch { }
     }
     if ($redirectStatusCode -ge 300 -and $redirectStatusCode -lt 400) {
-      throw ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $redirectStatusCode)
+      Stop-LanEndpointCheck "redirect" ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $redirectStatusCode)
     }
-    throw "LAN HTTPS endpoint redirected the health check; redirects are not followed."
+    Stop-LanEndpointCheck "redirect" "LAN HTTPS endpoint redirected the health check; redirects are not followed."
   }
-  if ($_.Exception -is [System.TimeoutException] -or $_.Exception -is [System.Net.WebException] -and $_.Exception.Status -eq [System.Net.WebExceptionStatus]::Timeout) {
-    throw "LAN HTTPS health check timed out after 10 seconds."
+  if ($isTimeout) {
+    Stop-LanEndpointCheck "timeout" "LAN HTTPS health check timed out after 10 seconds."
   }
-  throw "Could not reach the LAN HTTPS health endpoint. Check the server address, service, and LAN connectivity."
+  Stop-LanEndpointCheck "connection_failed" "Could not reach the LAN HTTPS health endpoint. Check the server address, service, and LAN connectivity."
 }
 
 $statusCode = 0
 try { $statusCode = [int]$response.StatusCode } catch { }
 if ($statusCode -ge 300 -and $statusCode -lt 400) {
-  throw ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $statusCode)
+  Stop-LanEndpointCheck "redirect" ("LAN HTTPS endpoint redirected the health check (HTTP {0}); redirects are not followed." -f $statusCode)
 }
 if ($statusCode -ne 200) {
-  throw ("LAN HTTPS health check returned HTTP {0}; expected HTTP 200." -f $statusCode)
+  Stop-LanEndpointCheck ("http_status_{0}" -f $statusCode) ("LAN HTTPS health check returned HTTP {0}; expected HTTP 200." -f $statusCode)
 }
 
 $healthDocument = $null
 try {
   $healthDocument = ConvertFrom-Json -InputObject ([string]$response.Content) -ErrorAction Stop
 } catch {
-  throw 'LAN HTTPS health check returned invalid JSON; expected {"status":"ok"}.'
+  Stop-LanEndpointCheck "invalid_json" 'LAN HTTPS health check returned invalid JSON; expected {"status":"ok"}.'
 }
 $statusProperty = if ($null -ne $healthDocument) { $healthDocument.PSObject.Properties["status"] } else { $null }
 if ($healthDocument -is [System.Array] -or $null -eq $statusProperty -or $statusProperty.Value -isnot [string] -or [string]$statusProperty.Value -cne "ok") {
-  throw 'LAN HTTPS health check returned an unexpected JSON status; expected status "ok".'
+  Stop-LanEndpointCheck "unexpected_status" 'LAN HTTPS health check returned an unexpected JSON status; expected status "ok".'
 }
 
+if ($Json) {
+  [ordered]@{ status = "HEALTHY"; healthy = $true; error = $null } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  return
+}
 Write-Output "PASS: anonymous HTTPS health check returned HTTP 200 with JSON status=ok. This verifies TLS and the service health endpoint only; it does not verify client authentication, LAN peer reachability, or remote desktop connectivity."
+} catch {
+  if (!$Json) { throw }
+  [ordered]@{ status = "ERROR"; healthy = $false; error = $script:lanEndpointFailureCategory } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  exit 1
+}

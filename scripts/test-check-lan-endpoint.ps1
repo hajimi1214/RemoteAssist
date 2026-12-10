@@ -4,12 +4,22 @@ $sourceScript = Join-Path $PSScriptRoot "check-lan-endpoint.ps1"
 if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) {
   throw "The LAN endpoint check entry point is missing: $sourceScript"
 }
+$sourceText = [System.IO.File]::ReadAllText($sourceScript)
 
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-lan-endpoint-test-" + [Guid]::NewGuid().ToString("N"))
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureScript = Join-Path $fixtureScripts "check-lan-endpoint.ps1"
+$jsonFixtureScript = Join-Path $fixtureScripts "invoke-json-check.ps1"
 $logPath = Join-Path $fixtureRoot "requests.jsonl"
 $scenarioName = "REMOTEASSIST_LAN_ENDPOINT_SCENARIO"
+$jsonEnvironmentNames = @(
+  "REMOTEASSIST_LAN_ENDPOINT_JSON_LOG",
+  "REMOTEASSIST_LAN_ENDPOINT_JSON_URL"
+)
+$previousJsonEnvironment = @{}
+foreach ($name in $jsonEnvironmentNames) {
+  $previousJsonEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
 $oldInvokeWebRequest = Get-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
 $previousScenario = [Environment]::GetEnvironmentVariable($scenarioName, "Process")
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
@@ -25,9 +35,59 @@ function Read-LanEndpointRequests([string]$Path) {
   })
 }
 
-function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "https://lan.example:8443", [string]$MethodName = "Check") {
+function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "https://lan.example:8443", [string]$MethodName = "Check", [switch]$Json) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   [Environment]::SetEnvironmentVariable($scenarioName, $Scenario, "Process")
+  if ($Json) {
+    $mockBody = (Get-Item Function:\Invoke-WebRequest).ScriptBlock.ToString()
+    $workerPreamble = @'
+$ServerUrl = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_URL", "Process")
+$Json = $true
+$logPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_LOG", "Process")
+$scenarioName = "REMOTEASSIST_LAN_ENDPOINT_SCENARIO"
+function global:Invoke-WebRequest {
+'@
+    $productionBodyMarker = '$ErrorActionPreference = "Stop"'
+    $productionBodyOffset = $sourceText.IndexOf($productionBodyMarker, [StringComparison]::Ordinal)
+    Assert-LanEndpointFixture ($productionBodyOffset -ge 0) "The LAN endpoint checker no longer has its expected script body marker."
+    $productionBody = $sourceText.Substring($productionBodyOffset)
+    $workerSource = $workerPreamble + "`r`n" + $mockBody + "`r`n}`r`n" + $productionBody
+    [System.IO.File]::WriteAllText($jsonFixtureScript, $workerSource, [System.Text.UTF8Encoding]::new($false))
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_SCENARIO", $Scenario, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_LOG", $logPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_URL", $ServerUrl, "Process")
+
+    $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+    $shellPath = Join-Path $PSHOME $shellName
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $shellPath
+    $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$jsonFixtureScript`""
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+      if (!$process.Start()) { throw "Could not start the offline JSON fixture process." }
+      $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+      $stderrTask = $process.StandardError.ReadToEndAsync()
+      $finished = $process.WaitForExit(15000)
+      if (!$finished) { try { $process.Kill() } catch { } }
+      $stdout = $stdoutTask.GetAwaiter().GetResult()
+      $stderr = $stderrTask.GetAwaiter().GetResult()
+      return @{
+        ExitCode = if ($finished) { $process.ExitCode } else { $null }
+        TimedOut = !$finished
+        Stdout = $stdout
+        Stderr = $stderr
+        Requests = @(Read-LanEndpointRequests $logPath)
+      }
+    } finally {
+      $process.Dispose()
+    }
+  }
+
   $failure = $null
   $output = @()
   try {
@@ -39,6 +99,26 @@ function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "http
   $transcript = [string]::Join("`n", [string[]]$output)
   if ($failure) { $transcript += "`n" + [string]$failure.Exception.Message }
   return @{ Failure = $failure; Output = $output; Requests = $requests; Transcript = $transcript }
+}
+
+function Assert-LanEndpointJsonResult($Result, [string]$Status, [bool]$Healthy, [int]$ExitCode, [string]$ErrorCategory = $null) {
+  Assert-LanEndpointFixture (!$Result.TimedOut) "The JSON fixture process exceeded its 15-second local bound."
+  Assert-LanEndpointFixture ($Result.ExitCode -eq $ExitCode) "Expected JSON checker exit $ExitCode, got $($Result.ExitCode). stderr=$($Result.Stderr)"
+  Assert-LanEndpointFixture ([string]::IsNullOrWhiteSpace($Result.Stderr)) "JSON checker wrote unexpected stderr: $($Result.Stderr)"
+  $text = ([string]$Result.Stdout).Trim()
+  Assert-LanEndpointFixture (![string]::IsNullOrWhiteSpace($text) -and $text -notmatch '[\r\n]') "JSON mode must write exactly one JSON line. stdout=$($Result.Stdout)"
+  try { $document = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { throw "JSON mode did not produce one parseable document: $text" }
+  Assert-LanEndpointFixture ($document.status -ceq $Status) "Expected JSON status '$Status', got '$($document.status)'."
+  Assert-LanEndpointFixture ($document.healthy -eq $Healthy) "Expected JSON healthy=$Healthy, got '$($document.healthy)'."
+  if ($Healthy) {
+    Assert-LanEndpointFixture ($null -eq $document.error) "Healthy JSON must have error=null."
+  } elseif ($ErrorCategory) {
+    Assert-LanEndpointFixture ($document.error -ceq $ErrorCategory) "Expected fixed error '$ErrorCategory', got '$($document.error)'."
+  }
+  foreach ($sensitiveValue in @("https://lan.example:8443", "https://elsewhere.invalid/", "synthetic-untrusted-response-body", "synthetic-sensitive-health-response-31ef", "Synthetic TLS trust failure", "Synthetic request timeout", "synthetic-private-exception-31ef", "synthetic-user")) {
+    Assert-LanEndpointFixture (!$text.Contains($sensitiveValue)) "JSON output leaked '$sensitiveValue'."
+  }
+  return $document
 }
 
 function Assert-LanEndpointRequest($Result, [string]$ExpectedUri, [string]$CaseName) {
@@ -90,15 +170,15 @@ function global:Invoke-WebRequest {
     "success" { return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"ok"}'; Headers = @{}; BaseResponse = $null } }
     "degraded" { return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"degraded"}'; Headers = @{}; BaseResponse = $null } }
     "malformed" { return [pscustomobject]@{ StatusCode = 200; Content = "synthetic-untrusted-response-body"; Headers = @{}; BaseResponse = $null } }
-    "unavailable" { return [pscustomobject]@{ StatusCode = 503; Content = "unavailable"; Headers = @{}; BaseResponse = $null } }
+    "unavailable" { return [pscustomobject]@{ StatusCode = 503; Content = "synthetic-sensitive-health-response-31ef"; Headers = @{}; BaseResponse = $null } }
     "redirect" {
-      $response = [pscustomobject]@{ StatusCode = 302; Content = "redirect"; Headers = @{ Location = "https://elsewhere.invalid/" }; BaseResponse = $null }
-      $exception = [System.Net.WebException]::new("Synthetic redirect")
+      $response = [pscustomobject]@{ StatusCode = 302; Content = "synthetic-sensitive-health-response-31ef"; Headers = @{ Location = "https://elsewhere.invalid/" }; BaseResponse = $null }
+      $exception = [System.Net.WebException]::new("Synthetic redirect synthetic-private-exception-31ef")
       $exception.Data["Response"] = $response
       throw $exception
     }
-    "tls" { throw [System.Security.Authentication.AuthenticationException]::new("Synthetic TLS trust failure") }
-    "timeout" { throw [System.TimeoutException]::new("Synthetic request timeout") }
+    "tls" { throw [System.Security.Authentication.AuthenticationException]::new("Synthetic TLS trust failure synthetic-private-exception-31ef") }
+    "timeout" { throw [System.TimeoutException]::new("Synthetic request timeout synthetic-private-exception-31ef") }
     "connect" { throw [System.Net.WebException]::new("Synthetic connection failure") }
     default { throw "Unknown synthetic LAN endpoint scenario." }
   }
@@ -114,6 +194,36 @@ try {
   Assert-LanEndpointRequest $success "https://lan.example:8443/healthz" "HTTP 200"
   Assert-LanEndpointFixture (!$success.Requests[0].CredentialSupplied -and !$success.Requests[0].UseDefaultCredentials) "The health request must not use credentials."
   Write-Host "PASS HTTP 200 with JSON status ok is accepted with one anonymous bounded HTTPS GET"
+
+  $jsonSuccess = Invoke-LanEndpointFixture -Scenario "success" -Json
+  $jsonSuccessDocument = Assert-LanEndpointJsonResult $jsonSuccess "HEALTHY" $true 0
+  Assert-LanEndpointRequest $jsonSuccess "https://lan.example:8443/healthz" "JSON HTTP 200"
+  Assert-LanEndpointFixture (!$jsonSuccess.Requests[0].CredentialSupplied -and !$jsonSuccess.Requests[0].UseDefaultCredentials) "JSON health request must not use credentials."
+  Write-Host "PASS JSON health success is one anonymous bounded HTTPS GET"
+
+  foreach ($case in @(
+    @{ Name = "degraded JSON status"; Scenario = "degraded"; Error = "unexpected_status" },
+    @{ Name = "malformed JSON body"; Scenario = "malformed"; Error = "invalid_json" },
+    @{ Name = "HTTP 503"; Scenario = "unavailable"; Error = ("http_status_" + "503") },
+    @{ Name = "redirect"; Scenario = "redirect"; Error = "redirect" },
+    @{ Name = "TLS validation failure"; Scenario = "tls"; Error = "tls_validation" },
+    @{ Name = "connection failure"; Scenario = "connect"; Error = "connection_failed" }
+  )) {
+    $jsonFailure = Invoke-LanEndpointFixture -Scenario $case.Scenario -Json
+    $jsonDocument = Assert-LanEndpointJsonResult $jsonFailure "ERROR" $false 1 $case.Error
+    Assert-LanEndpointRequest $jsonFailure "https://lan.example:8443/healthz" $case.Name
+    Write-Host "PASS JSON $($case.Name) returns fixed category '$($case.Error)'"
+  }
+
+  $jsonInvalidUrl = Invoke-LanEndpointFixture -Scenario "success" -ServerUrl "https://synthetic-user@lan.example:8443" -Json
+  $null = Assert-LanEndpointJsonResult $jsonInvalidUrl "ERROR" $false 1 "invalid_url"
+  Assert-LanEndpointFixture ($jsonInvalidUrl.Requests.Count -eq 0) "An invalid JSON-mode URL must be rejected before network access."
+  Write-Host "PASS JSON invalid URL is sanitized and rejected before network access"
+
+  $jsonTimeout = Invoke-LanEndpointFixture -Scenario "timeout" -Json
+  $null = Assert-LanEndpointJsonResult $jsonTimeout "ERROR" $false 1 "timeout"
+  Assert-LanEndpointRequest $jsonTimeout "https://lan.example:8443/healthz" "JSON timeout"
+  Write-Host "PASS JSON timeout maps to a fixed category"
 
   foreach ($case in @(
     @{ Name = "degraded JSON status"; Scenario = "degraded" },
@@ -169,6 +279,9 @@ try {
   }
 } finally {
   [Environment]::SetEnvironmentVariable($scenarioName, $previousScenario, "Process")
+  foreach ($name in $jsonEnvironmentNames) {
+    [Environment]::SetEnvironmentVariable($name, $previousJsonEnvironment[$name], "Process")
+  }
   $global:LASTEXITCODE = $previousLastExitCode
   if ($oldInvokeWebRequest) {
     Set-Item -LiteralPath Function:\Invoke-WebRequest -Value $oldInvokeWebRequest.ScriptBlock
