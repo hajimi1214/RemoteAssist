@@ -2,80 +2,133 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$CertificatePath,
   [Parameter(Mandatory = $true)]
-  [string]$ExpectedSha256
+  [string]$ExpectedSha256,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 
+$trustResult = [ordered]@{
+  status = "ERROR"
+  healthy = $false
+  fingerprintMatched = $null
+  isCa = $null
+  notBeforeUtc = $null
+  notAfterUtc = $null
+  remainingSeconds = $null
+  expiringSoon = $null
+  trustedInCurrentUserRoot = $null
+  warning = $null
+  error = $null
+}
+
+function Stop-TrustPreflight([string]$TextMessage, [string]$JsonMessage) {
+  if ($Json) {
+    $trustResult.status = "ERROR"
+    $trustResult.healthy = $false
+    $trustResult.error = $JsonMessage
+    Write-Output (ConvertTo-Json -InputObject $trustResult -Depth 4 -Compress)
+    throw $JsonMessage
+  }
+  throw $TextMessage
+}
+
 if ([string]::IsNullOrWhiteSpace($CertificatePath)) {
-  throw "CertificatePath must name a public LAN CA certificate file."
+  Stop-TrustPreflight "CertificatePath must name a public LAN CA certificate file." "CertificatePath must name a certificate file."
 }
 
 if ([string]::IsNullOrWhiteSpace($ExpectedSha256) -or $ExpectedSha256 -notmatch '^[0-9a-fA-F: \t\r\n]+$') {
-  throw "ExpectedSha256 must contain only a 64-character SHA-256 fingerprint (spaces and colons are allowed)."
+  Stop-TrustPreflight "ExpectedSha256 must contain only a 64-character SHA-256 fingerprint (spaces and colons are allowed)." "ExpectedSha256 must contain a SHA-256 fingerprint."
 }
 $expectedFingerprint = $ExpectedSha256 -replace '[:\s]', ''
 if ($expectedFingerprint.Length -ne 64) {
-  throw "ExpectedSha256 must contain exactly 64 hexadecimal characters after separators are removed."
+  Stop-TrustPreflight "ExpectedSha256 must contain exactly 64 hexadecimal characters after separators are removed." "ExpectedSha256 must contain exactly 64 hexadecimal characters after separators are removed."
 }
 $expectedFingerprint = $expectedFingerprint.ToLowerInvariant()
 
 if (!(Test-Path -LiteralPath $CertificatePath -PathType Leaf)) {
-  throw "LAN CA certificate file was not found: $CertificatePath"
+  Stop-TrustPreflight "LAN CA certificate file was not found: $CertificatePath" "LAN CA certificate file was not found."
 }
 
 try {
   $actualFingerprint = (Get-FileHash -LiteralPath $CertificatePath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
 } catch {
-  throw "Could not read the LAN CA certificate file for SHA-256 verification."
+  Stop-TrustPreflight "Could not read the LAN CA certificate file for SHA-256 verification." "Could not read the LAN CA certificate file for SHA-256 verification."
 }
 
 if ($actualFingerprint -cne $expectedFingerprint) {
-  throw "LAN CA SHA-256 fingerprint mismatch; the certificate was not checked against the trusted-root store."
+  $trustResult.fingerprintMatched = $false
+  Stop-TrustPreflight "LAN CA SHA-256 fingerprint mismatch; the certificate was not checked against the trusted-root store." "LAN CA SHA-256 fingerprint mismatch; trusted-root status was not checked."
 }
+$trustResult.fingerprintMatched = $true
 
 try {
   $certificate = Get-PfxCertificate -FilePath $CertificatePath -ErrorAction Stop
 } catch {
-  throw "The LAN CA certificate file could not be parsed."
+  Stop-TrustPreflight "The LAN CA certificate file could not be parsed." "The LAN CA certificate file could not be parsed."
 }
 if ($null -eq $certificate) {
-  throw "The LAN CA certificate file could not be parsed."
+  Stop-TrustPreflight "The LAN CA certificate file could not be parsed." "The LAN CA certificate file could not be parsed."
 }
 
 $basicConstraints = @($certificate.Extensions | Where-Object {
   $_ -is [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]
 } | Select-Object -First 1)
 if (!$basicConstraints.Count -or !$basicConstraints[0].CertificateAuthority) {
-  throw "The certificate does not contain a CA Basic Constraints extension."
+  $trustResult.isCa = $false
+  Stop-TrustPreflight "The certificate does not contain a CA Basic Constraints extension." "The certificate is not a CA."
 }
+$trustResult.isCa = $true
 
 $now = Get-Date
 $notBefore = [datetime]$certificate.NotBefore
 $notAfter = [datetime]$certificate.NotAfter
+$invariantCulture = [System.Globalization.CultureInfo]::InvariantCulture
+$trustResult.notBeforeUtc = $notBefore.ToUniversalTime().ToString("o", $invariantCulture)
+$trustResult.notAfterUtc = $notAfter.ToUniversalTime().ToString("o", $invariantCulture)
+$remaining = $notAfter - $now
+if ($remaining.TotalSeconds -ge 0) {
+  $trustResult.remainingSeconds = [long][math]::Floor($remaining.TotalSeconds)
+  $trustResult.expiringSoon = $remaining.TotalHours -le 48
+}
 if ($notBefore -gt $now) {
-  throw "The LAN CA certificate is not yet valid (NotBefore: $($notBefore.ToString('o')))."
+  Stop-TrustPreflight "The LAN CA certificate is not yet valid (NotBefore: $($notBefore.ToString('o')))." "The LAN CA certificate is not yet valid."
 }
 if ($notAfter -lt $now) {
-  throw "The LAN CA certificate has expired (NotAfter: $($notAfter.ToString('o')))."
+  $trustResult.remainingSeconds = 0
+  $trustResult.expiringSoon = $null
+  Stop-TrustPreflight "The LAN CA certificate has expired (NotAfter: $($notAfter.ToString('o')))." "The LAN CA certificate has expired."
 }
 
 try {
   $trustedRoots = @(Get-ChildItem -LiteralPath "Cert:\CurrentUser\Root" -ErrorAction Stop)
 } catch {
-  throw "Could not read the current user's trusted-root certificate store."
+  Stop-TrustPreflight "Could not read the current user's trusted-root certificate store." "Could not read the current user's trusted-root certificate store."
 }
 $certificateThumbprint = [string]$certificate.Thumbprint
 $isInstalled = @($trustedRoots | Where-Object {
   [string]::Equals([string]$_.Thumbprint, $certificateThumbprint, [System.StringComparison]::OrdinalIgnoreCase)
 }).Count -gt 0
+$trustResult.trustedInCurrentUserRoot = $isInstalled
+
+if ($Json) {
+  $trustResult.status = if ($trustResult.expiringSoon -or !$isInstalled) { "WARNING" } else { "OK" }
+  $trustResult.healthy = $true
+  $warnings = @()
+  if ($trustResult.expiringSoon) {
+    $warnings += "The LAN CA expires within 48 hours. Regenerate it and redistribute the public CA to clients."
+  }
+  if (!$isInstalled) { $warnings += "The CA is not installed for this user; follow the runbook to import it manually if appropriate." }
+  if ($warnings.Count -gt 0) { $trustResult.warning = [string]::Join(" ", [string[]]$warnings) }
+  Write-Output (ConvertTo-Json -InputObject $trustResult -Depth 4 -Compress)
+  return
+}
 
 Write-Output "LAN client CA trust preflight (read-only)"
 Write-Output "Expected SHA-256 fingerprint: MATCH"
 Write-Output "Certificate is a CA: YES"
-$notAfterText = $notAfter.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+$notAfterText = $notAfter.ToString('yyyy-MM-dd HH:mm:ss', $invariantCulture)
 Write-Output "Certificate NotAfter (local): $notAfterText"
-$remaining = $notAfter - $now
 $remainingDays = [math]::Floor($remaining.TotalDays)
 $remainingRemainderHours = [math]::Floor($remaining.TotalHours % 24)
 Write-Output ("Certificate time remaining: {0} days {1} hours" -f $remainingDays, $remainingRemainderHours)

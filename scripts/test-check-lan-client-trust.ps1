@@ -84,21 +84,30 @@ function Invoke-LanTrustCheck {
   param(
     [hashtable]$Mock,
     [string]$Path,
-    [string]$ExpectedFingerprint
+    [string]$ExpectedFingerprint,
+    [switch]$Json
   )
   $global:lanTrustMock = $Mock
-  $output = @()
+  $captured = [System.Collections.Generic.List[object]]::new()
   $failure = $null
+  $arguments = @{ CertificatePath = $Path; ExpectedSha256 = $ExpectedFingerprint }
+  if ($Json) { $arguments.Json = $true }
   try {
-    $output = @(& $trustScript -CertificatePath $Path -ExpectedSha256 $ExpectedFingerprint 2>&1)
+    & $trustScript @arguments 2>&1 | ForEach-Object { [void]$captured.Add($_) }
   } catch {
     $failure = $_.Exception.Message
   }
+  $output = (($captured | ForEach-Object { [string]$_ }) -join "`n")
+  $jsonDocument = $null
+  if ($Json -and $output) {
+    try { $jsonDocument = $output | ConvertFrom-Json -ErrorAction Stop } catch { }
+  }
   [pscustomobject]@{
-    Output = (($output | ForEach-Object { [string]$_ }) -join "`n")
+    Output = $output
     Failure = $failure
     Calls = @($Mock.Calls)
     StorePath = $Mock.StorePath
+    JsonDocument = $jsonDocument
   }
 }
 
@@ -237,6 +246,60 @@ try {
   Assert-LanTrustFixture ($missingPath.Failure -match "certificate file was not found") "A missing CA file was not rejected before hashing."
   Assert-LanTrustFixture ($missingPath.Calls.Count -eq 0) "Missing certificate file reached mocked certificate/store operations."
   Write-Host "PASS missing certificate file is reported before fingerprint or store checks"
+
+  $jsonHealthyMock = New-LanTrustMock -Installed $true -NotAfter (Get-Date).AddHours(72)
+  $jsonHealthy = Invoke-LanTrustCheck $jsonHealthyMock $temporaryCertificatePath $fingerprint -Json
+  $jsonHealthyDocument = $jsonHealthy.JsonDocument
+  Assert-LanTrustFixture ($null -eq $jsonHealthy.Failure -and $null -ne $jsonHealthyDocument) "A matching valid CA did not return one parseable JSON document: $($jsonHealthy.Output); failure=$($jsonHealthy.Failure)"
+  Assert-LanTrustFixture ($jsonHealthyDocument.status -ceq "OK" -and $jsonHealthyDocument.healthy -eq $true -and $jsonHealthyDocument.fingerprintMatched -eq $true -and $jsonHealthyDocument.isCa -eq $true) "Healthy JSON omitted or misreported status, fingerprint, or CA identity. Output=$($jsonHealthy.Output)"
+  $validUtcTimes = $jsonHealthyDocument.notBeforeUtc -is [datetime] -and $jsonHealthyDocument.notAfterUtc -is [datetime] -and $jsonHealthyDocument.notBeforeUtc.Kind -eq [DateTimeKind]::Utc -and $jsonHealthyDocument.notAfterUtc.Kind -eq [DateTimeKind]::Utc
+  $validRemaining = [long]$jsonHealthyDocument.remainingSeconds -ge (71 * 3600) -and [long]$jsonHealthyDocument.remainingSeconds -le (73 * 3600)
+  Assert-LanTrustFixture ($validUtcTimes -and $validRemaining -and $jsonHealthyDocument.expiringSoon -eq $false) "Healthy JSON omitted UTC validity/remaining-time fields or reported the wrong expiry boundary. UTC=$validUtcTimes; seconds=$($jsonHealthyDocument.remainingSeconds); remaining=$validRemaining; soon=$($jsonHealthyDocument.expiringSoon). Output=$($jsonHealthy.Output)"
+  Assert-LanTrustFixture ($jsonHealthyDocument.trustedInCurrentUserRoot -eq $true -and $null -eq $jsonHealthyDocument.warning -and $null -eq $jsonHealthyDocument.error) "Healthy JSON misreported current-user trust or warning/error fields. Output=$($jsonHealthy.Output)"
+  Assert-Calls $jsonHealthy.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "healthy JSON CA"
+  Assert-NoTrustWrites $jsonHealthy.Calls
+  Write-Host "PASS -Json reports matching CA fingerprint, UTC validity, remaining time and trusted-root state"
+
+  $jsonNearExpiryMock = New-LanTrustMock -Installed $true -NotAfter (Get-Date).AddHours(47)
+  $jsonNearExpiry = Invoke-LanTrustCheck $jsonNearExpiryMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -eq $jsonNearExpiry.Failure -and $null -ne $jsonNearExpiry.JsonDocument -and $jsonNearExpiry.JsonDocument.status -ceq "WARNING" -and $jsonNearExpiry.JsonDocument.healthy -eq $true -and $jsonNearExpiry.JsonDocument.expiringSoon -eq $true -and $jsonNearExpiry.JsonDocument.warning -match "48 hours") "A valid CA within 48 hours did not return a healthy expiry warning JSON result. Output=$($jsonNearExpiry.Output)"
+  Assert-NoTrustWrites $jsonNearExpiry.Calls
+  Write-Host "PASS -Json reports a healthy warning for a valid CA with 47 hours remaining"
+
+  $jsonOver48Mock = New-LanTrustMock -Installed $true -NotAfter (Get-Date).AddHours(49)
+  $jsonOver48 = Invoke-LanTrustCheck $jsonOver48Mock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -eq $jsonOver48.Failure -and $null -ne $jsonOver48.JsonDocument -and $jsonOver48.JsonDocument.status -ceq "OK" -and $jsonOver48.JsonDocument.expiringSoon -eq $false -and $null -eq $jsonOver48.JsonDocument.warning) "A CA with more than 48 hours remaining received an incorrect JSON warning. Output=$($jsonOver48.Output)"
+  Assert-NoTrustWrites $jsonOver48.Calls
+  Write-Host "PASS -Json does not warn when a valid CA has more than 48 hours remaining"
+
+  $jsonNotInstalledMock = New-LanTrustMock -Installed $false -NotAfter (Get-Date).AddDays(3)
+  $jsonNotInstalled = Invoke-LanTrustCheck $jsonNotInstalledMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -eq $jsonNotInstalled.Failure -and $null -ne $jsonNotInstalled.JsonDocument -and $jsonNotInstalled.JsonDocument.status -ceq "WARNING" -and $jsonNotInstalled.JsonDocument.healthy -eq $true -and $jsonNotInstalled.JsonDocument.trustedInCurrentUserRoot -eq $false -and $jsonNotInstalled.JsonDocument.warning -match "not installed") "A valid uninstalled CA must remain healthy but return WARNING with actionable manual-import guidance. Output=$($jsonNotInstalled.Output)"
+  Assert-Calls $jsonNotInstalled.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "uninstalled JSON CA"
+  Assert-NoTrustWrites $jsonNotInstalled.Calls
+  Write-Host "PASS -Json keeps an uninstalled but valid CA healthy and directs manual import"
+
+  $jsonNonCaMock = New-LanTrustMock -IsCa $false
+  $jsonNonCa = Invoke-LanTrustCheck $jsonNonCaMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -ne $jsonNonCa.Failure -and $null -ne $jsonNonCa.JsonDocument -and $jsonNonCa.JsonDocument.status -ceq "ERROR" -and $jsonNonCa.JsonDocument.healthy -eq $false -and $jsonNonCa.JsonDocument.fingerprintMatched -eq $true -and $jsonNonCa.JsonDocument.isCa -eq $false) "Non-CA input did not report its known failing state in JSON. Output=$($jsonNonCa.Output)"
+  Assert-LanTrustFixture ($null -eq $jsonNonCa.JsonDocument.notBeforeUtc -and $null -eq $jsonNonCa.JsonDocument.notAfterUtc -and $null -eq $jsonNonCa.JsonDocument.remainingSeconds -and $null -eq $jsonNonCa.JsonDocument.trustedInCurrentUserRoot) "Non-CA JSON fabricated validity, remaining-time, or trust fields that were never checked. Output=$($jsonNonCa.Output)"
+  Assert-Calls $jsonNonCa.Calls @("Get-FileHash", "Get-PfxCertificate") "JSON non-CA input"
+  Assert-NoTrustWrites $jsonNonCa.Calls
+  Write-Host "PASS non-CA ERROR JSON keeps validity and trust fields unknown and skips store access"
+
+  $jsonMismatchMock = New-LanTrustMock
+  $jsonMismatch = Invoke-LanTrustCheck $jsonMismatchMock $temporaryCertificatePath ("CD" * 32) -Json
+  Assert-LanTrustFixture ($null -ne $jsonMismatch.Failure -and $null -ne $jsonMismatch.JsonDocument -and $jsonMismatch.JsonDocument.status -ceq "ERROR" -and $jsonMismatch.JsonDocument.healthy -eq $false -and $jsonMismatch.JsonDocument.fingerprintMatched -eq $false -and $null -eq $jsonMismatch.JsonDocument.trustedInCurrentUserRoot) "Fingerprint mismatch did not return a failing ERROR JSON document with unknown store state. Output=$($jsonMismatch.Output); failure=$($jsonMismatch.Failure)"
+  Assert-Calls $jsonMismatch.Calls @("Get-FileHash") "JSON fingerprint mismatch"
+  Assert-NoTrustWrites $jsonMismatch.Calls
+  Write-Host "PASS fingerprint mismatch emits ERROR JSON before any certificate/store trust inspection"
+
+  $jsonExpiredMock = New-LanTrustMock -NotBefore (Get-Date).AddDays(-10) -NotAfter (Get-Date).AddDays(-1)
+  $jsonExpired = Invoke-LanTrustCheck $jsonExpiredMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -ne $jsonExpired.Failure -and $null -ne $jsonExpired.JsonDocument -and $jsonExpired.JsonDocument.status -ceq "ERROR" -and $jsonExpired.JsonDocument.healthy -eq $false -and $jsonExpired.JsonDocument.fingerprintMatched -eq $true -and $jsonExpired.JsonDocument.isCa -eq $true -and $jsonExpired.JsonDocument.remainingSeconds -eq 0 -and $null -eq $jsonExpired.JsonDocument.trustedInCurrentUserRoot) "Expired CA did not return a failing ERROR JSON document with known certificate state and unknown store state. Output=$($jsonExpired.Output); failure=$($jsonExpired.Failure)"
+  Assert-Calls $jsonExpired.Calls @("Get-FileHash", "Get-PfxCertificate") "JSON expired CA"
+  Assert-NoTrustWrites $jsonExpired.Calls
+  Write-Host "PASS expired CA emits ERROR JSON before trust-store access"
 } finally {
   if (Test-Path -LiteralPath $temporaryCertificatePath -PathType Leaf) {
     [System.IO.File]::Delete($temporaryCertificatePath)
