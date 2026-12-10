@@ -89,6 +89,8 @@ You can select multiple services with a comma-separated list. Supported runtime 
 .\scripts\stop-self-hosted.ps1 -Service signaling,coturn
 ```
 
+Stopping all services or selecting `signaling` warns before contacting Docker because active RemoteAssist sessions will be interrupted; clients must create or join a new session after signaling is available again. Stopping only other services does not end signaling sessions. PostgreSQL data volumes are preserved.
+
 The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop services in another deployment, pass its paths; relative paths are resolved from the repository root:
 
 ```powershell

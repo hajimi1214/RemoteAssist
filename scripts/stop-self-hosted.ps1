@@ -52,6 +52,10 @@ if ($validationExitCode -ne 0) {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 
+if ($selectedServices.Count -eq 0 -or $selectedServices -contains "signaling") {
+  Write-Warning "Stopping signaling interrupts active RemoteAssist sessions. Clients must create or join a new session after signaling is available again."
+}
+
 $dockerEngineAvailable = $false
 try {
   docker info 1>$null 2>$null
