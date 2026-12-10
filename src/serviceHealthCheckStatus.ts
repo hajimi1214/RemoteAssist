@@ -1,18 +1,29 @@
-type HealthResult = { address: string; ok: boolean; message: string } | null;
+type HealthResult = { address: string; ok: boolean; message: string; checkedAt: number } | null;
+
+export const SERVICE_HEALTH_RESULT_TTL_MS = 30_000;
 
 export function serviceHealthCheckStatus({
   userPresent,
   serviceStatus,
   currentAddress,
   healthResult,
+  now = Date.now(),
 }: {
   userPresent: boolean;
   serviceStatus: string;
   currentAddress: string;
   healthResult: HealthResult;
+  now?: number;
 }): { label: string; online: boolean; healthResult: Exclude<HealthResult, null> | null } {
   const currentResult = healthResult?.address === currentAddress ? healthResult : null;
   if (!userPresent) {
+    if (currentResult && now - currentResult.checkedAt > SERVICE_HEALTH_RESULT_TTL_MS) {
+      return {
+        label: "上次健康检查已过期，请重新检查。",
+        online: false,
+        healthResult: null,
+      };
+    }
     return {
       label: currentResult ? currentResult.ok ? "信令服务在线" : "服务健康检查未通过" : "登录后检查连接状态",
       online: currentResult?.ok === true,

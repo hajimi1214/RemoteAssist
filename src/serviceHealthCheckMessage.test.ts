@@ -5,12 +5,13 @@ import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./s
 import { serviceHealthCheckStatus } from "./serviceHealthCheckStatus.ts";
 
 test("guest service card reports an online current service after a successful anonymous check", () => {
-  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed" };
+  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed", checkedAt: 1_000 };
   assert.deepEqual(serviceHealthCheckStatus({
     userPresent: false,
     serviceStatus: "Disconnected",
     currentAddress: result.address,
     healthResult: result,
+    now: result.checkedAt,
   }), {
     label: "信令服务在线",
     online: true,
@@ -18,13 +19,58 @@ test("guest service card reports an online current service after a successful an
   });
 });
 
+test("guest service health result remains current at the 30-second expiry boundary", () => {
+  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed", checkedAt: 10_000 };
+  const status = serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: result.address,
+    healthResult: result,
+    now: result.checkedAt + 30_000,
+  });
+
+  assert.equal(status.label, "信令服务在线");
+  assert.equal(status.online, true);
+  assert.equal(status.healthResult, result);
+});
+
+test("guest service health result expires after 30 seconds and no longer reports online", () => {
+  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed", checkedAt: 10_000 };
+  const status = serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: result.address,
+    healthResult: result,
+    now: result.checkedAt + 30_001,
+  });
+
+  assert.match(status.label, /过期/);
+  assert.equal(status.online, false);
+  assert.equal(status.healthResult, null);
+});
+
+test("expired guest failure result stops being presented as the current health result", () => {
+  const result = { address: "https://lan.example.test:8443", ok: false, message: "service unavailable", checkedAt: 10_000 };
+  const status = serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: result.address,
+    healthResult: result,
+    now: result.checkedAt + 30_001,
+  });
+
+  assert.match(status.label, /过期/);
+  assert.equal(status.healthResult, null);
+});
+
 test("guest service card reports an offline current service and keeps the health failure", () => {
-  const result = { address: "https://lan.example.test:8443", ok: false, message: "service unavailable" };
+  const result = { address: "https://lan.example.test:8443", ok: false, message: "service unavailable", checkedAt: 1_000 };
   assert.deepEqual(serviceHealthCheckStatus({
     userPresent: false,
     serviceStatus: "Connected",
     currentAddress: result.address,
     healthResult: result,
+    now: result.checkedAt,
   }), {
     label: "服务健康检查未通过",
     online: false,
@@ -37,7 +83,8 @@ test("guest service card ignores a health result from a different service addres
     userPresent: false,
     serviceStatus: "Disconnected",
     currentAddress: "https://new.example.test:8443",
-    healthResult: { address: "https://old.example.test:8443", ok: true, message: "stale result" },
+    healthResult: { address: "https://old.example.test:8443", ok: true, message: "stale result", checkedAt: 1_000 },
+    now: 1_000,
   });
   assert.deepEqual(status, {
     label: "登录后检查连接状态",
@@ -47,12 +94,13 @@ test("guest service card ignores a health result from a different service addres
 });
 
 test("signed-in service card follows live status and ignores the anonymous health result", () => {
-  const healthResult = { address: "https://lan.example.test:8443", ok: true, message: "anonymous success" };
+  const healthResult = { address: "https://lan.example.test:8443", ok: true, message: "anonymous success", checkedAt: 1_000 };
   const status = serviceHealthCheckStatus({
     userPresent: true,
     serviceStatus: "Connecting",
     currentAddress: healthResult.address,
     healthResult,
+    now: healthResult.checkedAt + 30_001,
   });
   assert.equal(status.label, "正在连接信令服务…");
   assert.equal(status.online, false);

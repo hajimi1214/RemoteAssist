@@ -13,7 +13,7 @@ import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
-import { serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
+import { SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -81,7 +81,8 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [resetNotice, setResetNotice] = useState("");
   const [serviceCopyNotice, setServiceCopyNotice] = useState("");
   const [serviceHealthCheckPending, setServiceHealthCheckPending] = useState(false);
-  const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string } | null>(null);
+  const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string; checkedAt: number } | null>(null);
+  const [, setHealthResultExpiryTick] = useState(0);
   const serviceHealthCheckGeneration = useRef(0);
   const serviceHealthCheckBusy = useRef(false);
   const autoCheckedServiceAddresses = useRef(new Set<string>());
@@ -115,6 +116,16 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     setServiceHealthCheckPending(false);
     setServiceHealthCheckResult(null);
   }, [serviceURL]);
+
+  useEffect(() => {
+    if (user !== null || section !== "connection" || !serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
+    const expiresAt = serviceHealthCheckResult.checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1;
+    const timeout = window.setTimeout(
+      () => setHealthResultExpiryTick(tick => tick + 1),
+      Math.max(0, expiresAt - Date.now()),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [user, section, serviceURL, serviceHealthCheckResult]);
 
   useEffect(() => {
     let cancelled = false;
@@ -190,11 +201,11 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     try {
       const durationMs = await signaling.testServerHealth(address);
       if (generation === serviceHealthCheckGeneration.current) {
-        setServiceHealthCheckResult({ address, ok: true, message: serviceHealthCheckSuccessMessage(durationMs) });
+        setServiceHealthCheckResult({ address, ok: true, message: serviceHealthCheckSuccessMessage(durationMs), checkedAt: Date.now() });
       }
     } catch (error: unknown) {
       if (generation === serviceHealthCheckGeneration.current) {
-        setServiceHealthCheckResult({ address, ok: false, message: serviceHealthCheckMessage(error) });
+        setServiceHealthCheckResult({ address, ok: false, message: serviceHealthCheckMessage(error), checkedAt: Date.now() });
       }
     } finally {
       if (generation === serviceHealthCheckGeneration.current) {
