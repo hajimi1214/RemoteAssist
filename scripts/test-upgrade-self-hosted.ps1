@@ -1,3 +1,5 @@
+param([switch]$PlanOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -70,7 +72,7 @@ function Assert-UpgradeSessionWarning([object[]]$Events, [bool]$Expected, [strin
   Assert-UpgradeFixture ($warnings[0].message -match '(?i)interrupts active RemoteAssist sessions' -and $warnings[0].message -match '(?i)create or join a new session') "$CaseName warning omitted the session interruption or client recovery guidance."
 }
 
-function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}') {
+function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}', [switch]$Plan) {
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT = $PreflightResult
@@ -86,6 +88,7 @@ function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult
   try {
     $arguments = @{ EnvFile = $relativeEnvFile; ComposeFile = $relativeComposeFile; BackupPath = $fixtureBackupFile; HealthTimeoutSeconds = $HealthTimeoutSeconds }
     if (![string]::IsNullOrEmpty($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
+    if ($Plan) { $arguments.Plan = $true }
     $output = @(& $fixtureUpgrade @arguments *>&1)
   } catch { $failure = $_ }
   return @{ Failure = $failure; Output = $output; Events = @(Read-UpgradeFixtureEvents $fixtureLog) }
@@ -240,6 +243,37 @@ func main() {
   $expectedEnvFile = [System.IO.Path]::GetFullPath($fixtureEnvFile)
   $expectedComposeFile = [System.IO.Path]::GetFullPath($fixtureComposeFile)
   $expectedProjectDirectory = [System.IO.Path]::GetFullPath((Join-Path $fixtureRoot "deploy"))
+  if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+  $planUrl = "https://health.synthetic.invalid/healthz"
+  $plan = Invoke-UpgradeFixture -HealthTimeoutSeconds 47 -HealthCheckUrl $planUrl -Plan
+  Assert-UpgradeFixture ($null -eq $plan.Failure) "Read-only upgrade plan failed unexpectedly: $($plan.Failure.Exception.Message)"
+  $planText = [string]::Join("`n", [string[]]$plan.Output)
+  Assert-UpgradeFixture ($planText -match '(?i)PLAN ONLY' -and $planText -match '(?i)no upgrade actions have been executed') "The plan did not clearly state that it is plan-only and executed no upgrade actions."
+  Assert-UpgradeFixture ($planText.Contains($fixtureBackupFile) -and $planText.Contains("up to 47 seconds") -and $planText.Contains("configured by HealthCheckUrl")) "The plan omitted its selected backup path, health timeout or optional HTTPS health endpoint configuration."
+  Assert-UpgradeFixture (!$planText.Contains($planUrl)) "The plan disclosed the configured health-check URL."
+  Assert-UpgradeFixture ($planText -match '(?i)active RemoteAssist sessions will be interrupted' -and $planText -match '(?i)clients must create or join a new session') "The plan omitted the signaling session interruption warning."
+  Assert-UpgradeFixture ($planText -notmatch [regex]::Escape($syntheticSecret) -and $planText -notmatch '(?i)POSTGRES_PASSWORD\s*=') "The plan exposed a synthetic deployment secret or environment value."
+  $planStages = @(
+    "1. Validate the selected deployment configuration.",
+    "2. Create and verify a PostgreSQL backup at the target above.",
+    "3. Check PostgreSQL migration and runtime roles",
+    "4. Build the signaling image.",
+    "5. Stop signaling;",
+    "6. Apply database migrations.",
+    "7. Start services and wait for Compose health checks (up to 47 seconds).",
+    "8. Check the external HTTPS /healthz endpoint configured by HealthCheckUrl."
+  )
+  $lastStageIndex = -1
+  foreach ($stage in $planStages) {
+    $stageIndex = $planText.IndexOf($stage, $lastStageIndex + 1, [StringComparison]::OrdinalIgnoreCase)
+    Assert-UpgradeFixture ($stageIndex -gt $lastStageIndex) "The plan omitted or misordered stage '$stage'."
+    $lastStageIndex = $stageIndex
+  }
+  Assert-UpgradeFixture ($plan.Events.Count -eq 0) "The plan invoked a verifier, Docker operation or health endpoint request."
+  Assert-UpgradeFixture (!(Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf)) "The plan created a backup file."
+  Write-Host "PASS -Plan lists ordered upgrade actions without reading secrets or changing state"
+  if ($PlanOnly) { return }
+
   $success = Invoke-UpgradeFixture
   Assert-UpgradeFixture ($null -eq $success.Failure) "A successful mocked upgrade failed: $($success.Failure.Exception.Message)"
   $actualPhases = Get-UpgradeFixturePhases $success.Events

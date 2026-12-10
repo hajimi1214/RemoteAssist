@@ -7,7 +7,8 @@ param(
   [string]$ProjectName,
   [string]$HealthCheckUrl = "",
   [ValidateRange(1, 300)]
-  [int]$HealthTimeoutSeconds = 60
+  [int]$HealthTimeoutSeconds = 60,
+  [switch]$Plan
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,10 +37,6 @@ $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
-$docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
-if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
-$dockerPath = $docker.Source
 
 if ([string]::IsNullOrWhiteSpace($BackupPath)) {
   $backupName = "remoteassist-pre-upgrade-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))-$([Guid]::NewGuid().ToString('N')).dump"
@@ -53,6 +50,34 @@ $rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
 foreach ($scriptPath in @($verifier, $backupScript, $rolePreflightPath)) {
   if (!(Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "Required deployment script not found: $scriptPath" }
 }
+
+if ($Plan) {
+  Write-Output "SELF-HOSTED UPGRADE PLAN - PLAN ONLY"
+  Write-Output "No upgrade actions have been executed. Env file contents were not read."
+  Write-Output "Deployment inputs:"
+  Write-Output "  Env file: $EnvFile"
+  Write-Output "  Compose file: $ComposeFile"
+  if ($projectNameSpecified) { Write-Output "  Compose project: $ProjectName" }
+  Write-Output "  Backup target: $BackupPath"
+  Write-Output "Planned order:"
+  Write-Output "  1. Validate the selected deployment configuration."
+  Write-Output "  2. Create and verify a PostgreSQL backup at the target above."
+  Write-Output "  3. Check PostgreSQL migration and runtime roles (read-only preflight)."
+  Write-Output "  4. Build the signaling image."
+  Write-Output "  5. Stop signaling; active RemoteAssist sessions will be interrupted and clients must create or join a new session after service returns."
+  Write-Output "  6. Apply database migrations."
+  Write-Output "  7. Start services and wait for Compose health checks (up to $HealthTimeoutSeconds seconds)."
+  if ($healthCheckUrlSpecified) {
+    Write-Output "  8. Check the external HTTPS /healthz endpoint configured by HealthCheckUrl."
+  }
+  Write-Output "Plan only: no backup was created, Docker was not queried, no services or database were changed, and no health request was sent."
+  return
+}
+
+$docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
+$dockerPath = $docker.Source
 
 Write-Host "Validating deployment configuration..."
 try {
