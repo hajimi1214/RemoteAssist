@@ -19,6 +19,8 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT",
@@ -80,7 +82,9 @@ function Invoke-StatusFixture(
   [int]$VerifyExit = 0,
   [int]$EngineExit = 0,
   [int]$ComposeExit = 0,
+  [int]$InspectExit = 0,
   [string]$ComposeJson = "[]",
+  [string]$InspectOutput = "",
   [hashtable]$Parameters = @{}
 ) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -88,6 +92,8 @@ function Invoke-StatusFixture(
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON = $ComposeJson
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT = [string]$InspectExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT = $InspectOutput
   $failure = $null
   $output = @()
   try {
@@ -107,7 +113,9 @@ function Invoke-StatusFixtureProcess(
   [int]$VerifyExit = 0,
   [int]$EngineExit = 0,
   [int]$ComposeExit = 0,
+  [int]$InspectExit = 0,
   [string]$ComposeJson = "[]",
+  [string]$InspectOutput = "",
   [string]$HealthCheckUrl = "",
   [int]$HealthStatus = 200,
   [string]$HealthBody = '{"status":"ok"}',
@@ -142,6 +150,8 @@ exit 1
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON = $ComposeJson
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT = [string]$InspectExit
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT = $InspectOutput
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT = $fixtureScript
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT = if ($RequireHealthy) { "-RequireHealthy" } else { "" }
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS = [string]$HealthStatus
@@ -196,6 +206,13 @@ function global:docker {
     if ($global:LASTEXITCODE -ne 0) { Write-Error -Message "raw engine diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET" -ErrorAction Continue }
     return
   }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "inspect") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT
+    if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT) {
+      $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT -split '\r?\n' | Where-Object { ![string]::IsNullOrWhiteSpace($_) }
+    }
+    return
+  }
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose") {
     if ($arguments -contains "ps") {
       [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject ([ordered]@{ kind = "compose-stderr"; message = "raw compose diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET" }) -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
@@ -217,6 +234,7 @@ function Get-StatusFixturePhase($Call) {
   if ($Call.kind -ceq "compose-stderr") { return "compose-stderr" }
   $arguments = @($Call.arguments | ForEach-Object { [string]$_ })
   if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") { return "engine" }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "inspect") { return "inspect" }
   if ($arguments -contains "ps") { return "status" }
   return "unexpected"
 }
@@ -237,6 +255,26 @@ function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [str
   Assert-StatusFixture (($Arguments -contains "--format") -and ($Arguments -contains "json")) "$CaseName did not request structured JSON status output."
   $mutating = @($Arguments | Where-Object { $_ -in @("up", "down", "start", "stop", "restart", "rm", "kill", "pause", "unpause") })
   Assert-StatusFixture ($mutating.Count -eq 0) "$CaseName issued a mutating Docker Compose command: $($mutating -join ', ')."
+}
+
+function Assert-RestartInspect([object[]]$Calls, [string[]]$ExpectedIds, [string]$CaseName) {
+  $inspectCalls = @($Calls | Where-Object {
+    $_.kind -ceq "docker" -and @($_.arguments | ForEach-Object { [string]$_ })[0] -ceq "inspect"
+  })
+  Assert-StatusFixture ($inspectCalls.Count -eq 1) "$CaseName must issue exactly one batched read-only docker inspect call."
+  $arguments = @($inspectCalls[0].arguments | ForEach-Object { [string]$_ })
+  Assert-StatusFixture ($arguments.Count -eq (4 + $ExpectedIds.Count) -and $arguments[1] -ceq "--type=container" -and $arguments[2] -ceq "--format" -and $arguments[3] -ceq "{{json .RestartCount}}") "$CaseName used an unexpected Docker inspect contract."
+  Assert-StatusFixture ([string]::Join("`n", $arguments[4..($arguments.Count - 1)]) -ceq [string]::Join("`n", $ExpectedIds)) "$CaseName did not inspect exactly the Compose container IDs in order."
+  $statusIndex = -1
+  $inspectIndex = -1
+  for ($index = 0; $index -lt $Calls.Count; $index++) {
+    if ($Calls[$index].kind -ceq "docker") {
+      $callArguments = @($Calls[$index].arguments | ForEach-Object { [string]$_ })
+      if ($callArguments -contains "ps") { $statusIndex = $index }
+      if ($callArguments.Count -gt 0 -and $callArguments[0] -ceq "inspect") { $inspectIndex = $index }
+    }
+  }
+  Assert-StatusFixture ($statusIndex -ge 0 -and $inspectIndex -gt $statusIndex) "$CaseName ran inspect before the Compose status query."
 }
 
 try {
@@ -325,6 +363,13 @@ function global:docker {
     $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT
     return
   }
+  if ($arguments.Count -gt 0 -and $arguments[0] -ceq "inspect") {
+    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT
+    if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT) {
+      $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT -split '\r?\n' | Where-Object { ![string]::IsNullOrWhiteSpace($_) }
+    }
+    return
+  }
   if ($arguments -contains "ps") {
     [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject ([ordered]@{ kind = "compose-stderr"; message = "synthetic diagnostic" }) -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
     $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT
@@ -372,9 +417,9 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   [System.IO.File]::WriteAllText($customCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
 
   $statusJson = @(
-    [ordered]@{ ID = "id-postgres"; Name = "fixture-postgres-1"; Service = "postgres"; State = "running"; Health = "healthy"; Secret = $secret },
-    [ordered]@{ ID = "id-signaling"; Name = "fixture-signaling-1"; Service = "signaling"; State = "running"; Health = "unhealthy"; Secret = $secret },
-    [ordered]@{ ID = "id-coturn"; Name = "fixture-coturn-1"; Service = "coturn"; State = "exited"; Health = ""; Secret = $secret }
+    [ordered]@{ ID = "456789abcdef"; Name = "fixture-postgres-1"; Service = "postgres"; State = "running"; Health = "healthy"; Secret = $secret },
+    [ordered]@{ ID = "56789abcdef0"; Name = "fixture-signaling-1"; Service = "signaling"; State = "running"; Health = "unhealthy"; Secret = $secret },
+    [ordered]@{ ID = "6789abcdef01"; Name = "fixture-coturn-1"; Service = "coturn"; State = "exited"; Health = ""; Secret = $secret }
   ) | ConvertTo-Json -Compress -Depth 4
   $statusResult = Invoke-StatusFixture -ComposeJson $statusJson -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
@@ -382,7 +427,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     ProjectName = "tenant_one"
   }
   Assert-StatusFixture ($null -eq $statusResult.Failure) "A valid status query failed unexpectedly: $($statusResult.Failure.Exception.Message)"
-  Assert-StatusFixture (($statusResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Status phases must validate config, probe Docker Engine, then query Compose exactly in order."
+  Assert-StatusFixture (($statusResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr,inspect") "Status phases must validate config, probe Docker Engine, query Compose, then inspect container restart counts exactly in order."
   $validatedEnv = [System.IO.Path]::GetFullPath($customEnv)
   $validatedCompose = [System.IO.Path]::GetFullPath($customCompose)
   $verifierCall = @($statusResult.Calls | Where-Object kind -CEQ "verify")
@@ -390,6 +435,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $statusCall = @($statusResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($statusCall.Count -eq 1) "The entry point did not issue exactly one status query."
   Assert-StatusQuery @($statusCall[0].arguments) $validatedEnv $validatedCompose "Custom-path status query" "tenant_one"
+  Assert-RestartInspect $statusResult.Calls @("456789abcdef", "56789abcdef0", "6789abcdef01") "Custom-path status restart counts"
   $transcript = Get-StatusFixtureTranscript $statusResult
   foreach ($expected in @("postgres", "signaling", "coturn", "running", "healthy", "unhealthy", "exited")) {
     Assert-StatusFixture ($transcript -match [regex]::Escape($expected)) "Service status output omitted '$expected'."
@@ -411,7 +457,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
 
   $defaultResult = Invoke-StatusFixture -ComposeJson $statusJson
   Assert-StatusFixture ($null -eq $defaultResult.Failure) "Default deployment paths failed unexpectedly: $($defaultResult.Failure.Exception.Message)"
-  Assert-StatusFixture (($defaultResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Default deployment status phases ran out of order."
+  Assert-StatusFixture (($defaultResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr,inspect") "Default deployment status phases ran out of order."
   $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
   $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
   $defaultVerifierCall = @($defaultResult.Calls | Where-Object kind -CEQ "verify")
@@ -419,6 +465,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $defaultStatusCall = @($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($defaultStatusCall.Count -eq 1) "The default entry point did not issue exactly one status query."
   Assert-StatusQuery @($defaultStatusCall[0].arguments) $defaultEnvPath $defaultComposePath "Default-path status query"
+  Assert-RestartInspect $defaultResult.Calls @("456789abcdef", "56789abcdef0", "6789abcdef01") "Default-path status restart counts"
 
   foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
     $invalidProjectResult = Invoke-StatusFixture -Parameters @{ ProjectName = $invalidProjectName }
@@ -433,6 +480,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $secondStatus = @($secondProjectResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($secondVerifier.Count -eq 1 -and $secondVerifier[0].projectNameSpecified -and $secondVerifier[0].projectName -ceq "tenant_two") "The second project name did not reach config validation."
   Assert-StatusQuery @($secondStatus[0].arguments) $defaultEnvPath $defaultComposePath "Second Compose project" "tenant_two"
+  Assert-RestartInspect $secondProjectResult.Calls @("456789abcdef", "56789abcdef0", "6789abcdef01") "Second project status restart counts"
   Write-Host "PASS a second project name selects a separate Compose status project"
   Write-Host "PASS default paths reach validation and the read-only status query"
 
@@ -540,6 +588,51 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     Assert-StatusFixture ($serviceRow.Count -eq 1 -and $null -eq $serviceRow[0].PSObject.Properties["exitCode"]) "JSON status fabricated an exitCode for '$serviceName' when Compose omitted it. stdout=$($jsonExitCode.Stdout)"
   }
   Write-Host "PASS -Json includes numeric Compose exitCode and preserves service health classification"
+
+  $restartCountIds = @("0123456789ab", "123456789abc", "23456789abcd", "3456789abcde")
+  $restartCountComposeJson = @(
+    [ordered]@{ ID = $restartCountIds[0]; Service = "postgres"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = $restartCountIds[1]; Service = "signaling"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = $restartCountIds[2]; Service = "coturn"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = $restartCountIds[3]; Service = "caddy"; State = "running"; Health = "healthy" }
+  ) | ConvertTo-Json -Compress -Depth 4
+  $restartCountOutput = "0`n3`n12`n99"
+  $restartCountHuman = Invoke-StatusFixture -ComposeJson $restartCountComposeJson -InspectOutput $restartCountOutput -Parameters @{ RequireHealthy = $true }
+  Assert-StatusFixture ($null -eq $restartCountHuman.Failure) "Healthy services with restart counts failed the existing -RequireHealthy gate. Output=$(Get-StatusFixtureTranscript $restartCountHuman)"
+  Assert-RestartInspect $restartCountHuman.Calls $restartCountIds "Text restart counts"
+  $restartCountTranscript = Get-StatusFixtureTranscript $restartCountHuman
+  foreach ($expectedCount in @("postgres: state=running; health=healthy; status=not reported; restartCount=0", "signaling: state=running; health=healthy; status=not reported; restartCount=3", "coturn: state=running; health=healthy; status=not reported; restartCount=12", "caddy: state=running; health=healthy; status=not reported; restartCount=99")) {
+    Assert-StatusFixture ($restartCountTranscript.Contains($expectedCount)) "Text status omitted or misreported a container restart count: '$expectedCount'. Output=$restartCountTranscript"
+  }
+  Write-Host "PASS text status displays numeric restart counts from one batched read-only inspect without changing health classification"
+
+  $restartCountJson = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $restartCountComposeJson -InspectOutput $restartCountOutput -Json -RequireHealthy
+  $restartCountJsonDocument = Read-StatusFixtureJson $restartCountJson "restart-count JSON status"
+  Assert-StatusFixture ($restartCountJson.ExitCode -eq 0 -and $restartCountJsonDocument.status -ceq "HEALTHY" -and $restartCountJsonDocument.healthy -eq $true) "Nonzero restart counts changed the healthy JSON gate. stdout=$($restartCountJson.Stdout)"
+  foreach ($expected in @(@{ Name = "postgres"; Count = 0 }, @{ Name = "signaling"; Count = 3 }, @{ Name = "coturn"; Count = 12 }, @{ Name = "caddy"; Count = 99 })) {
+    $row = @($restartCountJsonDocument.services | Where-Object { $_.name -ceq $expected.Name })
+    $countProperty = if ($row.Count -eq 1) { $row[0].PSObject.Properties["restartCount"] } else { $null }
+    Assert-StatusFixture ($null -ne $countProperty -and $countProperty.Value -is [System.ValueType] -and $countProperty.Value -eq $expected.Count) "JSON did not preserve numeric restartCount=$($expected.Count) for $($expected.Name). stdout=$($restartCountJson.Stdout)"
+  }
+  Assert-RestartInspect $restartCountJson.Calls $restartCountIds "JSON restart counts"
+  Write-Host "PASS -Json emits numeric restartCount values and keeps the existing healthy exit behavior"
+
+  $restartCountMismatch = Invoke-StatusFixture -ComposeJson $restartCountComposeJson -InspectOutput "0`n3`n12" -Parameters @{ RequireHealthy = $true }
+  Assert-StatusFixture ($null -eq $restartCountMismatch.Failure -and (Get-StatusFixtureTranscript $restartCountMismatch) -match "Deployment runtime services: HEALTHY") "A restart-count/ID count mismatch changed the healthy gate. Output=$(Get-StatusFixtureTranscript $restartCountMismatch)"
+  Assert-StatusFixture ((Get-StatusFixtureTranscript $restartCountMismatch) -match '(?im)^\s*postgres:.*restartCount=unknown' -and (Get-StatusFixtureTranscript $restartCountMismatch) -match '(?im)^\s*signaling:.*restartCount=unknown') "A mismatched inspect result did not report unknown restart counts. Output=$(Get-StatusFixtureTranscript $restartCountMismatch)"
+  Assert-RestartInspect $restartCountMismatch.Calls $restartCountIds "Mismatched restart counts"
+  Write-Host "PASS mismatched inspect result reports unknown without affecting -RequireHealthy"
+
+  $restartCountInspectFailure = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $restartCountComposeJson -InspectExit 37 -InspectOutput $restartCountOutput -Json -RequireHealthy
+  $restartCountInspectFailureDocument = Read-StatusFixtureJson $restartCountInspectFailure "failed restart-count inspect JSON status"
+  Assert-StatusFixture ($restartCountInspectFailure.ExitCode -eq 0 -and $restartCountInspectFailureDocument.status -ceq "HEALTHY" -and $restartCountInspectFailureDocument.healthy -eq $true) "A failed read-only inspect changed the existing healthy JSON gate. stdout=$($restartCountInspectFailure.Stdout); stderr=$($restartCountInspectFailure.Stderr)"
+  foreach ($serviceName in @("postgres", "signaling", "coturn", "caddy")) {
+    $row = @($restartCountInspectFailureDocument.services | Where-Object { $_.name -ceq $serviceName })
+    $countProperty = if ($row.Count -eq 1) { $row[0].PSObject.Properties["restartCount"] } else { $null }
+    Assert-StatusFixture ($null -ne $countProperty -and $null -eq $countProperty.Value) "Failed inspect did not report an unknown JSON restartCount for $serviceName. stdout=$($restartCountInspectFailure.Stdout)"
+  }
+  Assert-RestartInspect $restartCountInspectFailure.Calls $restartCountIds "Failed restart-count inspect"
+  Write-Host "PASS failed inspect reports unknown counts without changing the healthy JSON gate"
 
   $jsonDegraded = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $gateCases[0].Json -Json
   $jsonDegradedDocument = Read-StatusFixtureJson $jsonDegraded "degraded JSON status"

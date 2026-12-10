@@ -107,13 +107,48 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
     $healthProperty = $record.PSObject.Properties["Health"]
     $statusProperty = $record.PSObject.Properties["Status"]
     $exitCodeProperty = $record.PSObject.Properties["ExitCode"]
+    $idProperty = $record.PSObject.Properties["ID"]
     $containers += [pscustomobject]@{
+      Id = if ($idProperty) { [string]$idProperty.Value } else { "" }
       Service = [string]$serviceProperty.Value
       State = [string]$stateProperty.Value
       Health = if ($healthProperty) { [string]$healthProperty.Value } else { "" }
       Status = if ($statusProperty) { [string]$statusProperty.Value } else { "" }
       ExitCode = if ($exitCodeProperty -and $null -ne $exitCodeProperty.Value) { [int]$exitCodeProperty.Value } else { $null }
+      RestartCount = $null
     }
+  }
+}
+
+$restartCountById = @{}
+$inspectIds = @($containers | Where-Object { $_.Id -match '\A[0-9a-fA-F]{12,64}\z' } | ForEach-Object { $_.Id } | Select-Object -Unique)
+if ($inspectIds.Count -gt 0) {
+  $inspectSucceeded = $false
+  $inspectLines = @()
+  try {
+    $inspectLines = @(docker inspect --type=container --format '{{json .RestartCount}}' @inspectIds 2>$null | ForEach-Object { [string]$_ })
+    $inspectSucceeded = $LASTEXITCODE -eq 0
+  } catch {
+    $inspectSucceeded = $false
+  }
+
+  if ($inspectSucceeded) {
+    $inspectLines = @($inspectLines | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+    if ($inspectLines.Count -eq $inspectIds.Count) {
+      for ($index = 0; $index -lt $inspectIds.Count; $index++) {
+        $restartCount = [long]0
+        if ([long]::TryParse([string]$inspectLines[$index], [System.Globalization.NumberStyles]::Integer,
+            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$restartCount) -and $restartCount -ge 0) {
+          $restartCountById[$inspectIds[$index]] = $restartCount
+        }
+      }
+    }
+  }
+}
+$global:LASTEXITCODE = $composeExitCode
+foreach ($container in $containers) {
+  if ($restartCountById.ContainsKey($container.Id)) {
+    $container.RestartCount = [long]$restartCountById[$container.Id]
   }
 }
 
@@ -136,12 +171,14 @@ foreach ($service in $expectedServices) {
     $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
     $serviceResult = [ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
     if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
+    $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
     $serviceResults += [pscustomobject]$serviceResult
     if (!$Json) {
       $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
       $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
       $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
-      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}" -f $service, $state, $displayHealth, $status, $exitCode)
+      $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
+      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount)
     }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
@@ -152,12 +189,14 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
   $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
   $serviceResult = [ordered]@{ name = $instance.Service; state = $state; health = $health; required = $false; present = $true }
   if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
+  $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
   $serviceResults += [pscustomobject]$serviceResult
   if (!$Json) {
     $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
     $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
     $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
-    Write-Output ("  {0}: state={1}; health={2}; status={3}{4} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode)
+    $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
+    Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode, $restartCount)
   }
 }
 
