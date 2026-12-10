@@ -15,8 +15,21 @@ if ($sourceText -notmatch '(?im)^\s*(?:(?:\$\w+)\s*=\s*)?(?:&\s*)?Invoke-WebRequ
 
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-lan-download-test-" + [Guid]::NewGuid().ToString("N"))
 $logPath = Join-Path $fixtureRoot "requests.jsonl"
+$jsonWorkerPath = Join-Path $fixtureRoot "invoke-json-check.ps1"
 $scenarioName = "REMOTEASSIST_LAN_DOWNLOAD_SCENARIO"
 $previousScenario = [Environment]::GetEnvironmentVariable($scenarioName, "Process")
+$jsonEnvironmentNames = @(
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_LOG",
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_SOURCE",
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_URL",
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_PAGE_URL",
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_INSTALLER",
+  "REMOTEASSIST_LAN_DOWNLOAD_JSON_TIMEOUT"
+)
+$previousJsonEnvironment = @{}
+foreach ($name in $jsonEnvironmentNames) {
+  $previousJsonEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
 $oldInvokeWebRequest = Get-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
 $downloadUrl = "http://192.168.50.25:19090/"
@@ -42,9 +55,68 @@ function Read-LanDownloadRequests([string]$Path) {
   })
 }
 
-function Invoke-LanDownloadFixture([string]$Scenario, [string]$Url = $downloadUrl, [int]$TimeoutSeconds = 7, [switch]$UseDefaultTimeout) {
+function Invoke-LanDownloadFixture([string]$Scenario, [string]$Url = $downloadUrl, [int]$TimeoutSeconds = 7, [switch]$UseDefaultTimeout, [switch]$Json) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   [Environment]::SetEnvironmentVariable($scenarioName, $Scenario, "Process")
+  if ($Json) {
+    $mockBody = (Get-Item Function:\Invoke-WebRequest).ScriptBlock.ToString()
+    $workerPreamble = @'
+$logPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_LOG", "Process")
+$sourceScript = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_SOURCE", "Process")
+$downloadUrl = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_URL", "Process")
+$scenarioName = "REMOTEASSIST_LAN_DOWNLOAD_SCENARIO"
+$expectedPageUrl = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_PAGE_URL", "Process")
+$expectedInstaller = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_INSTALLER", "Process")
+$timeoutSeconds = [int][Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_TIMEOUT", "Process")
+$pageHtml = "<!doctype html>`n<a href='./$expectedInstaller'>installer</a>`n<a href='./$expectedInstaller.sha256'>installer hash</a>`n<a href='./ca.cert.cer'>CA certificate</a>`n<a href='./manifest.json'>manifest</a>`n<a href='./lan-ca.crl'>CRL</a>"
+function global:Invoke-WebRequest {
+'@
+    $workerSuffix = @'
+}
+& $sourceScript -DownloadUrl $downloadUrl -TimeoutSeconds $timeoutSeconds -Json
+$checkerSucceeded = $?
+if (!$checkerSucceeded) { exit 1 }
+exit 0
+'@
+    $workerSource = $workerPreamble + "`r`n" + $mockBody + "`r`n" + $workerSuffix
+    [System.IO.File]::WriteAllText($jsonWorkerPath, $workerSource, [System.Text.UTF8Encoding]::new($false))
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_LOG", $logPath, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_SOURCE", $sourceScript, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_URL", $Url, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_PAGE_URL", $expectedPageUrl, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_INSTALLER", $expectedInstaller, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_LAN_DOWNLOAD_JSON_TIMEOUT", [string]$TimeoutSeconds, "Process")
+
+    $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+    $shellPath = Join-Path $PSHOME $shellName
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $shellPath
+    $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$jsonWorkerPath`""
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    try {
+      if (!$process.Start()) { throw "Could not start the offline JSON fixture process." }
+      $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+      $stderrTask = $process.StandardError.ReadToEndAsync()
+      $finished = $process.WaitForExit(15000)
+      if (!$finished) { try { $process.Kill() } catch { } }
+      $stdout = $stdoutTask.GetAwaiter().GetResult()
+      $stderr = $stderrTask.GetAwaiter().GetResult()
+      return @{
+        ExitCode = if ($finished) { $process.ExitCode } else { $null }
+        TimedOut = !$finished
+        Stdout = $stdout
+        Stderr = $stderr
+        Requests = @(Read-LanDownloadRequests $logPath)
+      }
+    } finally {
+      $process.Dispose()
+    }
+  }
   $failure = $null
   $output = @()
   try {
@@ -58,6 +130,27 @@ function Invoke-LanDownloadFixture([string]$Scenario, [string]$Url = $downloadUr
   $transcript = [string]::Join("`n", [string[]]$output)
   if ($failure) { $transcript += "`n" + [string]$failure.Exception.Message }
   return @{ Failure = $failure; Output = $output; Requests = $requests; Transcript = $transcript }
+}
+
+function Assert-LanDownloadJsonResult($Result, [string]$Status, [bool]$Healthy, [int]$ExitCode, [string]$ErrorCategory = $null) {
+  Assert-LanDownloadFixture (!$Result.TimedOut) "The JSON fixture process exceeded its 15-second local bound."
+  Assert-LanDownloadFixture ($Result.ExitCode -eq $ExitCode) "Expected JSON checker exit $ExitCode, got $($Result.ExitCode). stderr=$($Result.Stderr)"
+  Assert-LanDownloadFixture ([string]::IsNullOrWhiteSpace($Result.Stderr)) "JSON checker wrote unexpected stderr: $($Result.Stderr)"
+  $text = ([string]$Result.Stdout).Trim()
+  Assert-LanDownloadFixture (![string]::IsNullOrWhiteSpace($text) -and $text -notmatch '[\r\n]') "JSON mode must write exactly one JSON line. stdout=$($Result.Stdout)"
+  try { $document = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { throw "JSON mode did not produce one parseable document: $text" }
+  Assert-LanDownloadFixture ($document.status -ceq $Status) "Expected JSON status '$Status', got '$($document.status)'."
+  Assert-LanDownloadFixture ($document.healthy -eq $Healthy) "Expected JSON healthy=$Healthy, got '$($document.healthy)'."
+  if ($Healthy) {
+    Assert-LanDownloadFixture ($document.checksCount -eq 6 -and $document.expectedChecksCount -eq 6) "Healthy JSON must report all six page/file checks."
+    Assert-LanDownloadFixture ($null -eq $document.error) "Healthy JSON must have a null error."
+  } elseif ($ErrorCategory) {
+    Assert-LanDownloadFixture ($document.error -ceq $ErrorCategory) "Expected fixed error '$ErrorCategory', got '$($document.error)'."
+  }
+  foreach ($sensitiveValue in @($expectedPageUrl, "http://192.168.50.26:19090", "synthetic-private-response-7a981f", "synthetic-private-exception-7a981f", "Synthetic request timeout", "Synthetic redirect")) {
+    Assert-LanDownloadFixture (!$text.Contains($sensitiveValue)) "JSON output leaked '$sensitiveValue'."
+  }
+  return $document
 }
 
 function Assert-LanDownloadRequests($Result, [int]$ExpectedTimeout, [string]$CaseName) {
@@ -110,17 +203,17 @@ function global:Invoke-WebRequest {
   [System.IO.File]::AppendAllText($logPath, (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
   $scenario = [Environment]::GetEnvironmentVariable($scenarioName, "Process")
-  if ($scenario -eq "timeout") { throw [System.TimeoutException]::new("Synthetic request timeout") }
+  if ($scenario -eq "timeout") { throw [System.TimeoutException]::new("Synthetic request timeout synthetic-private-exception-7a981f") }
 
   if ($requestUri -ceq $expectedPageUrl) {
     if ($scenario -eq "home-redirect") {
       $response = [pscustomobject]@{ StatusCode = 302; Headers = @{ Location = "http://192.168.50.26:19090/" }; Content = "redirect" }
-      $exception = [System.Net.WebException]::new("Synthetic redirect")
+      $exception = [System.Net.WebException]::new("Synthetic redirect synthetic-private-exception-7a981f")
       $exception.Data["Response"] = $response
       throw $exception
     }
     if ($scenario -eq "home-503") {
-      return [pscustomobject]@{ StatusCode = 503; Headers = @{}; Content = "unavailable" }
+      return [pscustomobject]@{ StatusCode = 503; Headers = @{}; Content = "synthetic-private-response-7a981f" }
     }
 
     $html = $pageHtml
@@ -130,11 +223,11 @@ function global:Invoke-WebRequest {
   }
 
   if ($scenario -eq "file-503" -and $requestUri.EndsWith("/manifest.json", [StringComparison]::OrdinalIgnoreCase)) {
-    return [pscustomobject]@{ StatusCode = 503; Headers = @{}; Content = "unavailable" }
+    return [pscustomobject]@{ StatusCode = 503; Headers = @{}; Content = "synthetic-private-response-7a981f" }
   }
   if ($scenario -eq "file-redirect" -and $requestUri.EndsWith("/lan-ca.crl", [StringComparison]::OrdinalIgnoreCase)) {
     $response = [pscustomobject]@{ StatusCode = 302; Headers = @{ Location = "http://192.168.50.26:19090/lan-ca.crl" }; Content = "redirect" }
-    $exception = [System.Net.WebException]::new("Synthetic redirect")
+    $exception = [System.Net.WebException]::new("Synthetic redirect synthetic-private-exception-7a981f")
     $exception.Data["Response"] = $response
     throw $exception
   }
@@ -166,6 +259,33 @@ try {
     Assert-LanDownloadFixture ($request.TimeoutSec -eq 10) "The default timeout should be 10 seconds for every request."
   }
   Write-Host "PASS the default 10-second timeout applies to the page and all five file probes"
+
+  $jsonSuccess = Invoke-LanDownloadFixture -Scenario "success" -Json
+  $jsonSuccessDocument = Assert-LanDownloadJsonResult $jsonSuccess "HEALTHY" $true 0
+  Assert-LanDownloadFixture ($jsonSuccess.Requests.Count -eq 6) "Healthy JSON must issue exactly one page GET and five file HEAD probes."
+  Assert-LanDownloadRequests $jsonSuccess 7 "JSON success"
+  Write-Host "PASS JSON success reports all six anonymous reachability checks without exposing the URL"
+
+  $jsonUnavailable = Invoke-LanDownloadFixture -Scenario "home-503" -Json
+  $http503Category = "http_status_" + "503"
+  $jsonUnavailableDocument = Assert-LanDownloadJsonResult $jsonUnavailable "ERROR" $false 1 $http503Category
+  Assert-LanDownloadFixture ($jsonUnavailable.Requests.Count -eq 1) "JSON HTTP 503 must stop before public-file probes."
+  Write-Host "PASS JSON HTTP 503 reports a fixed status category and stops after the page request"
+
+  $jsonRedirect = Invoke-LanDownloadFixture -Scenario "home-redirect" -Json
+  $null = Assert-LanDownloadJsonResult $jsonRedirect "ERROR" $false 1 "redirect"
+  Assert-LanDownloadFixture ($jsonRedirect.Requests.Count -eq 1) "JSON redirect failure must not request its redirect target."
+  Write-Host "PASS JSON redirect failure is sanitized and the redirect target is not followed"
+
+  $jsonTimeout = Invoke-LanDownloadFixture -Scenario "timeout" -Json
+  $null = Assert-LanDownloadJsonResult $jsonTimeout "ERROR" $false 1 "timeout"
+  Assert-LanDownloadFixture ($jsonTimeout.Requests.Count -eq 1) "JSON timeout must stop before public-file probes."
+  Write-Host "PASS JSON timeout uses a fixed failure category without leaking exception detail"
+
+  $jsonInvalidUrl = Invoke-LanDownloadFixture -Scenario "success" -Url "http://test-user@192.168.50.25:19090/" -Json
+  $null = Assert-LanDownloadJsonResult $jsonInvalidUrl "ERROR" $false 1 "invalid_url"
+  Assert-LanDownloadFixture ($jsonInvalidUrl.Requests.Count -eq 0) "Invalid JSON-mode URL validation must happen before any request."
+  Write-Host "PASS JSON invalid URL is sanitized and rejected before any request"
 
   foreach ($case in @(
     @{ Name = "HTTPS scheme"; Url = "https://192.168.50.25:19090/" },
@@ -237,6 +357,9 @@ try {
   }
 } finally {
   [Environment]::SetEnvironmentVariable($scenarioName, $previousScenario, "Process")
+  foreach ($name in $jsonEnvironmentNames) {
+    [Environment]::SetEnvironmentVariable($name, $previousJsonEnvironment[$name], "Process")
+  }
   $global:LASTEXITCODE = $previousLastExitCode
   if ($oldInvokeWebRequest) {
     Set-Item -LiteralPath Function:\Invoke-WebRequest -Value $oldInvokeWebRequest.ScriptBlock
