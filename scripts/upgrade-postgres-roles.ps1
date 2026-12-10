@@ -1,12 +1,29 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
-  [string]$ProjectName
+  [string]$ProjectName,
+  [string]$BackupArchive = ""
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+
+if ([string]::IsNullOrWhiteSpace($BackupArchive)) {
+  throw "A verified PostgreSQL backup archive is required. Supply -BackupArchive before running the role upgrade. No Docker commands were run."
+}
+try {
+  if (![System.IO.Path]::IsPathRooted($BackupArchive)) { $BackupArchive = Join-Path $root $BackupArchive }
+  $BackupArchive = [System.IO.Path]::GetFullPath($BackupArchive)
+} catch {
+  throw "The PostgreSQL backup archive path is invalid. No Docker commands were run."
+}
+try {
+  $null = & (Join-Path $PSScriptRoot "verify-postgres-backup.ps1") -Archive $BackupArchive -ThrowOnFailure
+} catch {
+  throw "PostgreSQL backup verification failed. Provide a readable custom-format archive with a matching .sha256 sidecar. No Docker commands were run."
+}
+
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."

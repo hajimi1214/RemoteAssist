@@ -1,14 +1,29 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
-  [string]$Archive
+  [string]$Archive,
+  [switch]$ThrowOnFailure
 )
 
 $ErrorActionPreference = "Stop"
 
 function Stop-BackupVerification([string]$Category, [string]$Message) {
+  if ($ThrowOnFailure) {
+    $failure = [System.InvalidOperationException]::new("$Category`: $Message")
+    $failure.Data["BackupVerificationFailure"] = $true
+    throw $failure
+  }
   Write-Output ("ERROR [{0}]: {1}" -f $Category, $Message)
   exit 1
+}
+
+function Test-BackupVerificationFailure([object]$ErrorRecord) {
+  $exception = $ErrorRecord.Exception
+  while ($null -ne $exception) {
+    if ($exception.Data.Contains("BackupVerificationFailure")) { return $true }
+    $exception = $exception.InnerException
+  }
+  return $false
 }
 
 if ([string]::IsNullOrWhiteSpace($Archive)) {
@@ -54,6 +69,7 @@ try {
   $hasher = [System.Security.Cryptography.SHA256]::Create()
   $actualChecksum = [System.BitConverter]::ToString($hasher.ComputeHash($archiveStream)).Replace("-", "").ToLowerInvariant()
 } catch {
+  if (Test-BackupVerificationFailure $_) { throw }
   Stop-BackupVerification "archive_unreadable" "PostgreSQL backup archive could not be read."
 } finally {
   if ($null -ne $hasher) { $hasher.Dispose() }
@@ -92,6 +108,7 @@ try {
     Stop-BackupVerification "sidecar_invalid_format" "SHA-256 sidecar could not be read as a bounded checksum."
   }
 } catch {
+  if (Test-BackupVerificationFailure $_) { throw }
   Stop-BackupVerification "sidecar_unreadable" "SHA-256 sidecar could not be read."
 } finally {
   if ($null -ne $sidecarStream) { $sidecarStream.Dispose() }

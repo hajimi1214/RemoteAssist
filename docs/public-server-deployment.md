@@ -170,18 +170,24 @@ The upgrade above assumes the data volume already has the separate bootstrap, mi
 
 The PostgreSQL image's initialization scripts run only for an empty data directory. Changing `POSTGRES_USER`, `POSTGRES_PASSWORD`, or adding a role hook does not update an existing volume. Keep the existing `POSTGRES_USER` and `POSTGRES_PASSWORD` values unchanged: they are the real administrator credentials already stored in the cluster. Do not delete or recreate the volume.
 
-First make and verify an encrypted backup, retain a copy of the current `deploy/.env` and the previous Compose files, and add distinct `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `SIGNALING_DB_USER`, `SIGNALING_DB_PASSWORD`, `MIGRATION_DATABASE_URL`, and `DATABASE_URL` values. Point both URLs at the existing `POSTGRES_DB`; do not put the administrator URL in `DATABASE_URL`.
+First make an encrypted backup and retain its archive and `.sha256` sidecar together in access-restricted storage. Keep a copy of the current `deploy/.env` and the previous Compose files. Add distinct `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `SIGNALING_DB_USER`, `SIGNALING_DB_PASSWORD`, `MIGRATION_DATABASE_URL`, and `DATABASE_URL` values. Point both URLs at the existing `POSTGRES_DB`; do not put the administrator URL in `DATABASE_URL`.
 
 ```powershell
+$backupArchive = "D:\EncryptedBackups\remoteassist-before-role-upgrade.dump"
+\.\scripts\backup-postgres.ps1 -Output $backupArchive
+\.\scripts\verify-postgres-backup.ps1 -Archive $backupArchive
 .\scripts\verify-deploy-config.ps1
-.\scripts\upgrade-postgres-roles.ps1
+\.\scripts\upgrade-postgres-roles.ps1 -BackupArchive $backupArchive
 ```
 
-The upgrade command defaults to `deploy/docker-compose.yml`. If the deployment uses a different Compose file, pass it explicitly; relative paths are resolved from the repository root. The selected file is used by both configuration validation and every subsequent Compose inspection, stop, PostgreSQL recreation, role migration, and signaling migrator command. The script checks that the env and Compose files exist before calling Docker or changing services. For a deployment stored under `tenants\legacy`, for example:
+The upgrade command defaults to `deploy/docker-compose.yml`. If the deployment uses a different Compose file, pass it explicitly; relative paths are resolved from the repository root. The selected file is used by both configuration validation and every subsequent Compose inspection, stop, PostgreSQL recreation, role migration, and signaling migrator command. The required `-BackupArchive` is resolved relative to the repository root and checked before any Docker operation: its adjacent `.sha256` sidecar must match its SHA-256, and the archive must have the PostgreSQL custom-format `PGDMP` signature. This verifies integrity relative to the sidecar only; it does not authenticate the backup source or prove that a full restore will succeed. Obtain the expected checksum separately through a trusted channel when you need source authentication, and keep the archive in access-restricted encrypted storage. The script checks that the env and Compose files exist before calling Docker or changing services. For a deployment stored under `tenants\legacy`, create and verify a backup from that same deployment, for example:
 
 ```powershell
+$backupArchive = "D:\EncryptedBackups\legacy-pre-role-upgrade.dump"
+\.\scripts\backup-postgres.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -Output $backupArchive
+\.\scripts\verify-postgres-backup.ps1 -Archive $backupArchive
 .\scripts\verify-deploy-config.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
-.\scripts\upgrade-postgres-roles.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
+\.\scripts\upgrade-postgres-roles.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -BackupArchive $backupArchive
 ```
 
 If signaling is running, the script warns immediately before stopping it that active RemoteAssist sessions will be interrupted; clients must create or join a new session after signaling is available again. If signaling is not running, it does not emit this warning or issue the stop command. The script then recreates only the PostgreSQL service with the updated environment, applies the idempotent role/schema ownership and ACL setup to the existing database, and builds and runs the one-shot migrator. It returns success only after the migration command succeeds. Provisioning changes the target database's `PUBLIC CREATE/TEMP` grants and takes ownership of approved relations in `public`; it refuses unrelated schemas, relations, indexes, routines, types, collations and large objects. Use a database and PostgreSQL cluster dedicated to RemoteAssist. Leave signaling stopped if any step fails; fix the reported condition or restore the retained configuration and backup before proceeding.

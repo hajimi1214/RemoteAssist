@@ -1,15 +1,16 @@
 param(
   [switch]$DefaultBackupOutputOnly,
   [switch]$LatestBackupRestoreOnly,
-  [switch]$BackupPublicationRollbackOnly
+  [switch]$BackupPublicationRollbackOnly,
+  [switch]$RoleUpgradeBackupOnly
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
-$fixtureDirectory = if ($LatestBackupRestoreOnly -or $BackupPublicationRollbackOnly) {
-  $fixturePrefix = if ($LatestBackupRestoreOnly) { "remoteassist-postgres-maintenance-latest-restore-" } else { "remoteassist-postgres-maintenance-backup-rollback-" }
+$fixtureDirectory = if ($LatestBackupRestoreOnly -or $BackupPublicationRollbackOnly -or $RoleUpgradeBackupOnly) {
+  $fixturePrefix = if ($LatestBackupRestoreOnly) { "remoteassist-postgres-maintenance-latest-restore-" } elseif ($BackupPublicationRollbackOnly) { "remoteassist-postgres-maintenance-backup-rollback-" } else { "remoteassist-postgres-role-upgrade-backup-" }
   Join-Path ([System.IO.Path]::GetTempPath()) ($fixturePrefix + [Guid]::NewGuid().ToString('N'))
 } else {
   Join-Path $projectRoot ".local\postgres-maintenance-test"
@@ -27,7 +28,7 @@ $fixturePasswordSuffix = [Guid]::NewGuid().ToString("N")
 $postgresPassword = "synthetic-postgres-$fixturePasswordSuffix"
 $migrationPassword = "synthetic-migration-$fixturePasswordSuffix"
 $signalingPassword = "synthetic-signaling-$fixturePasswordSuffix"
-if (!$LatestBackupRestoreOnly -and (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf)) {
+if (!$LatestBackupRestoreOnly -and !$RoleUpgradeBackupOnly -and (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf)) {
   throw "Refusing to modify an existing deployment env file: $temporaryDeployEnv"
 }
 if (Test-Path -LiteralPath $fixtureDirectory) {
@@ -65,6 +66,202 @@ function Read-DockerMockEvents([string]$Path) {
     $events.Add((ConvertFrom-Json -InputObject $line -AsHashtable -ErrorAction Stop))
   }
   return $events.ToArray()
+}
+
+function Read-RoleUpgradeBackupFixtureFile([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+  return [System.IO.File]::ReadAllText($Path)
+}
+
+if ($RoleUpgradeBackupOnly) {
+  $fixtureProject = Join-Path $fixtureDirectory "project"
+  $fixtureScripts = Join-Path $fixtureProject "scripts"
+  $fixtureDeploy = Join-Path $fixtureProject "deploy"
+  $mockDockerRoot = Join-Path $fixtureDirectory "mock-docker"
+  $composeFile = Join-Path $fixtureDeploy "docker-compose.yml"
+  $envFile = Join-Path $fixtureDeploy ".env"
+  $archivePath = Join-Path $fixtureDirectory "valid-backup.dump"
+  $archiveSidecar = "$archivePath.sha256"
+  $dockerSource = Join-Path $mockDockerRoot "main.go"
+  $dockerExecutable = Join-Path $mockDockerRoot "docker.exe"
+  $dockerArgsPath = Join-Path $fixtureDirectory "docker-args.log"
+  $dockerEventsPath = Join-Path $fixtureDirectory "docker-events.jsonl"
+  $validationEventsPath = Join-Path $fixtureDirectory "validation-events.log"
+  $testSecret = "synthetic-role-upgrade-secret"
+  $migrationFixturePassword = "synthetic-migration-password"
+  $runtimeFixturePassword = "synthetic-runtime-password"
+  $fixtureEnvironment = @(
+    "POSTGRES_USER=remoteassist_admin",
+    "POSTGRES_DB=remoteassist",
+    "POSTGRES_PASSWORD=$testSecret",
+    "MIGRATION_DB_USER=remoteassist_migrator",
+    "MIGRATION_DB_PASSWORD=$migrationFixturePassword",
+    "MIGRATION_DATABASE_URL=postgres://remoteassist_migrator:$($migrationFixturePassword)@postgres:5432/remoteassist?sslmode=disable",
+    "SIGNALING_DB_USER=remoteassist_app",
+    "SIGNALING_DB_PASSWORD=$runtimeFixturePassword",
+    "DATABASE_URL=postgres://remoteassist_app:$($runtimeFixturePassword)@postgres:5432/remoteassist?sslmode=disable"
+  )
+  $previousPath = $env:PATH
+  $previousDockerArgs = [Environment]::GetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_DOCKER_ARGS", "Process")
+  $previousDockerEvents = [Environment]::GetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_DOCKER_EVENTS", "Process")
+  $previousValidationEvents = [Environment]::GetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_VALIDATION_EVENTS", "Process")
+  $go = Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+
+  try {
+    if (!$go) { throw "Go is required for the isolated role-upgrade backup fixture." }
+    New-Item -ItemType Directory -Force -Path $fixtureScripts, $fixtureDeploy, $mockDockerRoot | Out-Null
+    [System.IO.File]::WriteAllText($composeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllLines($envFile, $fixtureEnvironment, [System.Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "upgrade-postgres-roles.ps1") -Destination $fixtureScripts
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "postgres-maintenance.ps1") -Destination $fixtureScripts
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "verify-postgres-backup.ps1") -Destination $fixtureScripts
+    $verifyDeployScript = @'
+[CmdletBinding()]
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
+$record = "env=$EnvFile;compose=$ComposeFile"
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_ROLE_BACKUP_VALIDATION_EVENTS, $record + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+$global:LASTEXITCODE = 0
+'@
+    [System.IO.File]::WriteAllText((Join-Path $fixtureScripts "verify-deploy-config.ps1"), $verifyDeployScript, [System.Text.UTF8Encoding]::new($false))
+
+    $dockerMockSource = @'
+package main
+
+import (
+  "encoding/json"
+  "os"
+  "strings"
+)
+
+func main() {
+  args := os.Args[1:]
+  joined := "\n" + strings.Join(args, "\n") + "\n"
+  phase := "unexpected"
+  switch {
+  case strings.Contains(joined, "\nps\n--quiet\nsignaling\n"):
+    phase = "inspect-signaling"
+  case strings.Contains(joined, "\nstop\nsignaling\n"):
+    phase = "stop-signaling"
+  case strings.Contains(joined, "\nup\n-d\n--force-recreate\n--wait\npostgres\n"):
+    phase = "recreate-postgres"
+  case strings.Contains(joined, "\nexec\n-T\npostgres\n"):
+    phase = "upgrade-roles"
+  case strings.Contains(joined, "\nbuild\nsignaling-migrate\n"):
+    phase = "build-migrator"
+  case strings.Contains(joined, "\nrun\n--rm\n--no-deps\nsignaling-migrate\n"):
+    phase = "migrate"
+  }
+
+  argsPath := os.Getenv("REMOTEASSIST_ROLE_BACKUP_DOCKER_ARGS")
+  if argsPath != "" {
+    file, err := os.OpenFile(argsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+    if err != nil { os.Exit(74) }
+    if _, err := file.WriteString(strings.Join(args, "\n") + "\n---\n"); err != nil { file.Close(); os.Exit(74) }
+    file.Close()
+  }
+  eventPath := os.Getenv("REMOTEASSIST_ROLE_BACKUP_DOCKER_EVENTS")
+  if eventPath != "" {
+    file, err := os.OpenFile(eventPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+    if err != nil { os.Exit(74) }
+    if err := json.NewEncoder(file).Encode(map[string]any{"phase": phase, "args": args}); err != nil { file.Close(); os.Exit(74) }
+    file.Close()
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($dockerSource, $dockerMockSource, [System.Text.UTF8Encoding]::new($false))
+    Push-Location $mockDockerRoot
+    try {
+      & $go.Source build -trimpath -o $dockerExecutable $dockerSource
+      if ($LASTEXITCODE -ne 0) { throw "Role-upgrade Docker mock build failed (exit $LASTEXITCODE)." }
+    } finally { Pop-Location }
+
+    $env:PATH = "$mockDockerRoot;$previousPath"
+    $env:REMOTEASSIST_ROLE_BACKUP_DOCKER_ARGS = $dockerArgsPath
+    $env:REMOTEASSIST_ROLE_BACKUP_DOCKER_EVENTS = $dockerEventsPath
+    $env:REMOTEASSIST_ROLE_BACKUP_VALIDATION_EVENTS = $validationEventsPath
+    [System.IO.File]::WriteAllText($dockerArgsPath, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($dockerEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($validationEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+
+    $missingArgumentFailure = $null
+    try {
+      & (Join-Path $fixtureScripts "upgrade-postgres-roles.ps1") -EnvFile $envFile -ComposeFile $composeFile
+    } catch { $missingArgumentFailure = $_.Exception.Message }
+    if (!$missingArgumentFailure -or
+        !(Read-RoleUpgradeBackupFixtureFile $dockerArgsPath).Equals("") -or
+        !(Read-RoleUpgradeBackupFixtureFile $dockerEventsPath).Equals("") -or
+        !(Read-RoleUpgradeBackupFixtureFile $validationEventsPath).Equals("")) {
+      throw "Role upgrade without -BackupArchive did not fail before deployment validation or any Docker call. Failure=$missingArgumentFailure"
+    }
+    if ($missingArgumentFailure -notmatch "(?i)backup") { throw "Missing-backup diagnostic did not identify the required backup. Failure=$missingArgumentFailure" }
+    Write-Host "PASS omitted -BackupArchive fails before config validation and Docker"
+
+    $invalidCases = @(
+      @{ Name = "missing archive"; Path = (Join-Path $fixtureDirectory "missing-backup.dump"); Sidecar = $false; Mismatch = $false },
+      @{ Name = "missing sidecar"; Path = (Join-Path $fixtureDirectory "missing-sidecar.dump"); Sidecar = $false; Mismatch = $false },
+      @{ Name = "checksum mismatch"; Path = (Join-Path $fixtureDirectory "mismatch.dump"); Sidecar = $true; Mismatch = $true }
+    )
+    $syntheticArchive = [byte[]](@(0x50, 0x47, 0x44, 0x4d, 0x50) + [System.Text.Encoding]::ASCII.GetBytes("synthetic role-upgrade archive"))
+    foreach ($case in $invalidCases) {
+      if ($case.Name -ne "missing archive") {
+        [System.IO.File]::WriteAllBytes($case.Path, $syntheticArchive)
+        if ($case.Name -eq "checksum mismatch") {
+          [System.IO.File]::WriteAllText("$($case.Path).sha256", ("0" * 64) + "`n", [System.Text.Encoding]::ASCII)
+        }
+      }
+      [System.IO.File]::WriteAllText($dockerArgsPath, "", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($dockerEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      [System.IO.File]::WriteAllText($validationEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+      $failure = $null
+      try {
+        & (Join-Path $fixtureScripts "upgrade-postgres-roles.ps1") -EnvFile $envFile -ComposeFile $composeFile -BackupArchive $case.Path
+      } catch { $failure = $_.Exception.Message }
+      if (!$failure) { throw "Role upgrade accepted $($case.Name) before the Docker boundary." }
+      if ($failure -notmatch "(?i)backup") { throw "The $($case.Name) diagnostic did not identify the backup preflight. Failure=$failure" }
+      if ($failure.Contains($testSecret)) { throw "The $($case.Name) diagnostic leaked synthetic deployment credentials." }
+      if (!(Read-RoleUpgradeBackupFixtureFile $dockerArgsPath).Equals("") -or
+          !(Read-RoleUpgradeBackupFixtureFile $dockerEventsPath).Equals("") -or
+          !(Read-RoleUpgradeBackupFixtureFile $validationEventsPath).Equals("")) {
+        throw "Role upgrade accepted $($case.Name) before rejecting it; deployment validation or Docker was called."
+      }
+      Write-Host "PASS $($case.Name) fails before config validation and Docker"
+    }
+
+    [System.IO.File]::WriteAllBytes($archivePath, $syntheticArchive)
+    $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText($archiveSidecar, $archiveHash + "`n", [System.Text.Encoding]::ASCII)
+    [System.IO.File]::WriteAllText($dockerArgsPath, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($dockerEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($validationEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    $successFailure = $null
+    try {
+      & (Join-Path $fixtureScripts "upgrade-postgres-roles.ps1") -EnvFile $envFile -ComposeFile $composeFile -BackupArchive $archivePath
+    } catch { $successFailure = $_.Exception.Message }
+    if ($successFailure) { throw "Role upgrade rejected a valid matching custom archive and sidecar. Failure=$successFailure" }
+    $events = @(Read-DockerMockEvents $dockerEventsPath)
+    $phases = @($events | ForEach-Object { [string]$_.phase })
+    $expectedPhases = @("inspect-signaling", "recreate-postgres", "upgrade-roles", "build-migrator", "migrate")
+    if (($phases -join ",") -cne ($expectedPhases -join ",")) {
+      throw "A valid backup did not proceed through the role-upgrade Compose flow. Expected '$($expectedPhases -join ',')'; got '$($phases -join ',')'."
+    }
+    if ((Read-RoleUpgradeBackupFixtureFile $validationEventsPath) -notmatch "env=$([regex]::Escape($envFile));compose=$([regex]::Escape($composeFile))") {
+      throw "Valid backup did not proceed to deployment configuration validation after its backup preflight."
+    }
+    Write-Host "PASS matching PGDMP archive and SHA-256 sidecar allow the existing Compose upgrade flow"
+  } finally {
+    $env:PATH = $previousPath
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_DOCKER_ARGS", $previousDockerArgs, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_DOCKER_EVENTS", $previousDockerEvents, "Process")
+    [Environment]::SetEnvironmentVariable("REMOTEASSIST_ROLE_BACKUP_VALIDATION_EVENTS", $previousValidationEvents, "Process")
+    $resolvedFixtureDirectory = [System.IO.Path]::GetFullPath($fixtureDirectory)
+    $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if (!$resolvedFixtureDirectory.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $resolvedFixtureDirectory) -notmatch '^remoteassist-postgres-role-upgrade-backup-[0-9a-f]{32}$') {
+      throw "Refusing to remove role-upgrade backup fixture outside its unique TEMP directory."
+    }
+    Remove-Item -LiteralPath $resolvedFixtureDirectory -Recurse -Force
+  }
+  return
 }
 
 function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string]$ExpectedProjectName = "") {
