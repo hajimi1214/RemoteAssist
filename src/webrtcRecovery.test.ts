@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
+import { PEER_RECOVERY_WINDOW_MS } from "./peerRecovery.ts";
 import { ControllerPeer, HostPeer } from "./webrtc.ts";
 
 type Description = RTCSessionDescriptionInit;
@@ -120,11 +121,25 @@ class FakeSocket {
   send(value: string) { this.sent.push(JSON.parse(value)); }
 }
 
-async function withBrowserGlobals(run: () => Promise<void>) {
+async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => void) => Promise<void>) {
   const globals = globalThis as unknown as Record<string, unknown>;
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const oldWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  const oldSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  const oldClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  const scheduled = new Map<number, { callback: () => void; delay: number }>();
   let timer = 0;
+  const fireTimeouts = (elapsedMs: number) => {
+    for (const [id, item] of [...scheduled]) {
+      if (item.delay <= elapsedMs) { scheduled.delete(id); item.callback(); }
+    }
+  };
+  Object.defineProperty(globalThis, "setTimeout", { configurable: true, value: ((callback: () => void, delay = 0) => {
+    const id = ++timer;
+    scheduled.set(id, { callback, delay });
+    return id;
+  }) as typeof setTimeout });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, value: ((id: number) => { scheduled.delete(id); }) as typeof clearTimeout });
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
@@ -135,12 +150,16 @@ async function withBrowserGlobals(run: () => Promise<void>) {
     },
   });
   Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeSocket });
-  try { await run(); }
+  try { await run(fireTimeouts); }
   finally {
     if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
     else delete globals.window;
     if (oldWebSocket) Object.defineProperty(globalThis, "WebSocket", oldWebSocket);
     else delete globals.WebSocket;
+    if (oldSetTimeout) Object.defineProperty(globalThis, "setTimeout", oldSetTimeout);
+    else delete globals.setTimeout;
+    if (oldClearTimeout) Object.defineProperty(globalThis, "clearTimeout", oldClearTimeout);
+    else delete globals.clearTimeout;
   }
 }
 
@@ -246,11 +265,13 @@ test("controller answers a second ICE-restart offer on its existing peer and res
     assert.equal(pc.remoteDescriptions.length, 2);
     assert.equal(pc.answerCount, 2);
     assert.equal(socket.sent.filter(message => message.type === "answer").length, 2);
-    assert.equal(input.sent.slice(before).some(message => message.type === "release_all"), false);
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 1,
+      "disconnect releases held input before completing ICE restart");
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
 
     pc.emitState("connected");
-    assert.equal(input.sent.slice(before).some(message => message.type === "release_all"), true);
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
+      "reconnection re-establishes a clean input state");
     controller.close();
   });
 });
@@ -285,5 +306,37 @@ test("closing during asynchronous ICE restart prevents the late offer from being
     await settle();
     assert.equal(socket.sent.filter(message => message.type === "offer").length, initialOfferCount);
     assert.equal(pc.closed, true);
+  });
+});
+
+test("signaling recovery is limited to an established peer and its original deadline", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    const failures: string[] = [];
+    const initial = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {
+      onFailure: reason => failures.push(reason),
+    }, { createPeerConnection: configuration => new FakePeerConnection(configuration) as unknown as RTCPeerConnection });
+    assert.equal(initial.suspendSignaling(), false, "an unestablished connection cannot resume as an active session");
+    assert.deepEqual(failures, ["signaling_unavailable"]);
+
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const statuses: string[] = [];
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {
+      onFailure: reason => failures.push(reason),
+      onConnectionStatus: status => statuses.push(status),
+    }, { createPeerConnection: () => pc as unknown as RTCPeerConnection });
+    await controller.handleSignal(offer("session", "host-initial"));
+    pc.emitState("connected");
+    const input = pc.channels.find(channel => channel.label === "input")!;
+    const before = input.sent.length;
+
+    assert.equal(controller.suspendSignaling(), true);
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 1,
+      "held remote input is released as soon as signaling recovery starts");
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
+    fireTimeouts(PEER_RECOVERY_WINDOW_MS);
+    await settle();
+    assert.ok(failures.includes("connection_lost"), "recovery expires on its original bounded deadline");
+    assert.equal(pc.closed, true);
+    assert.deepEqual(statuses.filter(status => status === "recovering"), ["recovering"]);
   });
 });

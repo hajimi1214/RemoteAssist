@@ -1,9 +1,27 @@
 package session
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func createAuthorizedShare(t *testing.T, store *Store) (*Session, string, string) {
+	t.Helper()
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(created.ID, hostToken); err != nil {
+		t.Fatal(err)
+	}
+	return created, hostToken, controllerToken
+}
 
 func TestCapacityReclaimsEndedSessions(t *testing.T) {
 	store := NewStore(StoreConfig{MaxSessions: 1})
@@ -298,5 +316,91 @@ func TestCleanupDoesNotDeleteReusedCode(t *testing.T) {
 	store.cleanup()
 	if got := store.byCode[created.Code]; got != "new-session" {
 		t.Fatalf("cleanup deleted a different session's reused code: %q", got)
+	}
+}
+
+func TestPeerResumeUsesOriginalFixedDeadlineAndPreservesOtherRole(t *testing.T) {
+	start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(start.UnixNano())
+	store := NewStore(StoreConfig{Now: func() time.Time { return time.Unix(0, now.Load()) }, CleanupInterval: time.Hour})
+	defer store.Stop()
+	created, hostToken, controllerToken := createAuthorizedShare(t, store)
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.BeginPeerResume(created.ID, hostToken, "host", WebSocketResumeWindow); err != nil {
+		t.Fatal(err)
+	}
+	now.Add(int64(WebSocketResumeWindow - time.Second))
+	if err := store.BeginPeerResume(created.ID, hostToken, "host", WebSocketResumeWindow); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := store.ValidatePeerToken(created.ID, hostToken, "host", true)
+	if err != nil || resumed.State != StateAuthorizedActive {
+		t.Fatalf("valid in-window resume failed: session=%#v err=%v", resumed, err)
+	}
+	if _, _, err := store.ValidateToken(created.ID, controllerToken); err != nil {
+		t.Fatalf("controller capability did not survive host resume: %v", err)
+	}
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", true); err == nil {
+		t.Fatal("resume lease was reusable after successful resume")
+	}
+}
+
+func TestPeerResumeExpiresAndClearsBothTokensAtFixedDeadline(t *testing.T) {
+	start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(start.UnixNano())
+	store := NewStore(StoreConfig{Now: func() time.Time { return time.Unix(0, now.Load()) }, CleanupInterval: time.Hour})
+	defer store.Stop()
+	created, hostToken, controllerToken := createAuthorizedShare(t, store)
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BeginPeerResume(created.ID, hostToken, "host", WebSocketResumeWindow); err != nil {
+		t.Fatal(err)
+	}
+	now.Add(int64(WebSocketResumeWindow))
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", true); err == nil {
+		t.Fatal("resume at the deadline succeeded")
+	}
+	closed, err := store.Get(created.ID)
+	if err != nil || closed.State != StateDisconnected || closed.HostToken != "" || closed.ControllerToken != "" {
+		t.Fatalf("expired resume did not fail closed: session=%#v err=%v", closed, err)
+	}
+	if _, _, err := store.ValidateToken(created.ID, controllerToken); err == nil {
+		t.Fatal("controller token survived expired resume window")
+	}
+}
+
+func TestPeerResumeRejectsWrongRoleAndOnlyOneConcurrentResumeWins(t *testing.T) {
+	store := NewStore(StoreConfig{CleanupInterval: time.Hour})
+	defer store.Stop()
+	created, hostToken, _ := createAuthorizedShare(t, store)
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BeginPeerResume(created.ID, hostToken, "host", WebSocketResumeWindow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ValidatePeerToken(created.ID, hostToken, "controller", true); err == nil {
+		t.Fatal("host token was accepted for controller resume")
+	}
+	var winners atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := store.ValidatePeerToken(created.ID, hostToken, "host", true); err == nil {
+				winners.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := winners.Load(); got != 1 {
+		t.Fatalf("concurrent resume winners=%d, want 1", got)
 	}
 }

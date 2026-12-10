@@ -52,6 +52,7 @@ import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
 import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure } from "./ux";
 import type { View } from "./ux";
 type AuthMode = "signin" | "register";
@@ -754,6 +755,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
           }
         }),
         onConnectionStatus: status => forCurrentGeneration(() => {
+          if (status === "connected") resumeAttempted = false;
           setStatus(status);
           if (status !== "connected") setFrameReadySessionId(null);
           if (status === "connected") {
@@ -780,23 +782,85 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
         onFailure: reason => forCurrentGeneration(() => setError(transportFailure(reason)))
       },{qualityMode,loadIceServers:()=>signaling.iceServers(latestAuth.current.accessToken)});
       peerRef.current = peer;
-      ws.onopen = () => forCurrentGeneration(() => ws.send(JSON.stringify({ type: "authenticate", token: joined.controllerToken })));
-      ws.onmessage = ev => forCurrentGeneration(() => {
-        let msg: SignalMessage;
-        try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message", generation); return; }
-        if (msg.sessionId !== joined.id) return;
-        if (msg.type === "ready") {
-          ws.send(JSON.stringify({ type: "ping", sessionId: joined.id, sessionToken: joined.controllerToken, ts: Date.now() }));
-          return;
-        }
-        if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended", generation); return; }
-        void peer.handleSignal(msg);
-      });
-      ws.onclose = event => forCurrentGeneration(() => {
-        setError(connectionCloseNotice(event.code, Boolean(joinCode)));
-        disconnect(event.code === 1001 ? "Service unavailable" : "Connection lost", generation);
-      });
-      ws.onerror = () => forCurrentGeneration(() => disconnect("Connection failed", generation));
+      let activeSocket: WebSocket | null = null;
+      let socketGeneration = 0;
+      let resumeAttempted = false;
+      let resumeDeadline = 0;
+      const attachSocket = (socket: WebSocket, resuming: boolean) => {
+        const owner = ++socketGeneration;
+        let resumeHandshakePending = resuming;
+        let resumeReadyHandled = false;
+        activeSocket = socket;
+        wsRef.current = socket;
+        const ownsSocket = () => activeSocket === socket && socketGeneration === owner;
+        const startResume = () => {
+          if (!ownsSocket() || resumeHandshakePending || resumeAttempted) return;
+          if (!peer.suspendSignaling()) { disconnect("Connection lost", generation); return; }
+          resumeAttempted = true;
+          resumeDeadline = Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS;
+          setError("连接暂时中断，正在尝试恢复…");
+          window.setTimeout(() => forCurrentGeneration(() => {
+            if (!ownsSocket()) return;
+            void retrySignalingResume(resumeDeadline, timeoutMs => {
+              const replacement = new WebSocket(signaling.wsURL(joined.id, "controller"));
+              return waitForDirectHostResume(replacement, joined.id, joined.controllerToken, timeoutMs, () => {
+                if (Date.now() >= resumeDeadline || !peer.replaceSignalingSocket(replacement)) return false;
+                // The resume helper already consumed and validated this socket's
+                // resumed ready frame, so bind it as an established socket.
+                attachSocket(replacement, false);
+                try {
+                  peer.resumeSignaling();
+                  setError("");
+                  replacement.send(JSON.stringify({ type: "ping", sessionId: joined.id, sessionToken: joined.controllerToken, ts: Date.now() }));
+                } catch {
+                  disconnect("Connection failed", generation);
+                  return false;
+                }
+                return true;
+              });
+            }).catch(() => forCurrentGeneration(() => disconnect("Connection lost", generation)));
+          }), 100);
+        };
+        socket.onopen = () => forCurrentGeneration(() => {
+          if (!ownsSocket()) return;
+          try { socket.send(JSON.stringify({ type: resumeHandshakePending ? "resume" : "authenticate", token: joined.controllerToken })); }
+          catch { if (resumeHandshakePending) disconnect("Connection failed", generation); else startResume(); }
+        });
+        socket.onmessage = ev => forCurrentGeneration(() => {
+          if (!ownsSocket()) return;
+          let msg: SignalMessage;
+          try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message", generation); return; }
+          if (msg.sessionId !== joined.id) return;
+          if (msg.type === "ready") {
+            if (resumeHandshakePending) {
+              if (resumeReadyHandled) return;
+              resumeReadyHandled = true;
+              if (msg.resumed !== true || !peer.replaceSignalingSocket(socket)) { disconnect("Connection lost", generation); return; }
+              resumeHandshakePending = false;
+              peer.resumeSignaling();
+              setError("");
+            }
+            try { socket.send(JSON.stringify({ type: "ping", sessionId: joined.id, sessionToken: joined.controllerToken, ts: Date.now() })); }
+            catch { if (resumeHandshakePending) disconnect("Connection failed", generation); else startResume(); }
+            return;
+          }
+          if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended", generation); return; }
+          void peer.handleSignal(msg);
+        });
+        socket.onclose = event => forCurrentGeneration(() => {
+          if (!ownsSocket()) return;
+          if (resumeHandshakePending) { disconnect(event.code === 1001 ? "Service unavailable" : "Connection lost", generation); return; }
+          if (event.code === 1001) { setError("Service unavailable"); disconnect("Service unavailable", generation); return; }
+          setError(connectionCloseNotice(event.code, Boolean(joinCode)));
+          startResume();
+        });
+        socket.onerror = () => forCurrentGeneration(() => {
+          if (!ownsSocket()) return;
+          if (resumeHandshakePending) disconnect("Connection failed", generation);
+          else startResume();
+        });
+      };
+      attachSocket(ws, false);
       readyTimer.current=window.setTimeout(()=>forCurrentGeneration(()=>{
         setError(joinCode?"本次操控码已使用但未能建立连接。请让对方重新生成操控码，再返回输入新码。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");
         disconnect("failed", generation);

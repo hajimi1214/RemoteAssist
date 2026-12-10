@@ -19,12 +19,13 @@ function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
     (message.payload as Record<string, unknown> | undefined)?.relative === true);
 }
 
-export type SignalType = "offer" | "answer" | "ice" | "ping" | "pong" | "disconnect" | "rejected" | "expired" | "ready";
+export type SignalType = "offer" | "answer" | "ice" | "ping" | "pong" | "disconnect" | "rejected" | "expired" | "ready" | "peer_suspended" | "peer_resumed";
 export interface SignalMessage {
   type: SignalType;
   sessionId: string;
   sessionToken?: string;
   ts: number;
+  resumed?: boolean;
   payload?: unknown;
 }
 export interface PeerCallbacks {
@@ -131,6 +132,7 @@ abstract class SessionPeer {
   private readonly recovery = new PeerRecoveryWindow(() => this.fail("connection_lost"));
   private recoveryGeneration=0;
   private recoverySuspension: Promise<void> = Promise.resolve();
+  protected signalingAvailable = true;
   protected connectedDuringRecovery=false;
   private localCandidateBatch?: { candidates: RTCIceCandidateInit[]; ufrags: Set<string>; requireUfrag: boolean };
   private localUfrags = new Set<string>();
@@ -140,7 +142,7 @@ abstract class SessionPeer {
   constructor(
     protected readonly sessionId: string,
     protected readonly sessionToken: string,
-    protected readonly ws: WebSocket,
+    protected ws: WebSocket,
     protected readonly iceServers: IceServer[],
     protected readonly callbacks: PeerCallbacks = {},
     protected readonly options: PeerOptions = {}
@@ -149,6 +151,8 @@ abstract class SessionPeer {
   async handleSignal(msg: SignalMessage): Promise<void> {
     if(this.closed || msg.sessionId!==this.sessionId)return;
     if(["disconnect","rejected","expired"].includes(msg.type)){this.fail("session_ended");return;}
+    if(msg.type==="peer_suspended"){this.suspendSignaling();return;}
+    if(msg.type==="peer_resumed"){this.resumeSignaling();return;}
     if(!["offer","answer","ice"].includes(msg.type))return;
     if(++this.queuedSignals>128){this.queuedSignals--;this.fail("signaling_overload");return;}
     this.signals=this.signals.then(async()=>{if(!this.closed)await this.processSignal(msg);})
@@ -163,6 +167,47 @@ abstract class SessionPeer {
   protected async onRecoveryWindowStarted(_generation: number) {}
   protected shouldDeferRecoveryCompletion() { return false; }
 
+  /** Replace only the signaling transport; the negotiated peer and its channels stay alive. */
+  replaceSignalingSocket(socket: WebSocket): boolean {
+    if(this.closed || socket.readyState!==WebSocket.OPEN)return false;
+    this.ws=socket;
+    return true;
+  }
+
+  /** A lost role socket or peer suspension starts the same bounded recovery window as ICE loss. */
+  suspendSignaling(): boolean {
+    if(this.closed)return false;
+    if(!this.everConnected){this.fail("signaling_unavailable");return false;}
+    this.signalingAvailable=false;
+    const generation=this.enterRecoveryWindow(true);
+    if(generation!==undefined&&this.pc?.connectionState==="connected")this.connectedDuringRecovery=true;
+    return generation!==undefined;
+  }
+
+  /** Wait until recovery has released transport-specific input state. */
+  waitForSignalingSuspension(): Promise<boolean> {
+    const generation=this.recoveryGeneration;
+    return this.recoverySuspension.then(()=>this.isRecoveryPending(generation)&&!this.signalingAvailable);
+  }
+
+  /** Called only after the server accepts this role's resume or reports its peer resumed. */
+  resumeSignaling(): boolean {
+    if(this.closed || !this.recovery.recovering)return false;
+    this.signalingAvailable=true;
+    const generation=this.recoveryGeneration;
+    void this.waitForRecoverySuspension(generation).then(async ready=>{
+      if(!ready || !this.isRecoveryPending(generation) || !this.signalingAvailable)return;
+      if(this.pc?.connectionState==="connected"){
+        this.connectedDuringRecovery=true;
+        if(!this.shouldDeferRecoveryCompletion())this.markTransportConnected();
+      }else{
+        try { await this.onRecoveryWindowStarted(generation); }
+        catch { if(!this.closed)this.fail("negotiation_failed"); }
+      }
+    }).catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
+    return true;
+  }
+
   protected enterRecoveryWindow(force = false): number | undefined {
     if(this.closed)return;
     if(this.recovery.recovering)return this.recoveryGeneration;
@@ -175,7 +220,7 @@ abstract class SessionPeer {
     try { this.recoverySuspension=Promise.resolve(this.onTransportSuspended()); }
     catch { this.fail("input_authorization_lost");return; }
     void this.recoverySuspension.then(async()=>{
-      if(!this.isRecoveryPending(generation))return;
+      if(!this.isRecoveryPending(generation)||!this.signalingAvailable)return;
       try { await this.onRecoveryWindowStarted(generation); }
       catch { if(!this.closed)this.fail("negotiation_failed"); }
     }).catch(()=>{if(!this.closed)this.fail("input_authorization_lost");});
@@ -258,6 +303,11 @@ abstract class SessionPeer {
   protected markTransportConnected() {
     if(this.closed)return;
     if(this.recovery.recovering&&!this.connectedDuringRecovery)return;
+    if(this.recovery.recovering&&this.shouldDeferRecoveryCompletion()){
+      this.transportReady=false;
+      this.callbacks.onConnectionStatus?.("recovering");
+      return;
+    }
     this.everConnected=true;
     const recovering=this.recovery.connected();
     const wasReady=this.transportReady;
@@ -457,11 +507,11 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override shouldDeferRecoveryCompletion(){
-    return this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
+    return !this.signalingAvailable || this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
   }
   protected override async onRecoveryWindowStarted(generation:number){
     const pc=this.pc;
-    if(!this.everConnected||!pc||pc.signalingState!=="stable")return;
+    if(!this.signalingAvailable||!this.everConnected||!pc||pc.signalingState!=="stable"||this.restartAttempt?.generation===generation)return;
     const attempt={generation,localDescriptionApplied:false,answerApplied:false};
     this.restartAttempt=attempt;
     const servers=await this.freshIceServers();
@@ -712,7 +762,7 @@ export class ControllerPeer extends SessionPeer {
     }
   }
   private remoteRestartAnswerApplied=false;
-  protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
+  protected override shouldDeferRecoveryCompletion(){ return !this.signalingAvailable || this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
@@ -762,6 +812,11 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onRelayStatus?.("Unknown");
     this.callbacks.onLatency?.(null);
     this.callbacks.onTelemetry?.(null);
+    if(this.inputChannel?.readyState==="open"){
+      const release:RemoteInputEvent={type:"release_all",sessionToken:this.sessionToken,ts:Date.now(),sequence:++this.inputSequence};
+      if(this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER)throw new Error("input_congested");
+      this.inputChannel.send(JSON.stringify(release));
+    }
   }
   protected override onTransportConnected(){
     if(this.inputChannel?.readyState==="open")this.startLatencyProbe();

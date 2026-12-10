@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-10 bounded signaling resume
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Resume an established My Devices / Direct Host session after a brief WebSocket loss | **AUTOMATED — local targeted Go and Node checks reported PASS (Node recovery tests 11/11); production build PASS** | The server uses a fixed five-second, role-bound resume lease for an established authorized session. Resume credentials stay in the first WebSocket frame; ordered `peer_suspended` / `peer_resumed` notices coordinate both peers, and transient reconnect setup failures are retried only within the original deadline. Input is released and remains gated through recovery. One-time-code Remote Assist hosting still stops on signaling loss and is outside this slice. UI/WebView behavior, physical two-Windows recovery, real network interruption and input feel remain **NOT VERIFIED**. |
+
 ## 2026-12-09 device note editing
 
 | Area | Status | Evidence and limits |

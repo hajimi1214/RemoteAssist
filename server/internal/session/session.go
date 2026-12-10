@@ -32,6 +32,8 @@ var (
 	ErrCapacity     = errors.New("session capacity reached")
 )
 
+const WebSocketResumeWindow = 5 * time.Second
+
 type StoreConfig struct {
 	CodeTTL         time.Duration
 	ActiveTTL       time.Duration
@@ -53,17 +55,21 @@ type Store struct {
 }
 
 type Session struct {
-	ID                 string    `json:"id"`
-	Code               string    `json:"code"`
-	State              State     `json:"state"`
-	HostToken          string    `json:"-"`
-	ControllerToken    string    `json:"-"`
-	CreatedAt          time.Time `json:"createdAt"`
-	ExpiresAt          time.Time `json:"expiresAt"`
-	UpdatedAt          time.Time `json:"updatedAt"`
-	OwnerUserID        string    `json:"-"`
-	HostDeviceID       string    `json:"hostDeviceId,omitempty"`
-	ControllerDeviceID string    `json:"controllerDeviceId,omitempty"`
+	ID                          string    `json:"id"`
+	Code                        string    `json:"code"`
+	State                       State     `json:"state"`
+	HostToken                   string    `json:"-"`
+	ControllerToken             string    `json:"-"`
+	CreatedAt                   time.Time `json:"createdAt"`
+	ExpiresAt                   time.Time `json:"expiresAt"`
+	UpdatedAt                   time.Time `json:"updatedAt"`
+	OwnerUserID                 string    `json:"-"`
+	HostDeviceID                string    `json:"hostDeviceId,omitempty"`
+	ControllerDeviceID          string    `json:"controllerDeviceId,omitempty"`
+	hostResumeUntil             time.Time
+	controllerResumeUntil       time.Time
+	hostPeerAuthenticated       bool
+	controllerPeerAuthenticated bool
 }
 
 func NewStore(cfg StoreConfig) *Store {
@@ -317,6 +323,120 @@ func (s *Store) ValidateToken(id, token string) (*Session, string, error) {
 	}
 }
 
+// ValidatePeerToken authenticates the first websocket frame. A suspended role
+// must use the one-shot resume handshake instead of a fresh authenticate.
+func (s *Store) ValidatePeerToken(id, token, role string, resume bool) (*Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	current, err := s.getActiveLocked(id)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != StateAuthorizedActive {
+		if resume {
+			return nil, ErrInvalidState
+		}
+		actualRole := roleForToken(current, token)
+		if actualRole != role || peerAuthenticated(current, role) {
+			return nil, ErrInvalidToken
+		}
+		setPeerAuthenticated(current, role, true)
+		return clone(current), nil
+	}
+	if roleForToken(current, token) != role {
+		return nil, ErrInvalidToken
+	}
+	until := resumeUntil(current, role)
+	if resume {
+		if !peerAuthenticated(current, role) || until.IsZero() {
+			return nil, ErrInvalidState
+		}
+		if !s.now().Before(until) {
+			s.expireResumeLocked(current)
+			return nil, ErrExpired
+		}
+		setResumeUntil(current, role, time.Time{})
+		current.UpdatedAt = s.now()
+		return clone(current), nil
+	}
+	if !until.IsZero() || peerAuthenticated(current, role) {
+		return nil, ErrInvalidState
+	}
+	setPeerAuthenticated(current, role, true)
+	current.UpdatedAt = s.now()
+	return clone(current), nil
+}
+
+// BeginPeerResume records a single fixed deadline for an unexpectedly closed
+// active websocket role. Repeated observations never extend the lease.
+func (s *Store) BeginPeerResume(id, token, role string, window time.Duration) error {
+	if window <= 0 || (role != "host" && role != "controller") {
+		return ErrInvalidState
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.getActiveLocked(id)
+	if err != nil {
+		return err
+	}
+	if current.State != StateAuthorizedActive || roleForToken(current, token) != role {
+		return ErrInvalidState
+	}
+	until := resumeUntil(current, role)
+	if !until.IsZero() {
+		if !s.now().Before(until) {
+			s.expireResumeLocked(current)
+			return ErrExpired
+		}
+		return nil
+	}
+	setResumeUntil(current, role, s.now().Add(window))
+	current.UpdatedAt = s.now()
+	return nil
+}
+
+func roleForToken(current *Session, token string) string {
+	switch {
+	case constantTokenMatch(token, current.HostToken):
+		return "host"
+	case constantTokenMatch(token, current.ControllerToken):
+		return "controller"
+	default:
+		return ""
+	}
+}
+
+func resumeUntil(current *Session, role string) time.Time {
+	if role == "host" {
+		return current.hostResumeUntil
+	}
+	return current.controllerResumeUntil
+}
+
+func setResumeUntil(current *Session, role string, until time.Time) {
+	if role == "host" {
+		current.hostResumeUntil = until
+	} else {
+		current.controllerResumeUntil = until
+	}
+}
+
+func peerAuthenticated(current *Session, role string) bool {
+	if role == "host" {
+		return current.hostPeerAuthenticated
+	}
+	return current.controllerPeerAuthenticated
+}
+
+func setPeerAuthenticated(current *Session, role string, authenticated bool) {
+	if role == "host" {
+		current.hostPeerAuthenticated = authenticated
+	} else {
+		current.controllerPeerAuthenticated = authenticated
+	}
+}
+
 func (s *Store) Get(id string) (*Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -391,13 +511,32 @@ func (s *Store) expireIfNeededLocked(current *Session) bool {
 			delete(s.byCode, current.Code)
 			return true
 		}
+		if current.State == StateAuthorizedActive &&
+			((!current.hostResumeUntil.IsZero() && !now.Before(current.hostResumeUntil)) ||
+				(!current.controllerResumeUntil.IsZero() && !now.Before(current.controllerResumeUntil))) {
+			s.expireResumeLocked(current)
+			return true
+		}
 	}
 	return current.State == StateExpired
+}
+
+func (s *Store) expireResumeLocked(current *Session) {
+	current.State = StateDisconnected
+	current.UpdatedAt = s.now()
+	current.hostResumeUntil = time.Time{}
+	current.controllerResumeUntil = time.Time{}
+	s.clearSessionTokensLocked(current)
+	delete(s.byCode, current.Code)
 }
 
 func (s *Store) clearSessionTokensLocked(current *Session) {
 	current.HostToken = ""
 	current.ControllerToken = ""
+	current.hostResumeUntil = time.Time{}
+	current.controllerResumeUntil = time.Time{}
+	current.hostPeerAuthenticated = false
+	current.controllerPeerAuthenticated = false
 }
 
 func isTerminalState(state State) bool {

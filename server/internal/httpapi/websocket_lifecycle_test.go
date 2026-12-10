@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -161,6 +162,280 @@ func TestAuthorizedControllerWebSocketPingGetsLocalPong(t *testing.T) {
 	}
 }
 
+func TestAuthorizedWebSocketPeerResumesAndContinuesForwarding(t *testing.T) {
+	_, store, server := newWebSocketTestServer(t, session.StoreConfig{})
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(created.ID, hostToken); err != nil {
+		t.Fatal(err)
+	}
+	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
+	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" || message["sessionId"] != created.ID {
+		t.Fatalf("unexpected suspend notification: %v", message)
+	}
+
+	resumed, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
+	if err != nil {
+		t.Fatalf("host resume connection failed: %v", err)
+	}
+	t.Cleanup(func() { _ = resumed.Close() })
+	if err := resumed.WriteJSON(map[string]string{"type": "resume", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	ready := readTestSignal(t, resumed)
+	if ready["type"] != "ready" || ready["resumed"] != true || ready["sessionId"] != created.ID {
+		t.Fatalf("unexpected resume acknowledgement: %v", ready)
+	}
+	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" || message["sessionId"] != created.ID {
+		t.Fatalf("unexpected resume notification: %v", message)
+	}
+
+	writeTestSignal(t, resumed, created.ID, hostToken, "offer")
+	if message := readTestSignal(t, controller); message["type"] != "offer" {
+		t.Fatalf("resumed host signal was not forwarded: %v", message)
+	}
+}
+
+func TestWebSocketResumeReplacesPeerStillInHubAndIgnoresLateCleanup(t *testing.T) {
+	app, store, server := newWebSocketTestServer(t, session.StoreConfig{})
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(created.ID, hostToken); err != nil {
+		t.Fatal(err)
+	}
+	oldHost := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
+	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+	defer controller.Close()
+	defer oldHost.Close()
+
+	app.peers.mu.RLock()
+	oldPeer := app.peers.peers[created.ID]["host"]
+	app.peers.mu.RUnlock()
+	if oldPeer == nil {
+		t.Fatal("initial host peer was not registered")
+	}
+
+	resumedHost, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
+	if err != nil {
+		t.Fatalf("resume websocket upgrade failed while old role remained in hub: %v", err)
+	}
+	defer resumedHost.Close()
+	if err := resumedHost.WriteJSON(map[string]string{"type": "resume", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	ready := readTestSignal(t, resumedHost)
+	if ready["type"] != "ready" || ready["resumed"] != true || ready["sessionId"] != created.ID {
+		t.Fatalf("unexpected resume acknowledgement: %v", ready)
+	}
+	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" {
+		t.Fatalf("replacement did not suspend the previous signaling role first: %v", message)
+	}
+	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" {
+		t.Fatalf("replacement did not resume the signaling role second: %v", message)
+	}
+
+	app.peers.mu.RLock()
+	currentPeer := app.peers.peers[created.ID]["host"]
+	app.peers.mu.RUnlock()
+	if currentPeer == nil || currentPeer == oldPeer {
+		t.Fatal("resume did not atomically replace the old hub peer")
+	}
+	select {
+	case <-oldPeer.writerDone:
+	case <-time.After(time.Second):
+		t.Fatal("replaced signaling writer did not stop")
+	}
+
+	// This is the same cleanup called by the old socket's readPump after its
+	// server-side close wakes it. The hub ownership check must leave the new
+	// role and its session capability intact.
+	app.cleanupPeer(oldPeer, hostToken)
+	if _, actualRole, err := store.ValidateToken(created.ID, hostToken); err != nil || actualRole != "host" {
+		t.Fatalf("late cleanup invalidated the replacement session: role=%q err=%v", actualRole, err)
+	}
+	app.peers.mu.RLock()
+	stillCurrent := app.peers.peers[created.ID]["host"] == currentPeer
+	app.peers.mu.RUnlock()
+	if !stillCurrent {
+		t.Fatal("late cleanup removed the replacement signaling peer")
+	}
+
+	writeTestSignal(t, resumedHost, created.ID, hostToken, "offer")
+	if message := readTestSignal(t, controller); message["type"] != "offer" {
+		t.Fatalf("replacement signaling peer did not forward messages: %v", message)
+	}
+}
+
+func TestPeerSuspendedIsQueuedBeforeConcurrentPeerResumed(t *testing.T) {
+	const sessionID = "session-order"
+	hub := newPeerHub()
+	controller := &peer{sessionID: sessionID, role: "controller", send: make(chan []byte, 4)}
+	oldHost := &peer{sessionID: sessionID, role: "host", send: make(chan []byte, 1)}
+	if !hub.add(controller) || !hub.add(oldHost) {
+		t.Fatal("could not register initial peers")
+	}
+
+	leaseStarted := make(chan struct{})
+	allowSuspendCommit := make(chan struct{})
+	suspendDone := make(chan bool, 1)
+	go func() {
+		suspendDone <- hub.suspendSessionIfCurrent(oldHost, func() error {
+			close(leaseStarted)
+			<-allowSuspendCommit
+			return nil
+		}, "peer_suspended", func() {})
+	}()
+	<-leaseStarted
+
+	resumeBlockedByHub := make(chan struct{})
+	resumeDone := make(chan bool, 1)
+	go func() {
+		if hub.mu.TryLock() {
+			hub.mu.Unlock()
+			resumeDone <- false
+			return
+		}
+		close(resumeBlockedByHub)
+		resumedHost := &peer{sessionID: sessionID, role: "host", send: make(chan []byte, 1)}
+		if !hub.add(resumedHost) {
+			resumeDone <- false
+			return
+		}
+		resumeDone <- hub.sendSystemToOtherRole(resumedHost, "peer_resumed")
+	}()
+	<-resumeBlockedByHub
+	// The resume may already be validated when it reaches the hub. It must wait
+	// for the suspension event to enter the existing peer's FIFO send queue.
+	close(allowSuspendCommit)
+	if !<-suspendDone {
+		t.Fatal("host did not enter the bounded suspension state")
+	}
+	if !<-resumeDone {
+		t.Fatal("resumed host notification could not be queued")
+	}
+
+	first := readHubSystemType(t, controller.send)
+	second := readHubSystemType(t, controller.send)
+	if first != "peer_suspended" || second != "peer_resumed" {
+		t.Fatalf("peer state notifications arrived out of order: %q then %q", first, second)
+	}
+}
+
+func readHubSystemType(t *testing.T, messages <-chan []byte) string {
+	t.Helper()
+	select {
+	case raw := <-messages:
+		var message struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatalf("decode queued system event: %v", err)
+		}
+		return message.Type
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for queued system event")
+		return ""
+	}
+}
+
+func TestExpiredWebSocketResumeClosesOtherPeer(t *testing.T) {
+	start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(start.UnixNano())
+	app, store, server := newWebSocketTestServer(t, session.StoreConfig{
+		Now: func() time.Time { return time.Unix(0, clock.Load()) },
+	})
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(created.ID, hostToken); err != nil {
+		t.Fatal(err)
+	}
+	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
+	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" {
+		t.Fatalf("unexpected suspend notification: %v", message)
+	}
+
+	clock.Add(int64(session.WebSocketResumeWindow))
+	app.expirePeerResume(created.ID)
+	assertSocketClosed(t, controller)
+	closed, err := store.Get(created.ID)
+	if err != nil || closed.State != session.StateDisconnected || closed.HostToken != "" || closed.ControllerToken != "" {
+		t.Fatalf("expired websocket resume did not clear session capabilities: session=%#v err=%v", closed, err)
+	}
+}
+
+func TestPeerStateNotificationQueueFullDisconnectsSession(t *testing.T) {
+	for _, typ := range []string{"peer_suspended", "peer_resumed"} {
+		t.Run(typ, func(t *testing.T) {
+			app, store, _ := newWebSocketTestServer(t, session.StoreConfig{})
+			created, hostToken, err := store.CreateShareSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := store.Join(created.Code); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Approve(created.ID, hostToken); err != nil {
+				t.Fatal(err)
+			}
+			target := &peer{sessionID: created.ID, role: "controller", send: make(chan []byte, 1)}
+			if !app.peers.add(target) {
+				t.Fatal("could not register notification target")
+			}
+			target.send <- []byte("queued")
+			source := &peer{sessionID: created.ID, role: "host", send: make(chan []byte, 1)}
+			var sent bool
+			if typ == "peer_suspended" {
+				if !app.peers.add(source) {
+					t.Fatal("could not register notification source")
+				}
+				sent = app.peers.suspendSessionIfCurrent(source, func() error {
+					return store.BeginPeerResume(created.ID, hostToken, "host", session.WebSocketResumeWindow)
+				}, typ, func() {
+					_, _ = store.Disconnect(created.ID, hostToken)
+				})
+			} else {
+				sent = app.sendSystemOrCloseSession(source, hostToken, typ)
+			}
+			if sent {
+				t.Fatal("full notification queue was reported as delivered")
+			}
+			if app.peers.hasRole(created.ID, "controller") {
+				t.Fatal("queue failure left the other peer connected")
+			}
+			if _, _, err := store.ValidateToken(created.ID, hostToken); err == nil {
+				t.Fatal("queue failure left host capability valid")
+			}
+		})
+	}
+}
+
 func TestWebSocketDuplicateRoleDoesNotReplaceOriginal(t *testing.T) {
 	_, store, server := newWebSocketTestServer(t, session.StoreConfig{})
 	created, hostToken, err := store.CreateShareSession()
@@ -177,14 +452,18 @@ func TestWebSocketDuplicateRoleDoesNotReplaceOriginal(t *testing.T) {
 	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
 	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
 	duplicate, resp, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
-	if duplicate != nil {
-		_ = duplicate.Close()
-	}
 	if resp != nil {
 		defer resp.Body.Close()
 	}
-	if err == nil || resp == nil || resp.StatusCode != http.StatusConflict {
-		t.Fatalf("duplicate host was not rejected with conflict: response=%v err=%v", resp, err)
+	if err != nil || duplicate == nil {
+		t.Fatalf("duplicate host handshake did not reach first-frame authentication: response=%v err=%v", resp, err)
+	}
+	if err := duplicate.WriteJSON(map[string]string{"type": "authenticate", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	assertSocketClosed(t, duplicate)
+	if err := duplicate.Close(); err != nil {
+		t.Fatal(err)
 	}
 	writeTestSignal(t, host, created.ID, hostToken, "offer")
 	if msg := readTestSignal(t, controller); msg["type"] != "offer" {

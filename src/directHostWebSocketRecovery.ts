@@ -1,0 +1,108 @@
+export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
+
+type ResumeSocket = Pick<WebSocket, "onopen" | "onerror" | "onclose" | "onmessage" | "readyState" | "send" | "close">;
+
+export class RetryableSignalingResumeError extends Error {
+  constructor(message = "direct_host_resume_retryable") {
+    super(message);
+    this.name = "RetryableSignalingResumeError";
+  }
+}
+
+export async function retrySignalingResume<T>(
+  deadlineAt: number,
+  attempt: (timeoutMs: number) => Promise<T>,
+  retryDelayMs = 100,
+  maxAttemptMs = 1_000,
+): Promise<T> {
+  for (;;) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new Error("direct_host_resume_timeout");
+    try {
+      return await attempt(Math.min(remaining, maxAttemptMs));
+    } catch (error) {
+      if (!(error instanceof RetryableSignalingResumeError)) throw error;
+      const nextRemaining = deadlineAt - Date.now();
+      if (nextRemaining <= 0) throw new Error("direct_host_resume_timeout");
+      await new Promise(resolve => setTimeout(resolve, Math.min(retryDelayMs, nextRemaining)));
+    }
+  }
+}
+
+export function waitForDirectHostResume(
+  socket: ResumeSocket,
+  sessionId: string,
+  hostToken: string,
+  timeoutMs: number,
+  onResumed?: () => boolean,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let opened = (socket as WebSocket).readyState === WebSocket.OPEN;
+    const timer = setTimeout(() => finish(
+      opened
+        ? new Error("direct_host_resume_attempt_timeout")
+        : new RetryableSignalingResumeError("direct_host_resume_attempt_timeout"),
+    ), Math.max(0, timeoutMs));
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (socket.onopen === onOpen) socket.onopen = null;
+      if (socket.onerror === onError) socket.onerror = null;
+      if (socket.onclose === onClose) socket.onclose = null;
+      if (socket.onmessage === onMessage) socket.onmessage = null;
+      if (error && (socket as WebSocket).readyState !== WebSocket.CLOSED) {
+        try { socket.close(); } catch { /* The connection may already be closing. */ }
+      }
+      if (error) reject(error);
+      else resolve();
+    };
+    const onOpen = () => {
+      if (settled) return;
+      opened = true;
+      try {
+        socket.send(JSON.stringify({ type: "resume", token: hostToken }));
+      } catch {
+        finish(new RetryableSignalingResumeError());
+      }
+    };
+    // Browser WebSocket hides the HTTP status for 409/503 upgrades. Those
+    // failures never open the socket, so retry them only within the fixed lease.
+    const onError = () => {};
+    const onClose = (event: CloseEvent) => {
+      if (event.code === 1008 || event.code === 1001) {
+        finish(new Error(event.code === 1008 ? "direct_host_resume_rejected" : "direct_host_resume_service_unavailable"));
+        return;
+      }
+      finish(new RetryableSignalingResumeError());
+    };
+    const onMessage = (event: MessageEvent) => {
+      let message: { sessionId?: unknown; type?: unknown; resumed?: unknown };
+      try {
+        message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown; resumed?: unknown };
+      } catch {
+        finish(new Error("invalid_direct_host_resume_message"));
+        return;
+      }
+      if (message.sessionId !== sessionId) return;
+      if (message.type === "ready" && message.resumed === true) {
+        if (onResumed && !onResumed()) {
+          finish(new Error("direct_host_resume_stale"));
+          return;
+        }
+        finish();
+        return;
+      }
+      if (["disconnect", "expired", "rejected", "error"].includes(String(message.type))) {
+        finish(new Error("direct_host_resume_rejected"));
+      }
+    };
+
+    socket.onopen = onOpen;
+    socket.onerror = onError;
+    socket.onclose = onClose;
+    socket.onmessage = onMessage;
+    if (opened) onOpen();
+  });
+}

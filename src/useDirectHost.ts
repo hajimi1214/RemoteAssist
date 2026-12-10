@@ -12,6 +12,7 @@ import { waitForDirectHostReady } from "./sessionLifecycle";
 import { markDirectHostInactive, stopDirectHostSession } from "./directHostCleanup";
 import { directHostCleanupRetries } from "./directHostCleanupRetry";
 import { nextDirectHostPollDelay } from "./directHostPolling";
+import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
 
 type RunningSession = {
   pending: DirectPending;
@@ -23,6 +24,12 @@ type RunningSession = {
   captureStart?: ReturnType<typeof startNativeStream>;
   cleanup?: Promise<void>;
   cancelReady?: () => void;
+  gate?: InputEventGate;
+  recoveryDeadline?: number;
+  recoveryAttempted?: boolean;
+  recoveryPromise?: Promise<void>;
+  recoverySocketAttached?: boolean;
+  socketGeneration: number;
   stopped: boolean;
 };
 
@@ -97,15 +104,99 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       if (live(session)) setState(previous => ({ ...previous, error: message }));
       stopInBackground(session);
     };
+    const handleSocketMessage = (session: RunningSession, peer: HostPeer, event: MessageEvent) => {
+      if (!live(session)) return;
+      let message: SignalMessage;
+      try { message = JSON.parse(event.data) as SignalMessage; } catch { stopInBackground(session); return; }
+      if (message.sessionId !== session.pending.id) return;
+      if (["disconnect", "expired", "rejected"].includes(message.type)) { stopInBackground(session); return; }
+      void peer.handleSignal(message);
+    };
+    const bindSocket = (session: RunningSession, peer: HostPeer, socket: WebSocket) => {
+      const generation = ++session.socketGeneration;
+      const isCurrentSocket = () => live(session) && session.socket === socket && session.socketGeneration === generation;
+      const onFailure = () => {
+        if (!isCurrentSocket()) return;
+        if (session.recoveryPromise) {
+          if (session.recoverySocketAttached) fail(session, "信令连接恢复失败，已停止远程访问。");
+          return;
+        }
+        void recoverSocket(session, peer);
+      };
+      socket.onclose = event => {
+        if (!isCurrentSocket()) return;
+        if (event.code === 1001) {
+          fail(session, "信令服务正在关闭，已停止远程访问。");
+          return;
+        }
+        onFailure();
+      };
+      socket.onerror = onFailure;
+      socket.onmessage = event => { if (isCurrentSocket()) handleSocketMessage(session, peer, event); };
+    };
+    const recoverSocket = (session: RunningSession, peer: HostPeer): Promise<void> => {
+      if (!live(session)) return Promise.resolve();
+      if (session.recoveryPromise) return session.recoveryPromise;
+      if (session.recoveryAttempted) {
+        fail(session, "信令连接恢复失败，可重新进入设备。");
+        return Promise.resolve();
+      }
+      session.recoveryAttempted = true;
+      session.recoverySocketAttached = false;
+      const deadline = session.recoveryDeadline ?? (Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS);
+      session.recoveryDeadline = deadline;
+      if (!peer.suspendSignaling()) {
+        fail(session, "信令连接恢复失败，可重新进入设备。");
+        return Promise.resolve();
+      }
+      setState(previous => ({ ...previous, error: "信令连接暂时中断，正在尝试恢复…" }));
+      const attempt = (async () => {
+        if (!await peer.waitForSignalingSuspension()) throw new Error("direct_host_input_release_failed");
+        if (!live(session) || Date.now() >= deadline) throw new Error("direct_host_resume_expired");
+        // Let the server retire the old role socket before claiming its one-shot resume lease.
+        await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
+        if (!live(session) || Date.now() >= deadline) throw new Error("direct_host_resume_expired");
+        await retrySignalingResume(deadline, timeoutMs => {
+          if (!live(session)) return Promise.reject(new Error("direct_host_resume_stale"));
+          const socket = new WebSocket(signaling.wsURL(session.pending.id, "host"));
+          session.socket = socket;
+          return waitForDirectHostResume(socket, session.pending.id, session.pending.hostToken, timeoutMs, () => {
+            if (!live(session) || Date.now() >= deadline || !peer.replaceSignalingSocket(socket)) return false;
+            bindSocket(session, peer, socket);
+            session.recoverySocketAttached = true;
+            return true;
+          });
+        });
+        const resumedSocket = session.socket;
+        if (!live(session) || Date.now() >= deadline || resumedSocket.readyState !== WebSocket.OPEN) {
+          throw new Error("direct_host_resume_expired");
+        }
+        peer.resumeSignaling();
+        setState(previous => ({ ...previous, error: "" }));
+      })();
+      session.recoveryPromise = attempt;
+      void attempt.catch(() => {
+        if (live(session)) fail(session, "信令连接恢复失败，已停止远程访问。");
+      }).finally(() => {
+        if (session.recoveryPromise === attempt) session.recoveryPromise = undefined;
+        session.recoverySocketAttached = false;
+      });
+      return attempt;
+    };
     const begin = async (pending: DirectPending) => {
       if (disposed || switchingRef.current || nativeClearFailedRef.current || current) return;
       const socket = new WebSocket(signaling.wsURL(pending.id, "host"));
-      const session: RunningSession = { pending, requestId: crypto.randomUUID(), socket, stopped: false };
+      const session: RunningSession = { pending, requestId: crypto.randomUUID(), socket, socketGeneration: 0, stopped: false };
       current = session;
       activeRequestId.current = session.requestId;
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
       try {
         const handshake = waitForDirectHostReady(socket, pending.id, pending.hostToken, () => live(session), reason => {
+          const peer = session.peer;
+          if (peer && session.gate) {
+            void recoverSocket(session, peer);
+            return;
+          }
           fail(session, reason === "error" ? "信令连接失败，请检查服务地址和网络。" : "设备信令已断开，已停止远程访问。");
         });
         session.cancelReady = () => handshake.cancel(new Error("device_cancelled"));
@@ -133,11 +224,16 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         if (!live(session)) { source.stop(); return; }
         session.capture = source;
         const gate = new InputEventGate(result.controllerToken, () => live(session));
+        session.gate = gate;
         peer = new HostPeer(pending.id, pending.hostToken, socket, [], {
           onCaptureFrameRate: source.setFrameRate,
           onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming } : null); },
           onConnectionStatus: status => {
             if (!live(session)) return;
+            if (status === "connected") {
+              session.recoveryDeadline = undefined;
+              session.recoveryAttempted = false;
+            }
             setState(previous => ({
               ...previous,
               error: status === "recovering" ? "连接暂时中断，正在尝试恢复…" : previous.error === "连接暂时中断，正在尝试恢复…" ? "" : previous.error,
@@ -146,15 +242,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
         }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
         session.peer = peer;
-        socket.onclose = () => stopInBackground(session); socket.onerror = () => stopInBackground(session);
-        socket.onmessage = event => {
-          if (!live(session)) return;
-          let message: SignalMessage;
-          try { message = JSON.parse(event.data) as SignalMessage; } catch { stopInBackground(session); return; }
-          if (message.sessionId !== pending.id) return;
-          if (["disconnect", "expired", "rejected"].includes(message.type)) { stopInBackground(session); return; }
-          void peer.handleSignal(message);
-        };
+        bindSocket(session, peer, socket);
         await peer.start(source.stream, gate);
       } catch {
         fail(session, "设备连接准备失败。请确认电脑桌面已解锁且新版服务在线。");

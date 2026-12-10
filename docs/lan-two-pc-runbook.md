@@ -316,7 +316,9 @@ Run a 5-minute moving pattern first, then a 30-minute desktop/game session. Repe
 - Pause/stop on the host and close the controller independently.
 - Unplug/reconnect one network interface or disable/enable Wi-Fi only if this is safe for the test PC. Confirm the session ends fail-closed and held inputs are released.
 - Revoke a device or let the session expire. Confirm input stops and old-session packets cannot affect a newly started session.
-- If the media route changes while signaling remains available and ICE enters `disconnected`, the host attempts one ICE restart in the existing five-second recovery window; the controller answers on the existing peer. Input remains suspended until recovery and the release barrier complete. A failed or expired restart ends the session. WebSocket loss may prevent renegotiation. Real two-PC network-switch recovery remains **NOT VERIFIED**; record the observed outcome and tested build.
+- In an established **My Devices** session, a brief signaling WebSocket loss should attempt role-bound resume inside the server's fixed five-second lease. Transient reconnect setup failures may be retried only within that same deadline. Input must be released and remain gated until media recovery and the input release barrier complete. Record the observed result; UI/WebView and real two-PC WebSocket recovery remain **NOT VERIFIED**.
+- In **Remote Assist** with a one-time code, signaling loss still ends the session and requires the host to generate a new code; that flow does not use automatic WebSocket resume.
+- If the media route changes while signaling remains available and ICE enters `disconnected`, the host attempts one ICE restart in the existing five-second recovery window; the controller answers on the existing peer. Input remains suspended until recovery and the release barrier complete. A failed or expired restart ends the session. Real two-PC network-switch recovery remains **NOT VERIFIED**; record the observed outcome and tested build.
 
 ## Results record
 
