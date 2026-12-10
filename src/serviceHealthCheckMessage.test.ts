@@ -2,6 +2,61 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SignalingHttpError } from "./signaling.ts";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage.ts";
+import { serviceHealthCheckStatus } from "./serviceHealthCheckStatus.ts";
+
+test("guest service card reports an online current service after a successful anonymous check", () => {
+  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed" };
+  assert.deepEqual(serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: result.address,
+    healthResult: result,
+  }), {
+    label: "信令服务在线",
+    online: true,
+    healthResult: result,
+  });
+});
+
+test("guest service card reports an offline current service and keeps the health failure", () => {
+  const result = { address: "https://lan.example.test:8443", ok: false, message: "service unavailable" };
+  assert.deepEqual(serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Connected",
+    currentAddress: result.address,
+    healthResult: result,
+  }), {
+    label: "服务健康检查未通过",
+    online: false,
+    healthResult: result,
+  });
+});
+
+test("guest service card ignores a health result from a different service address", () => {
+  const status = serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: "https://new.example.test:8443",
+    healthResult: { address: "https://old.example.test:8443", ok: true, message: "stale result" },
+  });
+  assert.deepEqual(status, {
+    label: "登录后检查连接状态",
+    online: false,
+    healthResult: null,
+  });
+});
+
+test("signed-in service card follows live status and ignores the anonymous health result", () => {
+  const healthResult = { address: "https://lan.example.test:8443", ok: true, message: "anonymous success" };
+  const status = serviceHealthCheckStatus({
+    userPresent: true,
+    serviceStatus: "Connecting",
+    currentAddress: healthResult.address,
+    healthResult,
+  });
+  assert.equal(status.label, "正在连接信令服务…");
+  assert.equal(status.online, false);
+});
 
 test("successful health check message reports elapsed check time without calling it network latency", () => {
   const message = serviceHealthCheckSuccessMessage(17.5);
