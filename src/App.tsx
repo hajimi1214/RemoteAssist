@@ -269,6 +269,7 @@ export function App() {
       throw new Error("device_update_superseded");
     }
     const isCurrentIdentity = () => authRef.current === expectedAuth && authRef.identityGeneration === expectedGeneration;
+    deviceRefreshEpochs.current.invalidatePendingRequests();
     setDevices(previous => isCurrentIdentity()
       ? previous.map(item => item.id === deviceId && item.userId === ownerId ? { ...item, note: updated.note } : item)
       : previous);

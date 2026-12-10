@@ -7,6 +7,11 @@ export class DeviceRefreshEpochs {
     return this.nextEpoch;
   }
 
+  invalidatePendingRequests(): void {
+    this.nextEpoch += 1;
+    this.appliedEpoch = this.nextEpoch;
+  }
+
   applyResult(epoch: number, apply: () => void): boolean {
     if (epoch <= this.appliedEpoch) return false;
     this.appliedEpoch = epoch;

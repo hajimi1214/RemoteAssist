@@ -33,3 +33,16 @@ test("one request applies its device list and heartbeat as one ordered result", 
   assert.equal(epochs.applyResult(older, () => applied.push("stale list and heartbeat")), false);
   assert.deepEqual(applied, ["new list and heartbeat"]);
 });
+
+test("a successful device note update invalidates pending list results but allows a later refresh", () => {
+  const epochs = new DeviceRefreshEpochs();
+  const pendingListRequest = epochs.beginRequest();
+  const applied: string[] = [];
+
+  epochs.invalidatePendingRequests();
+
+  assert.equal(epochs.applyResult(pendingListRequest, () => applied.push("stale device list")), false);
+  const followupListRequest = epochs.beginRequest();
+  assert.equal(epochs.applyResult(followupListRequest, () => applied.push("fresh device list")), true);
+  assert.deepEqual(applied, ["fresh device list"]);
+});
