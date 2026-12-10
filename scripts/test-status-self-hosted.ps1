@@ -466,6 +466,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   ) | ConvertTo-Json -Compress -Depth 4
   $healthyGate = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy
   Assert-StatusFixture ($healthyGate.ExitCode -eq 0 -and $healthyGate.Transcript -match "Deployment runtime services: HEALTHY") "-RequireHealthy must succeed when every required service is healthy. Exit=$($healthyGate.ExitCode); output=$($healthyGate.Transcript)"
+  Assert-StatusFixture ($healthyGate.Transcript -notmatch '(?i)\bexitCode\s*=') "Human-readable status invented an exitCode when Compose omitted it. Output=$($healthyGate.Transcript)"
   $healthyGateStatusCall = @($healthyGate.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($healthyGateStatusCall.Count -eq 1) "-RequireHealthy did not issue exactly one Compose status query."
   Assert-StatusQuery @($healthyGateStatusCall[0].arguments) ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Healthy gate status query"
@@ -523,6 +524,11 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "exited"; Health = ""; ExitCode = 137 },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  $humanExitCode = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $exitCodeComposeJson
+  Assert-StatusFixture ($humanExitCode.ExitCode -eq 0 -and $humanExitCode.Transcript -match "Deployment runtime services: DEGRADED") "A non-required-health status with an exited service must remain informational and DEGRADED. Exit=$($humanExitCode.ExitCode); output=$($humanExitCode.Transcript)"
+  Assert-StatusFixture ($humanExitCode.Transcript -match '(?im)^\s*coturn:.*\bexitCode=137\b') "Human-readable status did not display Compose ExitCode 137 for coturn. Output=$($humanExitCode.Transcript)"
+  Write-Host "PASS human-readable status shows an observed exit code and does not invent missing values"
+
   $jsonExitCode = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $exitCodeComposeJson -Json
   $jsonExitCodeDocument = Read-StatusFixtureJson $jsonExitCode "exit-code JSON status"
   Assert-StatusFixture ($jsonExitCode.ExitCode -eq 0 -and $jsonExitCodeDocument.status -ceq "DEGRADED" -and $jsonExitCodeDocument.healthy -eq $false) "Including an exit code changed the existing degraded health classification or informational exit behavior. stdout=$($jsonExitCode.Stdout)"

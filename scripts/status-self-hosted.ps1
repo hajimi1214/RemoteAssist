@@ -140,7 +140,8 @@ foreach ($service in $expectedServices) {
     if (!$Json) {
       $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
       $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
-      Write-Output ("  {0}: state={1}; health={2}; status={3}" -f $service, $state, $displayHealth, $status)
+      $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
+      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}" -f $service, $state, $displayHealth, $status, $exitCode)
     }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
