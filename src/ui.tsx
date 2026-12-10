@@ -64,6 +64,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: 
     <div><dt>{sample.direction==="send"?"编码帧率":"解码帧率"}</dt><dd>{metric(sample.fps,"fps")}</dd></div>
     <div><dt>{sample.direction==="send"?"视频发送码率":"视频接收码率"}</dt><dd>{metric(sample.bitrateKbps,"kbps")}</dd></div>
     <div><dt>网络往返时间</dt><dd>{metric(sample.rttMs==null?undefined:Math.round(sample.rttMs),"ms")}</dd></div>
+    <div><dt>连接发起至首帧呈现</dt><dd>{metric(sample.connectToFirstPresentedFrameMs,"ms")}</dd></div>
     {sample.direction==="send"?<><div><dt>平均编码耗时</dt><dd>{metric(sample.encodeMs,"ms")}</dd></div><div><dt>平均发送排队</dt><dd>{metric(sample.sendQueueMs,"ms")}</dd></div><div><dt>编码器限制</dt><dd>{sample.qualityLimitation?limits[sample.qualityLimitation]??"未知":"暂不可用"}</dd></div></>:<>
       <div><dt>间隔丢包率</dt><dd>{metric(sample.packetLossPercent,"%")}</dd></div>
       <div><dt>网络抖动</dt><dd>{metric(sample.jitterMs==null?undefined:Math.round(sample.jitterMs*10)/10,"ms")}</dd></div>
@@ -75,7 +76,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: 
     {sample.direction==="receive"&&sample.presentation&&<><div><dt>视频帧呈现回调帧率</dt><dd>{metric(sample.presentation.fps,"fps",1)}</dd></div><div><dt>呈现回调间隔 P50/P95/P99/最大</dt><dd>{`${sample.presentation.intervalP50Ms.toFixed(1)} / ${sample.presentation.intervalP95Ms.toFixed(1)} / ${sample.presentation.intervalP99Ms?.toFixed(1)??"—"} / ${sample.presentation.intervalMaxMs?.toFixed(1)??"—"} ms`}</dd></div><div><dt>窗口内呈现帧</dt><dd>{metric(sample.presentation.presentedFrames,"帧")}</dd></div></>}
     {sample.captureTiming&&<><div><dt>电脑取帧响应 P50/P95/P99/最大</dt><dd>{captureTimingValue(sample.captureTiming.replyP50Ms,sample.captureTiming.replyP95Ms,sample.captureTiming.replyP99Ms,sample.captureTiming.replyMaxMs)}</dd></div><div><dt>绘制命令提交 P50/P95/P99/最大</dt><dd>{captureTimingValue(sample.captureTiming.renderSubmitP50Ms,sample.captureTiming.renderSubmitP95Ms,sample.captureTiming.renderSubmitP99Ms,sample.captureTiming.renderSubmitMaxMs)}</dd></div><div><dt>GPU 图像更新 P50/P95/P99/最大</dt><dd>{captureTimingValue(sample.captureTiming.gpuImageTiming?.p50Ms,sample.captureTiming.gpuImageTiming?.p95Ms,sample.captureTiming.gpuImageTiming?.p99Ms,sample.captureTiming.gpuImageTiming?.maxMs)}</dd></div></>}
     {sample.captureTiming?.capture&&<><div><dt>窗口实际取帧 FPS</dt><dd>{metric(sample.captureTiming.capture.pixelFps,"fps",1)}</dd></div><div><dt>全帧 / 增量 / 光标 / 空响应</dt><dd>{`${sample.captureTiming.capture.fullFrames} / ${sample.captureTiming.capture.deltaFrames} / ${sample.captureTiming.capture.cursorPackets} / ${sample.captureTiming.capture.emptyResponses}`}</dd></div><div><dt>增量区域 / 失败请求</dt><dd>{`${sample.captureTiming.capture.deltaRectangles} / ${sample.captureTiming.capture.failedRequests}`}</dd></div></>}
-  </dl><p>静止桌面可能几乎不产生新帧，低 fps 或低码率不一定代表连接故障。取帧响应包含电脑端等待、复制与 IPC；绘制提交包含解析和 GPU 命令提交，均不等于实际显示或操作延迟。</p></details></section>;
+  </dl><p>静止桌面可能几乎不产生新帧，低 fps 或低码率不一定代表连接故障。首帧呈现耗时不要求画面内容发生变化，也不等于输入到屏幕的端到端延迟。取帧响应包含电脑端等待、复制与 IPC；绘制提交包含解析和 GPU 命令提交，均不等于实际显示或操作延迟。</p></details></section>;
 }
 
 export type IconName = "monitor" | "devices" | "shield" | "history" | "arrow" | "settings" | "grid" | "copy" | "expand" | "shrink" | "pause" | "play" | "stop" | "check" | "sun" | "moon" | "info" | "alert" | "search";

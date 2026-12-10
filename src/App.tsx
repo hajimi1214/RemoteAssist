@@ -22,6 +22,8 @@ import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
+import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { updateOwnedActivity } from "./sessionActivity";
@@ -598,6 +600,10 @@ export function App() {
 }
 
 function ControlComputer({ auth, target, controller, joinCode, serviceProfile, onBack, onExitFullscreen, onActivity, onRecord }: { auth: AuthResult; target?:Device;controller:Device;joinCode?:string;serviceProfile:ServiceProfile;onBack:()=>void;onExitFullscreen:()=>void;onActivity: (owner: symbol, active: boolean) => void; onRecord:(summary:SessionSummary)=>void }) {
+  type PresentedFrameVideo = HTMLVideoElement & {
+    requestVideoFrameCallback?: (callback: (now: number, metadata: { presentedFrames: number }) => void) => number;
+    cancelVideoFrameCallback?: (handle: number) => void;
+  };
   const activityOwner = useRef<symbol | null>(null);
   const recorder=useRef<ReturnType<typeof createSessionRecorder>|null>(null);
   const latestAuth=useRef(auth);latestAuth.current=auth;
@@ -606,6 +612,9 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
   const [relay, setRelay] = useState<"P2P" | "TURN Relay" | "Unknown">("Unknown");
   const [latency, setLatency] = useState<number | null>(null);
   const [telemetry,setTelemetry]=useState<VideoTelemetry|null>(null);
+  const firstFrameTimingRef = useRef<FirstFrameTiming>(beginFirstFrameTiming(0));
+  const videoStreamSessionIdRef = useRef<string | null>(null);
+  const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
   const [inputNotice,setInputNotice]=useState("");
   const [qualityMode,setQualityMode]=useState<QualityMode>(readQualityPreference);
   const qualityModeRef=useRef(qualityMode);qualityModeRef.current=qualityMode;
@@ -631,9 +640,46 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
   const frameReady = isRemoteFrameReady(status, session?.id, frameReadySessionId);
   const displayedConnectionStatus = remoteConnectionLabel(status, frameReady);
 
+  function clearFirstFrameCallback() {
+    const current = firstFrameCallbackRef.current;
+    firstFrameCallbackRef.current = null;
+    if (current?.handle != null) current.video.cancelVideoFrameCallback?.(current.handle);
+  }
+
+  function watchFirstPresentedFrame(videoElement: HTMLVideoElement, stream: MediaStream, sessionId: string) {
+    clearFirstFrameCallback();
+    const video = videoElement as PresentedFrameVideo;
+    const timing = firstFrameTimingRef.current;
+    if (!video.requestVideoFrameCallback || !Number.isFinite(timing.startedAt) || timing.elapsedMs != null) return;
+    const watcher = { video, stream, sessionId, handle: undefined as number | undefined };
+    firstFrameCallbackRef.current = watcher;
+    const onPresentedFrame = (now: number, metadata: { presentedFrames: number }) => {
+      if (firstFrameCallbackRef.current !== watcher) return;
+      if (sessionRef.current?.id !== sessionId || videoStreamSessionIdRef.current !== sessionId || video.srcObject !== stream) {
+        clearFirstFrameCallback();
+        return;
+      }
+      const next = markFirstFramePresented(firstFrameTimingRef.current, {
+        sessionId, now, presentedFrames: metadata.presentedFrames, width: video.videoWidth, height: video.videoHeight,
+      });
+      if (next !== firstFrameTimingRef.current) {
+        firstFrameTimingRef.current = next;
+        setTelemetry(previous => previous ? { ...previous, connectToFirstPresentedFrameMs: next.elapsedMs } : previous);
+        clearFirstFrameCallback();
+        return;
+      }
+      watcher.handle = video.requestVideoFrameCallback!(onPresentedFrame);
+    };
+    watcher.handle = video.requestVideoFrameCallback(onPresentedFrame);
+  }
+
   async function connect() {
     if (connectingRef.current) return;
     connectingRef.current = true;
+    clearFirstFrameCallback();
+    firstFrameTimingRef.current = beginFirstFrameTiming(performance.now());
+    videoStreamSessionIdRef.current = null;
+    setTelemetry(null);
     setFrameReadySessionId(null);
     const generation = ++generationRef.current;
     const connectionOwner = Symbol("control-session");
@@ -652,6 +698,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
       if (!joined) throw new Error("invalid_connection_target");
       if (!connectingRef.current || generationRef.current !== generation) { await signaling.disconnect(joined.id, joined.controllerToken).catch(() => undefined); return; }
       sessionRef.current = joined;
+      firstFrameTimingRef.current = bindFirstFrameTiming(firstFrameTimingRef.current, joined.id);
       setSession({ id: joined.id, controllerToken: joined.controllerToken });
       setBusy(false);
       setStatus("Waiting for device");
@@ -681,7 +728,11 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
           }
         }),
         onRemoteStream: stream => forCurrentGeneration(() => {
-          if (videoRef.current) videoRef.current.srcObject = stream;
+          if (videoRef.current) {
+            videoStreamSessionIdRef.current = joined.id;
+            videoRef.current.srcObject = stream;
+            watchFirstPresentedFrame(videoRef.current, stream, joined.id);
+          }
         }),
         onConnectionStatus: status => forCurrentGeneration(() => {
           setStatus(status);
@@ -702,7 +753,9 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
         onTelemetry: sample => forCurrentGeneration(() => {
           if (!sample) { setTelemetry(null); return; }
           const presentation=performance.now()-presentationAtRef.current<=2_000?presentationRef.current:undefined;
-          setTelemetry(presentation?{...sample,presentation}:sample);
+          const timing=firstFrameTimingRef.current;
+          const connectToFirstPresentedFrameMs=timing.sessionId===sessionRef.current?.id?timing.elapsedMs:undefined;
+          setTelemetry({ ...sample, ...(presentation?{presentation}:{}), ...(connectToFirstPresentedFrameMs==null?{}:{connectToFirstPresentedFrameMs}) });
           recorder.current?.route(sample.route);
         }),
         onFailure: reason => forCurrentGeneration(() => setError(transportFailure(reason)))
@@ -784,8 +837,10 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, o
     connectingRef.current = false;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
     generationRef.current++;
+    clearFirstFrameCallback();
     const current = sessionRef.current;
     sessionRef.current = null;
+    videoStreamSessionIdRef.current = null;
     if (current) void signaling.disconnect(current.id, current.controllerToken).catch(() => undefined);
     const ws = wsRef.current;
     wsRef.current = null;

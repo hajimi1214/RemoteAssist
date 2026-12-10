@@ -285,7 +285,8 @@ For each flow, record client/host model and GPU, Windows version, app build, dis
 
 | Measurement | Evidence source |
 |---|---|
-| First-frame time | Stopwatch from Connect to first moving frame |
+| Connect-to-first-frame presentation time | Connection diagnostics. Starts before the signaling join request and ends at the first `requestVideoFrameCallback` with nonzero video dimensions and `presentedFrames > 0`. Mark unavailable when the WebView does not support this callback. It measures WebView frame presentation, not physical display scanout, first motion, or input-to-display latency. |
+| Time to first moving frame | Stopwatch from Connect to the first visibly moving frame. Keep this separate from the callback-based diagnostic above; a presented frame may be static. |
 | Actual receive FPS | Connection diagnostics. Decoded FPS and WebView frame-presentation callbacks are reported separately |
 | Codec / implementation | WebRTC statistics when the installed WebView exposes them; mark unavailable otherwise |
 | RTT, loss, jitter, bitrate, sender queue | Interval WebRTC stats |

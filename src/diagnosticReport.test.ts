@@ -9,7 +9,7 @@ test("diagnostic export includes measured media, capture and presentation fields
     direction: "receive", route: "TURN Relay", relayProtocol: "udp", localProtocol: "udp", remoteProtocol: "udp",
     localCandidateType: "relay", remoteCandidateType: "srflx",
     codec: "H264", decoderImplementation: "D3D11VideoDecoder", width: 1920, height: 1080, fps: 59.8,
-    bitrateKbps: 8000, rttMs: 24, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
+    bitrateKbps: 8000, rttMs: 24, connectToFirstPresentedFrameMs: 742, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
     jitterBufferMs: 10, framesDropped: 1, freezes: 0, qualityMode: "sharp",
     captureTiming: { samples: 100, replyP50Ms: 4, replyP95Ms: 8, replyP99Ms: 9, replyMaxMs: 10,
       renderSubmitP50Ms: 1, renderSubmitP95Ms: 3, renderSubmitP99Ms: 4, renderSubmitMaxMs: 5,
@@ -28,6 +28,8 @@ test("diagnostic export includes measured media, capture and presentation fields
   }), "0.16.0-alpha", new Date("2026-11-25T00:00:00Z"));
   assert.match(report, /中继 UDP/);
   assert.match(report, /ICE 候选类型（本机 \/ 远端）：relay \/ srflx/);
+  assert.match(report, /RTT：24 ms/);
+  assert.match(report, /连接发起至首帧呈现：742 ms/);
   assert.match(report, /D3D11VideoDecoder/);
   assert.match(report, /全帧 2 · 增量 108/);
   assert.match(report, /GPU 图像更新 P50\/P95\/P99\/最大：0\.8 ms \/ 1\.2 ms \/ 1\.8 ms \/ 2\.4 ms/);
@@ -40,6 +42,8 @@ test("diagnostic export labels unavailable samples instead of inventing zero", (
   const report = createDiagnosticReport({ direction: "send", route: "Unknown" }, "0.16.0-alpha");
   assert.match(report, /ICE 候选类型（本机 \/ 远端）：不可用 \/ 不可用/);
   assert.match(report, /RTT：不可用/);
+  assert.match(report, /连接发起至首帧呈现：不可用/);
+  assert.match(report, /首帧呈现耗时从发起连接计至 WebView 首帧呈现回调/);
   assert.match(report, /当前码率：不可用/);
   assert.match(report, /编码实现：不可用/);
 });
