@@ -64,7 +64,7 @@ $LanCertDir = ".\.local\lan-certs\$LanHostAddress"
 
 If TCP 8090 is unavailable, choose another available port for `$LanDownloadPort`. Use that same port for the public-file HTTP listener, installer URL, host diagnostics and firewall rule below; the generator embeds it in the server certificate's CRL URL.
 
-Install only the generated public CA certificate in each test user's CurrentUser trusted roots. Open `certmgr.msc`, select **Trusted Root Certification Authorities → Certificates**, choose **All Tasks → Import**, and select `ca.cert.cer`. Verify the DER certificate's SHA-256 against the manifest and note the Windows thumbprint:
+Install only the generated public CA certificate in each test user's `CurrentUser\Root` store. The install helper below validates the certificate before writing and defaults to preview mode; it does not touch `LocalMachine` or another user's store. Verify the DER certificate's SHA-256 against the manifest and note the Windows thumbprint:
 
 ```powershell
 $LanCertificate = Get-Content -LiteralPath "$LanCertDir\manifest.json" -Raw | ConvertFrom-Json
@@ -83,7 +83,7 @@ $ExpectedLanCaSha256 = Read-Host "Enter the 64-character LAN CA SHA-256 received
 $LanCaThumbprint = (Get-PfxCertificate -FilePath $ControllerCaFile).Thumbprint
 ```
 
-The preflight checks that the file hash matches the independently supplied fingerprint, that the certificate is a CA, that its validity window includes the current time, and whether that certificate is already in this Windows user's `CurrentUser\Root` store. It reports the valid certificate's `NotAfter` time and remaining days/hours; when 48 hours or less remain, it warns you to regenerate the certificate and redistribute the public CA to clients. An expired or not-yet-valid certificate fails before the trust store is read. If it reports **NOT INSTALLED**, import it manually using `certmgr.msc` as described below; the command never installs or changes trust. A matching result describes only the PC where you ran it. Repeat the check on each client; it does not prove another PC trusts the CA or that the LAN is reachable.
+The preflight checks that the file hash matches the independently supplied fingerprint, that the certificate is a CA, that its validity window includes the current time, and whether that certificate is already in this Windows user's `CurrentUser\Root` store. It reports the valid certificate's `NotAfter` time and remaining days/hours; when 48 hours or less remain, it warns you to regenerate the certificate and redistribute the public CA to clients. An expired or not-yet-valid certificate fails before the trust store is read. A matching result describes only the PC where you ran it. Repeat the check on each client; it does not prove another PC trusts the CA or that the LAN is reachable.
 
 For automation, add `-Json` to receive one JSON result while retaining the same read-only checks:
 
@@ -92,9 +92,19 @@ $trust = .\scripts\check-lan-client-trust.ps1 -CertificatePath $ControllerCaFile
 $trust | Select-Object status, healthy, fingerprintMatched, isCa, notBeforeUtc, notAfterUtc, remainingSeconds, expiringSoon, trustedInCurrentUserRoot, warning, error
 ```
 
-`status` is `OK`, `WARNING`, or `ERROR`. A successful result includes the SHA-256 match, CA identity, UTC validity times, remaining seconds, 48-hour warning state, and whether this Windows user's root store already contains the CA. An uninstalled or near-expiry CA returns `WARNING`; `healthy: true` means the certificate checks passed, not that the current user trusts it or can connect. When the CA is not trusted, follow the manual `certmgr.msc` import steps below. Invalid fingerprints, invalid/expired certificates, or store-read failures return an `ERROR` JSON result and a nonzero command status. This option only reads the certificate and current-user root store; it never installs or removes a certificate.
+`status` is `OK`, `WARNING`, or `ERROR`. A successful result includes the SHA-256 match, CA identity, UTC validity times, remaining seconds, 48-hour warning state, and whether this Windows user's root store already contains the CA. An uninstalled or near-expiry CA returns `WARNING`; `healthy: true` means the certificate checks passed, not that the current user trusts it or can connect. Invalid fingerprints, invalid/expired certificates, or store-read failures return an `ERROR` JSON result and a nonzero command status. This option only reads the certificate and current-user root store; it never installs or removes a certificate.
 
-Open `certmgr.msc` on the controller, select **Trusted Root Certification Authorities → Certificates**, choose **All Tasks → Import**, and select `$ControllerCaFile`.
+Use the repository helper on each PC that needs to trust the LAN CA. It accepts a single public DER certificate and the exact SHA-256 fingerprint supplied by the host through a separate trusted channel. First preview; confirm the fingerprint and validity output. Only add `-Apply` after that review:
+
+```powershell
+# Preview only: validates the certificate and checks this user's CurrentUser\Root store.
+.\scripts\install-lan-client-ca.ps1 -CertificatePath $ControllerCaFile -ExpectedSha256 $ExpectedLanCaSha256
+
+# Explicitly add this exact CA to this user's CurrentUser\Root, then verify it is present.
+.\scripts\install-lan-client-ca.ps1 -CertificatePath $ControllerCaFile -ExpectedSha256 $ExpectedLanCaSha256 -Apply
+```
+
+On the host, use `"$LanCertDir\ca.cert.cer"` as `-CertificatePath`; on the controller, use the independently downloaded `$ControllerCaFile`. Run the helper separately under each Windows user account that needs trust. It writes only to that user's `CurrentUser\Root`; it does not modify `LocalMachine`, other accounts, or firewall settings. A fingerprint mismatch, non-CA certificate, or certificate outside its validity period fails before any trust change. Without `-Apply`, the helper is preview-only. If it reports the exact CA is already installed, no additional certificate is added.
 
 The temporary CA signing key is discarded. The server leaf certificate advertises an empty, short-lived CRL over the LAN-only download listener because Windows Schannel rejects a test certificate when it cannot check revocation status. Early revocation uses trust-anchor removal. Remove the CA from **each test user's** `CurrentUser\Root` after the run, or immediately if the server key is exposed. Use the SHA-256 fingerprint that the host shared through the separate trusted channel; repeat the following preview and confirmation on every PC/user account where the CA was imported:
 
