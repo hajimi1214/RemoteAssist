@@ -1,11 +1,16 @@
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory = $true)]
+  [Parameter(Mandatory = $true, ParameterSetName = "Start")]
   [string]$Address,
+  [Parameter(Mandatory = $true, ParameterSetName = "ListAddresses")]
+  [switch]$ListAddresses,
+  [Parameter(ParameterSetName = "Start")]
   [ValidateRange(1024, 65535)]
   [int]$Port = 8443,
+  [Parameter(ParameterSetName = "Start")]
   [ValidateRange(1024, 65535)]
   [int]$DownloadPort = 8090,
+  [Parameter(ParameterSetName = "Start")]
   [ValidateRange(1, 7)]
   [int]$CertificateDays = 2
 )
@@ -13,6 +18,31 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+
+if ($ListAddresses) {
+  $privateAddressRecords = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+    $candidateAddress = $null
+    if (![Net.IPAddress]::TryParse([string]$_.IPAddress, [ref]$candidateAddress) -or
+        $candidateAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) {
+      return $false
+    }
+    $candidateBytes = $candidateAddress.GetAddressBytes()
+    ($candidateBytes[0] -eq 10) -or
+      ($candidateBytes[0] -eq 172 -and $candidateBytes[1] -ge 16 -and $candidateBytes[1] -le 31) -or
+      ($candidateBytes[0] -eq 192 -and $candidateBytes[1] -eq 168)
+  } | Sort-Object InterfaceAlias, IPAddress)
+
+  if (!$privateAddressRecords.Count) {
+    Write-Output "No RFC1918 IPv4 addresses were found on this computer."
+    return
+  }
+
+  foreach ($record in $privateAddressRecords) {
+    Write-Output ("{0}: {1}/{2}" -f [string]$record.InterfaceAlias, [string]$record.IPAddress, [int]$record.PrefixLength)
+  }
+  return
+}
+
 $parsedAddress = $null
 
 if (![Net.IPAddress]::TryParse($Address, [ref]$parsedAddress) -or

@@ -26,7 +26,13 @@ if (!$unassignedAddress) { throw "Could not select an unassigned RFC1918 address
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-start-lan-host-test-" + [Guid]::NewGuid().ToString("N"))
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureScript = Join-Path $fixtureScripts "start-lan-host.ps1"
+$addressListFixtureScript = Join-Path $fixtureScripts "start-lan-host-address-list.ps1"
 $previousPrecreate = [Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", "Process")
+$addressListScenarioName = "REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_SCENARIO"
+$addressListLogName = "REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_LOG"
+$previousAddressListScenario = [Environment]::GetEnvironmentVariable($addressListScenarioName, "Process")
+$previousAddressListLog = [Environment]::GetEnvironmentVariable($addressListLogName, "Process")
+$oldGetNetIPAddress = Get-Item Function:\global:Get-NetIPAddress -ErrorAction SilentlyContinue
 $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
 $listener = $null
 
@@ -58,6 +64,55 @@ function Assert-LanFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
+function global:Get-NetIPAddress {
+  [CmdletBinding()]
+  param([string]$AddressFamily, [string]$IPAddress)
+
+  $record = [ordered]@{ AddressFamily = $AddressFamily; IPAddress = $IPAddress }
+  [System.IO.File]::AppendAllText(
+    [Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_LOG", "Process"),
+    (ConvertTo-Json -InputObject $record -Compress) + [Environment]::NewLine,
+    [System.Text.UTF8Encoding]::new($false)
+  )
+  if ([Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_SCENARIO", "Process") -ceq "empty") {
+    return @(
+      [pscustomobject]@{ IPAddress = "169.254.10.2"; InterfaceAlias = "APIPA"; PrefixLength = 16 },
+      [pscustomobject]@{ IPAddress = "8.8.8.8"; InterfaceAlias = "Public"; PrefixLength = 24 }
+    )
+  }
+  return @(
+    [pscustomobject]@{ IPAddress = "192.168.50.21"; InterfaceAlias = "Wi-Fi"; PrefixLength = 24 },
+    [pscustomobject]@{ IPAddress = "10.20.3.7"; InterfaceAlias = "Ethernet"; PrefixLength = 16 },
+    [pscustomobject]@{ IPAddress = "169.254.10.2"; InterfaceAlias = "APIPA"; PrefixLength = 16 },
+    [pscustomobject]@{ IPAddress = "8.8.8.8"; InterfaceAlias = "Public"; PrefixLength = 24 }
+  )
+}
+
+function Invoke-AddressListFixture([string]$Scenario) {
+  [System.IO.File]::WriteAllText($addressListLogPath, "", [System.Text.UTF8Encoding]::new($false))
+  [Environment]::SetEnvironmentVariable($addressListScenarioName, $Scenario, "Process")
+  $failure = $null
+  $output = @()
+  try { $output = @(& $addressListFixtureScript -ListAddresses *>&1) } catch { $failure = $_ }
+  $calls = @()
+  if (Test-Path -LiteralPath $addressListLogPath -PathType Leaf) {
+    $calls = @([System.IO.File]::ReadAllLines($addressListLogPath) | Where-Object { $_ } | ForEach-Object {
+      ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    })
+  }
+  return @{ Failure = $failure; Output = $output; Calls = $calls }
+}
+
+function Restore-AddressListMock {
+  [Environment]::SetEnvironmentVariable($addressListScenarioName, $previousAddressListScenario, "Process")
+  [Environment]::SetEnvironmentVariable($addressListLogName, $previousAddressListLog, "Process")
+  if ($oldGetNetIPAddress) {
+    Set-Item Function:\Get-NetIPAddress -Value $oldGetNetIPAddress.ScriptBlock
+  } else {
+    Remove-Item Function:\Get-NetIPAddress -ErrorAction SilentlyContinue
+  }
+}
+
 function Invoke-LanPreflight([string]$Address, [hashtable]$Parameters = @{}) {
   $failure = $null
   try { & $fixtureScript -Address $Address @Parameters *> $null } catch { $failure = $_ }
@@ -68,6 +123,39 @@ function Invoke-LanPreflight([string]$Address, [hashtable]$Parameters = @{}) {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+
+  $addressListSource = Get-Content -LiteralPath $sourceScript -Raw
+  foreach ($probe in @(
+    'Assert-TcpPortAvailable $parsedAddress $Port',
+    'Assert-TcpPortAvailable $parsedAddress $DownloadPort'
+  )) {
+    Assert-LanFixture ($addressListSource.Contains($probe)) "The startup port probe anchor changed; update the zero-side-effect address-list fixture."
+    $addressListSource = $addressListSource.Replace($probe, 'throw "UNEXPECTED_ADDRESS_LIST_PORT_PROBE"')
+  }
+  Assert-LanFixture ($addressListSource -cne (Get-Content -LiteralPath $sourceScript -Raw)) "The address-list fixture did not isolate startup port probes."
+  [System.IO.File]::WriteAllText($addressListFixtureScript, $addressListSource, [System.Text.UTF8Encoding]::new($false))
+  $addressListLogPath = Join-Path $fixtureRoot "address-list-calls.jsonl"
+  [Environment]::SetEnvironmentVariable($addressListLogName, $addressListLogPath, "Process")
+
+  $listedAddresses = Invoke-AddressListFixture "multiple"
+  Assert-LanFixture ($null -eq $listedAddresses.Failure) "Address preview failed for multiple synthetic interfaces: $($listedAddresses.Failure.Exception.Message)"
+  $listedText = [string]::Join("`n", [string[]]$listedAddresses.Output)
+  Assert-LanFixture ($listedAddresses.Calls.Count -eq 1 -and $listedAddresses.Calls[0].AddressFamily -ceq "IPv4" -and [string]::IsNullOrEmpty([string]$listedAddresses.Calls[0].IPAddress)) "Address preview did not make exactly one read-only IPv4 enumeration."
+  Assert-LanFixture ($listedAddresses.Output.Count -eq 2) "Address preview should list only the two synthetic RFC1918 addresses. Output: $listedText"
+  Assert-LanFixture ($listedText.Contains("Ethernet: 10.20.3.7/16") -and $listedText.Contains("Wi-Fi: 192.168.50.21/24")) "Address preview omitted an interface alias, RFC1918 address, or prefix length. Output: $listedText"
+  Assert-LanFixture (!$listedText.Contains("169.254.10.2") -and !$listedText.Contains("8.8.8.8")) "Address preview included a non-RFC1918 address. Output: $listedText"
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Address preview created local certificate, installer, or share output."
+  Write-Host "PASS address preview lists each RFC1918 IPv4 with interface and prefix and filters non-private addresses"
+  Write-Host "PASS address preview returns before the instrumented startup TCP port probes"
+
+  $emptyAddressList = Invoke-AddressListFixture "empty"
+  Assert-LanFixture ($null -eq $emptyAddressList.Failure) "Address preview should complete normally when no RFC1918 address exists: $($emptyAddressList.Failure.Exception.Message)"
+  $emptyAddressListText = [string]::Join("`n", [string[]]$emptyAddressList.Output)
+  Assert-LanFixture ($emptyAddressListText -ceq "No RFC1918 IPv4 addresses were found on this computer.") "Empty address preview did not emit its fixed no-address message. Output: $emptyAddressListText"
+  Assert-LanFixture ($emptyAddressList.Calls.Count -eq 1 -and $emptyAddressList.Calls[0].AddressFamily -ceq "IPv4") "Empty address preview did not perform exactly one read-only IPv4 enumeration."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Empty address preview created local output."
+  Write-Host "PASS address preview prints a fixed no-address message and exits normally without startup side effects"
+  Restore-AddressListMock
 
   $landingPagePath = Join-Path $PSScriptRoot "lan-host-index.html"
   Assert-LanFixture (Test-Path -LiteralPath $landingPagePath -PathType Leaf) "The LAN download landing-page template is missing."
@@ -120,7 +208,7 @@ try {
 
   $conflictingPort = 19090
   $message = Invoke-LanPreflight $testAddress @{ Port = $conflictingPort; DownloadPort = $conflictingPort }
-  Assert-LanFixture ($message -like "*signaling port and LAN download port must differ*") "Equal HTTPS and download ports were not rejected before startup."
+  Assert-LanFixture ($message -like "*signaling port and LAN download port must differ*") "Equal HTTPS and download ports were not rejected before startup. Output: $message"
   Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "An HTTPS/download port conflict created local output."
   Write-Host "PASS an HTTPS/download port conflict is rejected before local output"
 
@@ -185,6 +273,7 @@ try {
     Write-Host "PASS existing $mode output is rejected before build or certificate generation"
   }
 } finally {
+  Restore-AddressListMock
   if ($listener) { $listener.Stop() }
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", $previousPrecreate, "Process")
   $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
