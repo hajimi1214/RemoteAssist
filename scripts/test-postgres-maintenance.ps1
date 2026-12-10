@@ -843,6 +843,21 @@ try {
     }
     Write-Host "PASS -Latest reports no matching archive before invoking Docker"
 
+    Clear-LatestRestoreDockerLogs
+    Assert-ThrowsContaining { & $latestRestoreScript -BackupDirectory $latestBackupDirectory } "only with -Latest"
+    if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+      throw "-BackupDirectory without -Latest invoked Docker before rejection."
+    }
+    Write-Host "PASS -BackupDirectory requires -Latest and is rejected before Docker"
+
+    $missingBackupDirectory = Join-Path $latestProjectRoot "missing-backup-volume"
+    Clear-LatestRestoreDockerLogs
+    Assert-ThrowsContaining { & $latestRestoreScript -Latest -BackupDirectory $missingBackupDirectory } "does not exist or is not a directory"
+    if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+      throw "-Latest invoked Docker for a missing custom backup directory."
+    }
+    Write-Host "PASS -Latest rejects a missing custom backup directory before Docker"
+
     $legacyInput = Join-Path $fixtureDirectory "explicit-input.dump"
     [System.IO.File]::WriteAllBytes($legacyInput, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x01,0x02,0x03))
     Clear-LatestRestoreDockerLogs
@@ -852,6 +867,13 @@ try {
     }
     Write-Host "PASS -Latest and explicit -Input conflict is rejected before Docker"
 
+    Clear-LatestRestoreDockerLogs
+    Assert-ThrowsContaining { & $latestRestoreScript -Latest -Input $legacyInput -BackupDirectory $latestBackupDirectory } "Specify either -Latest or -Input, not both"
+    if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+      throw "Conflicting -Latest, -Input, and -BackupDirectory parameters invoked Docker before rejection."
+    }
+    Write-Host "PASS -Latest, -Input, and -BackupDirectory conflict is rejected before Docker"
+
     $olderArchive = Join-Path $latestBackupDirectory "remoteassist-backup-20261208T010203004Z-11111111111111111111111111111111.dump"
     $newestArchive = Join-Path $latestBackupDirectory "remoteassist-backup-20261209T010203004Z-22222222222222222222222222222222.dump"
     $newestSidecar = "$newestArchive.sha256"
@@ -860,6 +882,20 @@ try {
     [System.IO.File]::WriteAllBytes($newestArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x04,0x05,0x06))
     [System.IO.File]::WriteAllBytes($nonmatchingArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x07,0x08,0x09))
     foreach ($archivePath in @($olderArchive, $newestArchive)) {
+      $checksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+      [System.IO.File]::WriteAllText("$archivePath.sha256", "$checksum`n", [System.Text.UTF8Encoding]::new($false))
+    }
+
+    $customBackupDirectory = Join-Path $latestProjectRoot "operator backup volume"
+    $customBackupSubdirectory = Join-Path $customBackupDirectory "nested"
+    New-Item -ItemType Directory -Force -Path $customBackupSubdirectory | Out-Null
+    $customOlderArchive = Join-Path $customBackupDirectory "remoteassist-backup-20261208T010203004Z-33333333333333333333333333333333.dump"
+    $customNewestArchive = Join-Path $customBackupDirectory "remoteassist-backup-20261209T010203004Z-44444444444444444444444444444444.dump"
+    $nestedNewerArchive = Join-Path $customBackupSubdirectory "remoteassist-backup-20261210T010203004Z-55555555555555555555555555555555.dump"
+    [System.IO.File]::WriteAllBytes($customOlderArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x11,0x12,0x13))
+    [System.IO.File]::WriteAllBytes($customNewestArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x14,0x15,0x16))
+    [System.IO.File]::WriteAllBytes($nestedNewerArchive, [byte[]]@(0x50,0x47,0x44,0x4d,0x50,0x17,0x18,0x19))
+    foreach ($archivePath in @($customOlderArchive, $customNewestArchive, $nestedNewerArchive)) {
       $checksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
       [System.IO.File]::WriteAllText("$archivePath.sha256", "$checksum`n", [System.Text.UTF8Encoding]::new($false))
     }
@@ -879,6 +915,48 @@ try {
         throw "Latest restore did not copy the timestamp-newest archive into PostgreSQL."
       }
       Write-Host "PASS -Latest restores and reports the newest matching timestamped archive"
+
+      Clear-LatestRestoreDockerLogs
+      $customRestoreLockPath = Join-Path $customBackupDirectory ".$([System.IO.Path]::GetFileName($customNewestArchive)).lock"
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $customRestoreLockPath
+      $customRestoreOutput = @(& $latestRestoreScript -Latest -BackupDirectory $customBackupDirectory -DatabaseName "remoteassist_restore-v2" *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0) { throw "Custom-directory -Latest restore failed through the isolated mock (exit $LASTEXITCODE)." }
+      if (($customRestoreOutput -join "`n") -notmatch [regex]::Escape("restored from $customNewestArchive")) {
+        throw "Custom-directory -Latest did not report the newest top-level archive."
+      }
+      $customRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
+      $customCopyEvents = @($customRestoreEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      if ($customCopyEvents.Count -ne 1 -or [string]$customCopyEvents[0].args[1] -cne [System.IO.Path]::GetFullPath($customNewestArchive)) {
+        throw "Custom-directory -Latest did not copy the newest matching top-level archive; it may have recursed into a subdirectory."
+      }
+      Write-Host "PASS -Latest -BackupDirectory selects the newest top-level timestamp archive and validates its SHA-256 sidecar"
+
+      $customNewestSidecar = "$customNewestArchive.sha256"
+      foreach ($sidecarCase in @(
+        @{ Name = "missing"; Remove = $true; Expected = "Latest backup requires a SHA-256 sidecar" },
+        @{ Name = "mismatching"; Remove = $false; Expected = "Backup archive SHA-256 does not match its sidecar" }
+      )) {
+        $validChecksum = (Get-FileHash -LiteralPath $customNewestArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($sidecarCase.Remove) {
+          Remove-Item -LiteralPath $customNewestSidecar -Force
+        } else {
+          [System.IO.File]::WriteAllText($customNewestSidecar, ("0" * 64) + "`n", [System.Text.UTF8Encoding]::new($false))
+        }
+        Clear-LatestRestoreDockerLogs
+        Assert-ThrowsContaining { & $latestRestoreScript -Latest -BackupDirectory $customBackupDirectory -DatabaseName "remoteassist_restore-v2" } $sidecarCase.Expected
+        Assert-LatestRestoreDidNotStart "Custom-directory -Latest with a $($sidecarCase.Name) SHA-256 sidecar"
+        [System.IO.File]::WriteAllText($customNewestSidecar, "$validChecksum`n", [System.Text.UTF8Encoding]::new($false))
+        Write-Host "PASS custom-directory -Latest rejects a $($sidecarCase.Name) sidecar before Docker restore copy or execution"
+      }
+
+      $notDirectoryPath = Join-Path $latestProjectRoot "backup-directory-is-a-file"
+      [System.IO.File]::WriteAllText($notDirectoryPath, "synthetic", [System.Text.UTF8Encoding]::new($false))
+      Clear-LatestRestoreDockerLogs
+      Assert-ThrowsContaining { & $latestRestoreScript -Latest -BackupDirectory $notDirectoryPath } "does not exist or is not a directory"
+      if ((Test-Path -LiteralPath $mockArgumentsPath) -and (Get-Item -LiteralPath $mockArgumentsPath).Length -ne 0) {
+        throw "-Latest invoked Docker when the custom backup directory path was a file."
+      }
+      Write-Host "PASS -Latest rejects a file supplied as -BackupDirectory before Docker"
 
       $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore-validate-only-signaling-active"
       Clear-LatestRestoreDockerLogs

@@ -2,6 +2,7 @@ param(
   [Alias("Input")]
   [string]$InputFile = "remoteassist-backup.dump",
   [switch]$Latest,
+  [string]$BackupDirectory = "",
   [switch]$ValidateOnly,
   [string]$DatabaseName = "",
   [string]$EnvFile = "",
@@ -22,6 +23,22 @@ $root = Split-Path -Parent $PSScriptRoot
 
 if ($Latest -and $PSBoundParameters.ContainsKey("InputFile")) {
   throw "Specify either -Latest or -Input, not both."
+}
+$backupDirectorySpecified = $PSBoundParameters.ContainsKey("BackupDirectory")
+if ($backupDirectorySpecified -and !$Latest) {
+  throw "Specify -BackupDirectory only with -Latest."
+}
+if ($backupDirectorySpecified -and [string]::IsNullOrWhiteSpace($BackupDirectory)) {
+  throw "BackupDirectory must name a directory when used with -Latest."
+}
+
+function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
 }
 
 function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
@@ -115,26 +132,28 @@ function Get-RestoreInputLock([string]$Path) {
 }
 
 if ($Latest) {
-  $backupDirectory = Join-Path $root ".local"
+  if ($backupDirectorySpecified) {
+    $backupDirectory = Resolve-RepoPath $BackupDirectory ".local"
+  } else {
+    $backupDirectory = Resolve-RepoPath "" ".local"
+  }
+  if (!(Test-Path -LiteralPath $backupDirectory -PathType Container)) {
+    throw "Latest backup directory does not exist or is not a directory: $backupDirectory"
+  }
   $latestPattern = '\Aremoteassist-backup-(\d{8}T\d{9}Z)-[0-9a-f]{32}\.dump\z'
-  $latestBackup = Get-ChildItem -LiteralPath $backupDirectory -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -cmatch $latestPattern } |
-    Sort-Object -Property Name -Descending |
-    Select-Object -First 1
+  try {
+    $latestBackup = Get-ChildItem -LiteralPath $backupDirectory -File -ErrorAction Stop |
+      Where-Object { $_.Name -cmatch $latestPattern } |
+      Sort-Object -Property Name -Descending |
+      Select-Object -First 1
+  } catch {
+    throw "Could not list timestamped PostgreSQL backups in the selected directory."
+  }
   if ($null -eq $latestBackup) {
-    throw "No timestamped PostgreSQL backup was found under .local."
+    throw "No timestamped PostgreSQL backup was found in the selected directory: $backupDirectory"
   }
   $InputFile = $latestBackup.FullName
   $inputPath = (Resolve-Path -LiteralPath $InputFile -ErrorAction Stop).Path
-}
-
-function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
-  if ([string]::IsNullOrWhiteSpace($Path)) {
-    $Path = Join-Path $root $DefaultRelativePath
-  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
-    $Path = Join-Path $root $Path
-  }
-  return [System.IO.Path]::GetFullPath($Path)
 }
 
 $envFile = Resolve-RepoPath $EnvFile "deploy\.env"

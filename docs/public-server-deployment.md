@@ -288,6 +288,15 @@ When restoring into the database currently selected by `DATABASE_URL`, stop sign
 .\scripts\restore-postgres.ps1 -Input remoteassist-backup.dump
 ```
 
+To restore the newest timestamp-named backup from the repository's `.local` directory, use `-Latest`. If backups are stored elsewhere, pass that directory explicitly; the script checks only files directly in the selected directory, does not search subdirectories, and requires the selected archive to have a valid matching `.sha256` sidecar before database changes:
+
+```powershell
+.\scripts\restore-postgres.ps1 -Latest
+.\scripts\restore-postgres.ps1 -Latest -BackupDirectory 'D:\RemoteAssistBackups\staging'
+```
+
+If the selected directory has no timestamp-named archive or its SHA-256 sidecar is missing or invalid, restore stops before changing the database. Without `-BackupDirectory`, `-Latest` continues to use `.local`.
+
 For an isolated recovery database, create an empty, dedicated database that will contain only RemoteAssist objects, and provide its name explicitly. Signaling can continue using its configured database during this restore:
 
 ```powershell
