@@ -12,6 +12,12 @@
 |---|---|---|
 | Report LAN CA remaining validity and warn before expiry | **AUTOMATED — `scripts/test-check-lan-client-trust.ps1` PASS on Windows PowerShell 5.1 and PowerShell 7** | After the supplied SHA-256 matches and the certificate is confirmed to be a currently valid CA, the read-only preflight reports remaining days/hours and warns when 48 hours or less remain to regenerate the certificate and redistribute the public CA. The mock fixture verifies a 49-hour certificate receives no warning, a near-expiry uninstalled CA retains the manual-import guidance, expired/not-yet-valid certificates fail before querying `CurrentUser\Root`, and no certificate/store write commands are present. Real Windows trust-store behavior and another PC's trust remain **NOT VERIFIED**. |
 
+## 2026-12-10 exact LAN test CA trust removal
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Preview and remove one LAN test CA by its SHA-256 fingerprint | **AUTOMATED — PowerShell 5.1/7 mock fixture 8/8 PASS** | `scripts/remove-lan-test-ca.ps1` defaults to a read-only preview and displays the normalized SHA-256 fingerprint and expiry. With explicit `-Apply`, it removes only a unique CA whose DER bytes match that fingerprint in the current user's `CurrentUser\Root`, then verifies the match is absent. Invalid, missing, duplicate, changed, or store-error cases fail closed. `scripts/test-remove-lan-test-ca.ps1` passed all eight mock cases on PowerShell 5.1 and 7 and confirmed the real `CurrentUser\Root` store was never opened. Real Windows certificate-store removal and effects on TLS trust remain **NOT VERIFIED**. |
+
 ## 2026-12-10 optional self-hosted HTTPS endpoint verification
 
 | Area | Status | Evidence and limits |

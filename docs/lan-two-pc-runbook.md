@@ -87,12 +87,27 @@ The preflight checks that the file hash matches the independently supplied finge
 
 Open `certmgr.msc` on the controller, select **Trusted Root Certification Authorities → Certificates**, choose **All Tasks → Import**, and select `$ControllerCaFile`.
 
-The temporary CA signing key is discarded. The server leaf certificate advertises an empty, short-lived CRL over the LAN-only download listener because Windows Schannel rejects a test certificate when it cannot check revocation status. Early revocation uses trust-anchor removal. Remove the CA from CurrentUser\Root on each test PC after the run, or immediately if the server key is exposed. Removing the root invalidates every server certificate signed by that CA:
+The temporary CA signing key is discarded. The server leaf certificate advertises an empty, short-lived CRL over the LAN-only download listener because Windows Schannel rejects a test certificate when it cannot check revocation status. Early revocation uses trust-anchor removal. Remove the CA from **each test user's** `CurrentUser\Root` after the run, or immediately if the server key is exposed. Use the SHA-256 fingerprint that the host shared through the separate trusted channel; repeat the following preview and confirmation on every PC/user account where the CA was imported:
+
+```powershell
+# Preview only: reads this user's CurrentUser\Root and makes no change.
+$ExpectedLanCaSha256 = Read-Host "Enter the 64-character LAN CA SHA-256 received through a separate trusted channel"
+.\scripts\remove-lan-test-ca.ps1 -ExpectedSha256 $ExpectedLanCaSha256
+
+# Review the unique certificate reported by the preview, then explicitly confirm removal.
+.\scripts\remove-lan-test-ca.ps1 -ExpectedSha256 $ExpectedLanCaSha256 -Apply
+```
+
+The cleanup script accepts spaces or colons in the fingerprint, but requires exactly 64 hexadecimal characters after normalization. It searches only this user's `CurrentUser\Root` and compares the certificate DER bytes' SHA-256, so it does not use the Windows SHA-1 thumbprint as a substitute. The preview must report exactly one matching certificate before `-Apply` is used. Invalid fingerprints, no match, multiple matches, store-read failures, or removal/verification failures stop without deleting a certificate. `-Apply` removes only that exact match and verifies that the same SHA-256 is no longer present; it never touches `LocalMachine` or another user's store.
+
+If the cleanup script is unavailable, the existing thumbprint-based `certutil.exe` command is an emergency manual fallback only. Obtain the thumbprint from the certificate you independently verified, review the target store carefully, and run it separately for each affected user:
 
 ```powershell
 certutil.exe -user -delstore Root $LanCaThumbprint
 if (Get-ChildItem Cert:\CurrentUser\Root | Where-Object Thumbprint -eq $LanCaThumbprint) { throw "Temporary LAN CA is still trusted in this user store." }
 ```
+
+Removing the root invalidates every server certificate signed by that CA. Do not use the fallback with a thumbprint copied from an untrusted manifest, and do not replace the fingerprint check with a broad store deletion.
 
 The generator gives the certificate directory access only to the current Windows user and SYSTEM, then restricts `server.key.pem` to read access for those identities. Use a disposable certificate with a maximum seven-day lifetime and regenerate it when the LAN IP changes.
 
