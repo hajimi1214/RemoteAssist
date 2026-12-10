@@ -148,7 +148,17 @@ function global:docker {
   }
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose" -and $arguments -contains "logs") {
     $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT
-    if ($global:LASTEXITCODE -eq 0) { Write-Output "synthetic-log-line" }
+    @(
+      "2026-12-10T00:00:00Z service=signaling event=started synthetic-log-line"
+      "DATABASE_URL=postgres://dbuser:mock_db_pw_Q8m2N7v5@database:5432/remoteassist"
+      "TURN_SECRET=mock_turn_secret_C4p9W2h6"
+      "JWT_SECRET=mock_jwt_secret_X7n3K5r8"
+      "REFRESH_TOKEN=mock_refresh_token_M2v6J9q4"
+      "https://loguser:mock_url_pw_A5k8R1t3@logs.example.test/healthz"
+    ) | ForEach-Object { Write-Output $_ }
+    if ($global:LASTEXITCODE -ne 0) {
+      Write-Error -Message "synthetic compose failure token=mock_stderr_token_P3s7L0w2" -ErrorAction Continue
+    }
     return
   }
   throw "Unexpected Docker mock command."
@@ -185,8 +195,13 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   $defaultCall = @($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
   Assert-LogsFixture ($defaultCall.Count -eq 1) "Default invocation did not issue exactly one logs operation."
   Assert-LogsCommand @($defaultCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Default logs"
-  Assert-LogsFixture (([string]::Join("`n", [string[]]$defaultResult.Output)).Contains("synthetic-log-line")) "Docker log output was not forwarded to the caller."
+  $defaultLogOutput = [string]::Join("`n", [string[]]$defaultResult.Output)
+  Assert-LogsFixture ($defaultLogOutput.Contains("event=started synthetic-log-line")) "Non-sensitive Docker log content was not preserved."
+  foreach ($secret in @("mock_db_pw_Q8m2N7v5", "mock_turn_secret_C4p9W2h6", "mock_jwt_secret_X7n3K5r8", "mock_refresh_token_M2v6J9q4", "mock_url_pw_A5k8R1t3", "mock_stderr_token_P3s7L0w2")) {
+    Assert-LogsFixture (!$defaultLogOutput.Contains($secret)) "Docker log output leaked a synthetic secret ($secret)."
+  }
   Write-Host "PASS default paths use Docker Compose logs with a bounded default tail"
+  Write-Host "PASS log lines retain normal events while redacting database, TURN, JWT, refresh-token, and URL credentials"
 
   $customDirectory = Join-Path $fixtureDeploy "operator deployment"
   New-Item -ItemType Directory -Path $customDirectory -Force | Out-Null
@@ -278,7 +293,12 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   $composeFailure = Invoke-LogsFixture -ComposeExit 23
   Assert-LogsFixture ($null -ne $composeFailure.Failure) "A nonzero Compose logs result was reported as success."
   Assert-LogsFixture (($composeFailure.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Compose log failure issued unexpected follow-up operations."
+  $composeFailureText = $composeFailure.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$composeFailure.Output)
+  foreach ($secret in @("mock_db_pw_Q8m2N7v5", "mock_turn_secret_C4p9W2h6", "mock_jwt_secret_X7n3K5r8", "mock_refresh_token_M2v6J9q4", "mock_url_pw_A5k8R1t3", "mock_stderr_token_P3s7L0w2")) {
+    Assert-LogsFixture (!$composeFailureText.Contains($secret)) "Failed Compose log diagnostics leaked a synthetic secret ($secret)."
+  }
   Write-Host "PASS Compose logs failure is propagated without additional Docker operations"
+  Write-Host "PASS nonzero Compose logs diagnostics remain sanitized"
 } finally {
   foreach ($name in $environmentNames) {
     if ($null -eq $previousEnvironment[$name]) {

@@ -74,10 +74,46 @@ if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
 if ($Follow) { $composeArguments += "--follow" }
 $composeArguments += $Service
 
+function Protect-ComposeLogLine([string]$Line) {
+  if ($null -eq $Line) { return "" }
+
+  # Redact URI user-info before key/value masking so credentials are hidden even
+  # when the URL is logged outside a DATABASE_URL field.
+  $safeLine = [regex]::Replace($Line, '(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@', '$1[REDACTED]@')
+
+  $sensitiveAssignment = '(?i)\b([a-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|DATABASE_URL|JWT|API_KEY|APIKEY|CREDENTIALS)[a-z0-9_]*)(\s*[:=]\s*)("[^"\r\n]*"|''[^''\r\n]*'')'
+  $safeLine = [regex]::Replace($safeLine, $sensitiveAssignment, [System.Text.RegularExpressions.MatchEvaluator]{
+    param($match)
+    $value = $match.Groups[3].Value
+    return $match.Groups[1].Value + $match.Groups[2].Value + $value.Substring(0, 1) + "[REDACTED]" + $value.Substring($value.Length - 1, 1)
+  })
+  $unquotedSensitiveAssignment = '(?i)\b([a-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|DATABASE_URL|JWT|API_KEY|APIKEY|CREDENTIALS)[a-z0-9_]*)(\s*[:=]\s*)([^\s,;]+)'
+  $safeLine = [regex]::Replace($safeLine, $unquotedSensitiveAssignment, '$1$2[REDACTED]')
+  $safeLine = [regex]::Replace($safeLine, '(?i)(\bauthorization\s*[:=]\s*bearer\s+)[^\s,;]+', '$1[REDACTED]')
+  return $safeLine
+}
+
+function ConvertTo-SafeComposeLogLine([object]$Record) {
+  $line = if ($Record -is [System.Management.Automation.ErrorRecord]) { $Record.ToString() } else { [string]$Record }
+  return Protect-ComposeLogLine $line
+}
+
 try {
-  docker @composeArguments
+  if ($Follow) {
+    # Keep follow mode streaming; each line is sanitized as it arrives.
+    docker @composeArguments 2>&1 | ForEach-Object {
+      Write-Output (ConvertTo-SafeComposeLogLine $_)
+    }
+    $exitCode = $LASTEXITCODE
+  } else {
+    # Non-follow mode captures both streams so no raw Compose output can escape.
+    $composeOutput = @(& docker @composeArguments 2>&1)
+    $exitCode = $LASTEXITCODE
+    foreach ($record in $composeOutput) {
+      Write-Output (ConvertTo-SafeComposeLogLine $record)
+    }
+  }
 } catch {
   throw "Docker Compose logs could not be invoked. Check Docker Compose access and retry."
 }
-$exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "Docker Compose logs failed (exit $exitCode)." }

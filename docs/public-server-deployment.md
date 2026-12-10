@@ -253,7 +253,7 @@ For a deployment with custom configuration files, pass both paths just as you do
 .\scripts\logs-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -Service signaling -Follow
 ```
 
-The helper checks that the selected files exist, silently validates the effective deployment configuration, and confirms that Docker Engine is reachable before calling Compose. It runs the read-only `docker compose logs` operation only; it does not start, stop, or rebuild services. For lower-level troubleshooting, the equivalent direct Compose command is:
+The helper checks that the selected files exist, silently validates the effective deployment configuration, and confirms that Docker Engine is reachable before calling Compose. It runs the read-only `docker compose logs` operation only; it does not start, stop, or rebuild services. It redacts common credential fields in displayed output, including lines streamed by `-Follow`, without changing the container's stored logs; calling Compose directly bypasses this output masking. For lower-level troubleshooting, the equivalent direct Compose command is:
 
 ```powershell
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail 200 -f signaling
