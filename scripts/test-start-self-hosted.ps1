@@ -1,3 +1,7 @@
+param(
+  [switch]$SignalingGuardOnly
+)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -29,6 +33,9 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_LOG",
   "REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE",
   "REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT",
+  "REMOTEASSIST_START_SELF_HOSTED_SIGNALING_EXIT",
+  "REMOTEASSIST_START_SELF_HOSTED_SIGNALING_OUTPUT",
+  "REMOTEASSIST_START_SELF_HOSTED_SIGNALING_THROW",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT",
@@ -60,6 +67,7 @@ function Read-StartFixtureLog([string]$Path) {
 
 function Get-StartFixturePhase([object[]]$Arguments) {
   if ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "info") { return "engine" }
+  if (($Arguments -contains "ps") -and ($Arguments -contains "signaling")) { return "signaling-status" }
   if (($Arguments -contains "exec") -and ($Arguments -contains "-T") -and ($Arguments -contains "postgres")) { return "preflight" }
   if ($Arguments -contains "build" -and $Arguments -contains "signaling") { return "build" }
   if ($Arguments -contains "run" -and $Arguments -contains "signaling-migrate") { return "migrate" }
@@ -72,6 +80,11 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [obje
   switch ($Phase) {
     "engine" {
       Assert-StartFixture ($Arguments.Count -eq 1 -and $Arguments[0] -ceq "info") "The Docker Engine preflight must be a read-only docker info command."
+    }
+    "signaling-status" {
+      Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "The signaling status guard did not use Docker Compose."
+      Assert-StartFixture (($Arguments -contains "ps") -and ($Arguments -contains "--quiet") -and ($Arguments -contains "signaling")) "The signaling guard did not issue a read-only quiet status query for signaling."
+      Assert-StartFixture (($Arguments -notcontains "stop") -and ($Arguments -notcontains "down") -and ($Arguments -notcontains "up") -and ($Arguments -notcontains "build") -and ($Arguments -notcontains "run") -and ($Arguments -notcontains "exec")) "The signaling status guard issued a mutating Docker operation."
     }
     "postgres" {
       Assert-StartFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "A PostgreSQL startup command did not invoke Docker Compose."
@@ -105,7 +118,7 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [obje
   if ($Phase -ne "engine") {
     $projectNameIndex = [Array]::IndexOf([object[]]$Arguments, "--project-name")
     $composeOperationIndexes = @()
-    foreach ($operation in @("exec", "up", "build", "run")) {
+    foreach ($operation in @("ps", "exec", "up", "build", "run")) {
       $index = [Array]::IndexOf([object[]]$Arguments, $operation)
       if ($index -ge 0) { $composeOperationIndexes += $index }
     }
@@ -145,10 +158,13 @@ function Assert-PartialStartupFailure($Result, [string]$CaseName) {
   }
 }
 
-function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [int]$EngineExit = 0, [hashtable]$Parameters = @{}, [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}') {
+function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [string]$PreflightOutput = "remoteassist_roles_ready", [int]$PreflightExit = 0, [int]$EngineExit = 0, [hashtable]$Parameters = @{}, [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}', [string]$SignalingOutput = "", [int]$SignalingExit = 0, [switch]$SignalingThrows) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
+  $env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_EXIT = [string]$SignalingExit
+  $env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_OUTPUT = $SignalingOutput
+  $env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_THROW = [string][bool]$SignalingThrows
   $env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT = $PreflightOutput
   $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT = [string]$PreflightExit
@@ -226,6 +242,7 @@ function global:docker {
   $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
   [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "info") { $phase = "engine" }
+  elseif (($arguments -contains "ps") -and ($arguments -contains "signaling")) { $phase = "signaling-status" }
   elseif (($arguments -contains "exec") -and ($arguments -contains "-T") -and ($arguments -contains "postgres")) { $phase = "preflight" }
   elseif (($arguments -contains "up") -and ($arguments -contains "postgres")) { $phase = "postgres" }
   elseif (($arguments -contains "build") -and ($arguments -contains "signaling")) { $phase = "build" }
@@ -235,6 +252,10 @@ function global:docker {
   if ($phase -ceq "engine") {
     $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT } else { 0 }
     if ($global:LASTEXITCODE -ne 0) { Write-Error -Message "synthetic Docker Engine failure $syntheticSecret" -ErrorAction Continue }
+  } elseif ($phase -ceq "signaling-status") {
+    if ($env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_THROW -ceq "True") { throw "synthetic signaling status query failure $syntheticSecret" }
+    $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_EXIT } else { 0 }
+    if ($env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_OUTPUT) { Write-Output $env:REMOTEASSIST_START_SELF_HOSTED_SIGNALING_OUTPUT }
   } elseif ($phase -ceq "preflight") {
     $global:LASTEXITCODE = if ($env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT } else { 0 }
     $mockOutput = $env:REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT
@@ -283,6 +304,63 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   # default paths without reading or mutating the real deployment environment.
   Copy-Item -LiteralPath $absoluteEnvFile -Destination (Join-Path $fixtureDeploy ".env")
   Copy-Item -LiteralPath $absoluteComposeFile -Destination (Join-Path $fixtureDeploy "docker-compose.yml")
+
+  if ($SignalingGuardOnly) {
+    $defaultResult = Invoke-StartFixture
+    Assert-StartFixture ($null -eq $defaultResult.Failure) "Startup with no running signaling container should preserve the existing startup flow. Failure=$($defaultResult.Failure.Exception.Message)"
+    $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
+    $defaultPhases = @($defaultDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+    Assert-StartFixture (($defaultPhases -join ",") -ceq "engine,signaling-status,postgres,preflight,build,migrate,services") "No-signaling startup did not preserve the expected read-only guard and startup phase order. Phases=$($defaultPhases -join ',')"
+    $defaultStatus = @($defaultDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "signaling-status" })
+    Assert-StartFixture ($defaultStatus.Count -eq 1) "No-signaling startup did not make exactly one signaling status query."
+    Assert-StartCommandContract "signaling-status" @($defaultStatus[0].arguments)
+    foreach ($entry in $defaultDocker) {
+      $phase = Get-StartFixturePhase @($entry.arguments)
+      if ($phase -eq "signaling-status") {
+        Assert-StartFixture (($entry.arguments -contains [System.IO.Path]::GetFullPath((Join-Path $fixtureDeploy ".env"))) -and ($entry.arguments -contains [System.IO.Path]::GetFullPath((Join-Path $fixtureDeploy "docker-compose.yml")))) "The signaling status query did not use the validated default env and Compose files."
+      }
+    }
+    Write-Host "PASS no running signaling container preserves the normal startup phase order"
+
+    $customEnvPath = Join-Path $fixtureDeploy "alternate.env"
+    $customComposePath = Join-Path $fixtureDeploy "alternate-compose.yml"
+    Copy-Item -LiteralPath $absoluteEnvFile -Destination $customEnvPath
+    Copy-Item -LiteralPath $absoluteComposeFile -Destination $customComposePath
+    $selectedParameters = @{ EnvFile = "deploy\alternate.env"; ComposeFile = "deploy\alternate-compose.yml"; ProjectName = "tenant_one" }
+    $runningResult = Invoke-StartFixture -Parameters $selectedParameters -SignalingOutput "synthetic-signaling-container-id"
+    Assert-StartFixture ($null -ne $runningResult.Failure) "Startup accepted an already-running signaling container."
+    $runningDocker = @($runningResult.Calls | Where-Object kind -CEQ "docker")
+    $runningPhases = @($runningDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+    Assert-StartFixture (($runningPhases -join ",") -ceq "engine,signaling-status") "A running signaling container was not rejected before all startup mutations. Phases=$($runningPhases -join ',')"
+    $runningStatus = @($runningDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "signaling-status" })
+    Assert-StartFixture ($runningStatus.Count -eq 1) "The running-signaling case did not make exactly one status query."
+    Assert-StartCommandContract "signaling-status" @($runningStatus[0].arguments) "tenant_one"
+    Assert-StartFixture (($runningStatus[0].arguments -contains [System.IO.Path]::GetFullPath($customEnvPath)) -and ($runningStatus[0].arguments -contains [System.IO.Path]::GetFullPath($customComposePath))) "The signaling query did not use the selected custom env and Compose paths."
+    $runningText = [string]::Join("`n", [string[]]$runningResult.Output) + [string]$runningResult.Failure.Exception.Message
+    Assert-StartFixture ($runningText -match "(?i)signaling is already running" -and $runningText -match "upgrade-self-hosted\.ps1" -and $runningText -match "No services were changed") "The running-signaling diagnostic did not guide the operator to the upgrade workflow without claiming changes."
+    Assert-StartFixture (!$runningText.Contains($syntheticSecret) -and !$runningText.Contains("synthetic-signaling-container-id")) "The running-signaling diagnostic leaked a secret or container identifier."
+    Write-Host "PASS running signaling fails before changes and uses the selected Compose project"
+
+    foreach ($queryFailure in @(
+      @{ Name = "nonzero status query"; Parameters = @{ SignalingExit = 17 } },
+      @{ Name = "thrown status query"; Parameters = @{ SignalingThrows = $true } }
+    )) {
+      $failureExit = 0
+      if ($queryFailure.Parameters.ContainsKey("SignalingExit")) { $failureExit = [int]$queryFailure.Parameters.SignalingExit }
+      $failureThrows = $queryFailure.Parameters.ContainsKey("SignalingThrows") -and [bool]$queryFailure.Parameters.SignalingThrows
+      $failedQuery = Invoke-StartFixture -Parameters $selectedParameters -SignalingExit $failureExit -SignalingThrows:$failureThrows
+      Assert-StartFixture ($null -ne $failedQuery.Failure) "Startup did not fail closed on $($queryFailure.Name)."
+      $failedDocker = @($failedQuery.Calls | Where-Object kind -CEQ "docker")
+      $failedPhases = @($failedDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+      Assert-StartFixture (($failedPhases -join ",") -ceq "engine,signaling-status") "A $($queryFailure.Name) reached a mutating or later startup phase. Phases=$($failedPhases -join ',')"
+      $failedQueryText = [string]::Join("`n", [string[]]$failedQuery.Output) + [string]$failedQuery.Failure.Exception.Message
+      Assert-StartFixture ($failedQueryText -match "(?i)could not determine whether signaling is already running|status query") "The $($queryFailure.Name) did not produce a bounded startup diagnostic."
+      Assert-StartFixture (!$failedQueryText.Contains($syntheticSecret) -and !$failedQueryText.Contains("synthetic signaling status query failure")) "The $($queryFailure.Name) exposed a raw diagnostic or secret."
+      Write-Host "PASS $($queryFailure.Name) fails closed before any startup change"
+    }
+    return
+  }
+
   $defaultResult = Invoke-StartFixture
   Assert-StartFixture ($null -eq $defaultResult.Failure) "Default startup path failed unexpectedly."
   Assert-StartFixture ($defaultResult.Calls.Count -gt 0 -and $defaultResult.Calls[0].kind -ceq "verify") "The wrapper started Docker before validating configuration."
@@ -292,7 +370,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ([System.IO.Path]::IsPathRooted($defaultVerifier[0].composeFile)) "The verifier did not receive an absolute default Compose path."
   $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
   $defaultPhases = @($defaultDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-  Assert-StartFixture (($defaultPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Default startup did not check Docker Engine before PostgreSQL, role preflight, build, migration, and services in order."
+  Assert-StartFixture (($defaultPhases -join ",") -ceq "engine,signaling-status,postgres,preflight,build,migrate,services") "Default startup did not check Docker Engine and signaling status before PostgreSQL, role preflight, build, migration, and services in order."
   Assert-StartFixture (@($defaultResult.Calls | Where-Object kind -CEQ "health").Count -eq 0) "Startup unexpectedly probed an HTTPS endpoint when -HealthCheckUrl was omitted."
   Assert-StartFixture (@($defaultDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "engine" }).Count -eq 1) "Default startup did not check Docker Engine exactly once."
   Assert-StartFixture ($defaultResult.Calls[0].kind -ceq "verify" -and $defaultResult.Calls[1].kind -ceq "docker" -and (Get-StartFixturePhase @($defaultResult.Calls[1].arguments)) -ceq "engine") "The Docker Engine check did not run immediately after deployment configuration validation."
@@ -382,7 +460,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     }
   }
   $customDockerPhases = @($customDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-  Assert-StartFixture (($customDockerPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Custom startup did not probe the Docker Engine before running its Compose phases."
+  Assert-StartFixture (($customDockerPhases -join ",") -ceq "engine,signaling-status,postgres,preflight,build,migrate,services") "Custom startup did not probe Docker Engine and signaling status before running its Compose phases."
   Write-Host "PASS optional relative paths are resolved and passed to validation"
 
   foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
@@ -418,7 +496,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   Assert-StartFixture ($null -ne $quotedPathResult.Failure) "The wrapper continued when the custom deployment was missing PostgreSQL roles."
   $quotedPathDocker = @($quotedPathResult.Calls | Where-Object kind -CEQ "docker")
   $quotedPathPhases = @($quotedPathDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-  Assert-StartFixture (($quotedPathPhases -join ",") -ceq "engine,postgres,preflight") "The missing-role upgrade hint did not stop before build, migration, or service startup."
+  Assert-StartFixture (($quotedPathPhases -join ",") -ceq "engine,signaling-status,postgres,preflight") "The missing-role upgrade hint did not stop before build, migration, or service startup."
   $quotedPathVerifier = @($quotedPathResult.Calls | Where-Object kind -CEQ "verify")
   Assert-StartFixture ($quotedPathVerifier.Count -eq 1 -and
     $quotedPathVerifier[0].envFile -ceq [System.IO.Path]::GetFullPath($quotedEnvPath) -and
@@ -436,7 +514,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $failedResult.Failure) "The wrapper accepted a failing '$phase' phase."
     $failedDocker = @($failedResult.Calls | Where-Object kind -CEQ "docker")
     $failedPhases = @($failedDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    $expectedThroughFailure = if ($phase -ceq "postgres") { @("engine", "postgres") } else { @("engine", "postgres", "preflight") + @("build", "migrate", "services")[0..([Array]::IndexOf(@("build", "migrate", "services"), $phase))] }
+    $expectedThroughFailure = if ($phase -ceq "postgres") { @("engine", "signaling-status", "postgres") } else { @("engine", "signaling-status", "postgres", "preflight") + @("build", "migrate", "services")[0..([Array]::IndexOf(@("build", "migrate", "services"), $phase))] }
     Assert-StartFixture (($failedPhases -join ",") -ceq ($expectedThroughFailure -join ",")) "The wrapper continued after the '$phase' phase failed."
     foreach ($entry in $failedDocker) { Assert-StartCommandContract (Get-StartFixturePhase @($entry.arguments)) @($entry.arguments) }
     $failedVerifier = @($failedResult.Calls | Where-Object kind -CEQ "verify")
@@ -468,7 +546,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $preflightResult.Failure) "The wrapper accepted the '$($case.Name)' role preflight result."
     $preflightDocker = @($preflightResult.Calls | Where-Object kind -CEQ "docker")
     $preflightPhases = @($preflightDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    Assert-StartFixture (($preflightPhases -join ",") -ceq "engine,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    Assert-StartFixture (($preflightPhases -join ",") -ceq "engine,signaling-status,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
     $preflightCommand = @($preflightDocker | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ceq "preflight" })
     Assert-StartFixture ($preflightCommand.Count -eq 1) "The '$($case.Name)' scenario did not run exactly one read-only preflight."
     $preflightTranscript = [string]::Join("`n", [string[]]$preflightResult.Output) + [string]$preflightResult.Failure.Exception.Message
@@ -501,7 +579,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
     Assert-StartFixture ($null -ne $credentialResult.Failure) "The wrapper accepted the '$($case.Name)' preflight result."
     $credentialDocker = @($credentialResult.Calls | Where-Object kind -CEQ "docker")
     $credentialPhases = @($credentialDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
-    Assert-StartFixture (($credentialPhases -join ",") -ceq "engine,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
+    Assert-StartFixture (($credentialPhases -join ",") -ceq "engine,signaling-status,postgres,preflight") "The '$($case.Name)' result reached build, migration, or service startup."
     $credentialTranscript = [string]::Join("`n", [string[]]$credentialResult.Output) + [string]$credentialResult.Failure.Exception.Message
     Assert-PartialStartupFailure $credentialResult "'$($case.Name)' preflight failure"
     Assert-StartFixture (!$credentialTranscript.Contains($syntheticSecret)) "The '$($case.Name)' preflight output exposed a database credential."

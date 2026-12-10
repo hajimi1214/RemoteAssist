@@ -60,6 +60,21 @@ $composeBase = @(
   "--env-file", $EnvFile, "-f", $ComposeFile
 )
 if ($projectNameSpecified) { $composeBase += @("--project-name", $ProjectName) }
+$signalingStatusArguments = $composeBase + @("ps", "--quiet", "signaling")
+try {
+  $runningSignaling = @(docker @signalingStatusArguments 2>$null | ForEach-Object { [string]$_ })
+} catch {
+  throw "Could not determine whether signaling is already running. No services were changed; check the selected Compose deployment status and retry."
+}
+$signalingStatusExitCode = $LASTEXITCODE
+if ($signalingStatusExitCode -ne 0) {
+  throw "Could not determine whether signaling is already running (exit $signalingStatusExitCode). No services were changed; check the selected Compose deployment status and retry."
+}
+$runningSignaling = @($runningSignaling | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+if ($runningSignaling.Count -gt 0) {
+  throw "Signaling is already running. This startup command will not build an image or run migrations against a running service. Back up the database and use scripts/upgrade-self-hosted.ps1 for an intentional upgrade. No services were changed."
+}
+
 $rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
 if (!(Test-Path -LiteralPath $rolePreflightPath -PathType Leaf)) { throw "PostgreSQL role preflight helper not found: $rolePreflightPath" }
 . $rolePreflightPath
