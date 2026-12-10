@@ -27,6 +27,7 @@ $environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TES
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
+$oldWarningFunction = Get-Item Function:\Write-Warning -ErrorAction SilentlyContinue
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
 $oldHealthWorkerFunction = Get-Item Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
 
@@ -44,6 +45,29 @@ function Read-UpgradeFixtureEvents([string]$Path) {
       ConvertFrom-Json -InputObject $_ -ErrorAction Stop
     }
   })
+}
+
+function Get-UpgradeFixturePhases([object[]]$Events) {
+  return @($Events | Where-Object { $_.phase -cne "warning" } | ForEach-Object { [string]$_.phase })
+}
+
+function Assert-UpgradeSessionWarning([object[]]$Events, [bool]$Expected, [string]$CaseName) {
+  $warnings = @($Events | Where-Object { $_.phase -ceq "warning" })
+  if (!$Expected) {
+    Assert-UpgradeFixture ($warnings.Count -eq 0) "$CaseName emitted a session-interruption warning before the upgrade was ready to stop signaling."
+    return
+  }
+
+  Assert-UpgradeFixture ($warnings.Count -eq 1) "$CaseName did not emit exactly one session-interruption warning."
+  $warningIndex = [Array]::IndexOf([object[]]$Events, [object]$warnings[0])
+  $buildIndex = -1
+  $stopIndex = -1
+  for ($index = 0; $index -lt $Events.Count; $index++) {
+    if ($Events[$index].phase -ceq "build") { $buildIndex = $index }
+    if ($Events[$index].phase -ceq "stop") { $stopIndex = $index }
+  }
+  Assert-UpgradeFixture ($buildIndex -ge 0 -and $warningIndex -gt $buildIndex -and $stopIndex -gt $warningIndex) "$CaseName warning was not emitted after preflight/build and before Docker Compose stop."
+  Assert-UpgradeFixture ($warnings[0].message -match '(?i)interrupts active RemoteAssist sessions' -and $warnings[0].message -match '(?i)create or join a new session') "$CaseName warning omitted the session interruption or client recovery guidance."
 }
 
 function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}') {
@@ -65,6 +89,12 @@ function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult
     $output = @(& $fixtureUpgrade @arguments *>&1)
   } catch { $failure = $_ }
   return @{ Failure = $failure; Output = $output; Events = @(Read-UpgradeFixtureEvents $fixtureLog) }
+}
+
+function global:Write-Warning {
+  param([Parameter(Position = 0)][string]$Message)
+  $line = ConvertTo-Json -InputObject ([ordered]@{ phase = "warning"; message = $Message }) -Compress -Depth 4
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_UPGRADE_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 }
 
 $healthHandlerSource = @'
@@ -212,9 +242,10 @@ func main() {
   $expectedProjectDirectory = [System.IO.Path]::GetFullPath((Join-Path $fixtureRoot "deploy"))
   $success = Invoke-UpgradeFixture
   Assert-UpgradeFixture ($null -eq $success.Failure) "A successful mocked upgrade failed: $($success.Failure.Exception.Message)"
-  $actualPhases = @($success.Events | ForEach-Object { [string]$_.phase })
+  $actualPhases = Get-UpgradeFixturePhases $success.Events
   $expectedPhases = @("verify", "backup", "preflight", "build", "stop", "migrate", "start")
   Assert-UpgradeFixture (($actualPhases -join ",") -ceq ($expectedPhases -join ",")) "Upgrade phases ran out of order. Expected '$($expectedPhases -join ',')'; got '$($actualPhases -join ',')'."
+  Assert-UpgradeSessionWarning $success.Events $true "Successful upgrade"
   Assert-UpgradeFixture (@($success.Events | Where-Object phase -CEQ "health").Count -eq 0) "Upgrade unexpectedly probed an HTTPS endpoint when -HealthCheckUrl was omitted."
   Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "The successful upgrade did not produce a verified mock backup."
   foreach ($phase in @("verify", "backup")) {
@@ -283,7 +314,7 @@ func main() {
   $healthUrl = "https://health.synthetic.invalid/healthz"
   $healthSuccess = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl
   Assert-UpgradeFixture ($null -eq $healthSuccess.Failure) "Upgrade with a successful HTTPS health endpoint failed: $($healthSuccess.Failure.Exception.Message)"
-  $healthSuccessPhases = @($healthSuccess.Events | ForEach-Object { [string]$_.phase })
+  $healthSuccessPhases = Get-UpgradeFixturePhases $healthSuccess.Events
   Assert-UpgradeFixture (($healthSuccessPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "The external endpoint was not checked exactly after the final Compose startup phase."
   $healthEvent = @($healthSuccess.Events | Where-Object phase -CEQ "health")
   Assert-UpgradeFixture ($healthEvent.Count -eq 1 -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "Upgrade did not make exactly one anonymous HTTPS health GET."
@@ -297,7 +328,7 @@ func main() {
     if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
     $failedHealth = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl -HealthFailure $failureCase.Failure -HealthStatus $failureCase.Status
     Assert-UpgradeFixture ($null -ne $failedHealth.Failure) "Upgrade accepted endpoint $($failureCase.Name)."
-    $failedHealthPhases = @($failedHealth.Events | ForEach-Object { [string]$_.phase })
+    $failedHealthPhases = Get-UpgradeFixturePhases $failedHealth.Events
     Assert-UpgradeFixture (($failedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "Endpoint $($failureCase.Name) did not fail after startup or issued follow-up operations."
     Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "Endpoint $($failureCase.Name) failure did not retain the verified backup."
     $failedHealthText = [string]::Join("`n", [string[]]$failedHealth.Output) + [string]$failedHealth.Failure.Exception.Message
@@ -317,7 +348,7 @@ func main() {
   $blockedHealthClock.Stop()
   Assert-UpgradeFixture ($null -ne $blockedHealth.Failure) "Upgrade accepted an HTTPS worker that never returned."
   Assert-UpgradeFixture ($blockedHealthClock.Elapsed.TotalSeconds -lt 10) "A blocked HTTPS worker exceeded the eight-second hard endpoint deadline plus cleanup margin (elapsed=$([math]::Round($blockedHealthClock.Elapsed.TotalSeconds, 2))s)."
-  $blockedHealthPhases = @($blockedHealth.Events | ForEach-Object { [string]$_.phase })
+  $blockedHealthPhases = Get-UpgradeFixturePhases $blockedHealth.Events
   Assert-UpgradeFixture (($blockedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "A blocked HTTPS worker did not remain the final upgrade action."
   Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "A blocked HTTPS probe did not retain the verified backup."
   $blockedHealthText = [string]::Join("`n", [string[]]$blockedHealth.Output) + [string]$blockedHealth.Failure.Exception.Message
@@ -336,8 +367,9 @@ func main() {
   foreach ($case in $preflightExpectations) {
     $preflightFailure = Invoke-UpgradeFixture -PreflightResult $case.Result
     Assert-UpgradeFixture ($null -ne $preflightFailure.Failure) "The wrapper accepted the '$($case.Name)' role preflight result."
-    $preflightPhases = @($preflightFailure.Events | ForEach-Object { [string]$_.phase })
+    $preflightPhases = Get-UpgradeFixturePhases $preflightFailure.Events
     Assert-UpgradeFixture (($preflightPhases -join ",") -ceq "verify,backup,preflight") "The '$($case.Name)' result reached build, stop, migration, or startup."
+    Assert-UpgradeSessionWarning $preflightFailure.Events $false "The '$($case.Name)' role-preflight failure"
     $failureText = [string]::Join("`n", [string[]]$preflightFailure.Output) + [string]$preflightFailure.Failure.Exception.Message
     Assert-UpgradeFixture ($failureText -match $case.Hint) "The '$($case.Name)' diagnostic omitted its expected recovery classification."
     Assert-UpgradeFixture (!$failureText.Contains($syntheticSecret) -and ![System.IO.File]::ReadAllText($fixtureLog).Contains($syntheticSecret)) "The '$($case.Name)' preflight exposed a synthetic database credential."
@@ -347,7 +379,8 @@ func main() {
   }
   $exceptionalPreflight = Invoke-UpgradeFixture -FailPhase "preflight"
   Assert-UpgradeFixture ($null -ne $exceptionalPreflight.Failure) "The wrapper accepted a role-preflight command failure."
-  Assert-UpgradeFixture ((@($exceptionalPreflight.Events | ForEach-Object { [string]$_.phase }) -join ",") -ceq "verify,backup,preflight") "A failed role-preflight command reached a later upgrade phase."
+  Assert-UpgradeFixture ((Get-UpgradeFixturePhases $exceptionalPreflight.Events) -join "," -ceq "verify,backup,preflight") "A failed role-preflight command reached a later upgrade phase."
+  Assert-UpgradeSessionWarning $exceptionalPreflight.Events $false "Exceptional role-preflight failure"
   $exceptionText = [string]::Join("`n", [string[]]$exceptionalPreflight.Output) + [string]$exceptionalPreflight.Failure.Exception.Message
   Assert-UpgradeFixture ($exceptionText -match "preflight|role.*check|inspection") "The role-preflight command failure omitted recovery guidance."
   Assert-UpgradeFixture (!$exceptionText.Contains("synthetic role probe failed") -and !$exceptionText.Contains($syntheticSecret)) "The role-preflight command failure exposed raw diagnostics or credentials."
@@ -365,8 +398,13 @@ func main() {
     if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
     $failureResult = Invoke-UpgradeFixture -FailPhase $case.Phase
     Assert-UpgradeFixture ($null -ne $failureResult.Failure) "The wrapper accepted a failing '$($case.Phase)' phase."
-    $failedPhases = @($failureResult.Events | ForEach-Object { [string]$_.phase })
+    $failedPhases = Get-UpgradeFixturePhases $failureResult.Events
     Assert-UpgradeFixture (($failedPhases -join ",") -ceq $case.Through) "The wrapper did not fail fast at '$($case.Phase)'. Expected '$($case.Through)'; got '$($failedPhases -join ',')'."
+    if ($case.Phase -in @("verify", "backup", "build")) {
+      Assert-UpgradeSessionWarning $failureResult.Events $false "The '$($case.Phase)' failure"
+    } elseif ($case.Phase -ceq "stop") {
+      Assert-UpgradeSessionWarning $failureResult.Events $true "The failed stop stage"
+    }
     $failureText = [string]::Join("`n", [string[]]$failureResult.Output) + [string]$failureResult.Failure.Exception.Message
     Assert-UpgradeFixture ($failureText.Contains($case.Hint)) "The '$($case.Phase)' failure omitted its recovery guidance."
     Assert-UpgradeFixture (!$failureText.Contains($syntheticSecret) -and ![System.IO.File]::ReadAllText($fixtureLog).Contains($syntheticSecret)) "The '$($case.Phase)' failure exposed the synthetic deployment secret."
@@ -385,6 +423,8 @@ func main() {
   $global:LASTEXITCODE = $previousLastExitCode
   if ($oldDockerFunction) { Set-Item -LiteralPath Function:\docker -Value $oldDockerFunction.ScriptBlock }
   else { Remove-Item -LiteralPath Function:\docker -ErrorAction SilentlyContinue }
+  if ($oldWarningFunction) { Set-Item -LiteralPath Function:\Write-Warning -Value $oldWarningFunction.ScriptBlock }
+  else { Remove-Item -LiteralPath Function:\Write-Warning -ErrorAction SilentlyContinue }
   if ($oldHealthWorkerFunction) { Set-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -Value $oldHealthWorkerFunction.ScriptBlock }
   else { Remove-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue }
   $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar

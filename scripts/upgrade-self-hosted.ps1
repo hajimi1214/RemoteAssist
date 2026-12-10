@@ -131,6 +131,7 @@ function Invoke-ComposeStage([string]$Name, [string[]]$Arguments, [string]$Failu
 }
 
 Invoke-ComposeStage "Building the signaling image" @("build", "signaling") "The deployment was not stopped. Correct the build issue and rerun the upgrade. The verified database backup is retained at $BackupPath."
+Write-Warning "Stopping signaling interrupts active RemoteAssist sessions. Clients must create or join a new session after signaling is available again."
 Invoke-ComposeStage "Stopping signaling" @("stop", "signaling") "Do not run migrations yet. Inspect the selected Compose signaling status, keep the verified backup, and resolve the stop failure before retrying."
 Invoke-ComposeStage "Applying database migrations" @("run", "--rm", "--no-deps", "signaling-migrate") "Signaling remains stopped. Inspect migration status and service logs, then repair forward or follow the documented restore procedure using the retained backup at $BackupPath. No automatic rollback was attempted."
 Invoke-ComposeStage "Starting services and waiting for health checks" @("up", "-d", "--wait", "--wait-timeout", [string]$HealthTimeoutSeconds, "--no-build") "Inspect the selected Compose project status and logs, correct the unhealthy service, then retry. Some services may already be running after a partial upgrade; this script does not automatically stop or roll back services. Keep the verified backup at $BackupPath."
