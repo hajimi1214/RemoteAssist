@@ -4,6 +4,11 @@ import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer } from "./webrtc";
 import { InputEventGate } from "./inputEvents";
 import { dispatchCodeAssistHostMessage } from "./codeAssistHostSignals";
+import {
+  DIRECT_HOST_SIGNALING_RECOVERY_MS,
+  retrySignalingResume,
+  waitForDirectHostResume,
+} from "./directHostWebSocketRecovery";
 import { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import { nativeDesktop } from "./platform";
@@ -28,6 +33,12 @@ type RunningAssist = {
   captureStart?: ReturnType<typeof startNativeStream>;
   cleanup?: Promise<void>;
   cleanupRetry?: Promise<void>;
+  socketGeneration: number;
+  recoveryDeadline?: number;
+  recoveryAttempted?: boolean;
+  recoveryPromise?: Promise<void>;
+  recoverySocketAttached?: boolean;
+  peerConnected: boolean;
   stopped: boolean;
   activating: boolean;
   recorder?: ReturnType<typeof createSessionRecorder>;
@@ -116,6 +127,125 @@ export function useCodeAssistHost(
     return cleanup;
   }
 
+  function isLive(current: RunningAssist) {
+    return running.current === current && !current.stopped;
+  }
+
+  function bindSocket(current: RunningAssist, socket: WebSocket, authenticate: boolean) {
+    const generation = ++current.socketGeneration;
+    current.socket = socket;
+    const ownsSocket = () => isLive(current) && current.socket === socket && current.socketGeneration === generation;
+    const signalingFailed = (closeCode?: number) => {
+      if (!ownsSocket()) return;
+      if (closeCode === 1001) {
+        void stop("Signaling service unavailable").catch(() => undefined);
+        return;
+      }
+      if (current.recoveryPromise) {
+        // Once the resumed socket owns the peer, another loss cannot acquire a
+        // fresh lease until media reconnects and clears the original window.
+        if (current.recoverySocketAttached) void stop("Connection lost").catch(() => undefined);
+        return;
+      }
+      void recoverSocket(current, socket, generation);
+    };
+
+    socket.onopen = authenticate ? () => {
+      if (!ownsSocket()) return;
+      try { socket.send(JSON.stringify({ type: "authenticate", token: current.code.hostToken })); }
+      catch { signalingFailed(); }
+    } : null;
+    socket.onmessage = event => {
+      if (!ownsSocket()) return;
+      dispatchCodeAssistHostMessage(event.data, current.code.id, current.peer, () => {
+        setControllerName("协助者正在连接");
+        void activate(current);
+      }, reason => {
+        const stopReason = reason === "invalid"
+          ? "Invalid signaling message"
+          : reason === "suspended"
+            ? "Signaling connection interrupted"
+            : "Stopped by controller";
+        void stop(stopReason).catch(() => undefined);
+      }, available => {
+        current.peerConnected = available;
+        current.peer?.setPeerSignalingAvailable(available);
+      });
+    };
+    socket.onerror = () => signalingFailed();
+    socket.onclose = event => signalingFailed(event.code);
+  }
+
+  function recoverSocket(current: RunningAssist, failedSocket: WebSocket, generation: number): Promise<void> {
+    if (!isLive(current) || current.socket !== failedSocket || current.socketGeneration !== generation) return Promise.resolve();
+    if (current.recoveryPromise) return current.recoveryPromise;
+    if (current.recoveryAttempted) {
+      void stop("Connection lost").catch(() => undefined);
+      return Promise.resolve();
+    }
+    const peer = current.peer;
+    if (!peer) {
+      void stop("Connection lost").catch(() => undefined);
+      return Promise.resolve();
+    }
+
+    current.recoveryAttempted = true;
+    current.recoverySocketAttached = false;
+    const deadline = Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS;
+    current.recoveryDeadline = deadline;
+
+    // Ignore any late callbacks from the failed socket before closing it. The
+    // server may still have this role in its hub; resume authenticates and
+    // replaces that socket atomically without creating a second authorization.
+    current.socketGeneration++;
+    failedSocket.onopen = null;
+    failedSocket.onclose = null;
+    failedSocket.onerror = null;
+    failedSocket.onmessage = null;
+    try { failedSocket.close(); } catch { /* It may already be closing. */ }
+
+    if (!peer.suspendSignaling()) {
+      void stop("Connection lost").catch(() => undefined);
+      return Promise.resolve();
+    }
+    setControllerName("协助者连接暂时中断，正在恢复");
+
+    const recovery = (async () => {
+      if (!await peer.waitForSignalingSuspension()) throw new Error("code_assist_input_release_failed");
+      if (!isLive(current) || switchRequested.current || Date.now() >= deadline) throw new Error("code_assist_resume_expired");
+
+      await retrySignalingResume(deadline, timeoutMs => {
+        if (!isLive(current) || switchRequested.current || Date.now() >= deadline) {
+          throw new Error("code_assist_resume_expired");
+        }
+        const replacement = new WebSocket(signaling.wsURL(current.code.id, "host"));
+        current.socket = replacement;
+        current.socketGeneration++;
+        return waitForDirectHostResume(replacement, current.code.id, current.code.hostToken, timeoutMs, peerConnected => {
+          if (!isLive(current) || switchRequested.current || Date.now() >= deadline || current.socket !== replacement) return false;
+          if (!peer.replaceSignalingSocket(replacement)) return false;
+          peer.setPeerSignalingAvailable(peerConnected);
+          current.recoverySocketAttached = true;
+          bindSocket(current, replacement, false);
+          return true;
+        });
+      });
+
+      if (!isLive(current) || switchRequested.current || Date.now() >= deadline || current.socket.readyState !== WebSocket.OPEN) {
+        throw new Error("code_assist_resume_expired");
+      }
+      peer.resumeSignaling();
+    })();
+    current.recoveryPromise = recovery;
+    void recovery.catch(() => {
+      if (isLive(current)) void stop("Connection recovery failed").catch(() => undefined);
+    }).finally(() => {
+      if (current.recoveryPromise === recovery) current.recoveryPromise = undefined;
+      current.recoverySocketAttached = false;
+    });
+    return recovery;
+  }
+
   async function activate(current: RunningAssist) {
     if (current.activating || current.stopped || running.current !== current) return;
     current.activating = true;
@@ -149,6 +279,8 @@ export function useCodeAssistHost(
             setControllerName("协助者连接暂时中断，正在恢复");
           }
           if (status === "connected" && !current.stopped && running.current === current) {
+            current.recoveryDeadline = undefined;
+            current.recoveryAttempted = false;
             current.recorder?.connected();
             setControllerName("协助者已连接，本码已使用");
             onActivity(current.activityOwner, true);
@@ -157,6 +289,7 @@ export function useCodeAssistHost(
         onFailure: () => { void stop("Connection lost").catch(() => undefined); }
       }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => signaling.iceServers(latestAuth.current.accessToken) });
       current.peer = peer;
+      peer.setPeerSignalingAvailable(current.peerConnected);
       await peer.start(capture.stream, gate);
       if (mounted.current && !current.stopped && running.current === current) setBusy(false);
     } catch {
@@ -188,36 +321,13 @@ export function useCodeAssistHost(
         const socket = new WebSocket(signaling.wsURL(created.id, "host"));
         const current: RunningAssist = {
           code: created, requestId: crypto.randomUUID(), activityOwner: Symbol("code-assist-session"), socket,
-          stopped: false, activating: false,
+          socketGeneration: 0, peerConnected: false, stopped: false, activating: false,
           recorder: createSessionRecorder("share", onRecord)
         };
         running.current = current;
         setCode(created);
         onSharing(current.activityOwner, true);
-        socket.onopen = () => {
-          if (running.current === current && !current.stopped) socket.send(JSON.stringify({ type: "authenticate", token: created.hostToken }));
-        };
-        socket.onmessage = event => {
-          if (running.current !== current || current.stopped) return;
-          dispatchCodeAssistHostMessage(event.data, created.id, current.peer, () => {
-            setControllerName("协助者正在连接");
-            void activate(current);
-          }, reason => {
-            const stopReason = reason === "invalid"
-              ? "Invalid signaling message"
-              : reason === "suspended"
-                ? "Signaling connection interrupted"
-                : "Stopped by controller";
-            void stop(stopReason).catch(() => undefined);
-          });
-        };
-        socket.onerror = () => {
-          if (running.current === current) {
-            setError("信令连接失败，请检查服务地址和网络。");
-            void stop("Connection failed").catch(() => undefined);
-          }
-        };
-        socket.onclose = () => { if (running.current === current) void stop("Connection lost").catch(() => undefined); };
+        bindSocket(current, socket, true);
         setBusy(false);
       } catch {
         if (mounted.current) {

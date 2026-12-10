@@ -25,6 +25,7 @@ type RunningSession = {
   cleanup?: Promise<void>;
   cancelReady?: () => void;
   gate?: InputEventGate;
+  peerSignalingAvailable?: boolean;
   recoveryDeadline?: number;
   recoveryAttempted?: boolean;
   recoveryPromise?: Promise<void>;
@@ -160,7 +161,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           if (!live(session)) return Promise.reject(new Error("direct_host_resume_stale"));
           const socket = new WebSocket(signaling.wsURL(session.pending.id, "host"));
           session.socket = socket;
-          return waitForDirectHostResume(socket, session.pending.id, session.pending.hostToken, timeoutMs, () => {
+          return waitForDirectHostResume(socket, session.pending.id, session.pending.hostToken, timeoutMs, peerConnected => {
+            peer.setPeerSignalingAvailable(peerConnected);
             if (!live(session) || Date.now() >= deadline || !peer.replaceSignalingSocket(socket)) return false;
             bindSocket(session, peer, socket);
             session.recoverySocketAttached = true;
@@ -198,6 +200,12 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             return;
           }
           fail(session, reason === "error" ? "信令连接失败，请检查服务地址和网络。" : "设备信令已断开，已停止远程访问。");
+        }, 12_000, (available, eventType) => {
+          session.peerSignalingAvailable = available;
+          if (session.peer) session.peer.setPeerSignalingAvailable(available);
+          else if (eventType === "peer_suspended" || eventType === "peer_resumed") {
+            fail(session, "对端信令状态异常，已停止远程访问。");
+          }
         });
         session.cancelReady = () => handshake.cancel(new Error("device_cancelled"));
         try { await handshake.ready; }
@@ -242,6 +250,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
         }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
         session.peer = peer;
+        peer.setPeerSignalingAvailable(session.peerSignalingAvailable === true);
         bindSocket(session, peer, socket);
         await peer.start(source.stream, gate);
       } catch {

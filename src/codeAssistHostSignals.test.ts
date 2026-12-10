@@ -10,7 +10,13 @@ function createPeer(received: SignalMessage[]): Pick<HostPeer, "handleSignal"> {
 }
 
 function message(type: string, sessionId = "active-session"): SignalMessage {
-  return { type: type as SignalMessage["type"], sessionId, ts: 1, payload: { marker: type } };
+  return {
+    type: type as SignalMessage["type"],
+    sessionId,
+    ts: 1,
+    peerConnected: type === "peer_suspended" ? false : type === "peer_ready" || type === "peer_resumed" ? true : undefined,
+    payload: { marker: type },
+  };
 }
 
 for (const type of ["offer", "answer", "ice"] as const) {
@@ -60,12 +66,51 @@ for (const type of ["disconnect", "expired", "rejected"] as const) {
   });
 }
 
-test("peer_suspended ends the one-time-code session fail-closed", () => {
+for (const type of ["peer_suspended", "peer_resumed"] as const) {
+  test(`dispatches ${type} to the active one-time-code peer`, () => {
+    const received: SignalMessage[] = [];
+    const ended: string[] = [];
+
+    dispatchCodeAssistHostMessage(message(type), "active-session", createPeer(received), () => {}, reason => ended.push(reason));
+
+    assert.deepEqual(received.map(item => item.type), [type]);
+    assert.equal(received[0]?.peerConnected, type === "peer_suspended" ? false : true,
+      `${type} keeps the server's peerConnected state on the routed notification`);
+    assert.deepEqual(ended, []);
+  });
+}
+
+test("ignores peer_ready that arrives before the one-time-code Peer exists", () => {
+  const ended: string[] = [];
+  const activate = { count: 0 };
+
+  dispatchCodeAssistHostMessage(message("peer_ready"), "active-session", undefined, () => activate.count++, reason => ended.push(reason));
+
+  assert.deepEqual(ended, [], "peer_ready may precede HostPeer creation and is not an invalid recovery event");
+  assert.equal(activate.count, 0, "readiness notification does not activate the one-time-code session");
+});
+
+for (const type of ["peer_suspended", "peer_resumed"] as const) {
+  test(`ends without a peer when ${type} arrives`, () => {
+    const ended: string[] = [];
+    const activate = { count: 0 };
+
+    dispatchCodeAssistHostMessage(message(type), "active-session", undefined, () => activate.count++, reason => ended.push(reason));
+
+    assert.deepEqual(ended, ["suspended"]);
+    assert.equal(activate.count, 0);
+  });
+}
+
+test("ignores recovery notifications for a different session", () => {
+  const received: SignalMessage[] = [];
   const ended: string[] = [];
 
-  dispatchCodeAssistHostMessage(message("peer_suspended"), "active-session", createPeer([]), () => {}, reason => ended.push(reason));
+  dispatchCodeAssistHostMessage(message("peer_suspended", "other-session"), "active-session", createPeer(received), () => {}, reason => ended.push(reason));
+  dispatchCodeAssistHostMessage(message("peer_resumed", "other-session"), "active-session", createPeer(received), () => {}, reason => ended.push(reason));
 
-  assert.deepEqual(ended, ["suspended"]);
+  assert.deepEqual(received, []);
+  assert.deepEqual(ended, []);
 });
 
 for (const [label, data] of [

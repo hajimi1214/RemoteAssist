@@ -39,6 +39,7 @@ class FakePeerConnection {
   closed = false;
   rejectRestartOffer = false;
   deferredRestartOffer?: { promise: Promise<Description>; resolve: (value: Description) => void };
+  deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
   private deliveredChannels = false;
   private restartOffers = 0;
   private readonly sender = {
@@ -78,6 +79,10 @@ class FakePeerConnection {
     if (ufrag) {
       if (description.type === "offer" && ufrag === "host-restart") this.emitCandidate("host-initial");
       this.emitCandidate(ufrag);
+    }
+    if (ufrag === "host-restart" && this.deferredRestartLocalDescription) {
+      this.deferredRestartLocalDescription.entered = true;
+      await this.deferredRestartLocalDescription.promise;
     }
   }
   async setRemoteDescription(description: Description) {
@@ -338,5 +343,167 @@ test("signaling recovery is limited to an established peer and its original dead
     assert.ok(failures.includes("connection_lost"), "recovery expires on its original bounded deadline");
     assert.equal(pc.closed, true);
     assert.deepEqual(statuses.filter(status => status === "recovering"), ["recovering"]);
+  });
+});
+
+test("host applies a disconnected readiness snapshot before local resume and waits for both roles", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    const { host, delivered, input } = await startedHost(pc, socket);
+    sendHostPing(input);
+    await settle();
+    const initialRenewals = delivered.filter(command => command === "renew_input_lease").length;
+
+    // This models ready.peerConnected=false being applied before resumeSignaling().
+    host.setPeerSignalingAvailable(false);
+    pc.emitState("disconnected");
+    assert.equal(host.suspendSignaling(), true);
+    host.resumeSignaling();
+    await settle();
+    assert.equal(pc.offerOptions.filter(options => options?.iceRestart).length, 0,
+      "the local resume cannot start negotiation while the ready snapshot says the remote role is offline");
+
+    pc.emitState("connected");
+    sendHostPing(input);
+    await settle();
+    assert.equal(delivered.filter(command => command === "renew_input_lease").length, initialRenewals,
+      "a connected media event cannot reopen transport or input while the peer is offline");
+
+    pc.connectionState = "disconnected";
+    host.setPeerSignalingAvailable(true);
+    await until(() => pc.offerOptions.some(options => options?.iceRestart));
+    assert.equal(pc.offerOptions.filter(options => options?.iceRestart).length, 1);
+    host.close();
+  });
+});
+
+test("controller keeps input gated when media reports connected before peer signaling resumes", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {}, {
+      createPeerConnection: () => pc as unknown as RTCPeerConnection,
+    });
+    // A disconnected peer snapshot must not block the initial offer/answer exchange.
+    controller.setPeerSignalingAvailable(false);
+    await controller.handleSignal(offer("session", "host-initial"));
+    assert.equal(pc.answerCount, 1);
+    pc.emitState("connected");
+    const input = pc.channels.find(channel => channel.label === "input")!;
+    const before = input.sent.length;
+
+    pc.emitState("disconnected");
+    assert.equal(controller.suspendSignaling(), true);
+    controller.resumeSignaling();
+    pc.emitState("connected");
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false,
+      "a local resume and a connected media event cannot open input while the peer remains offline");
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 1,
+      "disconnect release barrier remains in place while the peer is offline");
+
+    await controller.handleSignal({ type: "peer_resumed", sessionId: "session", ts: Date.now() });
+    await settle();
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), true,
+      "input resumes after both signaling roles are available and media remains connected");
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
+      "the resumed transport sends a fresh release barrier");
+    controller.close();
+  });
+});
+
+test("peer loss during createOffer resumes the same ICE restart attempt without creating another offer", async () => {
+  await withBrowserGlobals(async () => {
+    let resolveOffer!: (value: Description) => void;
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.deferredRestartOffer = {
+      promise: new Promise(resolve => { resolveOffer = resolve; }),
+      resolve: value => resolveOffer(value),
+    };
+    const socket = new FakeSocket();
+    const { host } = await startedHost(pc, socket);
+    const initialOfferCount = socket.sent.filter(message => message.type === "offer").length;
+
+    pc.emitState("disconnected");
+    assert.equal(host.suspendSignaling(), true);
+    host.resumeSignaling();
+    await until(() => pc.offerOptions.some(options => options?.iceRestart));
+    await host.handleSignal({ type: "peer_suspended", sessionId: "session", ts: Date.now() });
+    resolveOffer({ type: "offer", sdp: "v=0\r\na=ice-ufrag:host-restart\r\n" });
+    await settle();
+    assert.equal(socket.sent.filter(message => message.type === "offer").length, initialOfferCount,
+      "an offer created while the peer becomes unavailable must not be signaled");
+
+    await host.handleSignal({ type: "peer_resumed", sessionId: "session", ts: Date.now() });
+    await until(() => socket.sent.filter(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart")).length === 1);
+    assert.equal(pc.offerOptions.filter(options => options?.iceRestart).length, 1,
+      "readiness returning reuses the in-flight restart offer instead of creating another ICE restart");
+    const restartOffers = socket.sent.filter(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart"));
+    const restartCandidates = socket.sent.filter(message => message.type === "ice" && (message.payload as RTCIceCandidateInit).usernameFragment === "host-restart");
+    assert.equal((restartOffers[0]?.payload as Description).sdp, "v=0\r\na=ice-ufrag:host-restart\r\n",
+      "the original restart SDP is sent after remote readiness returns");
+    assert.equal(restartCandidates.length, 1, "candidate is sent once with the retried SDP");
+    assert.ok(socket.sent.indexOf(restartOffers[0]!) < socket.sent.indexOf(restartCandidates[0]!),
+      "the resumed restart SDP is sent before its ICE candidate");
+    host.close();
+  });
+});
+
+test("peer loss during setLocalDescription reuses the same ICE restart SDP and candidates after readiness returns", async () => {
+  await withBrowserGlobals(async () => {
+    let resolveLocalDescription!: () => void;
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.deferredRestartLocalDescription = {
+      promise: new Promise<void>(resolve => { resolveLocalDescription = resolve; }),
+      resolve: () => resolveLocalDescription(),
+      entered: false,
+    };
+    const socket = new FakeSocket();
+    const { host } = await startedHost(pc, socket);
+    const initialOfferCount = socket.sent.filter(message => message.type === "offer").length;
+    const initialIceCount = socket.sent.filter(message => message.type === "ice").length;
+
+    pc.emitState("disconnected");
+    assert.equal(host.suspendSignaling(), true);
+    host.resumeSignaling();
+    await until(() => pc.deferredRestartLocalDescription?.entered === true);
+    const restartDescription = pc.localDescription?.sdp;
+    assert.ok(restartDescription?.includes("host-restart"));
+
+    await host.handleSignal({ type: "peer_suspended", sessionId: "session", ts: Date.now() });
+    resolveLocalDescription();
+    await settle();
+    assert.equal(socket.sent.filter(message => message.type === "offer").length, initialOfferCount,
+      "the peer loss during setLocalDescription prevents an offer from reaching an offline peer");
+    assert.equal(socket.sent.filter(message => message.type === "ice").length, initialIceCount,
+      "buffered ICE candidates are not sent to an offline peer");
+
+    await host.handleSignal({ type: "peer_resumed", sessionId: "session", ts: Date.now() });
+    await until(() => socket.sent.filter(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart")).length === 1);
+    assert.equal(pc.offerOptions.filter(options => options?.iceRestart).length, 1,
+      "readiness returning during setLocalDescription does not create a second ICE restart");
+    const restartOffers = socket.sent.filter(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart"));
+    const restartCandidates = socket.sent.filter(message => message.type === "ice" && (message.payload as RTCIceCandidateInit).usernameFragment === "host-restart");
+    assert.equal(restartOffers[0]?.payload && (restartOffers[0].payload as Description).sdp, restartDescription,
+      "resume reuses the exact local restart SDP rather than creating a different offer");
+    assert.equal(restartCandidates.length, 1, "the candidate gathered during setLocalDescription is sent once");
+    const offerIndex = socket.sent.indexOf(restartOffers[0]!);
+    const candidateIndex = socket.sent.indexOf(restartCandidates[0]!);
+    assert.ok(offerIndex < candidateIndex, "restart SDP precedes its buffered ICE candidate");
+    host.close();
+  });
+});
+
+test("peer suspension before media establishment fails closed", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const failures: string[] = [];
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {
+      onFailure: reason => failures.push(reason),
+    }, { createPeerConnection: () => pc as unknown as RTCPeerConnection });
+
+    await controller.handleSignal({ type: "peer_suspended", sessionId: "session", ts: Date.now() });
+
+    assert.deepEqual(failures, ["signaling_unavailable"]);
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
   });
 });

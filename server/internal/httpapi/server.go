@@ -579,8 +579,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	authPending = false
 	conn.SetReadLimit(s.cfg.MaxMessageBytes)
 	peer := &peer{sessionID: current.ID, role: role, conn: conn, send: make(chan []byte, 16)}
+	peerConnected := false
 	if resumed {
-		err = s.peers.resumePeer(peer, func(replacing bool) error {
+		peerConnected, err = s.peers.resumePeer(peer, func(replacing bool) error {
 			if replacing {
 				if err := s.store.BeginPeerResume(sessionID, token, role, session.WebSocketResumeWindow); err != nil {
 					return err
@@ -591,8 +592,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		}, func() {
 			_, _ = s.store.Disconnect(sessionID, token)
 		})
-	} else if !s.peers.add(peer) {
-		err = errors.New("role_already_connected")
+	} else {
+		peerConnected, err = s.peers.addWithPeerState(peer, func() {
+			_, _ = s.store.Disconnect(sessionID, token)
+		})
 	}
 	if err != nil {
 		if errors.Is(err, session.ErrExpired) {
@@ -608,15 +611,12 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := conn.WriteJSON(map[string]any{"type": "ready", "sessionId": sessionID, "ts": time.Now().UnixMilli(), "resumed": resumed}); err != nil {
+	if err := conn.WriteJSON(map[string]any{"type": "ready", "sessionId": sessionID, "ts": time.Now().UnixMilli(), "resumed": resumed, "peerConnected": peerConnected}); err != nil {
 		s.disconnectAndCloseSession(sessionID, token)
 		return
 	}
 	s.logger.Info("websocket connected", "sessionId", current.ID, "role", role)
 	peer.startWriter(func() { go s.writePump(peer) })
-	if resumed && !s.sendSystemOrCloseSession(peer, token, "peer_resumed") {
-		return
-	}
 	if state, err := s.store.Get(sessionID); err == nil && role == "host" && state.State == session.StateWaitingForHostApproval {
 		notice, _ := json.Marshal(map[string]any{"type": "ping", "sessionId": sessionID, "ts": time.Now().UnixMilli()})
 		s.peers.send(peer, notice)
@@ -714,14 +714,6 @@ func (s *Server) expirePeerResume(sessionID string) {
 	if _, err := s.store.Get(sessionID); err != nil {
 		s.peers.closeSession(sessionID)
 	}
-}
-
-func (s *Server) sendSystemOrCloseSession(p *peer, token, typ string) bool {
-	if s.peers.sendSystemToOtherRole(p, typ) {
-		return true
-	}
-	s.disconnectAndCloseSession(p.sessionID, token)
-	return false
 }
 
 func (s *Server) disconnectAndCloseSession(sessionID, token string) {
@@ -1072,15 +1064,54 @@ func (h *peerHub) add(p *peer) bool {
 	return true
 }
 
+// addWithPeerState registers an initially authenticated role and queues its
+// arrival notice under the same lock as the peerConnected snapshot. Any peer
+// that arrives after the snapshot therefore receives peer_ready behind ready.
+func (h *peerHub) addWithPeerState(p *peer, onNotificationFailure func()) (bool, error) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return false, errors.New("peer hub is closed")
+	}
+	if h.peers[p.sessionID] != nil && h.peers[p.sessionID][p.role] != nil {
+		h.mu.Unlock()
+		return false, errors.New("role_already_connected")
+	}
+	byRole := h.peers[p.sessionID]
+	if byRole == nil {
+		byRole = map[string]*peer{}
+		h.peers[p.sessionID] = byRole
+	}
+	if p.shutdown == nil {
+		p.shutdown = make(chan struct{})
+	}
+	if p.writerDone == nil {
+		p.writerDone = make(chan struct{})
+	}
+	peerConnected := byRole[otherPeerRole(p.role)] != nil
+	if peerConnected && !h.queueSystemToOtherRoleLocked(p, systemMessage(p.sessionID, "peer_ready", true)) {
+		if onNotificationFailure != nil {
+			onNotificationFailure()
+		}
+		peers := h.takeSessionLocked(p.sessionID)
+		h.mu.Unlock()
+		closePeerConnections(peers)
+		return false, errors.New("peer notification queue is full")
+	}
+	byRole[p.role] = p
+	h.mu.Unlock()
+	return peerConnected, nil
+}
+
 // resumePeer authenticates and installs a resumed role while holding the hub
 // lock. If the old transport is still present, its role-bound lease is created
 // and consumed in the same critical section, and the peer_suspended notice is
 // queued before the replacement can later queue peer_resumed.
-func (h *peerHub) resumePeer(p *peer, authorize func(replacing bool) error, onNotificationFailure func()) error {
+func (h *peerHub) resumePeer(p *peer, authorize func(replacing bool) error, onNotificationFailure func()) (bool, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return errors.New("peer hub is closed")
+		return false, errors.New("peer hub is closed")
 	}
 	byRole := h.peers[p.sessionID]
 	var previous *peer
@@ -1089,17 +1120,18 @@ func (h *peerHub) resumePeer(p *peer, authorize func(replacing bool) error, onNo
 	}
 	if err := authorize(previous != nil); err != nil {
 		h.mu.Unlock()
-		return err
+		return false, err
 	}
+	peerConnected := byRole != nil && byRole[otherPeerRole(p.role)] != nil
 	if previous != nil {
-		if !h.queueSystemToOtherRoleLocked(previous, systemMessage(p.sessionID, "peer_suspended")) {
+		if !h.queueSystemToOtherRoleLocked(previous, systemMessage(p.sessionID, "peer_suspended", false)) {
 			if onNotificationFailure != nil {
 				onNotificationFailure()
 			}
 			peers := h.takeSessionLocked(p.sessionID)
 			h.mu.Unlock()
 			closePeerConnections(peers)
-			return errors.New("peer notification queue is full")
+			return false, errors.New("peer notification queue is full")
 		}
 		delete(byRole, p.role)
 		close(previous.send)
@@ -1116,11 +1148,30 @@ func (h *peerHub) resumePeer(p *peer, authorize func(replacing bool) error, onNo
 		p.writerDone = make(chan struct{})
 	}
 	byRole[p.role] = p
+	if peerConnected && !h.queueSystemToOtherRoleLocked(p, systemMessage(p.sessionID, "peer_resumed", true)) {
+		if onNotificationFailure != nil {
+			onNotificationFailure()
+		}
+		peers := h.takeSessionLocked(p.sessionID)
+		if previous != nil {
+			peers = append(peers, previous)
+		}
+		h.mu.Unlock()
+		closePeerConnections(peers)
+		return false, errors.New("peer notification queue is full")
+	}
 	h.mu.Unlock()
 	if previous != nil && previous.conn != nil {
 		_ = previous.conn.Close()
 	}
-	return nil
+	return peerConnected, nil
+}
+
+func otherPeerRole(role string) string {
+	if role == "host" {
+		return "controller"
+	}
+	return "host"
 }
 
 func (h *peerHub) closeAll() {
@@ -1206,7 +1257,7 @@ func (h *peerHub) suspendSessionIfCurrent(p *peer, beginResume func() error, typ
 		h.mu.Unlock()
 		return false
 	}
-	body := systemMessage(p.sessionID, typ)
+	body := systemMessage(p.sessionID, typ, false)
 	if !h.queueSystemToOtherRoleLocked(p, body) {
 		if onNotificationFailure != nil {
 			onNotificationFailure()
@@ -1229,25 +1280,15 @@ func (h *peerHub) suspendSessionIfCurrent(p *peer, beginResume func() error, typ
 	return true
 }
 
-func (h *peerHub) sendSystemToOtherRole(p *peer, typ string) bool {
-	body := systemMessage(p.sessionID, typ)
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return h.queueSystemToOtherRoleLocked(p, body)
-}
-
-func systemMessage(sessionID, typ string) []byte {
-	body, _ := json.Marshal(map[string]any{"type": typ, "sessionId": sessionID, "ts": time.Now().UnixMilli()})
+func systemMessage(sessionID, typ string, peerConnected bool) []byte {
+	body, _ := json.Marshal(map[string]any{"type": typ, "sessionId": sessionID, "ts": time.Now().UnixMilli(), "peerConnected": peerConnected})
 	return body
 }
 
 // queueSystemToOtherRoleLocked queues an already encoded system message while
 // the caller holds h.mu (for reading or writing).
 func (h *peerHub) queueSystemToOtherRoleLocked(p *peer, body []byte) bool {
-	targetRole := "host"
-	if p.role == "host" {
-		targetRole = "controller"
-	}
+	targetRole := otherPeerRole(p.role)
 	target := h.peers[p.sessionID][targetRole]
 	if target == nil {
 		return true

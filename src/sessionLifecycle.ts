@@ -5,9 +5,11 @@ export type RetryableCleanup = {
 export type DirectHostSignalFailure = "close" | "error" | "signal";
 
 export interface DirectHostReadyWait {
-  ready: Promise<void>;
+  ready: Promise<{ peerConnected: boolean }>;
   cancel: (error: Error) => void;
 }
+
+export type DirectHostPeerState = "ready" | "peer_ready" | "peer_suspended" | "peer_resumed";
 
 export function waitForDirectHostReady(
   socket: WebSocket,
@@ -16,12 +18,13 @@ export function waitForDirectHostReady(
   isCurrent: () => boolean,
   onFailureAfterReady: (reason: DirectHostSignalFailure) => void,
   timeoutMs = 12_000,
+  onPeerAvailability?: (available: boolean, eventType: DirectHostPeerState) => void,
 ): DirectHostReadyWait {
   let state: "waiting" | "ready" | "failed" | "cancelled" = "waiting";
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let resolveReady!: () => void;
+  let resolveReady!: (value: { peerConnected: boolean }) => void;
   let rejectReady!: (error: Error) => void;
-  const ready = new Promise<void>((resolve, reject) => {
+  const ready = new Promise<{ peerConnected: boolean }>((resolve, reject) => {
     resolveReady = resolve;
     rejectReady = reject;
   });
@@ -61,9 +64,9 @@ export function waitForDirectHostReady(
   socket.onerror = () => onSocketFailure("error");
   socket.onclose = () => onSocketFailure("close");
   socket.onmessage = event => {
-    let message: { sessionId?: unknown; type?: unknown };
+    let message: { sessionId?: unknown; type?: unknown; peerConnected?: unknown };
     try {
-      message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown };
+      message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown; peerConnected?: unknown };
     } catch {
       if (state === "waiting") failBeforeReady(new Error("invalid_device_message"));
       else failAfterReady("signal");
@@ -73,7 +76,17 @@ export function waitForDirectHostReady(
     if (message.type === "ready" && state === "waiting") {
       state = "ready";
       clearTimer();
-      resolveReady();
+      const peerConnected = message.peerConnected === true;
+      onPeerAvailability?.(peerConnected, "ready");
+      resolveReady({ peerConnected });
+      return;
+    }
+    if (state === "ready" && ["peer_ready", "peer_suspended", "peer_resumed"].includes(message.type)) {
+      const eventType = message.type as DirectHostPeerState;
+      const available = eventType === "peer_ready"
+        ? message.peerConnected === true
+        : eventType === "peer_resumed";
+      onPeerAvailability?.(available, eventType);
       return;
     }
     if (["disconnect", "expired", "rejected"].includes(message.type)) {

@@ -34,7 +34,7 @@ export function waitForDirectHostResume(
   sessionId: string,
   hostToken: string,
   timeoutMs: number,
-  onResumed?: () => boolean,
+  onResumed?: (peerConnected: boolean) => boolean,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -78,16 +78,17 @@ export function waitForDirectHostResume(
       finish(new RetryableSignalingResumeError());
     };
     const onMessage = (event: MessageEvent) => {
-      let message: { sessionId?: unknown; type?: unknown; resumed?: unknown };
+      let message: { sessionId?: unknown; type?: unknown; resumed?: unknown; peerConnected?: unknown };
       try {
-        message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown; resumed?: unknown };
+        message = JSON.parse(event.data) as { sessionId?: unknown; type?: unknown; resumed?: unknown; peerConnected?: unknown };
       } catch {
         finish(new Error("invalid_direct_host_resume_message"));
         return;
       }
       if (message.sessionId !== sessionId) return;
       if (message.type === "ready" && message.resumed === true) {
-        if (onResumed && !onResumed()) {
+        const peerConnected = message.peerConnected === true;
+        if (onResumed && !onResumed(peerConnected)) {
           finish(new Error("direct_host_resume_stale"));
           return;
         }

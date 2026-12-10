@@ -180,7 +180,7 @@ func TestAuthorizedWebSocketPeerResumesAndContinuesForwarding(t *testing.T) {
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" || message["sessionId"] != created.ID {
+	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" || message["sessionId"] != created.ID || message["peerConnected"] != false {
 		t.Fatalf("unexpected suspend notification: %v", message)
 	}
 
@@ -193,10 +193,10 @@ func TestAuthorizedWebSocketPeerResumesAndContinuesForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := readTestSignal(t, resumed)
-	if ready["type"] != "ready" || ready["resumed"] != true || ready["sessionId"] != created.ID {
+	if ready["type"] != "ready" || ready["resumed"] != true || ready["peerConnected"] != true || ready["sessionId"] != created.ID {
 		t.Fatalf("unexpected resume acknowledgement: %v", ready)
 	}
-	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" || message["sessionId"] != created.ID {
+	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" || message["sessionId"] != created.ID || message["peerConnected"] != true {
 		t.Fatalf("unexpected resume notification: %v", message)
 	}
 
@@ -204,6 +204,108 @@ func TestAuthorizedWebSocketPeerResumesAndContinuesForwarding(t *testing.T) {
 	if message := readTestSignal(t, controller); message["type"] != "offer" {
 		t.Fatalf("resumed host signal was not forwarded: %v", message)
 	}
+}
+
+func TestWebSocketReadySnapshotOrdersPeerReadyAcrossInitialAndResumedRoles(t *testing.T) {
+	app, store, server := newWebSocketTestServer(t, session.StoreConfig{})
+	created, hostToken, err := store.CreateShareSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, controllerToken, err := store.Join(created.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(created.ID, hostToken); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first role receives an offline snapshot. When the controller arrives,
+	// its own ready snapshot reports the host and peer_ready is ordered onto the
+	// already-registered host socket under the same hub lock.
+	host, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+	if err := host.WriteJSON(map[string]string{"type": "authenticate", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	hostReady := readTestSignalRaw(t, host)
+	if hostReady["type"] != "ready" || hostReady["peerConnected"] != false {
+		t.Fatalf("first host did not receive an offline peer snapshot: %v", hostReady)
+	}
+	controller, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "controller"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	if err := controller.WriteJSON(map[string]string{"type": "authenticate", "token": controllerToken}); err != nil {
+		t.Fatal(err)
+	}
+	controllerReady := readTestSignalRaw(t, controller)
+	if controllerReady["type"] != "ready" || controllerReady["peerConnected"] != true {
+		t.Fatalf("controller did not receive the online host snapshot: %v", controllerReady)
+	}
+	if event := readTestSignalRaw(t, host); event["type"] != "peer_ready" || event["sessionId"] != created.ID || event["peerConnected"] != true {
+		t.Fatalf("host did not receive the controller-ready event: %v", event)
+	}
+
+	// A resumed host that registers before the controller gets the false
+	// snapshot. The controller's later add emits peer_ready after that snapshot.
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if event := readTestSignalRaw(t, controller); event["type"] != "peer_suspended" || event["peerConnected"] != false {
+		t.Fatalf("controller missed the host suspension: %v", event)
+	}
+	if err := controller.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Controller disconnects and obtains its own resume window; host resume is
+	// intentionally performed while the controller is already removed.
+	waitForHubRole(t, app.peers, created.ID, "controller", false)
+
+	resumedHost, _, err := websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "host"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resumedHost.Close() })
+	if err := resumedHost.WriteJSON(map[string]string{"type": "resume", "token": hostToken}); err != nil {
+		t.Fatal(err)
+	}
+	resumedReady := readTestSignalRaw(t, resumedHost)
+	if resumedReady["type"] != "ready" || resumedReady["resumed"] != true || resumedReady["peerConnected"] != false {
+		t.Fatalf("unexpected offline peer resume snapshot: %v", resumedReady)
+	}
+
+	controller, _, err = websocket.DefaultDialer.Dial(sessionWSURL(server.URL, created.ID, "controller"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	if err := controller.WriteJSON(map[string]string{"type": "resume", "token": controllerToken}); err != nil {
+		t.Fatal(err)
+	}
+	controllerReady = readTestSignalRaw(t, controller)
+	if controllerReady["type"] != "ready" || controllerReady["resumed"] != true || controllerReady["peerConnected"] != true {
+		t.Fatalf("controller did not receive the resumed host snapshot: %v", controllerReady)
+	}
+	if event := readTestSignalRaw(t, resumedHost); event["type"] != "peer_resumed" || event["peerConnected"] != true {
+		t.Fatalf("resumed host missed the controller-resumed event: %v", event)
+	}
+}
+
+func waitForHubRole(t *testing.T, hub *peerHub, sessionID, role string, wantConnected bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if hub.hasRole(sessionID, role) == wantConnected {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("role %s connected=%t, want %t", role, hub.hasRole(sessionID, role), wantConnected)
 }
 
 func TestWebSocketResumeReplacesPeerStillInHubAndIgnoresLateCleanup(t *testing.T) {
@@ -243,10 +345,10 @@ func TestWebSocketResumeReplacesPeerStillInHubAndIgnoresLateCleanup(t *testing.T
 	if ready["type"] != "ready" || ready["resumed"] != true || ready["sessionId"] != created.ID {
 		t.Fatalf("unexpected resume acknowledgement: %v", ready)
 	}
-	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" {
+	if message := readTestSignal(t, controller); message["type"] != "peer_suspended" || message["peerConnected"] != false {
 		t.Fatalf("replacement did not suspend the previous signaling role first: %v", message)
 	}
-	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" {
+	if message := readTestSignal(t, controller); message["type"] != "peer_resumed" || message["peerConnected"] != true {
 		t.Fatalf("replacement did not resume the signaling role second: %v", message)
 	}
 
@@ -304,20 +406,21 @@ func TestPeerSuspendedIsQueuedBeforeConcurrentPeerResumed(t *testing.T) {
 	<-leaseStarted
 
 	resumeBlockedByHub := make(chan struct{})
-	resumeDone := make(chan bool, 1)
+	type resumeResult struct {
+		peerConnected bool
+		err           error
+	}
+	resumeDone := make(chan resumeResult, 1)
 	go func() {
 		if hub.mu.TryLock() {
 			hub.mu.Unlock()
-			resumeDone <- false
+			resumeDone <- resumeResult{err: errors.New("hub lock was not held")}
 			return
 		}
 		close(resumeBlockedByHub)
 		resumedHost := &peer{sessionID: sessionID, role: "host", send: make(chan []byte, 1)}
-		if !hub.add(resumedHost) {
-			resumeDone <- false
-			return
-		}
-		resumeDone <- hub.sendSystemToOtherRole(resumedHost, "peer_resumed")
+		peerConnected, err := hub.resumePeer(resumedHost, func(bool) error { return nil }, func() {})
+		resumeDone <- resumeResult{peerConnected: peerConnected, err: err}
 	}()
 	<-resumeBlockedByHub
 	// The resume may already be validated when it reaches the hub. It must wait
@@ -326,31 +429,33 @@ func TestPeerSuspendedIsQueuedBeforeConcurrentPeerResumed(t *testing.T) {
 	if !<-suspendDone {
 		t.Fatal("host did not enter the bounded suspension state")
 	}
-	if !<-resumeDone {
-		t.Fatal("resumed host notification could not be queued")
+	resumed := <-resumeDone
+	if resumed.err != nil || !resumed.peerConnected {
+		t.Fatalf("resumed host peer snapshot/notification failed: result=%+v", resumed)
 	}
 
-	first := readHubSystemType(t, controller.send)
-	second := readHubSystemType(t, controller.send)
-	if first != "peer_suspended" || second != "peer_resumed" {
-		t.Fatalf("peer state notifications arrived out of order: %q then %q", first, second)
+	first, firstConnected := readHubSystemState(t, controller.send)
+	second, secondConnected := readHubSystemState(t, controller.send)
+	if first != "peer_suspended" || firstConnected || second != "peer_resumed" || !secondConnected {
+		t.Fatalf("peer state notifications arrived with wrong order/state: %q connected=%t then %q connected=%t", first, firstConnected, second, secondConnected)
 	}
 }
 
-func readHubSystemType(t *testing.T, messages <-chan []byte) string {
+func readHubSystemState(t *testing.T, messages <-chan []byte) (string, bool) {
 	t.Helper()
 	select {
 	case raw := <-messages:
 		var message struct {
-			Type string `json:"type"`
+			Type          string `json:"type"`
+			PeerConnected bool   `json:"peerConnected"`
 		}
 		if err := json.Unmarshal(raw, &message); err != nil {
 			t.Fatalf("decode queued system event: %v", err)
 		}
-		return message.Type
+		return message.Type, message.PeerConnected
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for queued system event")
-		return ""
+		return "", false
 	}
 }
 
@@ -421,7 +526,10 @@ func TestPeerStateNotificationQueueFullDisconnectsSession(t *testing.T) {
 					_, _ = store.Disconnect(created.ID, hostToken)
 				})
 			} else {
-				sent = app.sendSystemOrCloseSession(source, hostToken, typ)
+				_, resumeErr := app.peers.resumePeer(source, func(bool) error { return nil }, func() {
+					_, _ = store.Disconnect(created.ID, hostToken)
+				})
+				sent = resumeErr == nil
 			}
 			if sent {
 				t.Fatal("full notification queue was reported as delivered")
@@ -717,6 +825,19 @@ func writeTestSignal(t *testing.T, conn *websocket.Conn, sessionID, token, typ s
 }
 
 func readTestSignal(t *testing.T, conn *websocket.Conn) map[string]any {
+	t.Helper()
+	for {
+		message := readTestSignalRaw(t, conn)
+		// Most lifecycle tests assert application signaling, not the initial
+		// role-presence event. Dedicated readiness tests use the raw reader.
+		if message["type"] == "peer_ready" {
+			continue
+		}
+		return message
+	}
+}
+
+func readTestSignalRaw(t *testing.T, conn *websocket.Conn) map[string]any {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var result map[string]any

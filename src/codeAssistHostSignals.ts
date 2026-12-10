@@ -11,6 +11,7 @@ export function dispatchCodeAssistHostMessage(
   peer: SignalPeer | undefined,
   onActivate: () => void,
   onEnd: (reason: CodeAssistHostSignalEndReason) => void,
+  onPeerAvailability?: (available: boolean) => void,
 ): void {
   let message: unknown = data;
   if (typeof data === "string") {
@@ -34,12 +35,19 @@ export function dispatchCodeAssistHostMessage(
     return;
   }
 
+  if (candidate.type === "ready" || candidate.type === "peer_ready") {
+    onPeerAvailability?.(candidate.peerConnected === true);
+    if (candidate.type === "peer_ready" && peer) void peer.handleSignal(candidate as unknown as SignalMessage);
+    return;
+  }
+
   if (candidate.type === "ping") {
     if (!peer) onActivate();
     return;
   }
-  if (candidate.type === "peer_suspended") {
-    onEnd("suspended");
+  if (candidate.type === "peer_suspended" || candidate.type === "peer_resumed") {
+    if (peer) void peer.handleSignal(candidate as unknown as SignalMessage);
+    else onEnd("suspended");
     return;
   }
   if (["disconnect", "expired", "rejected"].includes(candidate.type)) {

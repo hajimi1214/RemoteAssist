@@ -818,11 +818,6 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         const ownsSocket = () => activeSocket === socket && socketGeneration === owner;
         const startResume = () => {
           if (!ownsSocket() || resumeHandshakePending || resumeAttempted) return;
-          if (joinCode) {
-            setError("远程协助信令已中断，请让主机重新生成操控码后再连接。");
-            disconnect("Connection lost", generation);
-            return;
-          }
           if (!peer.suspendSignaling()) { disconnect("Connection lost", generation); return; }
           resumeAttempted = true;
           resumeDeadline = Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS;
@@ -831,8 +826,9 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
             if (!ownsSocket()) return;
             void retrySignalingResume(resumeDeadline, timeoutMs => {
               const replacement = new WebSocket(signaling.wsURL(joined.id, "controller"));
-              return waitForDirectHostResume(replacement, joined.id, joined.controllerToken, timeoutMs, () => {
+              return waitForDirectHostResume(replacement, joined.id, joined.controllerToken, timeoutMs, peerConnected => {
                 if (Date.now() >= resumeDeadline || !peer.replaceSignalingSocket(replacement)) return false;
+                peer.setPeerSignalingAvailable(peerConnected);
                 // The resume helper already consumed and validated this socket's
                 // resumed ready frame, so bind it as an established socket.
                 attachSocket(replacement, false);
@@ -860,6 +856,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
           try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message", generation); return; }
           if (msg.sessionId !== joined.id) return;
           if (msg.type === "ready") {
+            peer.setPeerSignalingAvailable(msg.peerConnected === true);
             if (resumeHandshakePending) {
               if (resumeReadyHandled) return;
               resumeReadyHandled = true;
