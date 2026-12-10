@@ -38,6 +38,20 @@ if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env f
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
 if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
 
+$verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
+try {
+  # Rendered Compose configuration can contain secrets, so validate without displaying it.
+  $verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+  if ($projectNameSpecified) { $verifierArguments.ProjectName = $ProjectName }
+  $null = @(& $verifier @verifierArguments *>&1)
+  $validationExitCode = $LASTEXITCODE
+} catch {
+  throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
+}
+if ($validationExitCode -ne 0) {
+  throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
+}
+
 $dockerEngineAvailable = $false
 try {
   docker info 1>$null 2>$null
@@ -54,9 +68,9 @@ if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectNa
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "stop")
 if ($selectedServices.Count -gt 0) { $composeArguments += $selectedServices }
 try {
-  docker @composeArguments
+  $null = @(docker @composeArguments 2>&1)
 } catch {
-  throw "Docker Compose stop could not be invoked: $($_.Exception.Message)"
+  throw "Docker Compose stop could not be invoked. Check Docker Compose access and retry."
 }
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "Docker Compose stop failed (exit $exitCode)." }

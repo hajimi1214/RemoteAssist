@@ -9,12 +9,15 @@ $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-stop-s
 $fixtureScripts = Join-Path $fixtureRoot "scripts"
 $fixtureDeploy = Join-Path $fixtureRoot "deploy"
 $fixtureScript = Join-Path $fixtureScripts "stop-self-hosted.ps1"
+$verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "docker-calls.jsonl"
 $environmentNames = @(
   "REMOTEASSIST_STOP_SELF_HOSTED_LOG",
+  "REMOTEASSIST_STOP_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_STOP_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_EXIT",
-  "REMOTEASSIST_STOP_SELF_HOSTED_INFO_THROW"
+  "REMOTEASSIST_STOP_SELF_HOSTED_INFO_THROW",
+  "REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -34,11 +37,13 @@ function Read-StopFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-StopFixture([int]$InfoExit = 0, [int]$ComposeExit = 0, [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
+function Invoke-StopFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$ComposeExit = 0, [switch]$InfoThrows, [switch]$ComposeThrows, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $env:REMOTEASSIST_STOP_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_STOP_SELF_HOSTED_INFO_EXIT = [string]$InfoExit
   $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_EXIT = [string]$ComposeExit
   $env:REMOTEASSIST_STOP_SELF_HOSTED_INFO_THROW = if ($InfoThrows) { "1" } else { "0" }
+  $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = if ($ComposeThrows) { "1" } else { "0" }
   $failure = $null
   $output = @()
   try {
@@ -55,12 +60,12 @@ function Invoke-StopFixture([int]$InfoExit = 0, [int]$ComposeExit = 0, [switch]$
 
 function global:docker {
   $arguments = @($args | ForEach-Object { [string]$_ })
-  $record = [ordered]@{ arguments = $arguments }
+  $record = [ordered]@{ kind = "docker"; arguments = $arguments }
   $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
   [System.IO.File]::AppendAllText($env:REMOTEASSIST_STOP_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
   if ($arguments.Count -eq 1 -and $arguments[0] -ceq "info") {
     if ($env:REMOTEASSIST_STOP_SELF_HOSTED_INFO_THROW -ceq "1") {
-      throw "SYNTHETIC_DOCKER_INFO_RAW_DIAGNOSTIC_7f31"
+      throw "SYNTHETIC_DOCKER_INFO_RAW_DIAGNOSTIC_7f31 mock_stop_secret_41ab"
     }
     if ($env:REMOTEASSIST_STOP_SELF_HOSTED_INFO_EXIT -match '^-?\d+$') {
       $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STOP_SELF_HOSTED_INFO_EXIT
@@ -71,6 +76,9 @@ function global:docker {
     return
   }
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose") {
+    if ($env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW -ceq "1") {
+      throw "SYNTHETIC_COMPOSE_RAW_SECRET: DATABASE_URL=postgres://user:mock_stop_secret_41ab@database:5432/remoteassist"
+    }
     $global:LASTEXITCODE = if ($env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_EXIT -match '^-?\d+$') { [int]$env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_EXIT } else { 0 }
     return
   }
@@ -82,18 +90,24 @@ function Assert-EngineInfoCall([object[]]$Arguments, [string]$CaseName) {
 }
 
 function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @(), [object]$ExpectedProjectName = $null) {
-  Assert-StopFixture ($Calls.Count -eq 2) "$CaseName must invoke Docker info once and Compose stop once."
-  Assert-EngineInfoCall @($Calls[0].arguments) $CaseName
-  Assert-StopCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $CaseName $ExpectedServices $ExpectedProjectName
+  $verifyCalls = @($Calls | Where-Object { $_.kind -ceq "verify" })
+  $dockerCalls = @($Calls | Where-Object { $_.kind -ceq "docker" })
+  Assert-StopFixture ($verifyCalls.Count -eq 1) "$CaseName must validate deployment configuration exactly once."
+  Assert-StopFixture ($verifyCalls[0].envFile -ceq $ExpectedEnvFile -and $verifyCalls[0].composeFile -ceq $ExpectedComposeFile) "$CaseName did not validate the same env and Compose files used for stop."
+  Assert-StopFixture ($verifyCalls[0].projectNameSpecified -eq ($null -ne $ExpectedProjectName) -and (!$verifyCalls[0].projectNameSpecified -or $verifyCalls[0].projectName -ceq $ExpectedProjectName)) "$CaseName did not validate the same Compose project used for stop."
+  Assert-StopFixture ($Calls[0].kind -ceq "verify" -and $Calls[1].kind -ceq "docker") "$CaseName must validate configuration before any Docker command."
+  Assert-StopFixture ($dockerCalls.Count -eq 2) "$CaseName must invoke Docker info once and Compose stop once."
+  Assert-EngineInfoCall @($dockerCalls[0].arguments) $CaseName
+  Assert-StopCommand @($dockerCalls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $CaseName $ExpectedServices $ExpectedProjectName
 }
 
 function Assert-SanitizedEngineFailure($Result, [string]$CaseName) {
   Assert-StopFixture ($null -ne $Result.Failure) "$CaseName accepted an unavailable Docker Engine."
-  Assert-StopFixture ($Result.Calls.Count -eq 1) "$CaseName continued to Compose after Docker Engine preflight failed."
-  Assert-EngineInfoCall @($Result.Calls[0].arguments) $CaseName
+  Assert-StopFixture ($Result.Calls.Count -eq 2 -and $Result.Calls[0].kind -ceq "verify" -and $Result.Calls[1].kind -ceq "docker") "$CaseName did not verify config then stop before Compose after Docker Engine preflight failed."
+  Assert-EngineInfoCall @($Result.Calls[1].arguments) $CaseName
   $diagnostic = $Result.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$Result.Output)
   Assert-StopFixture ($diagnostic -match '(?i)Docker Desktop' -and $diagnostic -match '(?i)context') "$CaseName omitted the fixed Docker Desktop/context recovery hint."
-  Assert-StopFixture (!$diagnostic.Contains("SYNTHETIC_DOCKER_INFO_RAW_DIAGNOSTIC_7f31")) "$CaseName exposed the raw Docker Engine diagnostic."
+  Assert-StopFixture (!$diagnostic.Contains("SYNTHETIC_DOCKER_INFO_RAW_DIAGNOSTIC_7f31") -and !$diagnostic.Contains("mock_stop_secret_41ab")) "$CaseName exposed the raw Docker Engine diagnostic."
 }
 
 function Assert-StopCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @(), [object]$ExpectedProjectName = $null) {
@@ -109,15 +123,28 @@ function Assert-StopCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [str
     !($Arguments -contains "volume" -and $Arguments -contains "rm")) "$CaseName attempted a Docker removal operation."
 }
 
+function Assert-NoSyntheticComposeSecret($Result, [string]$CaseName) {
+  $diagnostic = "{0}`n{1}" -f [string]$Result.Failure.Exception.Message, [string]::Join("`n", [string[]]$Result.Output)
+  Assert-StopFixture (!$diagnostic.Contains("SYNTHETIC_COMPOSE_RAW_SECRET") -and !$diagnostic.Contains("mock_stop_secret_41ab")) "$CaseName exposed raw Docker Compose exception details."
+}
+
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $verifierSource = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
+$record = [ordered]@{ kind = "verify"; envFile = [System.IO.Path]::GetFullPath($EnvFile); composeFile = [System.IO.Path]::GetFullPath($ComposeFile); projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_STOP_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+$global:LASTEXITCODE = [int]$env:REMOTEASSIST_STOP_SELF_HOSTED_VERIFY_EXIT
+'@
+  [System.IO.File]::WriteAllText($verifyFixture, $verifierSource, [System.Text.UTF8Encoding]::new($false))
   $defaultEnv = Join-Path $fixtureDeploy ".env"
   $defaultCompose = Join-Path $fixtureDeploy "docker-compose.yml"
   [System.IO.File]::WriteAllText($defaultEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($defaultCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_STOP_SELF_HOSTED_LOG = $logPath
+  $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "0"
 
   $defaultResult = Invoke-StopFixture
   Assert-StopFixture ($null -eq $defaultResult.Failure) "Default self-hosted stop failed unexpectedly: $($defaultResult.Failure.Exception.Message)"
@@ -189,6 +216,12 @@ try {
   Assert-StopFixture ($missingComposeResult.Calls.Count -eq 0) "Docker was invoked before rejecting a missing Compose file."
   Write-Host "PASS missing Compose file is rejected before Docker"
 
+  $invalidConfigResult = Invoke-StopFixture -VerifyExit 23
+  Assert-StopFixture ($null -ne $invalidConfigResult.Failure) "A failed deployment configuration validation was accepted."
+  Assert-StopFixture ($invalidConfigResult.Calls.Count -eq 1 -and $invalidConfigResult.Calls[0].kind -ceq "verify") "Docker was invoked after deployment configuration validation failed."
+  Assert-StopFixture ($invalidConfigResult.Failure.Exception.Message -match "configuration validation failed") "Configuration validation failure was not reported safely."
+  Write-Host "PASS failed deployment configuration validation stops before Docker info or Compose stop"
+
   $unavailableEngineResult = Invoke-StopFixture -InfoExit 19
   Assert-SanitizedEngineFailure $unavailableEngineResult "Nonzero Docker Engine preflight"
   Write-Host "PASS nonzero Docker Engine preflight is sanitized and stops before Compose"
@@ -196,6 +229,14 @@ try {
   $throwingEngineResult = Invoke-StopFixture -InfoThrows
   Assert-SanitizedEngineFailure $throwingEngineResult "Throwing Docker Engine preflight"
   Write-Host "PASS thrown Docker Engine invocation is sanitized and stops before Compose"
+
+  $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "1"
+  $throwingComposeResult = Invoke-StopFixture -ComposeThrows
+  Assert-StopFixture ($null -ne $throwingComposeResult.Failure) "A throwing Compose stop was accepted."
+  Assert-EngineThenStopCalls $throwingComposeResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Throwing Compose stop"
+  Assert-NoSyntheticComposeSecret $throwingComposeResult "Throwing Compose stop"
+  Write-Host "PASS throwing Compose stop uses a fixed sanitized diagnostic"
+  $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "0"
 
   $failureResult = Invoke-StopFixture -ComposeExit 37
   Assert-StopFixture ($null -ne $failureResult.Failure) "A failing Docker Compose stop was accepted."

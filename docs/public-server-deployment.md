@@ -95,7 +95,7 @@ The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop s
 .\scripts\stop-self-hosted.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml
 ```
 
-Both modes only stop the selected Compose services. They do not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
+Before stopping anything, the wrapper silently validates the effective configuration for the selected env and Compose files; if validation fails, it stops before contacting Docker. Docker Engine and Compose failure messages are sanitized so raw Docker output and credentials are not echoed. Both modes only stop the selected Compose services. They do not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
 
 ## Restart selected services
 
