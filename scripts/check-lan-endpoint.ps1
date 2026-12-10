@@ -101,4 +101,15 @@ if ($statusCode -ne 200) {
   throw ("LAN HTTPS health check returned HTTP {0}; expected HTTP 200." -f $statusCode)
 }
 
-Write-Output "PASS: anonymous HTTPS health check returned HTTP 200. This verifies TLS and the service health endpoint only; it does not verify client authentication, LAN peer reachability, or remote desktop connectivity."
+$healthDocument = $null
+try {
+  $healthDocument = ConvertFrom-Json -InputObject ([string]$response.Content) -ErrorAction Stop
+} catch {
+  throw 'LAN HTTPS health check returned invalid JSON; expected {"status":"ok"}.'
+}
+$statusProperty = if ($null -ne $healthDocument) { $healthDocument.PSObject.Properties["status"] } else { $null }
+if ($healthDocument -is [System.Array] -or $null -eq $statusProperty -or $statusProperty.Value -isnot [string] -or [string]$statusProperty.Value -cne "ok") {
+  throw 'LAN HTTPS health check returned an unexpected JSON status; expected status "ok".'
+}
+
+Write-Output "PASS: anonymous HTTPS health check returned HTTP 200 with JSON status=ok. This verifies TLS and the service health endpoint only; it does not verify client authentication, LAN peer reachability, or remote desktop connectivity."

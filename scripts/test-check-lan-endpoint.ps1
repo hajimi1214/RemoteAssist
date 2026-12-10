@@ -87,7 +87,9 @@ function global:Invoke-WebRequest {
   [System.IO.File]::AppendAllText($logPath, (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
   switch ([Environment]::GetEnvironmentVariable($scenarioName, "Process")) {
-    "success" { return [pscustomobject]@{ StatusCode = 200; Content = "ok"; Headers = @{}; BaseResponse = $null } }
+    "success" { return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"ok"}'; Headers = @{}; BaseResponse = $null } }
+    "degraded" { return [pscustomobject]@{ StatusCode = 200; Content = '{"status":"degraded"}'; Headers = @{}; BaseResponse = $null } }
+    "malformed" { return [pscustomobject]@{ StatusCode = 200; Content = "synthetic-untrusted-response-body"; Headers = @{}; BaseResponse = $null } }
     "unavailable" { return [pscustomobject]@{ StatusCode = 503; Content = "unavailable"; Headers = @{}; BaseResponse = $null } }
     "redirect" {
       $response = [pscustomobject]@{ StatusCode = 302; Content = "redirect"; Headers = @{ Location = "https://elsewhere.invalid/" }; BaseResponse = $null }
@@ -111,7 +113,18 @@ try {
   Assert-LanEndpointFixture ($success.Transcript -match "PASS|reachable|healthy|200") "The success result did not explain the health check outcome."
   Assert-LanEndpointRequest $success "https://lan.example:8443/healthz" "HTTP 200"
   Assert-LanEndpointFixture (!$success.Requests[0].CredentialSupplied -and !$success.Requests[0].UseDefaultCredentials) "The health request must not use credentials."
-  Write-Host "PASS HTTP 200 is accepted with one anonymous bounded HTTPS GET"
+  Write-Host "PASS HTTP 200 with JSON status ok is accepted with one anonymous bounded HTTPS GET"
+
+  foreach ($case in @(
+    @{ Name = "degraded JSON status"; Scenario = "degraded" },
+    @{ Name = "malformed JSON body"; Scenario = "malformed" }
+  )) {
+    $invalidHealthBody = Invoke-LanEndpointFixture -Scenario $case.Scenario
+    Assert-LanEndpointFixture ($null -ne $invalidHealthBody.Failure) "HTTP 200 with $($case.Name) must not count as healthy."
+    Assert-LanEndpointFixture ($invalidHealthBody.Transcript -notmatch 'synthetic-untrusted-response-body|\{"status":"degraded"\}') "The $($case.Name) response body was exposed in diagnostics."
+    Assert-LanEndpointRequest $invalidHealthBody "https://lan.example:8443/healthz" $case.Name
+    Write-Host "PASS HTTP 200 with $($case.Name) fails without exposing response content"
+  }
 
   foreach ($case in @(
     @{ Name = "HTTP URL"; Url = "http://lan.example:8443" },
