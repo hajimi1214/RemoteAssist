@@ -1,0 +1,52 @@
+import type { HostPeer, SignalMessage } from "./webrtc.ts";
+
+export type CodeAssistHostSignalEndReason = "invalid" | "ended" | "suspended";
+
+type SignalPeer = Pick<HostPeer, "handleSignal">;
+
+/** Dispatch one-time-code host signaling without exposing untrusted payloads to cleanup callbacks. */
+export function dispatchCodeAssistHostMessage(
+  data: unknown,
+  sessionId: string,
+  peer: SignalPeer | undefined,
+  onActivate: () => void,
+  onEnd: (reason: CodeAssistHostSignalEndReason) => void,
+): void {
+  let message: unknown = data;
+  if (typeof data === "string") {
+    try {
+      message = JSON.parse(data) as unknown;
+    } catch {
+      onEnd("invalid");
+      return;
+    }
+  }
+
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
+    onEnd("invalid");
+    return;
+  }
+
+  const candidate = message as Record<string, unknown>;
+  if (candidate.sessionId !== sessionId) return;
+  if (typeof candidate.type !== "string") {
+    onEnd("invalid");
+    return;
+  }
+
+  if (candidate.type === "ping") {
+    if (!peer) onActivate();
+    return;
+  }
+  if (candidate.type === "peer_suspended") {
+    onEnd("suspended");
+    return;
+  }
+  if (["disconnect", "expired", "rejected"].includes(candidate.type)) {
+    onEnd("ended");
+    return;
+  }
+  if (["offer", "answer", "ice"].includes(candidate.type)) {
+    if (peer) void peer.handleSignal(candidate as unknown as SignalMessage);
+  }
+}

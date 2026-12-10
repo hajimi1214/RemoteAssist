@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
-import { HostPeer, type SignalMessage } from "./webrtc";
+import { HostPeer } from "./webrtc";
 import { InputEventGate } from "./inputEvents";
+import { dispatchCodeAssistHostMessage } from "./codeAssistHostSignals";
 import { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import { nativeDesktop } from "./platform";
@@ -197,15 +198,18 @@ export function useCodeAssistHost(
           if (running.current === current && !current.stopped) socket.send(JSON.stringify({ type: "authenticate", token: created.hostToken }));
         };
         socket.onmessage = event => {
-          let message: SignalMessage;
-          try { message = JSON.parse(event.data) as SignalMessage; } catch { void stop("Invalid signaling message").catch(() => undefined); return; }
-          if (message.sessionId !== created.id || current.stopped) return;
-          if (message.type === "ping") {
+          if (running.current !== current || current.stopped) return;
+          dispatchCodeAssistHostMessage(event.data, created.id, current.peer, () => {
             setControllerName("协助者正在连接");
             void activate(current);
-          } else if (["disconnect", "expired", "rejected"].includes(message.type)) {
-            void stop(message.type === "expired" ? "Session expired" : "Stopped by controller").catch(() => undefined);
-          }
+          }, reason => {
+            const stopReason = reason === "invalid"
+              ? "Invalid signaling message"
+              : reason === "suspended"
+                ? "Signaling connection interrupted"
+                : "Stopped by controller";
+            void stop(stopReason).catch(() => undefined);
+          });
         };
         socket.onerror = () => {
           if (running.current === current) {

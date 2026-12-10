@@ -6,6 +6,12 @@
 |---|---|---|
 | Include the authenticated current signaling build version in copied connection diagnostics | **AUTOMATED — focused Node tests 33/33 PASS; production build PASS** | The export includes only a validated version string; an unsupported endpoint, missing/invalid version or request failure shows `未知` and does not block copying. Results are bound to the current service address and signed-in user; a late result from a prior service/identity is omitted. Tests cover privacy exclusions for service URLs, identity/device markers, tokens, media and input. Actual clipboard interaction, a live self-hosted service and packaged WebView behavior remain **NOT VERIFIED**. |
 
+## 2026-12-10 one-time-code host signaling dispatch
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Route one-time-code Remote Assist signaling to its active HostPeer | **AUTOMATED — local dispatch tests 13/13 PASS; production build PASS** | The host dispatches offer/answer/ICE to the current peer, activates once on the pre-peer ping, and treats `peer_suspended` as a fail-closed session stop so the existing native input cleanup runs. Tests cover session filtering, activation, termination and malformed messages. The React hook's live WebSocket wiring, native cleanup on a physical machine, one-time-code WebRTC operation and two-Windows behavior remain **NOT VERIFIED**. |
+
 ## 2026-12-10 bounded signaling resume
 
 | Area | Status | Evidence and limits |
