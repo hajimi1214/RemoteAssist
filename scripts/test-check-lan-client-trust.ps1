@@ -144,11 +144,30 @@ try {
   Assert-LanTrustFixture ($installed.Output -match "Certificate is a CA: YES") "CA Basic Constraints was not reported."
   $expectedNotAfter = $installedMock.Certificate.NotAfter.ToString("yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture)
   Assert-LanTrustFixture ($installed.Output -match "NotAfter" -and $installed.Output.Contains($expectedNotAfter)) "A valid CA's NotAfter date was not reported in invariant format."
+  Assert-LanTrustFixture ($installed.Output -match "Certificate time remaining: \d+ days \d+ hours") "A valid CA's remaining lifetime was not reported."
+  Assert-LanTrustFixture ($installed.Output -match "WARNING: The LAN CA expires within 48 hours.*Regenerate the certificate and redistribute the public CA") "A CA expiring within 48 hours did not warn the user to regenerate and redistribute it."
   Assert-LanTrustFixture ($installed.Output -match "Current-user trusted-root store: ALREADY INSTALLED") "An installed CA was not reported."
   Assert-LanTrustFixture ($installed.Output -match "does not prove another device trusts the CA or that the LAN is reachable") "Output overclaimed peer trust or LAN reachability."
   Assert-Calls $installed.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "matching installed CA"
   Assert-NoTrustWrites $installed.Calls
   Write-Host "PASS valid matching CA reports NotAfter and continues read-only store inspection"
+
+  $nearExpiryMock = New-LanTrustMock -NotAfter (Get-Date).AddHours(47)
+  $nearExpiry = Invoke-LanTrustCheck $nearExpiryMock $temporaryCertificatePath $fingerprint
+  Assert-LanTrustFixture ($null -eq $nearExpiry.Failure) "A valid CA within the 48-hour warning window was rejected: $($nearExpiry.Failure)"
+  Assert-LanTrustFixture ($nearExpiry.Output -match "Certificate time remaining: \d+ days \d+ hours" -and $nearExpiry.Output -match "WARNING: The LAN CA expires within 48 hours") "A valid CA with less than 48 hours remaining did not report the countdown and warning."
+  Assert-Calls $nearExpiry.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "valid CA within warning window"
+  Assert-NoTrustWrites $nearExpiry.Calls
+  Write-Host "PASS valid CA under 48 hours reports remaining time and renewal warning"
+
+  $over48HoursMock = New-LanTrustMock -NotAfter (Get-Date).AddHours(49)
+  $over48Hours = Invoke-LanTrustCheck $over48HoursMock $temporaryCertificatePath $fingerprint
+  Assert-LanTrustFixture ($null -eq $over48Hours.Failure) "A valid CA with more than 48 hours remaining was rejected: $($over48Hours.Failure)"
+  Assert-LanTrustFixture ($over48Hours.Output -match "Certificate time remaining: \d+ days \d+ hours") "A valid CA with more than 48 hours remaining did not report its lifetime."
+  Assert-LanTrustFixture ($over48Hours.Output -notmatch "WARNING: The LAN CA expires within 48 hours") "A CA with more than 48 hours remaining received an incorrect imminent-expiry warning."
+  Assert-Calls $over48Hours.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "valid CA over warning window"
+  Assert-NoTrustWrites $over48Hours.Calls
+  Write-Host "PASS valid CA over 48 hours reports remaining time without renewal warning"
 
   $now = Get-Date
   $expiredMock = New-LanTrustMock -NotBefore $now.AddDays(-10) -NotAfter $now.AddDays(-1)
@@ -172,6 +191,7 @@ try {
   Assert-LanTrustFixture ($null -eq $notInstalled.Failure) "Matching uninstalled CA was rejected: $($notInstalled.Failure)"
   Assert-LanTrustFixture ($notInstalled.Output -match "Current-user trusted-root store: NOT INSTALLED") "An uninstalled CA was not reported."
   Assert-LanTrustFixture ($notInstalled.Output -match "Import the public CA manually") "An uninstalled CA did not direct the user to manual import."
+  Assert-LanTrustFixture ($notInstalled.Output -match "WARNING: The LAN CA expires within 48 hours") "A valid uninstalled CA near expiry did not preserve the renewal warning."
   Assert-Calls $notInstalled.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "matching uninstalled CA"
   Assert-NoTrustWrites $notInstalled.Calls
   Write-Host "PASS matching uninstalled CA is reported with manual-import guidance and no import attempt"

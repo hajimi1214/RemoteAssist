@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-10 LAN client CA expiry warning
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Report LAN CA remaining validity and warn before expiry | **AUTOMATED — `scripts/test-check-lan-client-trust.ps1` PASS on Windows PowerShell 5.1 and PowerShell 7** | After the supplied SHA-256 matches and the certificate is confirmed to be a currently valid CA, the read-only preflight reports remaining days/hours and warns when 48 hours or less remain to regenerate the certificate and redistribute the public CA. The mock fixture verifies a 49-hour certificate receives no warning, a near-expiry uninstalled CA retains the manual-import guidance, expired/not-yet-valid certificates fail before querying `CurrentUser\Root`, and no certificate/store write commands are present. Real Windows trust-store behavior and another PC's trust remain **NOT VERIFIED**. |
+
 ## 2026-12-10 optional self-hosted HTTPS endpoint verification
 
 | Area | Status | Evidence and limits |

@@ -75,6 +75,13 @@ Write-Output "Expected SHA-256 fingerprint: MATCH"
 Write-Output "Certificate is a CA: YES"
 $notAfterText = $notAfter.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
 Write-Output "Certificate NotAfter (local): $notAfterText"
+$remaining = $notAfter - $now
+$remainingDays = [math]::Floor($remaining.TotalDays)
+$remainingRemainderHours = [math]::Floor($remaining.TotalHours % 24)
+Write-Output ("Certificate time remaining: {0} days {1} hours" -f $remainingDays, $remainingRemainderHours)
+if ($remaining.TotalHours -le 48) {
+  Write-Output "WARNING: The LAN CA expires within 48 hours. Regenerate the certificate and redistribute the public CA to clients."
+}
 if ($isInstalled) {
   Write-Output "Current-user trusted-root store: ALREADY INSTALLED"
 } else {
