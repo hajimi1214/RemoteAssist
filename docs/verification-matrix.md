@@ -18,6 +18,12 @@
 |---|---|---|
 | Verify an external HTTPS `/healthz` endpoint after self-hosted startup or upgrade | **AUTOMATED — PowerShell 5.1/7 wrapper fixtures PASS; diff-check PASS** | `start-self-hosted.ps1` and `upgrade-self-hosted.ps1` validate an explicitly supplied absolute HTTPS `/healthz` URL before configuration, backup, Docker, or service side effects. After Compose health checks pass, the optional probe performs one bounded anonymous GET with normal certificate validation, no default credentials, and redirects disabled; it accepts only HTTP 200 with JSON `{"status":"ok"}`. Endpoint failure returns nonzero without stopping or rolling back services; upgrade failures retain the verified backup. Fixtures cover omitted URLs, invalid URLs, successful probes, HTTP 503, timeout, call order, redacted diagnostics, and no rollback. Real DNS, certificate-chain validation, Docker runtime, and public reachability remain **NOT VERIFIED**. |
 
+## 2026-12-10 optional HTTPS endpoint verification after service restart
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Verify an external HTTPS `/healthz` endpoint after restarting selected self-hosted services | **AUTOMATED — `scripts/test-restart-self-hosted.ps1` PASS; diff-check PASS** | `restart-self-hosted.ps1` accepts an optional HTTPS `/healthz` URL, validates it before Docker calls, and probes it only after every selected container is `running` and `healthy`. The anonymous probe uses normal TLS validation, rejects redirects, accepts only HTTP 200 with JSON `{"status":"ok"}`, and has an eight-second total deadline. Endpoint failure returns nonzero without stopping or rolling back services. Synthetic tests cover success and exact ordering, failed response/no rollback, invalid URL before Docker, and redacted output. Live DNS/TLS, Docker runtime, and client connectivity remain **NOT VERIFIED**. |
+
 ## 2026-12-10 hard deadline for self-hosted HTTPS health probes
 
 | Area | Status | Evidence and limits |

@@ -70,10 +70,11 @@ function Wait-SelfHostedServicesHealthy(
 
   $healthSummary = @()
   $allSelectedServicesHealthy = $false
+  $hasStatusSnapshot = $false
   do {
     $statusArguments = @($DockerArguments) + @("ps", "--all", "--format", "json")
     $remainingMilliseconds = [int][Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
-    if ($remainingMilliseconds -lt 0) { $remainingMilliseconds = 0 }
+    if ($hasStatusSnapshot -and $remainingMilliseconds -le 0) { break }
     try {
       $statusResult = Invoke-BoundedDockerStatus $dockerExecutable.Source $statusArguments $remainingMilliseconds
     } catch {
@@ -123,6 +124,7 @@ function Wait-SelfHostedServicesHealthy(
       }
     }
 
+    $hasStatusSnapshot = $true
     $healthSummary = @()
     $allSelectedServicesHealthy = $true
     foreach ($serviceName in $SelectedServices) {
