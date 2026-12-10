@@ -1,4 +1,5 @@
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import { isIceCandidateType } from "./connectionQuality.ts";
 import { serviceProfileLabel } from "./serviceProfile.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
 
@@ -16,6 +17,7 @@ export function createDiagnosticReport(
   const route = sample.route === "TURN Relay"
     ? `中继 ${sample.relayProtocol?.toUpperCase() ?? "传输未知"} · 媒体 ${protocol}`
     : sample.route === "P2P" ? `直连 · ${protocol}` : "未知";
+  const candidateTypes = `${isIceCandidateType(sample.localCandidateType) ? sample.localCandidateType : "不可用"} / ${isIceCandidateType(sample.remoteCandidateType) ? sample.remoteCandidateType : "不可用"}`;
   const report = [
     `RemoteAssist ${version} 连接诊断`,
     `生成时间：${generatedAt.toISOString()}`,
@@ -23,6 +25,7 @@ export function createDiagnosticReport(
     "服务类别按配置地址推断，不代表已验证服务的部署位置或可达性。",
     `采样方向：${sample.direction === "send" ? "发送端" : "接收端"}`,
     `传输路径：${route}`,
+    `ICE 候选类型（本机 / 远端）：${candidateTypes}`,
     `编码格式：${sample.codec ?? "不可用"}`,
     `编码实现：${sample.encoderImplementation ?? "不可用"}`,
     `解码实现：${sample.decoderImplementation ?? "不可用"}`,

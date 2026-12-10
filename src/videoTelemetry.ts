@@ -1,10 +1,13 @@
 import { connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
+import type { IceCandidateType } from "./connectionQuality.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import type { VideoPresentationSummary } from "./videoPresentation.ts";
 
 export interface VideoTelemetry {
   direction: "send" | "receive";
   route: "P2P" | "TURN Relay" | "Unknown";
+  localCandidateType?: IceCandidateType;
+  remoteCandidateType?: IceCandidateType;
   localProtocol?: "udp" | "tcp";
   remoteProtocol?: "udp" | "tcp";
   relayProtocol?: "udp" | "tcp" | "tls";

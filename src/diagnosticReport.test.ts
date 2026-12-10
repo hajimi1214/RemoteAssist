@@ -7,6 +7,7 @@ import type { ServiceProfile } from "./serviceProfile.ts";
 test("diagnostic export includes measured media, capture and presentation fields without identifiers", () => {
   const sample: VideoTelemetry = {
     direction: "receive", route: "TURN Relay", relayProtocol: "udp", localProtocol: "udp", remoteProtocol: "udp",
+    localCandidateType: "relay", remoteCandidateType: "srflx",
     codec: "H264", decoderImplementation: "D3D11VideoDecoder", width: 1920, height: 1080, fps: 59.8,
     bitrateKbps: 8000, rttMs: 24, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
     jitterBufferMs: 10, framesDropped: 1, freezes: 0, qualityMode: "sharp",
@@ -18,21 +19,39 @@ test("diagnostic export includes measured media, capture and presentation fields
     presentation: { samples: 99, presentedFrames: 100, fps: 59.9, intervalP50Ms: 16.7, intervalP95Ms: 18,
       intervalP99Ms: 20, intervalMaxMs: 22 }
   };
-  const report = createDiagnosticReport(sample, "0.16.0-alpha", new Date("2026-11-25T00:00:00Z"));
+  const report = createDiagnosticReport(Object.assign(sample, {
+    localCandidateAddress: "192.0.2.88",
+    remoteCandidateAddress: "198.51.100.99",
+    localCandidatePort: 54789,
+    remoteCandidatePort: 54790,
+    candidateSdp: "v=0\\r\\no=private-peer",
+  }), "0.16.0-alpha", new Date("2026-11-25T00:00:00Z"));
   assert.match(report, /中继 UDP/);
+  assert.match(report, /ICE 候选类型（本机 \/ 远端）：relay \/ srflx/);
   assert.match(report, /D3D11VideoDecoder/);
   assert.match(report, /全帧 2 · 增量 108/);
   assert.match(report, /GPU 图像更新 P50\/P95\/P99\/最大：0\.8 ms \/ 1\.2 ms \/ 1\.8 ms \/ 2\.4 ms/);
   assert.match(report, /WebView 呈现回调 FPS：59\.9 fps/);
   assert.match(report, /端到端延迟/);
-  for (const sensitiveLabel of ["sessionToken", "Authorization", "candidateAddress", "画面像素", "键盘内容"]) assert.equal(report.includes(sensitiveLabel), false);
+  for (const sensitiveValue of ["sessionToken", "Authorization", "candidateAddress", "192.0.2.88", "198.51.100.99", "54789", "54790", "v=0", "private-peer", "画面像素", "键盘内容"]) assert.equal(report.includes(sensitiveValue), false);
 });
 
 test("diagnostic export labels unavailable samples instead of inventing zero", () => {
   const report = createDiagnosticReport({ direction: "send", route: "Unknown" }, "0.16.0-alpha");
+  assert.match(report, /ICE 候选类型（本机 \/ 远端）：不可用 \/ 不可用/);
   assert.match(report, /RTT：不可用/);
   assert.match(report, /当前码率：不可用/);
   assert.match(report, /编码实现：不可用/);
+});
+
+test("diagnostic export marks unsupported candidate types unavailable and keeps valid peer type", () => {
+  const report = createDiagnosticReport({
+    direction: "send", route: "Unknown",
+    localCandidateType: "hostile-candidate-detail",
+    remoteCandidateType: "relay",
+  } as unknown as VideoTelemetry, "0.16.0-alpha");
+  assert.match(report, /ICE 候选类型（本机 \/ 远端）：不可用 \/ relay/);
+  assert.equal(report.includes("hostile-candidate-detail"), false);
 });
 
 for (const { profile, label } of [

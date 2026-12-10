@@ -129,7 +129,10 @@ test("uses selected transport pair and detects relay on the local side", () => {
     ["remote", { id: "remote", type: "remote-candidate", candidateType: "srflx", protocol: "udp" }]
   ]) as unknown as RTCStatsReport;
   assert.equal(connectionRoute(stats), "TURN Relay");
-  assert.deepEqual(connectionRouteDetails(stats), { route: "TURN Relay", localProtocol: "udp", remoteProtocol: "udp", relayProtocol: "udp" });
+  assert.deepEqual(connectionRouteDetails(stats), {
+    route: "TURN Relay", localProtocol: "udp", remoteProtocol: "udp", relayProtocol: "udp",
+    localCandidateType: "relay", remoteCandidateType: "srflx",
+  });
   assert.deepEqual(connectionSample(stats), { rttMs: 45, availableOutgoingBitrate: 2_000_000 });
   assert.equal(connectionRoute(new Map() as unknown as RTCStatsReport), "Unknown");
 });
@@ -143,10 +146,12 @@ test("reports direct P2P only when both selected candidate types are recognized 
       ["remote", { id: "remote", type: "remote-candidate", candidateType: remoteType, protocol: "udp" }],
     ]) as unknown as RTCStatsReport;
     assert.equal(connectionRoute(stats), "P2P", `${localType}/${remoteType}`);
+    const details = connectionRouteDetails(stats);
+    assert.deepEqual([details.localCandidateType, details.remoteCandidateType], [localType, remoteType], `selected candidate types ${localType}/${remoteType}`);
   }
 });
 
-test("keeps selected route unknown when candidate types are missing or unsupported", () => {
+test("omits missing or unsupported candidate types without changing route inference", () => {
   for (const localCandidate of [
     { id: "local", type: "local-candidate", protocol: "udp" },
     { id: "local", type: "local-candidate", candidateType: "unknown", protocol: "udp" },
@@ -158,6 +163,10 @@ test("keeps selected route unknown when candidate types are missing or unsupport
       ["remote", { id: "remote", type: "remote-candidate", candidateType: "host", protocol: "udp" }],
     ]) as unknown as RTCStatsReport;
     assert.equal(connectionRoute(stats), "Unknown");
+    const details = connectionRouteDetails(stats);
+    assert.equal(details.route, "Unknown");
+    assert.equal(details.localCandidateType, undefined);
+    assert.equal(details.remoteCandidateType, "host");
   }
 
   const missingRemote = new Map([
@@ -166,16 +175,29 @@ test("keeps selected route unknown when candidate types are missing or unsupport
     ["local", { id: "local", type: "local-candidate", candidateType: "host" }],
   ]) as unknown as RTCStatsReport;
   assert.equal(connectionRoute(missingRemote), "Unknown");
+  assert.deepEqual(connectionRouteDetails(missingRemote), { route: "Unknown", localCandidateType: "host" });
+
+  const relayedWithMissingRemoteType = new Map([
+    ["transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" }],
+    ["pair", { id: "pair", type: "candidate-pair", localCandidateId: "local", remoteCandidateId: "remote" }],
+    ["local", { id: "local", type: "local-candidate", candidateType: "relay", protocol: "udp" }],
+    ["remote", { id: "remote", type: "remote-candidate", candidateType: "unsupported", protocol: "udp" }],
+  ]) as unknown as RTCStatsReport;
+  assert.deepEqual(connectionRouteDetails(relayedWithMissingRemoteType), {
+    route: "TURN Relay", localProtocol: "udp", remoteProtocol: "udp", localCandidateType: "relay",
+  });
 });
 
-test("keeps unknown TURN transport unknown while retaining candidate protocols",()=>{
+test("keeps unknown TURN transport unknown while retaining selected candidate details",()=>{
   const stats=new Map([
     ["transport",{id:"transport",type:"transport",selectedCandidatePairId:"pair"}],
     ["pair",{id:"pair",type:"candidate-pair",localCandidateId:"local",remoteCandidateId:"remote"}],
     ["local",{id:"local",type:"local-candidate",candidateType:"relay",protocol:"udp",relayProtocol:"not-reported"}],
     ["remote",{id:"remote",type:"remote-candidate",candidateType:"host",protocol:"udp"}]
   ]) as unknown as RTCStatsReport;
-  assert.deepEqual(connectionRouteDetails(stats),{route:"TURN Relay",localProtocol:"udp",remoteProtocol:"udp"});
+  assert.deepEqual(connectionRouteDetails(stats),{
+    route:"TURN Relay",localProtocol:"udp",remoteProtocol:"udp",localCandidateType:"relay",remoteCandidateType:"host",
+  });
 });
 
 test("detects TURN when the remote selected candidate is relayed", () => {
@@ -187,6 +209,8 @@ test("detects TURN when the remote selected candidate is relayed", () => {
   ]) as unknown as RTCStatsReport;
   assert.deepEqual(connectionRouteDetails(stats), {
     route: "TURN Relay",
+    localCandidateType: "host",
+    remoteCandidateType: "relay",
     localProtocol: "udp",
     remoteProtocol: "udp",
     relayProtocol: "tcp",

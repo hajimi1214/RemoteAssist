@@ -1,5 +1,6 @@
 export type VideoQuality = "Economy" | "Constrained" | "Balanced" | "Sharp";
 export type VideoPreference = "auto" | "text" | "motion";
+export type IceCandidateType = "host" | "srflx" | "prflx" | "relay";
 export interface VideoSourceSize { width?: number; height?: number }
 export const videoTarget = { width: 3840, height: 2160, maxFramerate: 60 } as const;
 const directCandidateTypes = new Set(["host", "srflx", "prflx"]);
@@ -150,6 +151,8 @@ export function connectionRoute(stats: RTCStatsReport): "P2P" | "TURN Relay" | "
 
 export function connectionRouteDetails(stats: RTCStatsReport): {
   route: "P2P" | "TURN Relay" | "Unknown";
+  localCandidateType?: IceCandidateType;
+  remoteCandidateType?: IceCandidateType;
   localProtocol?: "udp" | "tcp";
   remoteProtocol?: "udp" | "tcp";
   relayProtocol?: "udp" | "tcp" | "tls";
@@ -158,20 +161,30 @@ export function connectionRouteDetails(stats: RTCStatsReport): {
   if (!pair) return { route: "Unknown" };
   const local = typeof pair.localCandidateId === "string" ? stats.get(pair.localCandidateId) as Record<string, unknown> | undefined : undefined;
   const remote = typeof pair.remoteCandidateId === "string" ? stats.get(pair.remoteCandidateId) as Record<string, unknown> | undefined : undefined;
+  const localCandidateValue = local?.candidateType;
+  const remoteCandidateValue = remote?.candidateType;
+  const localCandidateType = isIceCandidateType(localCandidateValue) ? localCandidateValue : undefined;
+  const remoteCandidateType = isIceCandidateType(remoteCandidateValue) ? remoteCandidateValue : undefined;
   const localProtocol = candidateProtocol(local?.protocol);
   const remoteProtocol = candidateProtocol(remote?.protocol);
-  const relayedCandidate = local?.candidateType === "relay" ? local : remote?.candidateType === "relay" ? remote : undefined;
+  const relayedCandidate = localCandidateType === "relay" ? local : remoteCandidateType === "relay" ? remote : undefined;
   const relayProtocol = turnProtocol(relayedCandidate?.relayProtocol);
   const hasKnownDirectPair =
-    typeof local?.candidateType === "string" && directCandidateTypes.has(local.candidateType) &&
-    typeof remote?.candidateType === "string" && directCandidateTypes.has(remote.candidateType);
+    localCandidateType != null && directCandidateTypes.has(localCandidateType) &&
+    remoteCandidateType != null && directCandidateTypes.has(remoteCandidateType);
   const route = relayedCandidate ? "TURN Relay" : hasKnownDirectPair ? "P2P" : "Unknown";
   return {
     route,
+    ...(localCandidateType ? { localCandidateType } : {}),
+    ...(remoteCandidateType ? { remoteCandidateType } : {}),
     ...(localProtocol ? { localProtocol } : {}),
     ...(remoteProtocol ? { remoteProtocol } : {}),
     ...(relayProtocol ? { relayProtocol } : {}),
   };
+}
+
+export function isIceCandidateType(value: unknown): value is IceCandidateType {
+  return value === "host" || value === "srflx" || value === "prflx" || value === "relay";
 }
 
 function candidateProtocol(value: unknown): "udp" | "tcp" | undefined {

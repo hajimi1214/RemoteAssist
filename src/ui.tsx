@@ -5,6 +5,7 @@ import { filledVideoLayout } from "./mobileInput";
 import type { MobileAction, TouchMode } from "./mobileInput";
 import { remoteLayout } from "./ux";
 import type { VideoTelemetry } from "./videoTelemetry";
+import { isIceCandidateType } from "./connectionQuality";
 import type { VideoPreference } from "./connectionQuality";
 import { appendTrend, connectionHealth, trendSegments } from "./connectionHealth";
 import type { TrendPoint } from "./connectionHealth";
@@ -41,6 +42,8 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: 
   const [copyState,setCopyState]=useState<"idle"|"copied"|"unavailable">("idle");
   useEffect(()=>{if(!sample){setHistory([]);setUpdated(0);return;}const at=Date.now();setHistory(previous=>appendTrend(previous,sample,at));setUpdated(at);},[sample]);
   if(!sample)return null;
+  const localCandidateType = isIceCandidateType(sample.localCandidateType) ? sample.localCandidateType : "不可用";
+  const remoteCandidateType = isIceCandidateType(sample.remoteCandidateType) ? sample.remoteCandidateType : "不可用";
   const copyReport=async()=>{
     try{await navigator.clipboard.writeText(createDiagnosticReport(sample,version,undefined,serviceProfile));setCopyState("copied");}
     catch{setCopyState("unavailable");}
@@ -56,6 +59,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile}: 
     <div><dt>编码格式</dt><dd>{sample.codec??"协商中"}</dd></div>
     {sample.direction==="send"&&<div><dt>浏览器报告编码器</dt><dd>{sample.encoderImplementation??"暂不可用"}</dd></div>}
     {sample.direction==="receive"&&<div><dt>浏览器报告解码器</dt><dd>{sample.decoderImplementation??"暂不可用"}</dd></div>}
+    <div><dt>ICE 候选类型（本机 / 远端）</dt><dd>{localCandidateType} / {remoteCandidateType}</dd></div>
     <div><dt>实际分辨率</dt><dd>{sample.width&&sample.height?`${sample.width} × ${sample.height}`:"待测量"}</dd></div>
     <div><dt>{sample.direction==="send"?"编码帧率":"解码帧率"}</dt><dd>{metric(sample.fps,"fps")}</dd></div>
     <div><dt>{sample.direction==="send"?"视频发送码率":"视频接收码率"}</dt><dd>{metric(sample.bitrateKbps,"kbps")}</dd></div>
