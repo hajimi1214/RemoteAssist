@@ -1,3 +1,5 @@
+param([switch]$FailOnDriftOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -25,12 +27,15 @@ function Assert-EnvCompareFixture([bool]$Condition, [string]$Message) {
 
 function Invoke-EnvCompareFixture([hashtable]$Parameters = @{}) {
   $failure = $null
-  $output = @()
+  $capturedOutput = New-Object System.Collections.ArrayList
   try {
-    $output = @(& $fixtureScript @Parameters *>&1)
+    & $fixtureScript @Parameters *>&1 | ForEach-Object {
+      [void]$capturedOutput.Add($_)
+    }
   } catch {
     $failure = $_
   }
+  $output = @($capturedOutput.ToArray())
   $transcript = [string]::Join("`n", [string[]]$output)
   if ($failure) { $transcript += "`n" + $failure.Exception.Message }
   return @{ Failure = $failure; Output = $output; Transcript = $transcript }
@@ -114,6 +119,88 @@ try {
   Assert-EnvCompareFixture ($inSync.Transcript -match "(?i)in sync|no differences|match") "Matching key sets were not reported as in sync."
   Assert-EnvCompareFixture (!$inSync.Transcript.Contains("template-value") -and !$inSync.Transcript.Contains("local-value")) "In-sync output exposed env values."
   Write-Host "PASS absolute paths with matching key sets report in-sync without exposing values"
+
+  $driftValues = @("template-secret-value", "template-case-value", "local-value", "local-private-value")
+  [System.IO.File]::WriteAllLines($customTemplate, @(
+    "COMMON_KEY=$($driftValues[0])",
+    "TEMPLATE_ONLY_KEY=$($driftValues[1])"
+  ), [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllLines($customEnv, @(
+    "COMMON_KEY=$($driftValues[2])",
+    "LOCAL_ONLY_KEY=$($driftValues[3])"
+  ), [System.Text.UTF8Encoding]::new($false))
+  $driftBefore = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  $defaultDrift = Invoke-EnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate }
+  Assert-EnvCompareFixture ($null -eq $defaultDrift.Failure) "Default mode must continue reporting key drift without failing."
+  Assert-EnvCompareFixture ($defaultDrift.Transcript.Contains("TEMPLATE_ONLY_KEY") -and $defaultDrift.Transcript.Contains("LOCAL_ONLY_KEY")) "Default mode omitted drift key names."
+  $driftFailure = Invoke-EnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $true }
+  Assert-EnvCompareFixture ($null -ne $driftFailure.Failure) "-FailOnDrift accepted template-only and local-only keys."
+  Assert-EnvCompareFixture ($driftFailure.Transcript.Contains("TEMPLATE_ONLY_KEY") -and $driftFailure.Transcript.Contains("LOCAL_ONLY_KEY")) "-FailOnDrift failure did not report the drifting key names."
+  Assert-EnvCompareFixture ($driftFailure.Transcript -notmatch "=") "Key drift output contained assignment data instead of key names only."
+  foreach ($value in $driftValues) {
+    Assert-EnvCompareFixture (!$defaultDrift.Transcript.Contains($value) -and !$driftFailure.Transcript.Contains($value)) "Key drift output exposed an env value."
+  }
+  $driftAfter = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  Assert-EnvCompareFixture (($driftBefore -join "`n") -ceq ($driftAfter -join "`n")) "Key drift comparison modified an env file."
+  Write-Host "PASS -FailOnDrift rejects missing/extra keys while default mode stays report-only and values stay hidden"
+
+  [System.IO.File]::WriteAllLines($customTemplate, @(
+    "COMMON_KEY={{SECRET_lqkcnpja}}",
+    "DUPLICATE_KEY={{SECRET_v9sj6yhg}}",
+    "DUPLICATE_KEY=template-secret-value"
+  ), [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllLines($customEnv, @(
+    "COMMON_KEY={{SECRET_1q8mkg3f}}",
+    "DUPLICATE_KEY={{SECRET_4cvq9w3d}}"
+  ), [System.Text.UTF8Encoding]::new($false))
+  $templateDuplicateBefore = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  $templateDuplicate = Invoke-EnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $true }
+  Assert-EnvCompareFixture ($null -ne $templateDuplicate.Failure) "-FailOnDrift accepted a duplicate key in the template."
+  Assert-EnvCompareFixture ($templateDuplicate.Transcript.Contains("DUPLICATE_KEY") -and $templateDuplicate.Transcript -match "(?i)duplicate") "Template duplicate output omitted its key name or duplicate classification."
+  Assert-EnvCompareFixture ($templateDuplicate.Transcript -notmatch "=") "Template duplicate output contained assignment data instead of key names only."
+  foreach ($value in @("{{SECRET_lqkcnpja}}", "{{SECRET_v9sj6yhg}}", "template-secret-value", "{{SECRET_1q8mkg3f}}", "{{SECRET_4cvq9w3d}}")) {
+    Assert-EnvCompareFixture (!$templateDuplicate.Transcript.Contains($value)) "Template duplicate output exposed an env value."
+  }
+  $templateDuplicateAfter = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  Assert-EnvCompareFixture (($templateDuplicateBefore -join "`n") -ceq ($templateDuplicateAfter -join "`n")) "Template duplicate comparison modified an env file."
+  Write-Host "PASS -FailOnDrift rejects duplicate template keys and reports names only"
+
+  [System.IO.File]::WriteAllLines($customTemplate, @(
+    "COMMON_KEY=template-secret-value",
+    "DUPLICATE_KEY=template-case-value"
+  ), [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllLines($customEnv, @(
+    "COMMON_KEY=local-value",
+    "DUPLICATE_KEY={{SECRET_1q8mkg3f}}",
+    "DUPLICATE_KEY={{SECRET_4cvq9w3d}}"
+  ), [System.Text.UTF8Encoding]::new($false))
+  $localDuplicateBefore = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  $localDuplicate = Invoke-EnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $true }
+  Assert-EnvCompareFixture ($null -ne $localDuplicate.Failure) "-FailOnDrift accepted a duplicate key in the deployment env."
+  Assert-EnvCompareFixture ($localDuplicate.Transcript.Contains("DUPLICATE_KEY") -and $localDuplicate.Transcript -match "(?i)duplicate") "Deployment env duplicate output omitted its key name or duplicate classification."
+  Assert-EnvCompareFixture ($localDuplicate.Transcript -notmatch "=") "Deployment env duplicate output contained assignment data instead of key names only."
+  foreach ($value in @("template-secret-value", "template-case-value", "local-value", "{{SECRET_1q8mkg3f}}", "{{SECRET_4cvq9w3d}}")) {
+    Assert-EnvCompareFixture (!$localDuplicate.Transcript.Contains($value)) "Deployment env duplicate output exposed an env value."
+  }
+  $localDuplicateAfter = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  Assert-EnvCompareFixture (($localDuplicateBefore -join "`n") -ceq ($localDuplicateAfter -join "`n")) "Deployment env duplicate comparison modified an env file."
+  Write-Host "PASS -FailOnDrift rejects duplicate deployment env keys and reports names only"
+
+  [System.IO.File]::WriteAllLines($customTemplate, @("COMMON_KEY=template-secret-value", "ONLY_KEY=template-case-value"), [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllLines($customEnv, @("COMMON_KEY=local-value", "ONLY_KEY=local-private-value"), [System.Text.UTF8Encoding]::new($false))
+  $cleanBefore = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  $clean = Invoke-EnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $true }
+  Assert-EnvCompareFixture ($null -eq $clean.Failure) "-FailOnDrift rejected a matching set of unique key names."
+  Assert-EnvCompareFixture ($clean.Transcript -match "(?i)in sync") "Matching unique keys were not reported as in sync."
+  Assert-EnvCompareFixture ($clean.Transcript -notmatch "=") "In-sync output contained assignment data instead of key names only."
+  foreach ($value in @("template-secret-value", "template-case-value", "local-value", "local-private-value")) {
+    Assert-EnvCompareFixture (!$clean.Transcript.Contains($value)) "In-sync output exposed an env value."
+  }
+  $cleanAfter = @(Get-EnvCompareSnapshot @($customEnv, $customTemplate))
+  Assert-EnvCompareFixture (($cleanBefore -join "`n") -ceq ($cleanAfter -join "`n")) "In-sync comparison modified an env file."
+  Assert-EnvCompareFixture (!$script:dockerWasCalled) "An env-key comparison called Docker."
+  Write-Host "PASS -FailOnDrift accepts matching unique key sets without modifying files or calling Docker"
+  if ($FailOnDriftOnly) { return }
 
   foreach ($missing in @(
     @{ Name = "env"; Parameters = @{ EnvFile = (Join-Path $fixtureRoot "missing.env") } },

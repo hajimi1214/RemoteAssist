@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$EnvFile = "",
-  [string]$TemplateFile = ""
+  [string]$TemplateFile = "",
+  [switch]$FailOnDrift
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,4 +49,8 @@ Write-KeyGroup "Duplicate keys in template env" $template.Duplicates
 if (!$templateOnly.Count -and !$localOnly.Count) {
   if (!$local.Duplicates.Count -and !$template.Duplicates.Count) { Write-Output "Environment key names are in sync." }
   else { Write-Output "Unique environment key names are in sync; review duplicate keys above." }
+}
+
+if ($FailOnDrift -and ($templateOnly.Count -or $localOnly.Count -or $local.Duplicates.Count -or $template.Duplicates.Count)) {
+  throw "Environment key drift or duplicate names detected; review the names above."
 }

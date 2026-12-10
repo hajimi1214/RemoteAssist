@@ -121,16 +121,17 @@ Supported services are `postgres`, `signaling`, `coturn`, and `caddy`. The helpe
 
 ## Upgrade
 
-Before upgrading, compare the variable names in the selected env file with the current template. The read-only helper reports added, removed, and duplicate key names only; it does not display values or migrate the file. Review every reported change manually, preserve the deployment's existing credentials, and add required settings deliberately. With the default deployment files, run:
+Before upgrading, compare the variable names in the selected env file with the current template. The read-only helper reports added, removed, and duplicate key names only; it does not display values or migrate the file. Review every reported change manually, preserve the deployment's existing credentials, and add required settings deliberately. By default, differences are reported for review without failing the command. Add `-FailOnDrift` in automation to raise an error when key names differ or either file contains duplicate keys. With the default deployment files, run:
 
 ```powershell
 .\scripts\compare-deploy-env.ps1
 ```
 
-For another deployment, select its env file and compare it with the current template:
+For another deployment, select its env file and compare it with the current template. Append `-FailOnDrift` when the comparison must fail on differences:
 
 ```powershell
 .\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example
+.\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example -FailOnDrift
 ```
 
 Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
