@@ -31,7 +31,8 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_ENGINE_EXIT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_OUTPUT",
   "REMOTEASSIST_START_SELF_HOSTED_PREFLIGHT_EXIT",
-  "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT"
+  "REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT",
+  "COMPOSE_PROJECT_NAME"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -56,7 +57,7 @@ function Get-StartFixturePhase([object[]]$Arguments) {
   return "unknown"
 }
 
-function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
+function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments, [object]$ExpectedProjectName = $null) {
   switch ($Phase) {
     "engine" {
       Assert-StartFixture ($Arguments.Count -eq 1 -and $Arguments[0] -ceq "info") "The Docker Engine preflight must be a read-only docker info command."
@@ -89,6 +90,20 @@ function Assert-StartCommandContract([string]$Phase, [object[]]$Arguments) {
       Assert-StartFixture (($Arguments -contains "up") -and ($Arguments -contains "-d") -and ($Arguments -contains "--wait") -and ($Arguments -contains "--no-build")) "The remaining-services startup command omitted its wait or no-build guard."
     }
     default { throw "Unexpected self-hosted startup phase '$Phase'." }
+  }
+  if ($Phase -ne "engine") {
+    $projectNameIndex = [Array]::IndexOf([object[]]$Arguments, "--project-name")
+    $composeOperationIndexes = @()
+    foreach ($operation in @("exec", "up", "build", "run")) {
+      $index = [Array]::IndexOf([object[]]$Arguments, $operation)
+      if ($index -ge 0) { $composeOperationIndexes += $index }
+    }
+    $operationIndex = ($composeOperationIndexes | Measure-Object -Minimum).Minimum
+    if ($null -eq $ExpectedProjectName) {
+      Assert-StartFixture ($projectNameIndex -eq -1) "$Phase unexpectedly overrode the Compose project name."
+    } else {
+      Assert-StartFixture ($projectNameIndex -ge 0 -and $projectNameIndex + 1 -lt $operationIndex -and $Arguments[$projectNameIndex + 1] -ceq $ExpectedProjectName) "$Phase did not select the expected Compose project before its operation."
+    }
   }
 }
 
@@ -172,10 +187,11 @@ try {
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_LOG = $logPath
+  $env:COMPOSE_PROJECT_NAME = "environment_selected_project"
 
   $verifierSource = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
-$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
+$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile; projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
 $line = ConvertTo-Json -InputObject $record -Compress -Depth 4
 [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
@@ -228,16 +244,17 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $customComposePath = Join-Path $fixtureDeploy "alternate-compose.yml"
   Copy-Item -LiteralPath $absoluteEnvFile -Destination $customEnvPath
   Copy-Item -LiteralPath $absoluteComposeFile -Destination $customComposePath
-  $customResult = Invoke-StartFixture -Parameters @{ EnvFile = "deploy\alternate.env"; ComposeFile = "deploy\alternate-compose.yml" }
+  $customResult = Invoke-StartFixture -Parameters @{ EnvFile = "deploy\alternate.env"; ComposeFile = "deploy\alternate-compose.yml"; ProjectName = "tenant_one" }
   if ($null -ne $customResult.Failure) { throw "Custom startup paths failed unexpectedly: $($customResult.Failure.Exception.Message)" }
   $customVerifier = @($customResult.Calls | Where-Object kind -CEQ "verify")
   Assert-StartFixture ($customVerifier.Count -eq 1) "The custom-path startup did not validate configuration exactly once."
   Assert-StartFixture ($customVerifier[0].envFile -ceq [System.IO.Path]::GetFullPath($customEnvPath)) "The verifier received an incorrect custom env path."
   Assert-StartFixture ($customVerifier[0].composeFile -ceq [System.IO.Path]::GetFullPath($customComposePath)) "The verifier received an incorrect custom Compose path."
+  Assert-StartFixture ($customVerifier[0].projectNameSpecified -and $customVerifier[0].projectName -ceq "tenant_one") "The verifier did not receive the explicit Compose project name."
   $customDocker = @($customResult.Calls | Where-Object kind -CEQ "docker")
   foreach ($entry in $customDocker) {
     $phase = Get-StartFixturePhase @($entry.arguments)
-    Assert-StartCommandContract $phase @($entry.arguments)
+    Assert-StartCommandContract $phase @($entry.arguments) "tenant_one"
     if ($phase -ne "engine") {
       Assert-StartFixture (($entry.arguments -contains [System.IO.Path]::GetFullPath($customEnvPath)) -and ($entry.arguments -contains [System.IO.Path]::GetFullPath($customComposePath))) "A Compose phase did not reuse the validated custom paths."
     }
@@ -245,6 +262,21 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   $customDockerPhases = @($customDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
   Assert-StartFixture (($customDockerPhases -join ",") -ceq "engine,postgres,preflight,build,migrate,services") "Custom startup did not probe the Docker Engine before running its Compose phases."
   Write-Host "PASS optional relative paths are resolved and passed to validation"
+
+  foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
+    $invalidProjectResult = Invoke-StartFixture -Parameters @{ ProjectName = $invalidProjectName }
+    Assert-StartFixture ($null -ne $invalidProjectResult.Failure) "Invalid Compose project name '$invalidProjectName' was accepted."
+    Assert-StartFixture ($invalidProjectResult.Calls.Count -eq 0) "Docker or config validation was invoked before rejecting project name '$invalidProjectName'."
+  }
+  Write-Host "PASS invalid Compose project names fail before verifier or Docker"
+
+  $secondProjectResult = Invoke-StartFixture -Parameters @{ ProjectName = "tenant_two" }
+  Assert-StartFixture ($null -eq $secondProjectResult.Failure) "A second explicit Compose project failed unexpectedly."
+  foreach ($entry in @($secondProjectResult.Calls | Where-Object kind -CEQ "docker")) {
+    $phase = Get-StartFixturePhase @($entry.arguments)
+    Assert-StartCommandContract $phase @($entry.arguments) "tenant_two"
+  }
+  Write-Host "PASS a second project name is reused across all startup Compose phases"
 
   $quotedEnvPath = Join-Path $fixtureDeploy "operator's-legacy.env"
   $quotedComposePath = Join-Path $fixtureDeploy "operator's-compose.yml"

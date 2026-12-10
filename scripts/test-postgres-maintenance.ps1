@@ -65,7 +65,7 @@ function Read-DockerMockEvents([string]$Path) {
   return $events.ToArray()
 }
 
-function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string]$ExpectedProjectName = "") {
   $composeEvents = @($Events | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "compose" })
   if (!$composeEvents.Count) { throw "$CaseName did not invoke Docker Compose." }
   $sawConfig = $false
@@ -87,6 +87,12 @@ function Assert-MaintenanceComposePaths([object[]]$Events, [string]$ExpectedEnvF
     }
     if ($composeIndex -lt 0 -or $composeIndex + 1 -ge $arguments.Count -or $arguments[$composeIndex + 1] -cne $ExpectedComposeFile) {
       throw "$CaseName did not pass the selected absolute Compose path to every Docker Compose command."
+    }
+    $projectNameIndex = [Array]::IndexOf($arguments, "--project-name")
+    if ([string]::IsNullOrEmpty($ExpectedProjectName)) {
+      if ($projectNameIndex -ge 0) { throw "$CaseName unexpectedly changed the default Compose project selection." }
+    } elseif ($projectNameIndex -lt 0 -or $projectNameIndex + 1 -ge $arguments.Count -or $arguments[$projectNameIndex + 1] -cne $ExpectedProjectName) {
+      throw "$CaseName did not pass the requested Compose project name to every Docker Compose command."
     }
     if ($arguments -contains "config") { $sawConfig = $true }
     if ($arguments -contains "ps" -and $arguments -contains "postgres") { $sawPostgresTargetCheck = $true }
@@ -113,7 +119,7 @@ function Assert-MaintenancePathRejected([scriptblock]$Action, [string]$MissingPa
   Write-Host "PASS $CaseName rejects the missing path before Docker operations"
 }
 
-function Assert-RoleUpgradeComposeFlow([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile) {
+function Assert-RoleUpgradeComposeFlow([object[]]$Events, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$ExpectedProjectName = "") {
   $composeEvents = @($Events | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "compose" })
   $phases = @()
   foreach ($event in $composeEvents) {
@@ -122,6 +128,12 @@ function Assert-RoleUpgradeComposeFlow([object[]]$Events, [string]$ExpectedEnvFi
     $composeIndex = [Array]::IndexOf($arguments, "-f")
     if ($envIndex -lt 0 -or $envIndex + 1 -ge $arguments.Count -or $arguments[$envIndex + 1] -cne $ExpectedEnvFile) { throw "Role upgrade did not consistently use its selected env file." }
     if ($composeIndex -lt 0 -or $composeIndex + 1 -ge $arguments.Count -or $arguments[$composeIndex + 1] -cne $ExpectedComposeFile) { throw "Role upgrade did not consistently use its selected Compose file." }
+    $projectNameIndex = [Array]::IndexOf($arguments, "--project-name")
+    if ([string]::IsNullOrEmpty($ExpectedProjectName)) {
+      if ($projectNameIndex -ge 0) { throw "Role upgrade unexpectedly changed the default Compose project selection." }
+    } elseif ($projectNameIndex -lt 0 -or $projectNameIndex + 1 -ge $arguments.Count -or $arguments[$projectNameIndex + 1] -cne $ExpectedProjectName) {
+      throw "Role upgrade did not use the requested Compose project name for every phase."
+    }
     $joined = "`n" + [string]::Join("`n", $arguments) + "`n"
     if ($joined.Contains("`nconfig`n")) { $phases += "config" }
     elseif ($joined.Contains("`nps`n--quiet`nsignaling`n")) { $phases += "inspect-signaling" }
@@ -134,6 +146,29 @@ function Assert-RoleUpgradeComposeFlow([object[]]$Events, [string]$ExpectedEnvFi
   }
   $expected = "config,inspect-signaling,stop-signaling,recreate-postgres,upgrade-roles,build-migrator,migrate"
   if (($phases -join ",") -cne $expected) { throw "Unexpected role-upgrade phase order. Expected '$expected'; got '$($phases -join ',')'." }
+}
+
+function Assert-InvalidMaintenanceProjectName([string]$CaseName, [scriptblock]$Action, [string]$OutputPath = "", [string]$ValidationCapturePath = "") {
+  $beforeArguments = [System.IO.File]::ReadAllText($mockArgumentsPath)
+  $beforeEvents = [System.IO.File]::ReadAllText($mockEventsPath)
+  $beforeValidation = if ($ValidationCapturePath -and (Test-Path -LiteralPath $ValidationCapturePath -PathType Leaf)) {
+    [System.IO.File]::ReadAllText($ValidationCapturePath)
+  } else { "" }
+  $failure = $null
+  try { & $Action } catch { $failure = $_.Exception.Message }
+  if ($null -eq $failure -or $failure -notmatch "Invalid Compose project name") {
+    throw "$CaseName did not reject the invalid Compose project name. Received: $failure"
+  }
+  if ([System.IO.File]::ReadAllText($mockArgumentsPath) -cne $beforeArguments -or
+      [System.IO.File]::ReadAllText($mockEventsPath) -cne $beforeEvents) {
+    throw "$CaseName invoked Docker before rejecting the invalid Compose project name."
+  }
+  $afterValidation = if ($ValidationCapturePath -and (Test-Path -LiteralPath $ValidationCapturePath -PathType Leaf)) {
+    [System.IO.File]::ReadAllText($ValidationCapturePath)
+  } else { "" }
+  if ($afterValidation -cne $beforeValidation) { throw "$CaseName invoked deployment validation before rejecting the invalid Compose project name." }
+  if ($OutputPath -and (Test-Path -LiteralPath $OutputPath)) { throw "$CaseName created backup output before rejecting the invalid Compose project name." }
+  Write-Host "PASS $CaseName rejects the invalid Compose project name before side effects"
 }
 
 function Assert-OnlyMaintenancePreflight([object[]]$Events) {
@@ -1169,15 +1204,17 @@ try {
     $env:REMOTEASSIST_TEST_ROLE_ENV_FILE = [System.IO.Path]::GetFullPath($temporaryDeployEnv)
     $env:REMOTEASSIST_TEST_ROLE_COMPOSE_FILE = [System.IO.Path]::GetFullPath($roleUpgradeComposePath)
     $env:REMOTEASSIST_TEST_ROLE_CAPTURE = $roleUpgradeCapturePath
-    $verifyDeployStub = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
+$verifyDeployStub = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $ErrorActionPreference = "Stop"
-$captured = @{ EnvFile = [System.IO.Path]::GetFullPath($EnvFile); ComposeFile = [System.IO.Path]::GetFullPath($ComposeFile) }
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+$captured = @{ EnvFile = [System.IO.Path]::GetFullPath($EnvFile); ComposeFile = [System.IO.Path]::GetFullPath($ComposeFile); ProjectNameSpecified = $projectNameSpecified; ProjectName = if ($projectNameSpecified) { $ProjectName } else { "" } }
 [System.IO.File]::WriteAllText($env:REMOTEASSIST_TEST_ROLE_CAPTURE, ($captured | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
 if ($captured.EnvFile -cne $env:REMOTEASSIST_TEST_ROLE_ENV_FILE -or $captured.ComposeFile -cne $env:REMOTEASSIST_TEST_ROLE_COMPOSE_FILE) { throw "Role upgrade passed different paths to deployment validation." }
 $docker = Get-Command docker.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$null = & $docker.Source compose --project-directory (Join-Path $projectRoot "deploy") --env-file $EnvFile -f $ComposeFile --profile maintenance config --format json
+$projectNameArguments = if ($projectNameSpecified) { @("--project-name", $ProjectName) } else { @() }
+$null = & $docker.Source compose --project-directory (Join-Path $projectRoot "deploy") --env-file $EnvFile -f $ComposeFile @projectNameArguments --profile maintenance config --format json
 if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $LASTEXITCODE)." }
 '@
     [System.IO.File]::WriteAllText((Join-Path $roleUpgradeScriptsPath "verify-deploy-config.ps1"), $verifyDeployStub, [System.Text.UTF8Encoding]::new($false))
@@ -1187,13 +1224,26 @@ if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $L
     if ($roleUpgradeValidationPaths.EnvFile -cne [System.IO.Path]::GetFullPath($temporaryDeployEnv) -or $roleUpgradeValidationPaths.ComposeFile -cne [System.IO.Path]::GetFullPath($roleUpgradeComposePath)) {
       throw "Role-upgrade deployment validation did not capture the selected env and Compose paths."
     }
+    if ($roleUpgradeValidationPaths.ProjectNameSpecified -or $roleUpgradeValidationPaths.ProjectName) {
+      throw "Role-upgrade deployment validation changed the default Compose project selection."
+    }
     $roleUpgradeEvents = @(Read-DockerMockEvents $mockEventsPath)
     Assert-RoleUpgradeComposeFlow $roleUpgradeEvents ([System.IO.Path]::GetFullPath($temporaryDeployEnv)) ([System.IO.Path]::GetFullPath($roleUpgradeComposePath))
+    $roleUpgradeProjectName = "ra-db-upgrade-test"
+    [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
+    & (Join-Path $roleUpgradeScriptsPath "upgrade-postgres-roles.ps1") -EnvFile $temporaryDeployEnv -ComposeFile $relativeRoleUpgradeComposePath -ProjectName $roleUpgradeProjectName
+    if ($LASTEXITCODE -ne 0) { throw "Existing-volume role upgrade rejected a valid explicit Compose project name." }
+    $roleUpgradeValidationPaths = Get-Content -LiteralPath $roleUpgradeCapturePath -Raw | ConvertFrom-Json
+    if (!$roleUpgradeValidationPaths.ProjectNameSpecified -or $roleUpgradeValidationPaths.ProjectName -cne $roleUpgradeProjectName) {
+      throw "Role-upgrade deployment validation did not receive the requested Compose project name."
+    }
+    $roleUpgradeEvents = @(Read-DockerMockEvents $mockEventsPath)
+    Assert-RoleUpgradeComposeFlow $roleUpgradeEvents ([System.IO.Path]::GetFullPath($temporaryDeployEnv)) ([System.IO.Path]::GetFullPath($roleUpgradeComposePath)) $roleUpgradeProjectName
     $beforeMissingRoleUpgrade = [System.IO.File]::ReadAllText($mockArgumentsPath)
     $missingRoleUpgradeCompose = Join-Path $fixtureDirectory "missing-role-upgrade-compose.yml"
     Assert-ThrowsContaining { & (Join-Path $PSScriptRoot "upgrade-postgres-roles.ps1") -EnvFile $temporaryDeployEnv -ComposeFile $missingRoleUpgradeCompose } "Docker Compose file not found"
     if ([System.IO.File]::ReadAllText($mockArgumentsPath) -cne $beforeMissingRoleUpgrade) { throw "Role-upgrade wrapper invoked Docker before rejecting the missing Compose file." }
-    Write-Host "PASS existing-volume role upgrade validates and applies the same custom Compose file through its ordered migration phases"
+    Write-Host "PASS existing-volume role upgrade preserves the default project and applies an explicit project name through validation and every ordered migration phase"
 
     function Assert-MaintenanceConfigurationRejected([string]$Name, [string]$ExpectedMessage, [string]$Mode = "") {
       $newOutputDirectory = Join-Path $fixtureDirectory "rejected-config-output"
@@ -1333,12 +1383,13 @@ if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $L
     $customBackupPath = Join-Path $fixtureDirectory "custom-config-backup.dump"
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "backup"
     [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
-    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $customBackupPath -EnvFile $relativeCustomEnvPath -ComposeFile $customComposePath
+    $customBackupProjectName = "ra-db-backup-test"
+    & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $customBackupPath -EnvFile $relativeCustomEnvPath -ComposeFile $customComposePath -ProjectName $customBackupProjectName
     if ($LASTEXITCODE -ne 0 -or !(Test-PostgreSqlCustomArchive $customBackupPath)) {
       throw "Backup wrapper rejected valid custom env and Compose paths."
     }
     $customBackupEvents = @(Read-DockerMockEvents $mockEventsPath)
-    Assert-MaintenanceComposePaths $customBackupEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom backup paths"
+    Assert-MaintenanceComposePaths $customBackupEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom backup paths" $customBackupProjectName
     Write-Host "PASS backup resolves a repository-relative env file and an absolute Compose file for validation and runtime target checks"
 
     $missingCopyPath = Join-Path $fixtureDirectory "missing-copy-backup.dump"
@@ -1804,11 +1855,12 @@ if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $L
     $env:REMOTEASSIST_TEST_DOCKER_MODE = "restore"
     [System.IO.File]::WriteAllLines($customEnvPath, $restoreSettings, [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText($mockEventsPath, "", [System.Text.UTF8Encoding]::new($false))
-    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" -EnvFile $customEnvPath -ComposeFile $relativeCustomComposePath
+    $customRestoreProjectName = "ra-db-restore-test"
+    & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" -EnvFile $customEnvPath -ComposeFile $relativeCustomComposePath -ProjectName $customRestoreProjectName
     if ($LASTEXITCODE -ne 0) { throw "Restore wrapper rejected valid absolute env and repository-relative Compose paths." }
     $customRestoreEvents = @(Read-DockerMockEvents $mockEventsPath)
     Assert-RestoreReachedPostgreSql $customRestoreEvents "Custom configuration paths"
-    Assert-MaintenanceComposePaths $customRestoreEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom restore paths"
+    Assert-MaintenanceComposePaths $customRestoreEvents ([System.IO.Path]::GetFullPath($customEnvPath)) ([System.IO.Path]::GetFullPath($customComposePath)) "Custom restore paths" $customRestoreProjectName
     Write-Host "PASS restore resolves an absolute env file and repository-relative Compose file for validation and runtime target checks"
 
     $restoreChecksum = (Get-FileHash -LiteralPath $restoreInput -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1842,6 +1894,22 @@ if ($LASTEXITCODE -ne 0) { throw "Mock Compose config validation failed (exit $L
       Assert-NoRestoreSideEffects @(Read-DockerMockEvents $mockEventsPath) $checksumCase.Name
     }
     Write-Host "PASS mismatching or malformed SHA-256 sidecar fails before Docker restore operations"
+
+    $invalidProjectNames = @("", " ", "Uppercase", "-leading", "with.dot")
+    for ($projectNameCase = 0; $projectNameCase -lt $invalidProjectNames.Count; $projectNameCase++) {
+      $invalidProjectName = $invalidProjectNames[$projectNameCase]
+      $projectNameLabel = if ([string]::IsNullOrEmpty($invalidProjectName)) { "empty" } elseif ($invalidProjectName -ceq " ") { "whitespace" } else { $invalidProjectName }
+      $invalidBackupOutput = Join-Path $fixtureDirectory "invalid-project-name-backup-$projectNameCase.dump"
+      Assert-InvalidMaintenanceProjectName "Backup project name '$projectNameLabel'" {
+        & (Join-Path $PSScriptRoot "backup-postgres.ps1") -Output $invalidBackupOutput -ProjectName $invalidProjectName
+      } $invalidBackupOutput
+      Assert-InvalidMaintenanceProjectName "Restore project name '$projectNameLabel'" {
+        & (Join-Path $PSScriptRoot "restore-postgres.ps1") -Input $restoreInput -DatabaseName "remoteassist_restore-v2" -ProjectName $invalidProjectName
+      }
+      Assert-InvalidMaintenanceProjectName "Role upgrade project name '$projectNameLabel'" {
+        & (Join-Path $roleUpgradeScriptsPath "upgrade-postgres-roles.ps1") -EnvFile $temporaryDeployEnv -ComposeFile $relativeRoleUpgradeComposePath -ProjectName $invalidProjectName
+      } "" $roleUpgradeCapturePath
+    }
   } finally {
     $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable("REMOTEASSIST_TEST_DOCKER_MODE", $previousMode, "Process")

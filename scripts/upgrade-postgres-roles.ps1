@@ -1,11 +1,16 @@
 param(
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string]$ProjectName
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   $EnvFile = Join-Path $root "deploy\.env"
 } elseif (!(Split-Path -IsAbsolute $EnvFile)) {
@@ -24,7 +29,9 @@ if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env f
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
 if (!$docker) { throw "Docker CLI was not found." }
 
-& (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $EnvFile -ComposeFile $ComposeFile
+$verifyArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+if ($projectNameSpecified) { $verifyArguments.ProjectName = $ProjectName }
+& (Join-Path $PSScriptRoot "verify-deploy-config.ps1") @verifyArguments
 if ($LASTEXITCODE -ne 0) { throw "Deployment configuration validation failed (exit $LASTEXITCODE)." }
 
 . (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
@@ -34,6 +41,7 @@ if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
 }
 
 $composeArguments = @("compose", "--env-file", $EnvFile, "-f", $ComposeFile)
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $signalingContainer = & $docker.Source @composeArguments ps --quiet signaling
 if ($LASTEXITCODE -ne 0) { throw "Could not inspect the Compose signaling service (exit $LASTEXITCODE)." }
 if ($signalingContainer) {

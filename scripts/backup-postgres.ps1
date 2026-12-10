@@ -1,8 +1,14 @@
 param(
   [string]$Output = "",
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string]$ProjectName
 )
+
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
 
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
@@ -33,6 +39,7 @@ if ($databaseTarget.DatabaseName -cne $databaseTarget.PostgresDatabase) {
   throw "Backup only targets the configured POSTGRES_DB. DATABASE_URL points elsewhere."
 }
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"), "--env-file", $envFile, "-f", $composeFile)
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $compose = Read-ComposeConfiguration $docker.Source $composeArguments
 Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose

@@ -20,6 +20,22 @@ The deployment checker reads `deploy/.env`, refuses template values, and runs Co
 .\scripts\verify-deploy-config.ps1
 ```
 
+### Compose project selection
+
+When several deployments share one Compose file or working directory, pass the same `-ProjectName` to each command so validation, service operations, backup, restore and upgrade target the same Compose project. The name must match `^[a-z0-9][a-z0-9_-]*$` (lowercase letters and digits, with hyphens or underscores after the first character). The verifier, status/logs/start/stop/restart helpers, PostgreSQL backup/restore, and upgrade scripts accept this option.
+
+If `-ProjectName` is omitted, the scripts do not add a Compose project-name override; Docker Compose keeps resolving the project as before, including `COMPOSE_PROJECT_NAME`, the Compose `name:` setting, and the existing project-directory behavior. For example, use one explicit name consistently for a staging deployment:
+
+```powershell
+$projectName = "staging_one"
+$envFile = ".\tenants\staging\.env"
+$composeFile = ".\tenants\staging\docker-compose.yml"
+.\scripts\verify-deploy-config.ps1 -EnvFile $envFile -ComposeFile $composeFile -ProjectName $projectName
+.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -ProjectName $projectName
+.\scripts\logs-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Service signaling -ProjectName $projectName
+.\scripts\backup-postgres.ps1 -EnvFile $envFile -ComposeFile $composeFile -Output .\staging-backup.dump -ProjectName $projectName
+```
+
 ## Domain and TLS
 
 The signaling container runs as an unprivileged user with a read-only root filesystem, no Linux capabilities, and no privilege escalation. Its temporary directory is an in-memory 64 MiB mount; it has a 512 MiB memory limit and a 128-process limit. These are single-instance starting limits. Monitor resource use during concurrent sign-ins and sessions before raising concurrency or changing the limits.

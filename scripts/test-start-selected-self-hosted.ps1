@@ -73,11 +73,12 @@ function Assert-EngineInfoCall([object[]]$Arguments, [string]$CaseName) {
   Assert-StartSelectedFixture (($Arguments.Count -eq 1) -and ($Arguments[0] -ceq "info")) "$CaseName did not run exactly the read-only Docker Engine info check."
 }
 
-function Assert-StartCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName) {
+function Assert-StartCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName, [object]$ExpectedProjectName = $null) {
   $expected = @(
-    "compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy),
-    "--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "start"
+    "compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy)
   )
+  if ($null -ne $ExpectedProjectName) { $expected += @("--project-name", $ExpectedProjectName) }
+  $expected += @("--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "start")
   $expected += @($ExpectedServices)
   Assert-StartSelectedFixture (($Arguments.Count -eq $expected.Count) -and [string]::Join("`n", $Arguments) -ceq [string]::Join("`n", $expected)) "$CaseName issued an unexpected Docker command. Expected: $($expected -join ' | '); received: $($Arguments -join ' | ')."
   Assert-StartSelectedFixture ($Arguments -contains "start") "$CaseName did not use Compose start."
@@ -86,10 +87,10 @@ function Assert-StartCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [st
   }
 }
 
-function Assert-PreflightThenStart([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName) {
+function Assert-PreflightThenStart([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName, [object]$ExpectedProjectName = $null) {
   Assert-StartSelectedFixture ($Calls.Count -eq 2) "$CaseName must invoke Docker info once and Compose start once."
   Assert-EngineInfoCall @($Calls[0].arguments) $CaseName
-  Assert-StartCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName
+  Assert-StartCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName $ExpectedProjectName
 }
 
 function Assert-EngineFailure($Result, [string]$CaseName) {
@@ -105,7 +106,7 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
   $verifierSource = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT
 '@
   [System.IO.File]::WriteAllText($verifyFixture, $verifierSource, [System.Text.UTF8Encoding]::new($false))
@@ -129,10 +130,11 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_
   $selectedResult = Invoke-StartSelectedFixture -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
     ComposeFile = "deploy\operator deployment\compose override.yml"
+    ProjectName = "tenant_one"
     Service = $selectedServices
   }
   Assert-StartSelectedFixture ($null -eq $selectedResult.Failure) "Starting selected services failed unexpectedly: $($selectedResult.Failure.Exception.Message)"
-  Assert-PreflightThenStart $selectedResult.Calls $customEnvPath $customComposePath $selectedServices "Selected services with custom paths"
+  Assert-PreflightThenStart $selectedResult.Calls $customEnvPath $customComposePath $selectedServices "Selected services with custom paths" "tenant_one"
   Write-Host "PASS selected services and custom paths reach one Compose start after Engine preflight"
 
   foreach ($invalidCase in @(
@@ -148,6 +150,18 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_
     Assert-StartSelectedFixture ($invalidResult.Calls.Count -eq 0) "Docker was invoked before rejecting $($invalidCase.Name)."
   }
   Write-Host "PASS missing, empty, blank, duplicate, unsupported, and migration services fail before Docker"
+
+  foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
+    $invalidProjectResult = Invoke-StartSelectedFixture -Parameters @{ Service = @("postgres"); ProjectName = $invalidProjectName }
+    Assert-StartSelectedFixture ($null -ne $invalidProjectResult.Failure) "Invalid Compose project name '$invalidProjectName' was accepted."
+    Assert-StartSelectedFixture ($invalidProjectResult.Calls.Count -eq 0) "Docker was invoked before rejecting project name '$invalidProjectName'."
+  }
+  Write-Host "PASS invalid Compose project names fail before Docker"
+
+  $secondProjectResult = Invoke-StartSelectedFixture -Parameters @{ Service = @("caddy"); ProjectName = "tenant_two" }
+  Assert-StartSelectedFixture ($null -eq $secondProjectResult.Failure) "A second explicit project name failed unexpectedly."
+  Assert-PreflightThenStart $secondProjectResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("caddy") "Second Compose project" "tenant_two"
+  Write-Host "PASS a second project name targets a separate Compose project"
 
   foreach ($missingCase in @(
     @{ Name = "env file"; Parameter = "EnvFile"; Path = (Join-Path $fixtureDeploy "missing.env") },

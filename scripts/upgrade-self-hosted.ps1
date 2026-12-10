@@ -3,12 +3,17 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [Alias("Output")]
-  [string]$BackupPath = ""
+  [string]$BackupPath = "",
+  [string]$ProjectName
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -43,14 +48,18 @@ foreach ($scriptPath in @($verifier, $backupScript, $rolePreflightPath)) {
 
 Write-Host "Validating deployment configuration..."
 try {
-  & $verifier -EnvFile $EnvFile -ComposeFile $ComposeFile *> $null
+  $verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+  if ($projectNameSpecified) { $verifierArguments.ProjectName = $ProjectName }
+  & $verifier @verifierArguments *> $null
 } catch {
   throw "Deployment configuration validation failed. No backup or service changes were attempted; fix the selected deployment configuration and retry."
 }
 
 Write-Host "Creating and verifying PostgreSQL backup..."
 try {
-  & $backupScript -Output $BackupPath -EnvFile $EnvFile -ComposeFile $ComposeFile *> $null
+  $backupArguments = @{ Output = $BackupPath; EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+  if ($projectNameSpecified) { $backupArguments.ProjectName = $ProjectName }
+  & $backupScript @backupArguments *> $null
 } catch {
   throw "PostgreSQL backup failed. Signaling was not stopped; check PostgreSQL health, backup destination permissions, and available disk space, then retry."
 }
@@ -65,6 +74,7 @@ $roleComposePrefix = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile
 )
+if ($projectNameSpecified) { $roleComposePrefix += @("--project-name", $ProjectName) }
 $roleArguments = $roleComposePrefix + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
 try {
   $roleCheckOutput = @(& $dockerPath @roleArguments 2>$null)
@@ -77,7 +87,9 @@ if ($roleCheckExitCode -ne 0 -or $roleCheckOutput.Count -ne 1) {
 }
 $roleCheckResult = [string]$roleCheckOutput[0]
 if ($roleCheckResult -ceq "remoteassist_roles_missing") {
-  throw "The existing PostgreSQL volume is missing a configured migration or runtime role. No build or service changes were attempted. Follow the existing-volume upgrade procedure in docs/public-server-deployment.md, then rerun this upgrade with the same -EnvFile and -ComposeFile."
+  $sameDeploymentHint = "the same -EnvFile and -ComposeFile"
+  if ($projectNameSpecified) { $sameDeploymentHint += " and -ProjectName '$ProjectName'" }
+  throw "The existing PostgreSQL volume is missing a configured migration or runtime role. No build or service changes were attempted. Follow the existing-volume upgrade procedure in docs/public-server-deployment.md, then rerun this upgrade with $sameDeploymentHint."
 }
 if ($roleCheckResult -ceq "remoteassist_migration_credentials_invalid") {
   throw "The configured migration database role could not connect. No build or service changes were attempted. Check MIGRATION_DB_USER and MIGRATION_DB_PASSWORD, then retry."
@@ -96,6 +108,7 @@ $composePrefix = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile
 )
+if ($projectNameSpecified) { $composePrefix += @("--project-name", $ProjectName) }
 
 function Invoke-ComposeStage([string]$Name, [string[]]$Arguments, [string]$FailureHint) {
   Write-Host "$Name..."

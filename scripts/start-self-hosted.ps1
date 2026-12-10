@@ -1,13 +1,18 @@
 [CmdletBinding()]
 param(
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string]$ProjectName
 )
 
 $ErrorActionPreference = "Stop"
 # Preserve Docker's exit code while keeping the same checks in PowerShell 7 and Windows PowerShell.
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -25,7 +30,9 @@ if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compo
 if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
-& $verifier -EnvFile $EnvFile -ComposeFile $ComposeFile
+$verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+if ($projectNameSpecified) { $verifierArguments.ProjectName = $ProjectName }
+& $verifier @verifierArguments
 $validationExitCode = $LASTEXITCODE
 if ($validationExitCode -ne 0) { throw "Deployment configuration validation failed (exit $validationExitCode)." }
 
@@ -44,6 +51,7 @@ $composeBase = @(
   "compose", "--project-directory", (Join-Path $root "deploy"),
   "--env-file", $EnvFile, "-f", $ComposeFile
 )
+if ($projectNameSpecified) { $composeBase += @("--project-name", $ProjectName) }
 $rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"
 if (!(Test-Path -LiteralPath $rolePreflightPath -PathType Leaf)) { throw "PostgreSQL role preflight helper not found: $rolePreflightPath" }
 . $rolePreflightPath
@@ -98,6 +106,10 @@ foreach ($phase in $phases) {
         $EnvFile.Replace("'", "''"),
         $ComposeFile.Replace("'", "''")
       )
+      if ($projectNameSpecified) {
+        $escapedProjectName = $ProjectName.Replace("'", "''")
+        $upgradeCommand += " -ProjectName '$escapedProjectName'"
+      }
       Stop-StartupFailure "The existing PostgreSQL volume is missing a configured migration or runtime role. Back up the database, then follow the existing-volume upgrade procedure in docs/public-server-deployment.md. To use this deployment's configuration, run: $upgradeCommand. This preflight made no database changes."
     }
     if ($roleCheckResult -ceq "remoteassist_migration_credentials_invalid") {

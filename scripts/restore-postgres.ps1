@@ -5,8 +5,14 @@ param(
   [switch]$ValidateOnly,
   [string]$DatabaseName = "",
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string]$ProjectName
 )
+
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
+}
 
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
@@ -148,6 +154,7 @@ if ([string]::IsNullOrWhiteSpace($DatabaseName) -or [System.Text.Encoding]::UTF8
 }
 
 $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile)
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $compose = Read-ComposeConfiguration $docker.Source $composeArguments
 Assert-ComposeDatabaseSettings $compose (Read-DeploymentSettings $envFile)
 $runtimeTargets = Assert-ComposeRuntimeDatabaseSettings $docker.Source $composeArguments $compose

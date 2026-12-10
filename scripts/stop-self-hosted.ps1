@@ -2,12 +2,17 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
+  [string]$ProjectName,
   [string[]]$Service = @()
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
+}
 $allowedServices = @("postgres", "signaling", "coturn", "caddy")
 $selectedServices = @()
 $seenServices = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -44,10 +49,9 @@ if (!$dockerEngineAvailable) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
-$composeArguments = @(
-  "compose", "--project-directory", (Join-Path $root "deploy"),
-  "--env-file", $EnvFile, "-f", $ComposeFile, "stop"
-)
+$composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
+$composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "stop")
 if ($selectedServices.Count -gt 0) { $composeArguments += $selectedServices }
 try {
   docker @composeArguments

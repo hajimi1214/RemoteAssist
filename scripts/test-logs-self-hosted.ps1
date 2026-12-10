@@ -78,7 +78,8 @@ function Assert-LogsCommand(
   [bool]$ExpectedFollow,
   [string[]]$ExpectedServices,
   [string]$CaseName,
-  [object]$ExpectedSince = $null
+  [object]$ExpectedSince = $null,
+  [object]$ExpectedProjectName = $null
 ) {
   Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
@@ -90,6 +91,12 @@ function Assert-LogsCommand(
   }
   Assert-LogsFixture ($logsPositions.Count -eq 1) "$CaseName must issue exactly one Compose logs operation."
   $logsIndex = [int]$logsPositions[0]
+  $projectNameIndex = [Array]::IndexOf([object[]]$Arguments, "--project-name")
+  if ($null -eq $ExpectedProjectName) {
+    Assert-LogsFixture ($projectNameIndex -eq -1) "$CaseName unexpectedly overrode the Compose project name."
+  } else {
+    Assert-LogsFixture ($projectNameIndex -ge 0 -and $projectNameIndex + 1 -lt $logsIndex -and $Arguments[$projectNameIndex + 1] -ceq $ExpectedProjectName) "$CaseName did not select the expected Compose project before logs."
+  }
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--tail" $CaseName) -ceq $ExpectedTail) "$CaseName did not pass the requested log tail count."
   Assert-LogsFixture ((@($Arguments | Where-Object { [string]$_ -ceq "--follow" }).Count -eq [int]$ExpectedFollow)) "$CaseName used the wrong follow-mode setting."
 
@@ -150,9 +157,9 @@ function global:docker {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
-  $verifierSource = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
-$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }
+$verifierSource = @'
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
+$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile; projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
 [System.IO.File]::AppendAllText(
   $env:REMOTEASSIST_LOGS_SELF_HOSTED_LOG,
   (ConvertTo-Json -InputObject $record -Compress -Depth 4) + [Environment]::NewLine,
@@ -192,6 +199,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   $customResult = Invoke-LogsFixture -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
     ComposeFile = "deploy\operator deployment\compose override.yml"
+    ProjectName = "tenant_one"
     Service = @("signaling", "coturn")
     Tail = 37
     Follow = $true
@@ -199,14 +207,14 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   Assert-LogsFixture ($null -eq $customResult.Failure) "Custom-path followed logs failed unexpectedly."
   Assert-LogsFixture (($customResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Custom logs issued an unexpected Docker operation."
   $customVerifier = @($customResult.Calls | Where-Object kind -CEQ "verify")
-  Assert-LogsFixture ($customVerifier.Count -eq 1 -and $customVerifier[0].envFile -ceq $customEnvPath -and $customVerifier[0].composeFile -ceq $customComposePath) "The selected custom paths were not passed unchanged through path resolution to config validation."
+  Assert-LogsFixture ($customVerifier.Count -eq 1 -and $customVerifier[0].envFile -ceq $customEnvPath -and $customVerifier[0].composeFile -ceq $customComposePath -and $customVerifier[0].projectNameSpecified -and $customVerifier[0].projectName -ceq "tenant_one") "The selected custom paths and project name were not passed through config validation."
   $customCall = @($customResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
   Assert-LogsFixture ($customCall.Count -eq 1) "Custom invocation did not issue exactly one logs operation."
-  Assert-LogsCommand @($customCall[0].arguments) $customEnvPath $customComposePath "37" $true @("signaling", "coturn") "Custom followed logs"
+  Assert-LogsCommand @($customCall[0].arguments) $customEnvPath $customComposePath "37" $true @("signaling", "coturn") "Custom followed logs" $null "tenant_one"
   Write-Host "PASS custom paths, service filters, tail count, and follow mode reach Compose"
 
   foreach ($sinceCase in @(
-    @{ Name = "without follow"; Parameters = @{ Since = "30m" }; Follow = $false },
+    @{ Name = "without follow"; Parameters = @{ Since = "30m"; ProjectName = "tenant_two" }; Follow = $false },
     @{ Name = "with follow"; Parameters = @{ Since = "30m"; Follow = $true }; Follow = $true }
   )) {
     $sinceResult = Invoke-LogsFixture -Parameters $sinceCase.Parameters
@@ -214,7 +222,8 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     Assert-LogsFixture (($sinceResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "-Since $($sinceCase.Name) must still validate config and preflight Docker before one Compose logs call."
     $sinceCall = @($sinceResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
     Assert-LogsFixture ($sinceCall.Count -eq 1) "-Since $($sinceCase.Name) did not issue exactly one Compose logs operation."
-    Assert-LogsCommand @($sinceCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $sinceCase.Follow @() "Logs -Since $($sinceCase.Name)" "30m"
+    $expectedProjectName = if ($sinceCase.Parameters.ContainsKey("ProjectName")) { "tenant_two" } else { $null }
+    Assert-LogsCommand @($sinceCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $sinceCase.Follow @() "Logs -Since $($sinceCase.Name)" "30m" $expectedProjectName
     Write-Host "PASS -Since 30m reaches the single Compose invocation $($sinceCase.Name)"
   }
 
@@ -231,6 +240,13 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     Assert-LogsFixture ($invalidResult.Calls.Count -eq 0) "Docker was called for invalid -Since '$($invalidSince.Value)' ($($invalidSince.Name))."
     Write-Host "PASS invalid -Since $($invalidSince.Name) fails before Docker"
   }
+
+  foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
+    $invalidResult = Invoke-LogsFixture -Parameters @{ ProjectName = $invalidProjectName }
+    Assert-LogsFixture ($null -ne $invalidResult.Failure) "Invalid Compose project name '$invalidProjectName' was accepted."
+    Assert-LogsFixture ($invalidResult.Calls.Count -eq 0) "Docker or config validation was invoked before rejecting project name '$invalidProjectName'."
+  }
+  Write-Host "PASS invalid Compose project names fail before verifier or Docker"
 
   foreach ($missingCase in @(
     @{ Name = "env file"; Parameters = @{ EnvFile = (Join-Path $fixtureDeploy "missing.env") } },

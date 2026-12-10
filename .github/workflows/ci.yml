@@ -233,6 +233,8 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-start-self-hosted.ps1
         shell: pwsh
+      - run: .\scripts\test-status-self-hosted.ps1
+        shell: pwsh
       - run: ./scripts/test-stop-self-hosted.ps1
         shell: pwsh
       - run: .\scripts\test-restart-self-hosted.ps1

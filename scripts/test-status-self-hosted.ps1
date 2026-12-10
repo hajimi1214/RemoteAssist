@@ -186,10 +186,17 @@ function Get-StatusFixturePhase($Call) {
   return "unexpected"
 }
 
-function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName) {
+function Assert-StatusQuery([object[]]$Arguments, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [object]$ExpectedProjectName = $null) {
   Assert-StatusFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not use Docker Compose."
   Assert-StatusFixture (($Arguments -contains "--env-file") -and ($Arguments -contains $ExpectedEnvFile)) "$CaseName did not pass the validated env file to Compose."
   Assert-StatusFixture (($Arguments -contains "-f") -and ($Arguments -contains $ExpectedComposeFile)) "$CaseName did not pass the validated Compose file to Compose."
+  $projectNameIndex = [Array]::IndexOf([object[]]$Arguments, "--project-name")
+  $statusIndex = [Array]::IndexOf([object[]]$Arguments, "ps")
+  if ($null -eq $ExpectedProjectName) {
+    Assert-StatusFixture ($projectNameIndex -eq -1) "$CaseName unexpectedly overrode the Compose project name."
+  } else {
+    Assert-StatusFixture ($projectNameIndex -ge 0 -and $projectNameIndex + 1 -lt $statusIndex -and $Arguments[$projectNameIndex + 1] -ceq $ExpectedProjectName) "$CaseName did not select the expected Compose project before ps."
+  }
   Assert-StatusFixture ($Arguments -contains "ps") "$CaseName did not query Compose service status."
   Assert-StatusFixture ($Arguments -contains "--all") "$CaseName omitted stopped containers from the read-only status query."
   Assert-StatusFixture (($Arguments -contains "--format") -and ($Arguments -contains "json")) "$CaseName did not request structured JSON status output."
@@ -301,8 +308,8 @@ exit 0
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET = $secret
 
   $verifierSource = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
-$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
+$record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile; projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
 [System.IO.File]::AppendAllText($env:REMOTEASSIST_STATUS_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject $record -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 Write-Output "validator diagnostic $env:REMOTEASSIST_STATUS_SELF_HOSTED_SECRET"
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
@@ -324,16 +331,17 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $statusResult = Invoke-StatusFixture -ComposeJson $statusJson -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
     ComposeFile = "deploy\operator deployment\compose override.yml"
+    ProjectName = "tenant_one"
   }
   Assert-StatusFixture ($null -eq $statusResult.Failure) "A valid status query failed unexpectedly: $($statusResult.Failure.Exception.Message)"
   Assert-StatusFixture (($statusResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr") "Status phases must validate config, probe Docker Engine, then query Compose exactly in order."
   $validatedEnv = [System.IO.Path]::GetFullPath($customEnv)
   $validatedCompose = [System.IO.Path]::GetFullPath($customCompose)
   $verifierCall = @($statusResult.Calls | Where-Object kind -CEQ "verify")
-  Assert-StatusFixture ($verifierCall.Count -eq 1 -and $verifierCall[0].envFile -ceq $validatedEnv -and $verifierCall[0].composeFile -ceq $validatedCompose) "The validator did not receive the resolved custom paths."
+  Assert-StatusFixture ($verifierCall.Count -eq 1 -and $verifierCall[0].envFile -ceq $validatedEnv -and $verifierCall[0].composeFile -ceq $validatedCompose -and $verifierCall[0].projectNameSpecified -and $verifierCall[0].projectName -ceq "tenant_one") "The validator did not receive the resolved custom paths and selected project name."
   $statusCall = @($statusResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($statusCall.Count -eq 1) "The entry point did not issue exactly one status query."
-  Assert-StatusQuery @($statusCall[0].arguments) $validatedEnv $validatedCompose "Custom-path status query"
+  Assert-StatusQuery @($statusCall[0].arguments) $validatedEnv $validatedCompose "Custom-path status query" "tenant_one"
   $transcript = Get-StatusFixtureTranscript $statusResult
   foreach ($expected in @("postgres", "signaling", "coturn", "running", "healthy", "unhealthy", "exited")) {
     Assert-StatusFixture ($transcript -match [regex]::Escape($expected)) "Service status output omitted '$expected'."
@@ -363,6 +371,21 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $defaultStatusCall = @($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
   Assert-StatusFixture ($defaultStatusCall.Count -eq 1) "The default entry point did not issue exactly one status query."
   Assert-StatusQuery @($defaultStatusCall[0].arguments) $defaultEnvPath $defaultComposePath "Default-path status query"
+
+  foreach ($invalidProjectName in @("", " ", "TenantOne", "tenant.one", "-tenant")) {
+    $invalidProjectResult = Invoke-StatusFixture -Parameters @{ ProjectName = $invalidProjectName }
+    Assert-StatusFixture ($null -ne $invalidProjectResult.Failure) "Invalid Compose project name '$invalidProjectName' was accepted."
+    Assert-StatusFixture ($invalidProjectResult.Calls.Count -eq 0) "Docker or config validation was invoked before rejecting project name '$invalidProjectName'."
+  }
+  Write-Host "PASS invalid Compose project names fail before verifier or Docker"
+
+  $secondProjectResult = Invoke-StatusFixture -ComposeJson $statusJson -Parameters @{ ProjectName = "tenant_two" }
+  Assert-StatusFixture ($null -eq $secondProjectResult.Failure) "A second explicit project name failed unexpectedly."
+  $secondVerifier = @($secondProjectResult.Calls | Where-Object kind -CEQ "verify")
+  $secondStatus = @($secondProjectResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+  Assert-StatusFixture ($secondVerifier.Count -eq 1 -and $secondVerifier[0].projectNameSpecified -and $secondVerifier[0].projectName -ceq "tenant_two") "The second project name did not reach config validation."
+  Assert-StatusQuery @($secondStatus[0].arguments) $defaultEnvPath $defaultComposePath "Second Compose project" "tenant_two"
+  Write-Host "PASS a second project name selects a separate Compose status project"
   Write-Host "PASS default paths reach validation and the read-only status query"
 
   $engineFailure = Invoke-StatusFixture -EngineExit 19

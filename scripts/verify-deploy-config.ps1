@@ -1,9 +1,14 @@
 param(
   [string]$EnvFile = "",
-  [string]$ComposeFile = ""
+  [string]$ComposeFile = "",
+  [string]$ProjectName
 )
 
 $ErrorActionPreference = "Stop"
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
+}
 . (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
@@ -283,6 +288,7 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
 # Inspect the effective config in memory: Compose environment overrides must not
 # silently point the advertised EIP/UDP range somewhere other than the verified file.
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"), "--env-file", $EnvFile, "-f", $composeFile)
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $compose = Read-ComposeConfiguration "docker" $composeArguments
 Assert-ComposeDatabaseSettings $compose $values
 $postgresRoleHookTarget = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"

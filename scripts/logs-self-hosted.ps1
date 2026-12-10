@@ -2,6 +2,7 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
+  [string]$ProjectName,
   [string[]]$Service = @(),
   [ValidateRange(1, 2147483647)]
   [int]$Tail = 200,
@@ -12,6 +13,10 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+$projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
+  throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
+}
 $sinceSpecified = $PSBoundParameters.ContainsKey("Since")
 if ($sinceSpecified -and $Since -notmatch '^0*[1-9][0-9]*[smh]$') {
   throw "Invalid log time range. Use a positive integer followed by s, m, or h (for example, 30m)."
@@ -40,7 +45,9 @@ foreach ($serviceName in $Service) {
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 try {
   # Rendered Compose output can contain secrets, so validate it without displaying it.
-  $null = @(& $verifier -EnvFile $EnvFile -ComposeFile $ComposeFile *>&1)
+  $verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+  if ($projectNameSpecified) { $verifierArguments.ProjectName = $ProjectName }
+  $null = @(& $verifier @verifierArguments *>&1)
   $validationExitCode = $LASTEXITCODE
 } catch {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
@@ -60,11 +67,9 @@ if (!$dockerEngineAvailable) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
-$composeArguments = @(
-  "compose", "--project-directory", (Join-Path $root "deploy"),
-  "--env-file", $EnvFile, "-f", $ComposeFile,
-  "logs", "--tail", [string]$Tail
-)
+$composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
+if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
+$composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "logs", "--tail", [string]$Tail)
 if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
 if ($Follow) { $composeArguments += "--follow" }
 $composeArguments += $Service
