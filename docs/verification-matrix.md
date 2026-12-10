@@ -1,5 +1,12 @@
 # Verification Matrix
 
+## 2026-12-11 self-hosted environment-file ACL and LAN host JSON
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Restrict a newly generated Windows `.env` file to the current user before writing secrets | **AUTOMATED — PowerShell 7 fixture 6/6 PASS; initializer smoke PASS on Windows PowerShell 5.1 and PowerShell 7** | The initializer creates an empty file, removes inherited ACL entries with `icacls`, grants the current SID read/write, verifies the protected DACL, then writes generated secrets. On ACL failure it removes the new file; existing files are still refused. The empty file briefly exists with inherited permissions while the ACL is restricted. The Unix `0600` path and Docker Desktop bind-mount access were not exercised in this run. |
+| Read local LAN host diagnostics as JSON | **AUTOMATED — `scripts/test-check-lan-host.ps1` 13 assertion groups PASS on PowerShell 7** | `-Json` emits selected HTTPS/download ports, active network and firewall profiles, listeners/processes, matching enabled inbound-rule summaries, warnings, and `remoteReachabilityVerified: false`. Missing listeners and loopback-only HTTPS produce `WARNING`; query failures produce sanitized `ERROR` JSON and nonzero exit. The check is read-only. Synthetic system responses do not verify actual Windows firewall state or reachability from a second PC. |
+
 ## 2026-12-10 device-list refresh error recovery
 
 | Area | Status | Evidence and limits |

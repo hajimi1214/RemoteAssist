@@ -198,7 +198,16 @@ If no firewall prompt appears, inspect the host before changing any rules. A mis
 pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $LanDownloadPort
 ```
 
-`-HttpsPort` defaults to 8443. Omit `-DownloadPort` when the optional download server is not running. The report reads active network and firewall profiles, selected TCP listeners and their process names, plus enabled inbound rules with their action, profile, protocol and remote-address scope. It flags a missing listener and HTTPS bound only to loopback; a port range is shown as a candidate whose overlap needs manual review. The script does not change firewall rules, profiles or services. A healthy local report does not prove LAN reachability; test from the second PC. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
+`-HttpsPort` defaults to 8443. Omit `-DownloadPort` when the optional download server is not running. The report reads active network and firewall profiles, selected TCP listeners and their process names, plus enabled inbound rules with their action, profile, protocol and remote-address scope. It flags a missing listener and HTTPS bound only to loopback; a port range is shown as a candidate whose overlap needs manual review. The script does not change firewall rules, profiles or services. A healthy local report does not prove LAN reachability; test from the second PC.
+
+For scripts and monitoring, add `-Json` to get a single structured local report:
+
+```powershell
+pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $LanDownloadPort -Json |
+  ConvertFrom-Json | Format-List
+```
+
+The JSON includes the selected ports, active network/firewall profiles, listener endpoints and matching enabled inbound-rule summaries. `status` is `OK` or `WARNING` when queries complete; no listener or loopback-only HTTPS adds a warning. A query failure emits an `ERROR` JSON object and exits nonzero. `remoteReachabilityVerified` is always `false`: this script only observes the local computer and never changes firewall rules or services. Test actual access from the second PC separately. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
 
 ```powershell
 # 8080 is only for the disposable insecure-HTTP test route below.
