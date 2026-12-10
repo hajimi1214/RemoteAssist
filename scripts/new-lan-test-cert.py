@@ -27,9 +27,11 @@ def private_ipv4(value: str) -> ipaddress.IPv4Address:
     return address
 
 
-def generate(address: ipaddress.IPv4Address, directory: Path, days: int) -> dict[str, str]:
+def generate(address: ipaddress.IPv4Address, directory: Path, days: int, crl_port: int = 8090) -> dict[str, str]:
     if not 1 <= days <= 7:
         raise ValueError("certificate lifetime must be between 1 and 7 days")
+    if not 1024 <= crl_port <= 65535:
+        raise ValueError("CRL download port must be between 1024 and 65535")
     # Never replace a CA that may already be trusted by a test client.
     if directory.exists():
         raise FileExistsError(directory)
@@ -62,7 +64,7 @@ def generate(address: ipaddress.IPv4Address, directory: Path, days: int) -> dict
               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
               .add_extension(x509.CRLDistributionPoints([
                   x509.DistributionPoint(
-                      full_name=[x509.UniformResourceIdentifier(f"http://{address}:8090/lan-ca.crl")],
+                      full_name=[x509.UniformResourceIdentifier(f"http://{address}:{crl_port}/lan-ca.crl")],
                       relative_name=None,
                       reasons=None,
                       crl_issuer=None,
@@ -161,9 +163,10 @@ def main() -> None:
     parser.add_argument("ip", type=private_ipv4)
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[1] / ".local" / "lan-test")
     parser.add_argument("--days", type=int, default=2)
+    parser.add_argument("--crl-port", type=int, default=8090)
     args = parser.parse_args()
     try:
-        result = generate(args.ip, args.out.resolve(), args.days)
+        result = generate(args.ip, args.out.resolve(), args.days, args.crl_port)
     except (ValueError, FileExistsError) as error:
         parser.error(str(error))
     print(json.dumps({"status": "generated", "directory": str(args.out.resolve()), **result}, ensure_ascii=False))

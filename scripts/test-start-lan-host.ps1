@@ -102,6 +102,29 @@ try {
   Assert-LanFixture ($startSource.Contains('[System.Net.WebUtility]::HtmlEncode')) "Dynamic landing-page values are not HTML encoded before writing the share page."
   Write-Host "PASS LAN host wrapper writes an escaped index and retains the exact public-file allowlist"
 
+  Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)\[ValidateRange\(1024,\s*65535\)\]\s*\[int\]\$DownloadPort\s*=\s*8090')) "The LAN download port must default to 8090 and accept only valid TCP ports."
+  Assert-LanFixture ($startSource.Contains('$Port -eq $DownloadPort')) "The LAN host must reject a download port that conflicts with HTTPS signaling."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)Assert-TcpPortAvailable\s+\$parsedAddress\s+\$DownloadPort')) "The custom download port is not preflighted before local output is created."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)new-lan-test-cert\.py.*?--crl-port\s+\$DownloadPort')) "The selected download port is not passed to certificate generation for its CRL URL."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)-m\s+http\.server\s+\$DownloadPort') -and [regex]::IsMatch($startSource, '(?is)Get-NetTCPConnection.*?-LocalPort\s+\$downloadPort')) "The download server and readiness check do not share the selected port."
+  Assert-LanFixture ([regex]::IsMatch($startSource, '(?is)Public installer:\s+http://\$\{Address\}:\$DownloadPort/')) "The printed installer URL does not use the selected download port."
+  Write-Host "PASS one configurable download port reaches CRL certificate generation, HTTP listening, readiness checks, and the printed URL"
+
+  $conflictingPort = 19090
+  $message = Invoke-LanPreflight $testAddress @{ Port = $conflictingPort; DownloadPort = $conflictingPort }
+  Assert-LanFixture ($message -like "*signaling port and LAN download port must differ*") "Equal HTTPS and download ports were not rejected before startup."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "An HTTPS/download port conflict created local output."
+  Write-Host "PASS an HTTPS/download port conflict is rejected before local output"
+
+  foreach ($downloadPort in @(1023, 65536)) {
+    try { & $fixtureScript -Address $testAddress -DownloadPort $downloadPort *> $null; throw "The LAN host accepted invalid download port $downloadPort." } catch {
+      if ($_.Exception.Message -like "The LAN host accepted invalid download port*") { throw }
+      Assert-LanFixture ($_.Exception.Message -match "DownloadPort|range|ValidateRange|65535|1024") "Download port $downloadPort failed for an unexpected reason."
+    }
+    Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Download port $downloadPort validation created local output."
+  }
+  Write-Host "PASS download ports outside 1024-65535 are rejected before local output"
+
   $message = Invoke-LanPreflight "not-an-ip"
   Assert-LanFixture ($message -like "*canonical IPv4*") "Malformed addresses were not rejected by the IPv4 preflight."
   Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Malformed address validation created local output."
@@ -135,15 +158,16 @@ try {
   }
   Write-Host "PASS certificate lifetimes outside 1-7 days are rejected before local output"
 
-  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($testAddress), 8090)
+  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($testAddress), 0)
   try { $listener.Start() } catch {
     $listener = $null
-    Write-Host "INFO TCP 8090 was already occupied; the fixture will verify that the script rejects that collision without stopping the owner."
+    throw "Could not allocate an ephemeral TCP port for the download collision fixture."
   }
-  $message = Invoke-LanPreflight $testAddress
-  Assert-LanFixture ($message -like "*TCP port 8090 is unavailable*") "An occupied CRL download port was not rejected."
-  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Port collision validation created local output."
-  Write-Host "PASS fixed CRL port collision is rejected without local output"
+  $occupiedDownloadPort = [int]$listener.LocalEndpoint.Port
+  $message = Invoke-LanPreflight $testAddress @{ DownloadPort = $occupiedDownloadPort }
+  Assert-LanFixture ($message -like "*TCP port $occupiedDownloadPort is unavailable*") "The selected occupied download port was not rejected."
+  Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Download port collision validation created local output."
+  Write-Host "PASS an occupied custom download port is rejected without local output"
   if ($listener) { $listener.Stop(); $listener = $null }
 
   foreach ($mode in @("certificate", "share")) {

@@ -27,6 +27,7 @@ Set the actual host address in a local PowerShell variable, for example:
 
 ```powershell
 $LanHostAddress = Read-Host "Enter the current private IPv4 address assigned to this PC"
+$LanDownloadPort = 8090
 ```
 
 ## Start an isolated local signaling service
@@ -36,12 +37,12 @@ $LanHostAddress = Read-Host "Enter the current private IPv4 address assigned to 
 From the repository root, start the LAN host with the current RFC1918 IPv4 address assigned to this PC:
 
 ```powershell
-.\scripts\start-lan-host.ps1 -Address $LanHostAddress
+.\scripts\start-lan-host.ps1 -Address $LanHostAddress -DownloadPort $LanDownloadPort
 ```
 
-The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL on port `8090`, the CA SHA-256 fingerprint, and the installer SHA-256. To choose another HTTPS port or certificate lifetime (one to seven days), use `-Port` or `-CertificateDays`; the CRL download port remains `8090`.
+The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL, the CA SHA-256 fingerprint, and the installer SHA-256. The HTTP download server and the certificate's CRL URL use `-DownloadPort` (default `8090`); choose a different value if that port is occupied. The download port must differ from the HTTPS signaling `-Port`. For example, use `-DownloadPort 8091` to move the download server and certificate CRL endpoint together. `-Port` selects the HTTPS signaling port, and `-CertificateDays` selects certificate lifetime (one to seven days).
 
-After the host starts, open `http://<LAN IPv4>:8090/` on the controller to find the installer and public certificate downloads with the setup steps. The HTTP endpoint serves this entry page and only the installer, its checksum, `ca.cert.cer`, the public manifest, and `lan-ca.crl`; it does not carry signaling, credentials, or screen/input data.
+After the host starts, open the printed HTTP download URL on the controller to find the installer and public certificate downloads with the setup steps. The HTTP endpoint serves this entry page and only the installer, its checksum, `ca.cert.cer`, the public manifest, and `lan-ca.crl`; it does not carry signaling, credentials, or screen/input data.
 
 Before running the installer or trusting the CA, compare the installer SHA-256 and CA SHA-256 fingerprint with values the host shares through a separate trusted channel. The HTTP page and its same-origin manifest do not authenticate these files. Import the CA manually into each test user's **CurrentUser → Trusted Root Certification Authorities** store, as described below. The script does not install trust or change firewall rules. Remove the temporary CA from each test user's store after the test. Keep the PowerShell window open during the test; press **Ctrl+C** to stop the HTTPS signaling and public-file servers.
 
@@ -58,8 +59,10 @@ Generate a short-lived certificate for the actual LAN address. The helper create
 
 ```powershell
 $LanCertDir = ".\.local\lan-certs\$LanHostAddress"
-& .\.local\lan-cert-venv\Scripts\python.exe .\scripts\new-lan-test-cert.py $LanHostAddress --out $LanCertDir --days 2
+& .\.local\lan-cert-venv\Scripts\python.exe .\scripts\new-lan-test-cert.py $LanHostAddress --out $LanCertDir --days 2 --crl-port $LanDownloadPort
 ```
+
+If TCP 8090 is unavailable, choose another available port for `$LanDownloadPort`. Use that same port for the public-file HTTP listener, installer URL, host diagnostics and firewall rule below; the generator embeds it in the server certificate's CRL URL.
 
 Install only the generated public CA certificate in each test user's CurrentUser trusted roots. Open `certmgr.msc`, select **Trusted Root Certification Authorities → Certificates**, choose **All Tasks → Import**, and select `ca.cert.cer`. Verify the DER certificate's SHA-256 against the manifest and note the Windows thumbprint:
 
@@ -123,8 +126,8 @@ Copy-Item $InstallerPath $PublicInstallerPath
 $InstallerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash
 Set-Content -LiteralPath "$PublicInstallerPath.sha256" -Value $InstallerHash -Encoding ascii -NoNewline
 Write-Output "Installer SHA-256 (share separately): $InstallerHash"
-Write-Output "Installer download URL is http://${LanHostAddress}:8090/$InstallerName"
-python -m http.server 8090 --bind $LanHostAddress --directory "$LanCertDir\public"
+Write-Output "Installer download URL is http://${LanHostAddress}:$LanDownloadPort/$InstallerName"
+python -m http.server $LanDownloadPort --bind $LanHostAddress --directory "$LanCertDir\public"
 ```
 
 The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, installer and its checksum. It does not carry account credentials, tokens, screen data, or signaling traffic. The `.sha256` file helps detect download corruption, but because it comes from the same HTTP server it does not authenticate the publisher. Compare the installer hash with the value shared separately over a trusted channel. The signaling endpoint remains HTTPS/WSS.
@@ -132,7 +135,7 @@ The optional HTTP server exposes only the public CA certificate, manifest, empty
 On the second PC, use the download URL printed by the host. Its filename is derived from the version in `src-tauri\tauri.conf.json`:
 
 ```text
-http://<host-address>:8090/RemoteAssist_<version>_x64-setup.exe
+http://<host-address>:<download-port>/RemoteAssist_<version>_x64-setup.exe
 ```
 
 After downloading on the second PC, compare the file with the hash the host shared separately (for example, in person or through an authenticated private channel):
@@ -153,14 +156,14 @@ If Windows Firewall asks, allow the foreground Go signaling process and optional
 If no firewall prompt appears, inspect the host before changing any rules. A missing prompt can mean the service did not start, it is listening only on loopback, a matching rule already exists, or policy controls the firewall. Run the read-only summary for the HTTPS signaling listener and optional download server:
 
 ```powershell
-pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort 8090
+pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $LanDownloadPort
 ```
 
 `-HttpsPort` defaults to 8443. Omit `-DownloadPort` when the optional download server is not running. The report reads active network and firewall profiles, selected TCP listeners and their process names, plus enabled inbound rules with their action, profile, protocol and remote-address scope. It flags a missing listener and HTTPS bound only to loopback; a port range is shown as a candidate whose overlap needs manual review. The script does not change firewall rules, profiles or services. A healthy local report does not prove LAN reachability; test from the second PC. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
 
 ```powershell
 # 8080 is only for the disposable insecure-HTTP test route below.
-$LanTestPorts = @('8080', '8090', '8443')
+$LanTestPorts = @('8080', [string]$LanDownloadPort, '8443')
 Get-NetConnectionProfile |
   Select-Object InterfaceAlias,NetworkCategory,IPv4Connectivity
 
@@ -192,7 +195,7 @@ Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True |
   } | Format-Table -AutoSize
 ```
 
-The HTTPS signaling listener should bind to `$LanHostAddress` (or `0.0.0.0`), not only `127.0.0.1`; the optional download server uses TCP 8090. Review matching **Block** rules as well as **Allow** rules. Port ranges are shown as candidates and need manual checking for overlap with the test ports. If a required rule is absent, no blocking rule applies, and you administer this trusted Private network, open an elevated PowerShell session and add only the required port for the local subnet. Do not change the profile to Private merely to make the test pass.
+The HTTPS signaling listener should bind to `$LanHostAddress` (or `0.0.0.0`), not only `127.0.0.1`; the optional download server and certificate CRL URL use TCP `$LanDownloadPort`. Review matching **Block** rules as well as **Allow** rules. Port ranges are shown as candidates and need manual checking for overlap with the test ports. If a required rule is absent, no blocking rule applies, and you administer this trusted Private network, open an elevated PowerShell session and add only the required port for the local subnet. Do not change the profile to Private merely to make the test pass.
 
 Use the same elevated PowerShell session for rule creation and cleanup. Start with an empty list and append a name only after this test creates its rule:
 
@@ -209,11 +212,11 @@ New-NetFirewallRule -Name "RemoteAssistLanHttpsTest" -DisplayName "RemoteAssist 
 $CreatedLanTestRules += "RemoteAssistLanHttpsTest"
 ```
 
-Only when serving the certificate and installer on port 8090, create this additional rule if needed:
+Only when serving the certificate and installer on `$LanDownloadPort`, create this additional rule if needed:
 
 ```powershell
 New-NetFirewallRule -Name "RemoteAssistLanDownloadTest" -DisplayName "RemoteAssist LAN download test" `
-  -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 `
+  -Direction Inbound -Action Allow -Protocol TCP -LocalPort $LanDownloadPort `
   -Profile Private -RemoteAddress LocalSubnet -ErrorAction Stop | Out-Null
 $CreatedLanTestRules += "RemoteAssistLanDownloadTest"
 ```
@@ -245,8 +248,9 @@ On the second PC:
 
 ```powershell
 $LanHostAddress = "<host-address>"
+$LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the host")
 Test-NetConnection $LanHostAddress -Port 8443
-Test-NetConnection $LanHostAddress -Port 8090
+Test-NetConnection $LanHostAddress -Port $LanDownloadPort
 ```
 
 On the host, verify `https://<host-address>:8443/healthz` returns status `ok` in a browser running as the user who trusted the CA. A working `/healthz` or TCP port does not establish WebRTC media connectivity.

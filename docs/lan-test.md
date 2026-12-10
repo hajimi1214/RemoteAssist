@@ -17,10 +17,11 @@ Use Python 3 with the `cryptography` package available. Resolve the interpreter 
 $Python = (Get-Command python.exe -ErrorAction Stop).Source
 & $Python -c "import cryptography"
 if ($LASTEXITCODE -ne 0) { throw "Python package 'cryptography' is required." }
-& $Python .\scripts\new-lan-test-cert.py $LanHostAddress
+$LanCrlPort = 8090
+& $Python .\scripts\new-lan-test-cert.py $LanHostAddress --crl-port $LanCrlPort
 ```
 
-The command creates `.local/lan-test/` with PEM and DER copies of the temporary CA, an IP-SAN `server.cert.pem`, a host-only `server.key.pem`, a short-lived DER `lan-ca.crl`, and a public certificate manifest containing the CRL SHA-256. The server certificate includes a CRL Distribution Point at `http://<current-host-ip>:8090/lan-ca.crl`. Validity defaults to two days and can be extended to at most seven days. The ephemeral CA signing key is not persisted. The generated CRL is empty and is not updated to revoke issued test certificates. Android's IP-scoped network-security overlay does not automatically enforce this CRL, so revoke installed test trust by removing the CA from every test user's trust store. The command refuses to overwrite an existing directory because replacing the CA would invalidate a previously built test APK.
+The command creates `.local/lan-test/` with PEM and DER copies of the temporary CA, an IP-SAN `server.cert.pem`, a host-only `server.key.pem`, a short-lived DER `lan-ca.crl`, and a public certificate manifest containing the CRL SHA-256. The server certificate includes a CRL Distribution Point at `http://<current-host-ip>:<CRL-port>/lan-ca.crl`; `--crl-port` defaults to 8090 and must match the HTTP listener that serves `lan-ca.crl`. Choose another available TCP port through `$LanCrlPort` if 8090 is occupied. Validity defaults to two days and can be extended to at most seven days. The ephemeral CA signing key is not persisted. The generated CRL is empty and is not updated to revoke issued test certificates. Android's IP-scoped network-security overlay does not automatically enforce this CRL, so revoke installed test trust by removing the CA from every test user's trust store. The command refuses to overwrite an existing directory because replacing the CA would invalidate a previously built test APK.
 
 The private key is local test data. `.local/` is ignored by Git; copy only the CA certificate into a deliberately isolated Android test build. Nothing installs a root certificate into Windows or Android. No global trust store, firewall rule or operating-system policy is changed.
 

@@ -4,6 +4,8 @@ param(
   [string]$Address,
   [ValidateRange(1024, 65535)]
   [int]$Port = 8443,
+  [ValidateRange(1024, 65535)]
+  [int]$DownloadPort = 8090,
   [ValidateRange(1, 7)]
   [int]$CertificateDays = 2
 )
@@ -11,8 +13,6 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-# new-lan-test-cert.py embeds this exact port in the certificate's CRL URL.
-$downloadPort = 8090
 $parsedAddress = $null
 
 if (![Net.IPAddress]::TryParse($Address, [ref]$parsedAddress) -or
@@ -28,7 +28,7 @@ if (!$isRfc1918) { throw "Address must be an RFC1918 private IPv4 address assign
 if (!(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Address -ErrorAction SilentlyContinue | Where-Object IPAddress -CEQ $Address)) {
   throw "Address is not assigned to this computer."
 }
-if ($Port -eq $downloadPort) { throw "HTTPS signaling port must differ from the fixed CRL download port 8090." }
+if ($Port -eq $DownloadPort) { throw "HTTPS signaling port and LAN download port must differ." }
 
 function Assert-TcpPortAvailable([Net.IPAddress]$BindAddress, [int]$CandidatePort) {
   $probe = [Net.Sockets.TcpListener]::new($BindAddress, $CandidatePort)
@@ -42,7 +42,7 @@ function Assert-TcpPortAvailable([Net.IPAddress]$BindAddress, [int]$CandidatePor
 }
 
 Assert-TcpPortAvailable $parsedAddress $Port
-Assert-TcpPortAvailable $parsedAddress $downloadPort
+Assert-TcpPortAvailable $parsedAddress $DownloadPort
 
 $localRoot = Join-Path $root ".local"
 $runId = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([Guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -90,7 +90,7 @@ $installerPath = Join-Path $root ("src-tauri\target\release\bundle\nsis\{0}" -f 
 if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw "The normal Windows installer was not produced." }
 
 $certificateGenerator = Join-Path $PSScriptRoot "new-lan-test-cert.py"
-& $python $certificateGenerator $Address --out $certificateDirectory --days $CertificateDays
+& $python $certificateGenerator $Address --out $certificateDirectory --days $CertificateDays --crl-port $DownloadPort
 if ($LASTEXITCODE -ne 0) { throw "Could not generate the short-lived LAN certificate." }
 
 $certificatePublicFiles = @("ca.cert.cer", "manifest.json", "lan-ca.crl")
@@ -152,7 +152,7 @@ try {
   $tlsPrivateKey = Join-Path $certificateDirectory "server.key.pem"
 
   $quotedShareDirectory = '"' + $shareDirectory + '"'
-  $arguments = "-m http.server $downloadPort --bind $Address --directory $quotedShareDirectory"
+  $arguments = "-m http.server $DownloadPort --bind $Address --directory $quotedShareDirectory"
   $downloader = Start-Process -FilePath $python -ArgumentList $arguments -WorkingDirectory $root -PassThru -WindowStyle Hidden
   $downloadReady = $false
   for ($attempt = 0; $attempt -lt 20; $attempt++) {
@@ -163,10 +163,10 @@ try {
     if ($listener.Count -gt 0) { $downloadReady = $true; break }
     Start-Sleep -Milliseconds 250
   }
-  if (!$downloadReady) { throw "The public LAN download server did not start on TCP port 8090." }
+  if (!$downloadReady) { throw "The public LAN download server did not start on TCP port $DownloadPort." }
 
   Write-Host "Client service URL: $serviceUrl"
-  Write-Host "Public installer: http://${Address}:$downloadPort/$installerName"
+  Write-Host "Public installer: http://${Address}:$DownloadPort/$installerName"
   Write-Host "Installer SHA-256 (share separately over a trusted channel): $installerHash"
   Write-Host "Public CA fingerprint: $($manifest.caSha256)"
   Write-Host "Public files: $shareDirectory"

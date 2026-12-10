@@ -65,6 +65,23 @@ class LANCertificateTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 lan_cert.generate(ip, destination, 2)
 
+    def test_custom_crl_port_is_embedded_in_server_certificate(self):
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / "certs"
+            lan_cert.generate(lan_cert.private_ipv4("192.168.0.100"), destination, 2, 19090)
+            server = x509.load_pem_x509_certificate((destination / "server.cert.pem").read_bytes())
+            distribution_points = server.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
+            self.assertEqual(distribution_points[0].full_name[0].value, "http://192.168.0.100:19090/lan-ca.crl")
+
+    def test_invalid_crl_ports_are_rejected_before_writing(self):
+        with tempfile.TemporaryDirectory() as root:
+            ip = lan_cert.private_ipv4("192.168.0.100")
+            for port in [0, 1023, 65536]:
+                destination = Path(root) / f"certs-{port}"
+                with self.subTest(port=port), self.assertRaises(ValueError):
+                    lan_cert.generate(ip, destination, 2, port)
+                self.assertFalse(destination.exists(), f"port {port} created certificate material")
+
     def test_excessive_validity_is_rejected_before_writing(self):
         with tempfile.TemporaryDirectory() as root:
             destination = Path(root) / "certs"
