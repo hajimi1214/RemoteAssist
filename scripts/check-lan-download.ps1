@@ -1,0 +1,153 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)]
+  [string]$DownloadUrl,
+  [ValidateRange(1, 60)]
+  [int]$TimeoutSeconds = 10
+)
+
+$ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($DownloadUrl)) {
+  throw "DownloadUrl must be an HTTP root URL with an explicit LAN port."
+}
+
+$serverAddress = $DownloadUrl.Trim()
+$urlMatch = [regex]::Match($serverAddress, '^http://(?<host>[0-9]{1,3}(?:\.[0-9]{1,3}){3}):(?<port>[0-9]{1,5})/?$')
+if (!$urlMatch.Success) {
+  throw "DownloadUrl must be an HTTP root URL with a canonical IPv4 address and explicit port, without credentials, path, query, or fragment."
+}
+
+$address = $null
+if (![System.Net.IPAddress]::TryParse($urlMatch.Groups['host'].Value, [ref]$address) -or
+  $address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
+  $address.ToString() -cne $urlMatch.Groups['host'].Value) {
+  throw "DownloadUrl must use a canonical IPv4 address."
+}
+
+$bytes = $address.GetAddressBytes()
+$isPrivateLan = $bytes[0] -eq 10 -or
+  ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+  ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
+if (!$isPrivateLan) { throw "DownloadUrl must use an RFC1918 private IPv4 address." }
+
+$port = 0
+$portText = $urlMatch.Groups['port'].Value
+if (![int]::TryParse($portText, [ref]$port) -or
+  $port -lt 1024 -or $port -gt 65535 -or
+  $portText -cne [string]$port) {
+  throw "DownloadUrl must use an explicit TCP port between 1024 and 65535."
+}
+
+$baseUrl = "http://$($address.ToString()):$port"
+
+function Get-LanDownloadHttpStatus($Record) {
+  $exception = $Record.Exception
+  while ($null -ne $exception) {
+    $response = $null
+    try { $response = $exception.Response } catch { }
+    if ($null -eq $response) {
+      try { $response = $exception.Data["Response"] } catch { }
+    }
+    if ($null -ne $response) {
+      $statusProperty = $response.PSObject.Properties["StatusCode"]
+      if ($statusProperty) {
+        try { return [int]$statusProperty.Value } catch { }
+      }
+    }
+    $exception = $exception.InnerException
+  }
+  return 0
+}
+
+function Test-LanDownloadTimeout($Record) {
+  $exception = $Record.Exception
+  while ($null -ne $exception) {
+    if ($exception -is [System.TimeoutException] -or
+      $exception -is [System.Threading.Tasks.TaskCanceledException] -or
+      ($exception -is [System.Net.WebException] -and $exception.Status -eq [System.Net.WebExceptionStatus]::Timeout)) {
+      return $true
+    }
+    $exception = $exception.InnerException
+  }
+  return $false
+}
+
+function Invoke-LanDownloadRequest([string]$Uri, [string]$Method, [string]$Label) {
+  $request = @{
+    Uri = $Uri
+    Method = $Method
+    TimeoutSec = $TimeoutSeconds
+    MaximumRedirection = 0
+    UseBasicParsing = $true
+    UseDefaultCredentials = $false
+    ErrorAction = "Stop"
+  }
+  if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
+    $request.OperationTimeoutSeconds = $TimeoutSeconds
+  }
+
+  $response = $null
+  try {
+    $response = Invoke-WebRequest @request
+  } catch {
+    $statusCode = Get-LanDownloadHttpStatus $_
+    if (($statusCode -ge 300 -and $statusCode -lt 400) -or $_.FullyQualifiedErrorId -match "MaximumRedirectExceeded") {
+      throw "$Label redirected; redirects are not followed."
+    }
+    if ($statusCode -ne 0) {
+      throw ("{0} returned HTTP {1}; expected HTTP 200." -f $Label, $statusCode)
+    }
+    if (Test-LanDownloadTimeout $_) {
+      throw ("{0} timed out after {1} seconds." -f $Label, $TimeoutSeconds)
+    }
+    throw "$Label could not be reached. Check the host, service, and LAN connectivity."
+  }
+
+  $statusCode = 0
+  try { $statusCode = [int]$response.StatusCode } catch { }
+  if ($statusCode -ge 300 -and $statusCode -lt 400) {
+    throw ("{0} redirected (HTTP {1}); redirects are not followed." -f $Label, $statusCode)
+  }
+  if ($statusCode -ne 200) {
+    throw ("{0} returned HTTP {1}; expected HTTP 200." -f $Label, $statusCode)
+  }
+  return $response
+}
+
+$pageResponse = Invoke-LanDownloadRequest -Uri $baseUrl -Method "Get" -Label "LAN download page"
+$pageContent = [string]$pageResponse.Content
+$linkNames = @()
+foreach ($anchor in [regex]::Matches($pageContent, '(?is)<a\b[^>]*>')) {
+  $href = [regex]::Match($anchor.Value, '(?is)\shref\s*=\s*(?:"(?<double>[^"]*)"|''(?<single>[^'']*)''|(?<bare>[^\s>]+))')
+  if (!$href.Success) { continue }
+
+  $value = $href.Groups['double'].Value
+  if (!$href.Groups['single'].Success -and !$href.Groups['double'].Success) { $value = $href.Groups['bare'].Value }
+  elseif ($href.Groups['single'].Success) { $value = $href.Groups['single'].Value }
+  $value = [System.Net.WebUtility]::HtmlDecode($value)
+  if ($value -notmatch '^\./(?<name>[A-Za-z0-9][A-Za-z0-9._-]*)$') {
+    throw "LAN download page contains an unsafe or non-relative file link."
+  }
+  $linkNames += $Matches['name']
+}
+
+$installerNames = @($linkNames | Where-Object { $_ -cmatch '^RemoteAssist_.+\.exe$' })
+if ($installerNames.Count -ne 1) {
+  throw "LAN download page must contain exactly one RemoteAssist installer link."
+}
+$installerName = [string]$installerNames[0]
+$expectedNames = @($installerName, "$installerName.sha256", "ca.cert.cer", "manifest.json", "lan-ca.crl")
+if ($linkNames.Count -ne $expectedNames.Count -or
+  (@($linkNames | Select-Object -Unique).Count -ne $expectedNames.Count) -or
+  @($expectedNames | Where-Object { $linkNames -cnotcontains $_ }).Count -gt 0 -or
+  @($linkNames | Where-Object { $expectedNames -cnotcontains $_ }).Count -gt 0) {
+  throw "LAN download page must link exactly once to the installer, its SHA-256 file, ca.cert.cer, manifest.json, and lan-ca.crl."
+}
+
+foreach ($name in $expectedNames) {
+  $fileUrl = "$baseUrl/$([System.Uri]::EscapeDataString($name))"
+  [void](Invoke-LanDownloadRequest -Uri $fileUrl -Method "Head" -Label "LAN public file '$name'")
+}
+
+Write-Output "PASS: LAN download page and all five public files returned HTTP 200 from $baseUrl. This confirms reachability only; it does not verify HTTPS, certificate trust, file authenticity, or WebRTC. Independently compare the installer and CA SHA-256 over a trusted channel before trusting or running downloaded files."

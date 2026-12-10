@@ -132,6 +132,16 @@ python -m http.server $LanDownloadPort --bind $LanHostAddress --directory "$LanC
 
 The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, installer and its checksum. It does not carry account credentials, tokens, screen data, or signaling traffic. The `.sha256` file helps detect download corruption, but because it comes from the same HTTP server it does not authenticate the publisher. Compare the installer hash with the value shared separately over a trusted channel. The signaling endpoint remains HTTPS/WSS.
 
+Before downloading anything on the second PC, run the read-only download endpoint preflight. Run it from a trusted checkout of this repository. If the second PC has no checkout, provide `scripts/check-lan-download.ps1` through a separate trusted channel and run it from the directory where it was placed; the installer and HTTP download page do not provide or authenticate this script:
+
+```powershell
+$LanHostAddress = Read-Host "Enter the host's current private IPv4 address"
+$LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the host")
+.\scripts\check-lan-download.ps1 -DownloadUrl "http://${LanHostAddress}:$LanDownloadPort/" -TimeoutSeconds 10
+```
+
+The preflight makes one bounded request for the page and bounded `HEAD` requests for its five listed public files; it does not download the installer or certificate files, install a certificate, change the trust store or firewall, or follow redirects. A **PASS** proves only that the HTTP endpoint and listed files were reachable from this PC. It does not prove file contents, publisher authenticity, HTTPS certificate trust, or a RemoteAssist connection. Before trusting the CA or running the installer, compare the actual files with the CA and installer SHA-256 values received from the host through a separate trusted channel.
+
 On the second PC, use the download URL printed by the host. Its filename is derived from the version in `src-tauri\tauri.conf.json`:
 
 ```text
