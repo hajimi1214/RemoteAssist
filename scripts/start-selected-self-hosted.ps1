@@ -3,6 +3,7 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$ProjectName,
+  [string]$HealthCheckUrl = "",
   [string[]]$Service = @(),
   [ValidateRange(1, 300)]
   [int]$HealthTimeoutSeconds = 60
@@ -12,9 +13,14 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "self-hosted-health.ps1")
+. (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+$healthCheckUrlSpecified = $PSBoundParameters.ContainsKey("HealthCheckUrl")
 if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
+}
+if ($healthCheckUrlSpecified) {
+  $healthCheckUri = Resolve-HealthCheckUri $HealthCheckUrl
 }
 $allowedServices = @("postgres", "signaling", "coturn", "caddy")
 $selectedServices = @()
@@ -82,3 +88,11 @@ $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) { throw "Docker Compose start failed (exit $exitCode). Confirm that the selected containers already exist, then retry." }
 
 Wait-SelfHostedServicesHealthy -Action "Start" -DockerArguments $composePrefix -SelectedServices $selectedServices -TimeoutSeconds $HealthTimeoutSeconds
+
+if ($healthCheckUrlSpecified) {
+  Write-Host "Checking the external HTTPS /healthz endpoint..."
+  if (!(Test-HealthEndpoint $healthCheckUri)) {
+    throw "Start completed and selected Compose services are healthy, but external HTTPS /healthz verification failed. Services were not stopped or rolled back. Check DNS, certificate trust, and service health before retrying."
+  }
+  Write-Host "External HTTPS /healthz verification passed."
+}

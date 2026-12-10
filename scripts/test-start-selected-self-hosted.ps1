@@ -10,9 +10,13 @@ $fixtureDeploy = Join-Path $fixtureRoot "deploy"
 $fixtureScript = Join-Path $fixtureScripts "start-selected-self-hosted.ps1"
 $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health.ps1"
 $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health.ps1"
+$healthEndpointHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
+$healthEndpointWorkerSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"
+$healthEndpointWorkerFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint-worker.ps1"
 $verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "docker-calls.jsonl"
 $statusLogPath = Join-Path $fixtureRoot "docker-status-calls.jsonl"
+$healthDebugPath = Join-Path $fixtureRoot "health-worker-debug.txt"
 $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
 $environmentNames = @(
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG",
@@ -23,7 +27,10 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT",
-  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_THROW"
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_THROW",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_EXIT",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_LOG",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -47,11 +54,15 @@ function Read-StartSelectedFixtureCalls([string]$Path) {
 function Read-StartSelectedStatusCalls([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
   return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
-    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    if ($_ -like "health:*") {
+      ConvertFrom-Json -InputObject $_.Substring("health:".Length) -ErrorAction Stop
+    } else {
+      ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+    }
   })
 }
 
-function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [int]$StatusExit = 0, [int]$StatusDelayMilliseconds = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
+function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [int]$StatusExit = 0, [int]$StatusDelayMilliseconds = 0, [int]$HealthExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($statusLogPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON = $StatusJson
@@ -61,6 +72,8 @@ function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_EXIT = [string]$InfoExit
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT = [string]$StartExit
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_INFO_THROW = if ($InfoThrows) { "1" } else { "0" }
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_EXIT = [string]$HealthExit
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_LOG = $statusLogPath
   $failure = $null
   $output = @()
   try {
@@ -134,6 +147,34 @@ try {
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
   Assert-StartSelectedFixture (Test-Path -LiteralPath $healthHelperSource -PathType Leaf) "The shared self-hosted health helper is missing."
   Copy-Item -LiteralPath $healthHelperSource -Destination $healthHelperFixture
+  Assert-StartSelectedFixture (Test-Path -LiteralPath $healthEndpointHelperSource -PathType Leaf) "The shared HTTPS endpoint helper is missing."
+  Assert-StartSelectedFixture (Test-Path -LiteralPath $healthEndpointWorkerSource -PathType Leaf) "The shared HTTPS endpoint worker is missing."
+  $endpointHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
+  $endpointHelperText = [System.IO.File]::ReadAllText($healthEndpointHelperSource)
+  $workerPathLine = '$workerPath = Get-HealthEndpointWorkerPath'
+  Assert-StartSelectedFixture ($endpointHelperText.Contains($workerPathLine)) "The HTTPS probe worker path setup changed unexpectedly."
+  $endpointHelperText = $endpointHelperText.Replace($workerPathLine, '$workerPath = Get-HealthEndpointWorkerPath; [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "worker=$workerPath;exists=$(Test-Path -LiteralPath $workerPath);shell=$shellPath;exists=$(Test-Path -LiteralPath $shellPath)" + [Environment]::NewLine)')
+  $endpointHelperText = $endpointHelperText.Replace('if (!$process.Start()) { return $false }', 'if (!$process.Start()) { [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "start=false" + [Environment]::NewLine); return $false }; [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "started" + [Environment]::NewLine)')
+  $endpointHelperText = $endpointHelperText.Replace('if ($remainingMilliseconds -le 0 -or !$process.WaitForExit($remainingMilliseconds)) {', 'if ($remainingMilliseconds -le 0 -or !$process.WaitForExit($remainingMilliseconds)) { [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "worker-timeout" + [Environment]::NewLine)')
+  $stderrResultLine = '$null = $stderrTask.GetAwaiter().GetResult()'
+  $endpointHelperText = $endpointHelperText.Replace($stderrResultLine, '$null = $stderrTask.GetAwaiter().GetResult(); [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "worker-exit=$($process.ExitCode);stderr=$($stderrTask.GetAwaiter().GetResult())" + [Environment]::NewLine)')
+  $endpointHelperText = $endpointHelperText.Replace('} catch {`r`n    return $false`r`n  }', '} catch {`r`n    [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "caught=$($_.Exception.Message)" + [Environment]::NewLine)`r`n    return $false`r`n  }')
+  $fixtureWorkerLiteral = "'" + $healthEndpointWorkerFixture.Replace("'", "''") + "'"
+  $healthProbeAnchor = "function Test-HealthEndpoint([Uri]`$Uri) {"
+  Assert-StartSelectedFixture ($endpointHelperText.Contains($healthProbeAnchor)) "The HTTPS endpoint helper no longer exposes its health probe for fixture isolation."
+  $fixtureWorkerResolver = "function Get-HealthEndpointWorkerPath { return $fixtureWorkerLiteral }`r`n`r`n"
+  $endpointHelperText = $endpointHelperText.Replace($healthProbeAnchor, $fixtureWorkerResolver + $healthProbeAnchor)
+  [System.IO.File]::WriteAllText($endpointHelperFixture, $endpointHelperText, [System.Text.UTF8Encoding]::new($false))
+  $healthWorkerSource = @'
+$ErrorActionPreference = "Stop"
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "worker-script-started" + [Environment]::NewLine)
+$url = [Console]::In.ReadLine()
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG, "worker-got-url=$url" + [Environment]::NewLine)
+$record = ConvertTo-Json -InputObject ([ordered]@{ kind = "health"; url = $url }) -Compress
+[System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_LOG, "health:" + $record + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+exit ([int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_HEALTH_EXIT)
+'@
+  [System.IO.File]::WriteAllText($healthEndpointWorkerFixture, $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
   $verifierSource = @'
 param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT
@@ -161,7 +202,7 @@ public static class RemoteAssistStartSelectedDockerFixture
             if (index > 0) arguments.Append(',');
             arguments.Append(Quote(args[index]));
         }
-        var record = "{\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
+        var record = "{\"kind\":\"docker\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
         File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG"), record, new UTF8Encoding(false));
         if (Array.IndexOf(args, "ps") < 0) return 0;
 
@@ -197,6 +238,7 @@ public static class RemoteAssistStartSelectedDockerFixture
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG = $logPath
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG = $statusLogPath
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG = $healthDebugPath
   $env:PATH = $fixtureScripts + [System.IO.Path]::PathSeparator + $previousPath
 
   $customDirectory = Join-Path $fixtureDeploy "operator deployment"
@@ -218,10 +260,41 @@ public static class RemoteAssistStartSelectedDockerFixture
   Assert-StartSelectedFixture ($null -eq $selectedResult.Failure) "Starting selected services failed unexpectedly: $($selectedResult.Failure.Exception.Message)"
   Assert-PreflightThenStart $selectedResult.Calls $customEnvPath $customComposePath $selectedServices "Selected services with custom paths" "tenant_one"
   Assert-StartSelectedFixture (([string]::Join("`n", [string[]]$selectedResult.Output) -match "signaling=running/healthy") -and ([string]::Join("`n", [string[]]$selectedResult.Output) -match "coturn=running/healthy")) "Successful start omitted selected-service health confirmation."
-  $statusCalls = @(Read-StartSelectedStatusCalls $statusLogPath)
+  $statusEvents = @(Read-StartSelectedStatusCalls $statusLogPath)
+  $statusCalls = @($statusEvents | Where-Object kind -CEQ "docker")
   Assert-StartSelectedFixture ($statusCalls.Count -eq 1) "A healthy start must query Compose status exactly once."
   Assert-HealthQuery $statusCalls[0] $customEnvPath $customComposePath "Selected services with custom paths" "tenant_one"
+  Assert-StartSelectedFixture (@($statusEvents | Where-Object kind -CEQ "health").Count -eq 0) "A start without -HealthCheckUrl must not probe the external endpoint."
   Write-Host "PASS selected services become healthy with the same deployment paths and project name"
+
+  $healthUrl = "https://start-selected.invalid/healthz"
+  $healthSuccess = Invoke-StartSelectedFixture -Parameters @{ Service = @("signaling"); HealthCheckUrl = $healthUrl }
+  Assert-StartSelectedFixture ($null -eq $healthSuccess.Failure) "Start with a successful external endpoint check failed: $($healthSuccess.Failure.Exception.Message); calls=$(@(Read-StartSelectedStatusCalls $statusLogPath | ConvertTo-Json -Compress -Depth 5)); debug=$(if (Test-Path -LiteralPath $healthDebugPath) { [System.IO.File]::ReadAllText($healthDebugPath) })"
+  Assert-PreflightThenStart $healthSuccess.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("signaling") "External health success"
+  $healthSuccessText = [string]::Join("`n", [string[]]$healthSuccess.Output)
+  Assert-StartSelectedFixture ($healthSuccessText -match "External HTTPS /healthz verification passed" -and !$healthSuccessText.Contains($healthUrl)) "Successful endpoint check omitted confirmation or exposed its URL."
+  $healthSuccessEvents = @(Read-StartSelectedStatusCalls $statusLogPath)
+  $healthSuccessStatusCalls = @($healthSuccessEvents | Where-Object kind -CEQ "docker")
+  $healthSuccessEndpointCalls = @($healthSuccessEvents | Where-Object kind -CEQ "health")
+  Assert-StartSelectedFixture ($healthSuccessEvents.Count -eq 2 -and $healthSuccessStatusCalls.Count -eq 1 -and $healthSuccessEndpointCalls.Count -eq 1 -and $healthSuccessEvents[-1].kind -ceq "health" -and $healthSuccessEndpointCalls[0].url -ceq $healthUrl) "The endpoint check did not run exactly once after the bounded Compose health query."
+  Assert-HealthQuery $healthSuccessStatusCalls[0] ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "External health success"
+  Write-Host "PASS optional HTTPS endpoint is checked after selected Compose services become healthy"
+
+  $healthFailure = Invoke-StartSelectedFixture -HealthExit 1 -Parameters @{ Service = @("signaling"); HealthCheckUrl = $healthUrl }
+  Assert-StartSelectedFixture ($null -ne $healthFailure.Failure) "Start accepted a failed external HTTPS endpoint check."
+  Assert-PreflightThenStart $healthFailure.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) @("signaling") "External health failure"
+  $healthFailureText = $healthFailure.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$healthFailure.Output)
+  Assert-StartSelectedFixture ($healthFailureText -match "not stopped or rolled back" -and !$healthFailureText.Contains($healthUrl)) "Endpoint failure did not report the non-rollback state safely."
+  $healthFailureEvents = @(Read-StartSelectedStatusCalls $statusLogPath)
+  Assert-StartSelectedFixture ($healthFailureEvents.Count -eq 2 -and $healthFailureEvents[-1].kind -ceq "health") "Endpoint failure triggered an unexpected follow-up operation."
+  Write-Host "PASS endpoint failure is reported after start without stopping or rolling back services"
+
+  foreach ($invalidHealthUrl in @("http://start-selected.invalid/healthz", "https://start-selected.invalid/healthz?token=synthetic")) {
+    $invalidHealth = Invoke-StartSelectedFixture -Parameters @{ Service = @("signaling"); HealthCheckUrl = $invalidHealthUrl }
+    Assert-StartSelectedFixture ($null -ne $invalidHealth.Failure) "Invalid HTTPS endpoint '$invalidHealthUrl' was accepted."
+    Assert-StartSelectedFixture ($invalidHealth.Calls.Count -eq 0 -and @(Read-StartSelectedStatusCalls $statusLogPath).Count -eq 0) "Docker ran before rejecting an invalid HTTPS endpoint."
+  }
+  Write-Host "PASS invalid HTTPS endpoint URLs fail before Docker or service start"
 
   $timeoutClock = [System.Diagnostics.Stopwatch]::StartNew()
   $timeoutResult = Invoke-StartSelectedFixture -StatusDelayMilliseconds 60000 -Parameters @{
@@ -237,7 +310,7 @@ public static class RemoteAssistStartSelectedDockerFixture
   Assert-StartSelectedFixture ($timeoutDiagnostic -match '(?i)health|readiness|deadline' -and !$timeoutDiagnostic.Contains("SYNTHETIC_START_STATUS_STDOUT_SENTINEL_27bd") -and !$timeoutDiagnostic.Contains("SYNTHETIC_START_STATUS_STDERR_SENTINEL_73ce")) "The bounded start failure omitted readiness context or leaked Docker output."
   Assert-StartSelectedFixture ($timeoutClock.Elapsed.TotalSeconds -lt 10) "The start health query exceeded its bounded deadline (elapsed $($timeoutClock.Elapsed.TotalSeconds)s)."
   Assert-PreflightThenStart $timeoutResult.Calls $customEnvPath $customComposePath @("coturn") "Timed-out selected service" "tenant_one"
-  $statusCalls = @(Read-StartSelectedStatusCalls $statusLogPath)
+  $statusCalls = @(Read-StartSelectedStatusCalls $statusLogPath | Where-Object kind -CEQ "docker")
   Assert-StartSelectedFixture ($statusCalls.Count -eq 1) "A timed-out start must launch exactly one health query."
   Assert-HealthQuery $statusCalls[0] $customEnvPath $customComposePath "Timed-out selected service" "tenant_one"
   Assert-StartSelectedFixture ($null -eq (Get-Process -Id ([int]$statusCalls[0].pid) -ErrorAction SilentlyContinue)) "The timed-out Compose status process remained alive."
