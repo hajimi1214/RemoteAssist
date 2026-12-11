@@ -1,5 +1,37 @@
 function ConvertTo-WindowsCommandLine([string[]]$Arguments) {
-  return [string]::Join(' ', [string[]]@($Arguments | ForEach-Object { '"' + [string]$_ + '"' }))
+  $encodedArguments = foreach ($argument in $Arguments) {
+    $value = if ($null -eq $argument) { '' } else { [string]$argument }
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashes = 0
+    for ($index = 0; $index -lt $value.Length; $index++) {
+      $character = $value[$index]
+      if ($character -ceq '\') {
+        $backslashes++
+        continue
+      }
+
+      if ($character -ceq '"') {
+        for ($repeat = 0; $repeat -lt (2 * $backslashes + 1); $repeat++) {
+          [void]$builder.Append('\')
+        }
+        [void]$builder.Append('"')
+      } else {
+        for ($repeat = 0; $repeat -lt $backslashes; $repeat++) {
+          [void]$builder.Append('\')
+        }
+        [void]$builder.Append($character)
+      }
+      $backslashes = 0
+    }
+
+    for ($repeat = 0; $repeat -lt (2 * $backslashes); $repeat++) {
+      [void]$builder.Append('\')
+    }
+    [void]$builder.Append('"')
+    [string]$builder
+  }
+  return [string]::Join(' ', [string[]]@($encodedArguments))
 }
 
 function Stop-DockerStatusProcess([System.Diagnostics.Process]$Process, [int]$TimeoutMilliseconds = 2000) {
