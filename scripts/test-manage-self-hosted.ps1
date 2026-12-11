@@ -149,7 +149,7 @@ try {
   Write-Host "PASS direct restart forwards explicit HTTPS endpoint without prompting for it"
   }
 
-  if ($UpgradeOnly) {
+  if (!$HttpsStatusOnly -and !$RestartOnly) {
     $upgrade = Invoke-ManageFixture @("8", "uPgRaDe", "0")
     Assert-ManageFixture ($null -eq $upgrade.Failure) "The confirmed signaling upgrade failed unexpectedly: $($upgrade.Failure.Exception.Message)"
     Assert-ManageFixture ($upgrade.Calls.Count -eq 1 -and $upgrade.Calls[0].script -ceq "upgrade-self-hosted") "Confirming Upgrade signaling did not delegate exactly once to the existing upgrade command."
