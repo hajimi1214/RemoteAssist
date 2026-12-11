@@ -1,3 +1,6 @@
+[CmdletBinding()]
+param([switch]$DockerTimeoutOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -17,7 +20,8 @@ $environmentNames = @(
   "REMOTEASSIST_STOP_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_EXIT",
   "REMOTEASSIST_STOP_SELF_HOSTED_INFO_THROW",
-  "REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW"
+  "REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW",
+  "REMOTEASSIST_STOP_SELF_HOSTED_HANG_PHASE"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -56,6 +60,55 @@ function Invoke-StopFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$Comp
     Failure = $failure
     Output = $output
     Calls = @(Read-StopFixtureCalls $logPath)
+  }
+}
+
+function Invoke-StopDockerTimeoutFixture([string]$HangPhase, [string]$DockerPath, [string]$HarnessPath, [string]$EnvPath, [string]$ComposePath) {
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+  $shellPath = Join-Path $PSHOME $shellName
+  if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $shellPath
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$HarnessPath`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.EnvironmentVariables["PATH"] = (Split-Path -Parent $DockerPath) + [System.IO.Path]::PathSeparator + $env:PATH
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_WRAPPER"] = $fixtureScript
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_ENV"] = $EnvPath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_COMPOSE"] = $ComposePath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_LOG"] = $logPath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_HANG_PHASE"] = $HangPhase
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_SECRET"] = "SYNTHETIC_STOP_TIMEOUT_SECRET_713a"
+
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    if (!$process.Start()) { throw "Could not start the bounded Docker timeout fixture." }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit(15000)
+    if (!$finished) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+    }
+    $clock.Stop()
+    $stdout = if ($stdoutTask.Wait(1000)) { $stdoutTask.GetAwaiter().GetResult().Trim() } else { "" }
+    $stderr = if ($stderrTask.Wait(1000)) { $stderrTask.GetAwaiter().GetResult().Trim() } else { "" }
+    return @{
+      ExitCode = if ($finished) { $process.ExitCode } else { $null }
+      TimedOut = !$finished
+      ElapsedMilliseconds = $clock.ElapsedMilliseconds
+      Stdout = $stdout
+      Stderr = $stderr
+      Calls = @(Read-StopFixtureCalls $logPath)
+    }
+  } finally {
+    $process.Dispose()
   }
 }
 
@@ -175,6 +228,121 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STOP_SELF_HOSTED_VERIFY_EXIT
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_STOP_SELF_HOSTED_LOG = $logPath
   $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "0"
+
+  if ($DockerTimeoutOnly) {
+    $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+    if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The shared bounded Docker helper is missing." }
+    Copy-Item -LiteralPath $healthHelperSource -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
+
+    $timeoutDeploy = Join-Path $fixtureDeploy "operator deployment"
+    New-Item -ItemType Directory -Path $timeoutDeploy -Force | Out-Null
+    $timeoutEnv = Join-Path $timeoutDeploy "timeout.env"
+    $timeoutCompose = Join-Path $timeoutDeploy "compose override.yml"
+    [System.IO.File]::WriteAllText($timeoutEnv, "SYNTHETIC_ONLY=yes`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($timeoutCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+
+    $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
+    $mockDockerSourcePath = Join-Path $fixtureScripts "docker-timeout-fixture.cs"
+    $timeoutHarnessPath = Join-Path $fixtureScripts "invoke-stop-timeout-fixture.ps1"
+    $mockDockerSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistStopTimeoutDockerFixture {
+  private static string Quote(string value) {
+    return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+  }
+
+  public static int Main(string[] args) {
+    string phase = args.Length == 1 && args[0] == "info" ? "engine" :
+      (Array.IndexOf(args, "stop") >= 0 ? "stop" : "unexpected");
+    StringBuilder encodedArguments = new StringBuilder();
+    for (int i = 0; i < args.Length; i++) {
+      if (i > 0) encodedArguments.Append(',');
+      encodedArguments.Append(Quote(args[i]));
+    }
+    string record = "{\"kind\":\"docker\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"phase\":" + Quote(phase) + ",\"arguments\":[" + encodedArguments + "]}" + Environment.NewLine;
+    File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_LOG"), record, new UTF8Encoding(false));
+
+    if (phase == Environment.GetEnvironmentVariable("REMOTEASSIST_STOP_SELF_HOSTED_HANG_PHASE")) {
+      string secret = Environment.GetEnvironmentVariable("REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_SECRET");
+      Console.WriteLine(secret + " stdout diagnostic");
+      Console.Error.WriteLine(secret + " stderr diagnostic");
+      Thread.Sleep(TimeSpan.FromMinutes(1));
+      return 0;
+    }
+    return phase == "engine" ? 0 : 91;
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($mockDockerSourcePath, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    $compilerCandidates = @(
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    $csharpCompiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$csharpCompiler) { throw "The .NET Framework compiler required for the synthetic Docker executable is unavailable." }
+    $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $mockDockerPath) $mockDockerSourcePath 2>&1)
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $mockDockerPath -PathType Leaf)) {
+      throw ("Could not compile the synthetic Docker timeout executable: " + [string]::Join("`n", [string[]]$compileOutput))
+    }
+
+    $timeoutHarness = @'
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+try {
+  & $env:REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_WRAPPER `
+    -EnvFile $env:REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_ENV `
+    -ComposeFile $env:REMOTEASSIST_STOP_SELF_HOSTED_TIMEOUT_COMPOSE `
+    -ProjectName timeout_fixture -Service caddy -DockerTimeoutSeconds 1
+  exit 0
+} catch {
+  Write-Output ("FIXTURE_ERROR: " + $_.Exception.Message)
+  exit 7
+}
+'@
+    [System.IO.File]::WriteAllText($timeoutHarnessPath, $timeoutHarness, [System.Text.UTF8Encoding]::new($false))
+
+    foreach ($case in @(
+      @{ Name = "Docker Engine"; HangPhase = "engine"; ErrorCode = "docker_engine_query_timeout"; ExpectedPhases = @("engine"); ExpectedCalls = 1; ExpectedHint = "Docker Desktop" },
+      @{ Name = "Compose stop"; HangPhase = "stop"; ErrorCode = "compose_stop_timeout"; ExpectedPhases = @("engine", "stop"); ExpectedCalls = 2; ExpectedHint = "partially stopped" }
+    )) {
+      $result = Invoke-StopDockerTimeoutFixture $case.HangPhase $mockDockerPath $timeoutHarnessPath $timeoutEnv $timeoutCompose
+      Assert-StopFixture (!$result.TimedOut -and $null -ne $result.ExitCode -and $result.ExitCode -eq 7) "$($case.Name) timeout did not return a wrapper failure within the outer process bound. elapsed=$($result.ElapsedMilliseconds)ms; stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      Assert-StopFixture ($result.ElapsedMilliseconds -lt 10000) "$($case.Name) timeout exceeded the Docker command timeout plus bounded cleanup ($($result.ElapsedMilliseconds)ms)."
+      Assert-StopFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name) timeout emitted unexpected stderr: $($result.Stderr)"
+      Assert-StopFixture ($result.Stdout.Contains($case.ErrorCode)) "$($case.Name) timeout omitted fixed error code $($case.ErrorCode): $($result.Stdout)"
+      Assert-StopFixture ($result.Stdout -match [regex]::Escape($case.ExpectedHint)) "$($case.Name) timeout omitted its safe recovery/state hint: $($result.Stdout)"
+      Assert-StopFixture (!$result.Stdout.Contains("SYNTHETIC_STOP_TIMEOUT_SECRET_713a")) "$($case.Name) timeout leaked Docker stdout/stderr diagnostics."
+
+      $verifyCalls = @($result.Calls | Where-Object kind -CEQ "verify")
+      $dockerCalls = @($result.Calls | Where-Object kind -CEQ "docker")
+      Assert-StopFixture ($verifyCalls.Count -eq 1 -and $result.Calls[0].kind -ceq "verify") "$($case.Name) did not validate configuration before Docker exactly once."
+      Assert-StopFixture ($dockerCalls.Count -eq $case.ExpectedCalls) "$($case.Name) timeout invoked unexpected Docker follow-up commands."
+      $phases = @($dockerCalls | ForEach-Object { [string]$_.phase })
+      Assert-StopFixture (($phases -join ",") -ceq ($case.ExpectedPhases -join ",")) "$($case.Name) timeout reached later Docker operations: phases=$($phases -join ',')"
+      Assert-EngineInfoCall @($dockerCalls[0].arguments) $case.Name
+      if ($case.HangPhase -eq "stop") {
+        Assert-StopCommand @($dockerCalls[1].arguments) $timeoutEnv $timeoutCompose $case.Name @("caddy") "timeout_fixture"
+      }
+
+      foreach ($dockerCall in $dockerCalls) {
+        $survivor = Get-Process -Id ([int]$dockerCall.pid) -ErrorAction SilentlyContinue
+        if ($survivor) {
+          Stop-Process -Id $survivor.Id -Force -ErrorAction SilentlyContinue
+          Assert-StopFixture $false "$($case.Name) timeout left fake Docker process $($dockerCall.pid) running; fixture stopped it."
+        }
+      }
+      $mutatingFollowups = @($dockerCalls | Select-Object -Skip 1 | Where-Object { @($_.arguments) -contains "down" -or @($_.arguments) -contains "rm" })
+      Assert-StopFixture ($mutatingFollowups.Count -eq 0) "$($case.Name) timeout attempted an additional rollback/removal command."
+      Write-Host "PASS $($case.Name) timeout: fixed/redacted error, bounded process exit, and no follow-up operations"
+    }
+    Write-Host "PASS 2 Docker timeout cases"
+    return
+  }
 
   $defaultResult = Invoke-StopFixture
   Assert-StopFixture ($null -eq $defaultResult.Failure) "Default self-hosted stop failed unexpectedly: $($defaultResult.Failure.Exception.Message)"

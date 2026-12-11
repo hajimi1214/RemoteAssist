@@ -5,13 +5,16 @@ param(
   [string]$ProjectName,
   [string]$HealthCheckUrl = "",
   [ValidateRange(1, 300)]
-  [int]$HealthTimeoutSeconds = 60
+  [int]$HealthTimeoutSeconds = 60,
+  [ValidateRange(1, 300)]
+  [int]$DockerTimeoutSeconds = 15
 )
 
 $ErrorActionPreference = "Stop"
 # Preserve Docker's exit code while keeping the same checks in PowerShell 7 and Windows PowerShell.
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 $healthCheckUrlSpecified = $PSBoundParameters.ContainsKey("HealthCheckUrl")
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
@@ -35,7 +38,20 @@ $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
-if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
+$dockerCommand = Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$dockerCommand) { throw "Docker CLI was not found." }
+$dockerPath = if ($dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application) { $dockerCommand.Source } else { $dockerCommand.Name }
+$useBoundedDockerProcess = $dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application -and
+  [System.IO.Path]::GetExtension([string]$dockerPath).ToLowerInvariant() -notin @(".cmd", ".bat")
+
+function Invoke-StartupDockerCommand([string[]]$Arguments) {
+  if ($useBoundedDockerProcess) {
+    return Invoke-BoundedDockerStatus $dockerPath $Arguments ($DockerTimeoutSeconds * 1000)
+  }
+  $output = @(& $dockerPath @Arguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+  $exitCode = $LASTEXITCODE
+  return [pscustomobject]@{ TimedOut = $false; ExitCode = $exitCode; Output = $output }
+}
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 $verifierArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
@@ -44,14 +60,16 @@ if ($projectNameSpecified) { $verifierArguments.ProjectName = $ProjectName }
 $validationExitCode = $LASTEXITCODE
 if ($validationExitCode -ne 0) { throw "Deployment configuration validation failed (exit $validationExitCode)." }
 
-$dockerEngineAvailable = $false
+$engineResult = $null
 try {
-  docker info 1>$null 2>$null
-  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+  $engineResult = Invoke-StartupDockerCommand @("info")
 } catch {
-  $dockerEngineAvailable = $false
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
-if (!$dockerEngineAvailable) {
+if ($engineResult.TimedOut) {
+  throw "Docker Engine preflight timed out (docker_engine_query_timeout). Start Docker Desktop or check the active Docker context, then retry."
+}
+if ($engineResult.ExitCode -ne 0) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
@@ -62,14 +80,19 @@ $composeBase = @(
 if ($projectNameSpecified) { $composeBase += @("--project-name", $ProjectName) }
 $signalingStatusArguments = $composeBase + @("ps", "--quiet", "signaling")
 try {
-  $runningSignaling = @(docker @signalingStatusArguments 2>$null | ForEach-Object { [string]$_ })
+  $signalingStatusResult = Invoke-StartupDockerCommand $signalingStatusArguments
 } catch {
   throw "Could not determine whether signaling is already running. No services were changed; check the selected Compose deployment status and retry."
 }
-$signalingStatusExitCode = $LASTEXITCODE
+$signalingStatusError = if ($signalingStatusResult.TimedOut) { "signaling_status_query_timeout" } else { "signaling_status_query_failed" }
+if ($signalingStatusResult.TimedOut) {
+  throw "Could not determine whether signaling is already running ($signalingStatusError). No services were changed; check the selected Compose deployment status and retry."
+}
+$signalingStatusExitCode = $signalingStatusResult.ExitCode
 if ($signalingStatusExitCode -ne 0) {
   throw "Could not determine whether signaling is already running (exit $signalingStatusExitCode). No services were changed; check the selected Compose deployment status and retry."
 }
+$runningSignaling = @([string]$signalingStatusResult.Output -split "`r?`n" | ForEach-Object { $_ })
 $runningSignaling = @($runningSignaling | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
 if ($runningSignaling.Count -gt 0) {
   throw "Signaling is already running. This startup command will not build an image or run migrations against a running service. Back up the database and use scripts/upgrade-self-hosted.ps1 for an intentional upgrade. No services were changed."
@@ -96,22 +119,42 @@ foreach ($phase in $phases) {
   Write-Host "Starting $($phase.Name)..."
   $arguments = $composeBase + $phase.Arguments
   try {
-    docker @arguments
+    $phaseResult = Invoke-StartupDockerCommand $arguments
   } catch {
     Stop-StartupFailure "$($phase.Name) could not be invoked; later startup steps were not run."
   }
-  $exitCode = $LASTEXITCODE
+  $phaseTimeoutCode = switch -Exact ($phase.Name) {
+    "PostgreSQL startup" { "postgres_start_timeout" }
+    "Signaling image build" { "signaling_image_build_timeout" }
+    "One-shot database migration" { "database_migration_timeout" }
+    "Service startup" { "service_start_timeout" }
+  }
+  if ($phaseResult.TimedOut) {
+    Stop-StartupFailure "$($phase.Name) timed out ($phaseTimeoutCode); later startup steps were not run."
+  }
+  if (![string]::IsNullOrWhiteSpace([string]$phaseResult.Output)) { Write-Output ([string]$phaseResult.Output) }
+  $exitCode = $phaseResult.ExitCode
   if ($exitCode -ne 0) { Stop-StartupFailure "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
 
   if ($phase.Name -ceq "PostgreSQL startup") {
     Write-Host "Checking PostgreSQL migration and runtime roles..."
     $roleCheckArguments = $composeBase + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
     try {
-      $roleCheckOutput = @(docker @roleCheckArguments 2>$null)
+      $roleCheckResult = Invoke-StartupDockerCommand $roleCheckArguments
     } catch {
       Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
     }
-    $roleCheckExitCode = $LASTEXITCODE
+    if ($roleCheckResult.TimedOut) {
+      Stop-StartupFailure "PostgreSQL role preflight timed out (postgres_role_preflight_timeout); this preflight made no database changes. Later startup steps were not run."
+    }
+    $roleCheckText = [string]$roleCheckResult.Output
+    if ($roleCheckText.EndsWith("`r`n", [System.StringComparison]::Ordinal)) {
+      $roleCheckText = $roleCheckText.Substring(0, $roleCheckText.Length - 2)
+    } elseif ($roleCheckText.EndsWith("`n", [System.StringComparison]::Ordinal)) {
+      $roleCheckText = $roleCheckText.Substring(0, $roleCheckText.Length - 1)
+    }
+    $roleCheckOutput = @($roleCheckText -split "`r?`n")
+    $roleCheckExitCode = $roleCheckResult.ExitCode
     if ($roleCheckExitCode -ne 0) {
       Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
     }

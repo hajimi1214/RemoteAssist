@@ -83,6 +83,8 @@ The PostgreSQL initialization hook creates the migration and runtime roles only 
 
 If you use `scripts/start-self-hosted.ps1` to start the deployment, it validates the configuration first and then runs the read-only `docker info` check before starting PostgreSQL or any other service. It also checks for a running signaling container with the selected Compose configuration before startup changes; if signaling is running, or its status cannot be determined, the command stops before changing services. Back up the database and use `scripts/upgrade-self-hosted.ps1` for an intentional upgrade. Each Compose health-wait stage has a 60-second limit by default; set `-HealthTimeoutSeconds` to a value from 1 through 300 to change that limit, for example `start-self-hosted.ps1 -HealthTimeoutSeconds 120`. If a stage times out or fails, later startup steps do not run. Some services may already be running after a partial startup; the wrapper does not stop or roll back services automatically. A successful Compose wait reports container health only. To also check the configured HTTPS endpoint after Compose reports the services healthy, pass `-HealthCheckUrl https://remoteassist.example.com/healthz`. This optional probe is an anonymous GET, uses normal TLS certificate validation, rejects redirects, and accepts only HTTP 200 with JSON `{"status":"ok"}`. The URL is validated before startup begins. If the endpoint check fails, the command exits nonzero, but services may already be running and are not stopped or rolled back; omit `-HealthCheckUrl` to keep the existing Compose-only behavior. If Docker Engine is unavailable, the wrapper asks you to start Docker Desktop or check the active Docker context; it does not display Docker's raw error output or remove deployment resources.
 
+After deployment configuration validation, each Docker Engine, Compose status, role-preflight, build, migration and service-start command has a 15-second operation timeout by default. Set `-DockerTimeoutSeconds` from 1 through 300 to change it. Process cleanup is separately bounded. On a timeout, later startup steps do not run and the wrapper does not automatically stop or roll back services; earlier completed phases may already have changed the deployment. Configuration rendering by `verify-deploy-config.ps1` occurs before these operation timeouts and is not bounded by this option.
+
 ## Stop
 
 ```powershell
@@ -110,6 +112,8 @@ The wrapper defaults to `deploy/.env` and `deploy/docker-compose.yml`. To stop s
 ```
 
 Before stopping anything, the wrapper silently validates the effective configuration for the selected env and Compose files; if validation fails, it stops before contacting Docker. Docker Engine and Compose failure messages are sanitized so raw Docker output and credentials are not echoed. Both modes only stop the selected Compose services. They do not remove containers, networks, or PostgreSQL data volumes. Keep the selected env and Compose files available so the same deployment can be started again.
+
+After configuration validation, the Docker Engine preflight and Compose stop each have a 15-second operation timeout by default. Set `-DockerTimeoutSeconds` from 1 through 300 to change it. Process cleanup is separately bounded. If the stop times out, selected services may be partially stopped; the wrapper does not retry or roll back. Configuration rendering by `verify-deploy-config.ps1` occurs before these operation timeouts and is not bounded by this option.
 
 ## Restart selected services
 

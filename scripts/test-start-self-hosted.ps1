@@ -1,5 +1,6 @@
 param(
-  [switch]$SignalingGuardOnly
+  [switch]$SignalingGuardOnly,
+  [switch]$DockerTimeoutOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +43,7 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_FAILURE",
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS",
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY",
+  "REMOTEASSIST_START_SELF_HOSTED_HANG_PHASE",
   "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH",
   "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE",
   "COMPOSE_PROJECT_NAME"
@@ -187,6 +189,56 @@ function Invoke-StartFixture([string]$FailPhase = "", [int]$VerifyExit = 0, [str
   }
 }
 
+function Invoke-StartDockerTimeoutFixture([string]$HangPhase, [string]$ExecutablePath, [string]$HarnessPath, [string]$EnvPath, [string]$ComposePath) {
+  [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+  $shellPath = Join-Path $PSHOME $shellName
+  if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $shellPath
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$HarnessPath`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.EnvironmentVariables["PATH"] = (Split-Path -Parent $ExecutablePath) + [System.IO.Path]::PathSeparator + $env:PATH
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_WRAPPER"] = $wrapperFixture
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_ENV"] = $EnvPath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_COMPOSE"] = $ComposePath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_LOG"] = $logPath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_HANG_PHASE"] = $HangPhase
+  $startInfo.EnvironmentVariables["REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_SECRET"] = "SYNTHETIC_START_TIMEOUT_SECRET_7e35"
+
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    if (!$process.Start()) { throw "Could not start the bounded Docker timeout fixture." }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit(15000)
+    if (!$finished) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+    }
+    $clock.Stop()
+    $stdout = if ($stdoutTask.Wait(1000)) { $stdoutTask.GetAwaiter().GetResult().Trim() } else { "" }
+    $stderr = if ($stderrTask.Wait(1000)) { $stderrTask.GetAwaiter().GetResult().Trim() } else { "" }
+    $calls = @(Read-StartFixtureLog $logPath | Where-Object kind -CEQ "docker")
+    return @{
+      ExitCode = if ($finished) { $process.ExitCode } else { $null }
+      TimedOut = !$finished
+      ElapsedMilliseconds = $clock.ElapsedMilliseconds
+      Stdout = $stdout
+      Stderr = $stderr
+      Calls = $calls
+    }
+  } finally {
+    $process.Dispose()
+  }
+}
+
 $healthHandlerSource = @'
 using System;
 using System.IO;
@@ -275,6 +327,9 @@ function global:docker {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $wrapperSource -Destination $wrapperFixture
+  $boundedHealthHelper = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+  if (!(Test-Path -LiteralPath $boundedHealthHelper -PathType Leaf)) { throw "The shared bounded Docker helper is missing." }
+  Copy-Item -LiteralPath $boundedHealthHelper -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
   Copy-Item -LiteralPath $rolePreflightSource -Destination (Join-Path $fixtureScripts "postgres-role-preflight.ps1")
   $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
   if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
@@ -304,6 +359,117 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   # default paths without reading or mutating the real deployment environment.
   Copy-Item -LiteralPath $absoluteEnvFile -Destination (Join-Path $fixtureDeploy ".env")
   Copy-Item -LiteralPath $absoluteComposeFile -Destination (Join-Path $fixtureDeploy "docker-compose.yml")
+
+  if ($DockerTimeoutOnly) {
+    $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
+    $mockDockerSourcePath = Join-Path $fixtureScripts "docker-timeout-fixture.cs"
+    $timeoutHarnessPath = Join-Path $fixtureScripts "invoke-start-timeout-fixture.ps1"
+    $mockDockerSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistStartTimeoutDockerFixture {
+  private static string Quote(string value) {
+    return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"";
+  }
+
+  private static string GetPhase(string[] args) {
+    if (args.Length == 1 && args[0] == "info") return "engine";
+    if (Array.IndexOf(args, "ps") >= 0 && Array.IndexOf(args, "signaling") >= 0) return "signaling-status";
+    if (Array.IndexOf(args, "exec") >= 0 && Array.IndexOf(args, "postgres") >= 0) return "preflight";
+    if (Array.IndexOf(args, "build") >= 0 && Array.IndexOf(args, "signaling") >= 0) return "build";
+    if (Array.IndexOf(args, "run") >= 0 && Array.IndexOf(args, "signaling-migrate") >= 0) return "migrate";
+    if (Array.IndexOf(args, "up") >= 0 && Array.IndexOf(args, "--no-build") >= 0) return "services";
+    if (Array.IndexOf(args, "up") >= 0 && Array.IndexOf(args, "postgres") >= 0) return "postgres";
+    return "unknown";
+  }
+
+  public static int Main(string[] args) {
+    string phase = GetPhase(args);
+    string callLog = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_LOG");
+    StringBuilder encodedArguments = new StringBuilder();
+    for (int i = 0; i < args.Length; i++) {
+      if (i > 0) encodedArguments.Append(',');
+      encodedArguments.Append(Quote(args[i]));
+    }
+    string record = "{\"kind\":\"docker\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"phase\":" + Quote(phase) + ",\"arguments\":[" + encodedArguments + "]}" + Environment.NewLine;
+    File.AppendAllText(callLog, record, new UTF8Encoding(false));
+
+    if (phase == Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_HANG_PHASE")) {
+      string secret = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_SECRET");
+      Console.WriteLine(secret + " stdout diagnostic");
+      Console.Error.WriteLine(secret + " stderr diagnostic");
+      Thread.Sleep(TimeSpan.FromMinutes(1));
+      return 0;
+    }
+    if (phase == "preflight") Console.WriteLine("remoteassist_roles_ready");
+    return 0;
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($mockDockerSourcePath, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    $compilerCandidates = @(
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    $csharpCompiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$csharpCompiler) { throw "The .NET Framework compiler required for the synthetic Docker executable is unavailable." }
+    $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $mockDockerPath) $mockDockerSourcePath 2>&1)
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $mockDockerPath -PathType Leaf)) {
+      throw ("Could not compile the synthetic Docker timeout executable: " + [string]::Join("`n", [string[]]$compileOutput))
+    }
+
+    $timeoutHarness = @'
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+try {
+  & $env:REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_WRAPPER `
+    -EnvFile $env:REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_ENV `
+    -ComposeFile $env:REMOTEASSIST_START_SELF_HOSTED_TIMEOUT_COMPOSE `
+    -ProjectName timeout_fixture -DockerTimeoutSeconds 1 *>&1 | ForEach-Object { [string]$_ } | Write-Output
+  exit 0
+} catch {
+  Write-Output ("FIXTURE_ERROR: " + $_.Exception.Message)
+  exit 7
+}
+'@
+    [System.IO.File]::WriteAllText($timeoutHarnessPath, $timeoutHarness, [System.Text.UTF8Encoding]::new($false))
+
+    $timeoutCases = @(
+      @{ Name = "Docker Engine"; HangPhase = "engine"; ErrorCode = "docker_engine_query_timeout"; Phases = @("engine"); Partial = $false },
+      @{ Name = "signaling status"; HangPhase = "signaling-status"; ErrorCode = "signaling_status_query_timeout"; Phases = @("engine", "signaling-status"); Partial = $false },
+      @{ Name = "PostgreSQL startup"; HangPhase = "postgres"; ErrorCode = "postgres_start_timeout"; Phases = @("engine", "signaling-status", "postgres"); Partial = $true }
+    )
+    foreach ($case in $timeoutCases) {
+      $result = Invoke-StartDockerTimeoutFixture $case.HangPhase $mockDockerPath $timeoutHarnessPath $absoluteEnvFile $absoluteComposeFile
+      Assert-StartFixture (!$result.TimedOut -and $null -ne $result.ExitCode -and $result.ExitCode -eq 7) "$($case.Name) timeout did not return a wrapper failure within the outer process bound. elapsed=$($result.ElapsedMilliseconds)ms; stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      Assert-StartFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name) timeout emitted unexpected PowerShell stderr: $($result.Stderr)"
+      Assert-StartFixture ($result.Stdout.Contains($case.ErrorCode)) "$($case.Name) timeout omitted fixed error code $($case.ErrorCode): $($result.Stdout)"
+      Assert-StartFixture (!$result.Stdout.Contains("SYNTHETIC_START_TIMEOUT_SECRET_7e35")) "$($case.Name) timeout leaked Docker stdout/stderr diagnostics."
+      Assert-StartFixture ($result.ElapsedMilliseconds -lt 8000) "$($case.Name) timeout exceeded the Docker command timeout plus bounded cleanup (elapsed=$($result.ElapsedMilliseconds)ms)."
+      $phases = @($result.Calls | ForEach-Object { [string]$_.phase })
+      Assert-StartFixture (($phases -join ",") -ceq ($case.Phases -join ",")) "$($case.Name) timeout reached later Docker operations: phases=$($phases -join ',')"
+      foreach ($entry in $result.Calls) {
+        Assert-StartCommandContract ([string]$entry.phase) @($entry.arguments) "timeout_fixture"
+      }
+      if ($case.Partial) { Assert-StartFixture ($result.Stdout.Contains($partialStartupHint)) "$($case.Name) timeout omitted partial-start/no-rollback guidance." }
+      else { Assert-StartFixture (($result.Stdout -match "No services were changed|Docker Desktop or check the active Docker context")) "$($case.Name) timeout omitted the pre-start/no-mutation guidance." }
+
+      $survivors = @($result.Calls | ForEach-Object { Get-Process -Id ([int]$_.pid) -ErrorAction SilentlyContinue } | Where-Object { $null -ne $_ })
+      if ($survivors.Count -gt 0) {
+        foreach ($survivor in $survivors) { Stop-Process -Id $survivor.Id -Force -ErrorAction SilentlyContinue }
+        Assert-StartFixture $false "$($case.Name) timeout left a synthetic Docker child running; it was terminated by the fixture."
+      }
+      $writeCalls = @($result.Calls | Where-Object { @($_.arguments) -contains "stop" -or @($_.arguments) -contains "down" -or @($_.arguments) -contains "rm" })
+      Assert-StartFixture ($writeCalls.Count -eq 0) "$($case.Name) timeout initiated an automatic stop, rollback, or removal."
+      Write-Host "PASS $($case.Name) timeout: fixed/redacted error, bounded child termination, and no later phase"
+    }
+    Write-Host ("PASS {0} bounded self-hosted Docker startup timeout cases" -f $timeoutCases.Count)
+    return
+  }
 
   if ($SignalingGuardOnly) {
     $defaultResult = Invoke-StartFixture
