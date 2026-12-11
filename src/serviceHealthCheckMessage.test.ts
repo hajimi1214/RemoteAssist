@@ -49,6 +49,21 @@ test("guest service health result expires after 30 seconds and no longer reports
   assert.equal(status.healthResult, null);
 });
 
+test("guest service health result from the future is ignored instead of reporting online", () => {
+  const result = { address: "https://lan.example.test:8443", ok: true, message: "health check passed", checkedAt: 10_001 };
+  const status = serviceHealthCheckStatus({
+    userPresent: false,
+    serviceStatus: "Disconnected",
+    currentAddress: result.address,
+    healthResult: result,
+    now: 10_000,
+  });
+
+  assert.match(status.label, /时间异常/);
+  assert.equal(status.online, false);
+  assert.equal(status.healthResult, null);
+});
+
 test("expired guest failure result stops being presented as the current health result", () => {
   const result = { address: "https://lan.example.test:8443", ok: false, message: "service unavailable", checkedAt: 10_000 };
   const status = serviceHealthCheckStatus({

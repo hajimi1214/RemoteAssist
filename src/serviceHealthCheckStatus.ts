@@ -38,11 +38,12 @@ export function serviceHealthCheckStatus({
   healthResult: HealthResult;
   now?: number;
 }): { label: string; online: boolean; healthResult: Exclude<HealthResult, null> | null } {
-  const currentResult = healthResult?.address === currentAddress ? healthResult : null;
+  const matchingResult = healthResult?.address === currentAddress ? healthResult : null;
+  const currentResult = isServiceHealthCheckFresh(matchingResult, currentAddress, now) ? matchingResult : null;
   if (!userPresent) {
-    if (currentResult && now - currentResult.checkedAt > SERVICE_HEALTH_RESULT_TTL_MS) {
+    if (matchingResult && !currentResult) {
       return {
-        label: "上次健康检查已过期，请重新检查。",
+        label: "上次健康检查已过期或时间异常，请重新检查。",
         online: false,
         healthResult: null,
       };
@@ -57,6 +58,6 @@ export function serviceHealthCheckStatus({
   return {
     label: serviceStatus === "Connected" ? "信令服务在线" : serviceStatus === "Connecting" ? "正在连接信令服务…" : "信令服务暂时无法连接",
     online: serviceStatus === "Connected",
-    healthResult: isServiceHealthCheckFresh(currentResult, currentAddress, now) ? currentResult : null,
+    healthResult: currentResult,
   };
 }
