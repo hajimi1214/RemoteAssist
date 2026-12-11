@@ -295,6 +295,12 @@
 |---|---|---|
 | Copy a privacy-filtered signaling-service diagnostic before a remote session exists | **AUTOMATED — `node --experimental-transform-types --test src/serviceDiagnosticReport.test.ts` 4/4 PASS; `npm run build` PASS; focused privacy review PASS** | The report uses allowlisted app/service state, maps connection state to fixed values, checks health-result address and freshness, and constrains remote version text. It omits addresses, account identity, credentials, transport details, response bodies and raw errors. The report is only generated for clipboard writing; failed-copy feedback does not persist it. Settings UI interaction remains NOT VERIFIED. |
 
+## 2026-12-12 device availability guidance
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Explain unavailable device actions across focus, grid and list layouts | **AUTOMATED — `node --experimental-transform-types --test src/deviceAvailabilityHint.test.ts` 6/6 PASS; TypeScript check PASS** | Shared guidance distinguishes the current device, controller-only platforms, old/unknown Windows client versions, unknown presence and offline devices. Disabled connection buttons refer to visible descriptions. The existing connection eligibility and click behavior are unchanged. Browser layouts, assistive-technology interaction and physical-device recovery remain NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |
