@@ -9,6 +9,12 @@
 | Warn when a running core service has restarted repeatedly | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-status-self-hosted.ps1 -RestartWarningOnly` 7 scenarios PASS on PowerShell 7.7** | Covers restart-count threshold boundaries, missing counts, stopped services, multiple warnings and text/JSON output. The advisory `container_restart_count_high` does not change healthy status or exit behavior. Real Docker restart behavior remains **NOT VERIFIED**. |
 | Read a self-hosted container resource snapshot | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-report-self-hosted-resources.ps1` synthetic fixture 5/5 PASS on PowerShell 7.7.0** | Covers CPU/memory/PID parsing, no running containers, stats failure, invalid output and bounded timeout using fake Docker. The helper uses a selected-project Compose query and one read-only `docker stats --no-stream` query under a shared deadline, without printing IDs or raw diagnostics. `healthy: true` means the snapshot query succeeded, not that services are healthy. Exact custom path values were not asserted by this fixture; Windows PowerShell 5.1 and real Docker remain **NOT VERIFIED**. |
 
+## 2026-12-11 private PostgreSQL and signaling port mappings
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Reject host-published ports for PostgreSQL and signaling in the effective Compose configuration | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1 -PublishedPortsOnly` 5/5 PASS on PowerShell 7** | A synthetic rendered Compose object confirms that PostgreSQL/signaling host port mappings are rejected, while missing, null, or empty mappings and signaling's internal `expose: 8080` remain valid. The verifier does not alter Caddy or the configured TURN port rules. Windows PowerShell 5.1 and real Docker Compose rendering remain **NOT VERIFIED**. |
+
 ## 2026-12-11 container uptime and colorless logs
 
 | Area | Status | Evidence and limits |
