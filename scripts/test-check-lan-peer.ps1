@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$NextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -16,11 +16,16 @@ function Assert-LanPeerFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
-function Get-LanPeerJson([string]$Text, [string]$CaseName) {
+function Get-LanPeerJson([string]$Text, [string]$CaseName, [switch]$ExpectNextStep) {
   try { $document = ConvertFrom-Json -InputObject $Text -ErrorAction Stop }
   catch { throw "${CaseName}: checker did not emit one valid JSON document: $Text" }
   $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-  Assert-LanPeerFixture (($properties -join ",") -ceq "checksCompleted,checksExpected,download,error,healthy,signaling,status") "${CaseName}: unexpected top-level JSON fields."
+  $expectedProperties = if ($ExpectNextStep) {
+    "checksCompleted,checksExpected,download,error,healthy,nextStep,signaling,status"
+  } else {
+    "checksCompleted,checksExpected,download,error,healthy,signaling,status"
+  }
+  Assert-LanPeerFixture (($properties -join ",") -ceq $expectedProperties) "${CaseName}: unexpected top-level JSON fields."
   $signalingProperties = @($document.signaling.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
   Assert-LanPeerFixture (($signalingProperties -join ",") -ceq "error,status") "${CaseName}: unexpected signaling fields."
   $downloadProperties = @($document.download.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
@@ -80,6 +85,21 @@ function Invoke-LanPeerCase(
   } finally {
     $process.Dispose()
   }
+}
+
+function Assert-LanPeerNextStep($Result, [string]$CaseName, [string]$ExpectedStatus, [bool]$ExpectedHealthy, [object]$ExpectedError, [string]$ExpectedNextStep) {
+  Assert-LanPeerFixture (!$Result.TimedOut) "${CaseName}: harness exceeded its outer time bound."
+  Assert-LanPeerFixture ($Result.ExitCode -eq $(if ($ExpectedHealthy) { 0 } else { 1 })) "${CaseName}: unexpected exit code $($Result.ExitCode)."
+  Assert-LanPeerFixture ([string]::IsNullOrEmpty($Result.Stderr)) "${CaseName}: unexpected stderr: $($Result.Stderr)"
+  $document = Get-LanPeerJson $Result.Stdout $CaseName -ExpectNextStep
+  $statusMatches = $document.status -ceq $ExpectedStatus
+  $healthyMatches = $document.healthy -eq $ExpectedHealthy
+  $errorMatches = if ($null -eq $ExpectedError) { $null -eq $document.error } else { [string]$document.error -ceq [string]$ExpectedError }
+  $nextStepMatches = $document.nextStep -ceq $ExpectedNextStep
+  Assert-LanPeerFixture ($statusMatches -and $healthyMatches -and $errorMatches -and $nextStepMatches) "${CaseName}: nextStep result mismatch (status=$statusMatches healthy=$healthyMatches error=$errorMatches nextStep=$nextStepMatches): $($Result.Stdout)"
+  Assert-LanPeerFixture (![string]::IsNullOrWhiteSpace([string]$document.nextStep)) "${CaseName}: nextStep was empty."
+  Assert-LanPeerFixture ($Result.Stdout -notmatch "raw-diagnostic-marker|https://10\.20\.30\.40|http://192\.168\.1\.8|203\.0\.113|Exception") "${CaseName}: URL, raw diagnostics, or exception text leaked into output."
+  return $document
 }
 
 function Assert-LanPeerRequests([string]$CaseName, [int]$ExpectedCount, [int]$MinimumCount = $ExpectedCount) {
@@ -155,6 +175,30 @@ if ($resultDocument.healthy -ne $true) { exit 1 }
 exit 0
 '@
   [System.IO.File]::WriteAllText($harnessPath, $harness, [System.Text.UTF8Encoding]::new($false))
+
+  if ($NextStepOnly) {
+    $success = Invoke-LanPeerCase "signaling-success"
+    Assert-LanPeerNextStep $success "signaling-success" "HEALTHY" $true $null "可继续执行登录或下载预检。"
+    $successRequests = @(Assert-LanPeerRequests "signaling-success" 1 1)
+    Assert-LanPeerFixture ($successRequests.Count -eq 1) "signaling-success: nextStep probe changed request count."
+    $passCount++
+    Write-Host "PASS healthy LAN peer result has the fixed next step"
+
+    $tls = Invoke-LanPeerCase "tls-failure"
+    Assert-LanPeerNextStep $tls "tls-failure" "ERROR" $false "tls_validation" "先运行 check-lan-client-trust.ps1 检查 CA 指纹和当前用户信任状态。"
+    Assert-LanPeerFixture (@(Assert-LanPeerRequests "tls-failure" 1 1).Count -eq 1) "tls-failure: nextStep probe changed request count."
+    $passCount++
+    Write-Host "PASS tls_validation maps to the fixed CA trust next step"
+
+    $httpFailure = Invoke-LanPeerCase "http-failure"
+    Assert-LanPeerNextStep $httpFailure "http-failure" "ERROR" $false "http_status_503" "检查主机服务和数据库状态后重试。"
+    Assert-LanPeerFixture (@(Assert-LanPeerRequests "http-failure" 1 1).Count -eq 1) "http-failure: nextStep probe changed request count."
+    $passCount++
+    Write-Host "PASS http_status_503 maps to the fixed service/database next step"
+
+    Write-Host ("PASS {0} LAN peer next-step cases" -f $passCount)
+    return
+  }
 
   $cases = @(
     @{ Name = "signaling-success"; ServerUrl = "https://10.20.30.40:8443"; DownloadUrl = ""; BindDownload = $false; Timeout = 30; ExitCode = 0; Status = "HEALTHY"; Healthy = $true; SignalingStatus = "HEALTHY"; SignalingError = $null; DownloadStatus = "SKIPPED"; DownloadError = $null; ChecksCompleted = 1; ChecksExpected = 1; RequestMax = 1; RequestMin = 1 },

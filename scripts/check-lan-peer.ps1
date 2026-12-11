@@ -170,6 +170,20 @@ function Get-LanPeerDownloadFiles([string]$PageContent) {
   return $expectedNames
 }
 
+function Get-LanPeerNextStep([object]$Failure) {
+  if ([string]::IsNullOrEmpty([string]$Failure)) {
+    return "可继续执行登录或下载预检。"
+  }
+  switch ([string]$Failure) {
+    "tls_validation" { return "先运行 check-lan-client-trust.ps1 检查 CA 指纹和当前用户信任状态。" }
+    "timeout" { return "检查主机地址、端口、网络和防火墙。" }
+    "connection_failed" { return "检查主机地址、端口、网络和防火墙。" }
+    "http_status_503" { return "检查主机服务和数据库状态后重试。" }
+    "unexpected_status" { return "检查主机服务和数据库状态后重试。" }
+    default { return "根据错误类别检查 LAN 服务配置后重试。" }
+  }
+}
+
 function Write-LanPeerResult([string]$Status, [object]$Signaling, [object]$Download, [bool]$Healthy, [object]$Failure) {
   $result = [ordered]@{
     status = $Status
@@ -181,6 +195,7 @@ function Write-LanPeerResult([string]$Status, [object]$Signaling, [object]$Downl
     error = $Failure
   }
   if ($Json) {
+    $result.nextStep = Get-LanPeerNextStep $Failure
     $result | ConvertTo-Json -Depth 5 -Compress | Write-Output
   } else {
     Write-Output ("{0}: signaling={1}, download={2}, checks={3}/{4}, error={5}" -f
