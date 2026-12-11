@@ -440,6 +440,12 @@ foreach ($name in @("POSTGRES_PASSWORD", "DATABASE_URL", "SIGNALING_DB_PASSWORD"
 if ($migrationService.PSObject.Properties["ports"] -and $migrationService.ports) {
   throw "The one-shot migration service must not publish host ports."
 }
+foreach ($serviceName in @("postgres", "signaling")) {
+  $service = $compose.services.PSObject.Properties[$serviceName].Value
+  if ($service.PSObject.Properties["ports"] -and $service.ports) {
+    throw "$serviceName must not publish host ports."
+  }
+}
 if ([string]$compose.services.caddy.environment.PUBLIC_DOMAIN -cne [string]$values["PUBLIC_DOMAIN"]) {
   throw "Effective Caddy HTTPS domain differs from the deployment env file. Check Compose overrides."
 }

@@ -1,6 +1,7 @@
 param(
   [switch]$AclOnly,
-  [switch]$DockerTimeoutOnly
+  [switch]$DockerTimeoutOnly,
+  [switch]$PublishedPortsOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -72,6 +73,113 @@ function Set-TestExtraPrincipalEnvFileAcl([string]$Path) {
 function Get-TestEnvFileSddl([string]$Path) {
   if (!$isWindowsPlatform) { return $null }
   return (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All)
+}
+
+function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$PortsMode = "missing") {
+  $settings = @{}
+  foreach ($line in $fixture) {
+    if ($line -match '^([^=]+)=(.*)$') { $settings[$Matches[1]] = $Matches[2] }
+  }
+
+  $postgresEnvironment = [ordered]@{}
+  foreach ($name in @("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MIGRATION_DB_USER", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_USER", "SIGNALING_DB_PASSWORD")) {
+    $postgresEnvironment[$name] = $settings[$name]
+  }
+  $signalingEnvironment = [ordered]@{}
+  foreach ($name in @("DATABASE_URL", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "PUBLIC_BASE_URL", "TRUSTED_PROXY_CIDRS", "APP_ORIGINS", "STUN_URLS", "TURN_URLS", "TURN_SECRET", "LOG_LEVEL")) {
+    $signalingEnvironment[$name] = $settings[$name]
+  }
+  $signalingEnvironment.SESSION_CODE_TTL = "5m"
+  $signalingEnvironment.SESSION_ACTIVE_TTL = "8h"
+  $signalingEnvironment.WS_MAX_MESSAGE_BYTES = "65536"
+  $signalingEnvironment.RATE_LIMIT_PER_MINUTE = "120"
+  $signalingEnvironment.LOGIN_FAIL_LIMIT_PER_MINUTE = "10"
+  $signalingEnvironment.TURN_CREDENTIAL_TTL = "10m"
+
+  $postgresService = [ordered]@{
+    environment = $postgresEnvironment
+    volumes = @(@{
+      type = "bind"
+      source = Join-Path $projectRoot "deploy\postgres\10-remoteassist-roles.sh"
+      target = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"
+      read_only = $true
+    })
+    networks = [ordered]@{ database = @{} }
+  }
+  $signalingService = [ordered]@{
+    environment = $signalingEnvironment
+    networks = [ordered]@{ default = @{}; database = @{} }
+    expose = @("8080")
+  }
+  $migrationService = [ordered]@{
+    environment = [ordered]@{ MIGRATION_DATABASE_URL = $settings.MIGRATION_DATABASE_URL; SIGNALING_DB_USER = $settings.SIGNALING_DB_USER }
+    networks = [ordered]@{ database = @{} }
+  }
+  if ($PublishedService -and $PortsMode -ne "missing") {
+    switch ($PortsMode) {
+      "null" { $ports = $null }
+      "empty" { $ports = @() }
+      "published" {
+        $targetPort = if ($PublishedService -ceq "postgres") { 5432 } else { 8080 }
+        $ports = @([ordered]@{ target = $targetPort; published = $targetPort; protocol = "tcp"; host_ip = "0.0.0.0" })
+      }
+      default { throw "Unknown published-port fixture mode." }
+    }
+    if ($PublishedService -ceq "postgres") { $postgresService.ports = $ports }
+    elseif ($PublishedService -ceq "signaling") { $signalingService.ports = $ports }
+    else { throw "Unsupported published-port fixture service." }
+  }
+
+  $coturnCommand = @(
+    "--use-auth-secret", "--static-auth-secret=$($settings.TURN_SECRET)",
+    "--listening-ip=172.30.218.2", "--relay-ip=172.30.218.2", "--external-ip=8.8.8.8/172.30.218.2",
+    "--listening-port=3478", "--min-port=49152", "--max-port=49152"
+  )
+  $turnPorts = @(
+    [ordered]@{ target = 3478; published = 3478; protocol = "tcp" },
+    [ordered]@{ target = 3478; published = 3478; protocol = "udp" },
+    [ordered]@{ target = 49152; published = 49152; protocol = "udp" }
+  )
+  $services = [ordered]@{
+    postgres = $postgresService
+    signaling = $signalingService
+    "signaling-migrate" = $migrationService
+    caddy = [ordered]@{
+      environment = [ordered]@{ PUBLIC_DOMAIN = $settings.PUBLIC_DOMAIN }
+      networks = [ordered]@{ default = @{} }
+      healthcheck = [ordered]@{ test = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile") }
+    }
+    coturn = [ordered]@{
+      command = $coturnCommand
+      networks = [ordered]@{ turn = [ordered]@{ ipv4_address = "172.30.218.2" } }
+      healthcheck = [ordered]@{ test = @("CMD", "turnutils_stunclient", "-p", "3478", "172.30.218.2") }
+      ports = $turnPorts
+    }
+  }
+  $configuration = [ordered]@{
+    services = $services
+    networks = [ordered]@{
+      default = [ordered]@{ internal = $false }
+      database = [ordered]@{ internal = $true }
+      turn = [ordered]@{ internal = $false; ipam = [ordered]@{ config = @([ordered]@{ subnet = "172.30.218.0/28" }) } }
+    }
+  }
+  return ConvertTo-Json -InputObject $configuration -Depth 20 -Compress
+}
+
+function Invoke-PublishedPortsVerifier([string]$PublishedService = "", [string]$PortsMode = "missing") {
+  $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG = New-TestRenderedComposeJson $PublishedService $PortsMode
+  $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS = 0
+  $failureMessage = $null
+  try {
+    & (Join-Path $PSScriptRoot "verify-deploy-config.ps1") -EnvFile $envFile
+  } catch {
+    $failureMessage = [string]$_.Exception.Message
+  }
+  if ($global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS -ne 1) {
+    throw "Published-port fixture expected exactly one synthetic Compose render call, got $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS."
+  }
+  return $failureMessage
 }
 
 function Assert-TestEnvAclRejected([string]$CaseName) {
@@ -182,6 +290,53 @@ try {
     Set-TestExtraPrincipalEnvFileAcl $envFile
     Assert-TestEnvAclRejected "extra-principal"
     Set-TestProtectedEnvFileAcl $envFile
+  }
+  if ($PublishedPortsOnly) {
+    if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
+    $oldDocker = Get-Item Function:\docker -ErrorAction SilentlyContinue
+    $oldConfigJson = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_CONFIG -Scope Global -ErrorAction SilentlyContinue
+    $oldDockerCalls = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS -Scope Global -ErrorAction SilentlyContinue
+    $oldLastExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+    try {
+      function global:docker {
+        $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS++
+        $global:LASTEXITCODE = 0
+        Write-Output $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG
+      }
+
+      foreach ($case in @(
+        @{ Name = "ports property omitted"; Service = ""; Mode = "missing" },
+        @{ Name = "postgres ports null"; Service = "postgres"; Mode = "null" },
+        @{ Name = "signaling empty ports with internal expose"; Service = "signaling"; Mode = "empty" }
+      )) {
+        $failure = Invoke-PublishedPortsVerifier $case.Service $case.Mode
+        if ($failure) { throw "$($case.Name) was rejected: $failure" }
+        Write-Host "PASS $($case.Name) remains valid"
+      }
+
+      foreach ($serviceName in @("postgres", "signaling")) {
+        $failure = Invoke-PublishedPortsVerifier $serviceName "published"
+        $expected = "$serviceName must not publish host ports."
+        if ($failure -cne $expected) {
+          throw "$serviceName published host ports were not rejected with the fixed message '$expected'; received '$failure'."
+        }
+        Write-Host "PASS $serviceName published host ports are rejected"
+      }
+      Write-Host "PASS PostgreSQL/signaling published-port guard synthetic fixture 5/5"
+    } finally {
+      if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
+      else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }
+      foreach ($name in @("REMOTEASSIST_PUBLISHED_PORT_CONFIG", "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS", "LASTEXITCODE")) {
+        $old = switch ($name) {
+          "REMOTEASSIST_PUBLISHED_PORT_CONFIG" { $oldConfigJson }
+          "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS" { $oldDockerCalls }
+          "LASTEXITCODE" { $oldLastExitCode }
+        }
+        if ($old) { Set-Variable -Name $name -Scope Global -Value $old.Value }
+        else { Remove-Variable -Name $name -Scope Global -ErrorAction SilentlyContinue }
+      }
+    }
+    return
   }
   if ($DockerTimeoutOnly) {
     if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
