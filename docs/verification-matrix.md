@@ -275,6 +275,12 @@
 |---|---|---|
 | Explain possible PostgreSQL residue when a later self-hosted startup phase fails | **AUTOMATED — `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1` PASS** | The Docker CLI mock fixture confirms a PostgreSQL startup failure does not claim PostgreSQL is still running. After PostgreSQL starts, role-preflight, image-build, migration and remaining-service failures include a fixed instruction to inspect Compose service status, fix the reported issue and retry. The wrapper remains fail-fast; the fixture confirms it does not stop services or remove PostgreSQL/data volumes and that diagnostics do not expose a synthetic deployment secret. This mock does not verify actual container state after a real Docker failure; PostgreSQL residue in a real deployment remains NOT VERIFIED. |
 
+## 2026-12-12 self-hosted startup host-port preflight
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Detect host-port conflicts before the first mutating self-hosted startup phase | **AUTOMATED — `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1 -HostPortOnly` 10/10 PASS on PowerShell 7** | Synthetic listeners cover TCP 80/443/3478, UDP 3478, and the configured UDP TURN relay range. Conflict diagnostics include protocol, port and available process name/PID; listener-query failures fail closed; conflict cases issue no Docker mutation, while the free-port case preserves the startup phase order. Real host listeners, Docker, TURN relay allocation and second-device connectivity remain NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |
