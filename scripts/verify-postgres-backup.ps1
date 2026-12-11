@@ -43,6 +43,21 @@ function Test-BackupVerificationFailure([object]$ErrorRecord) {
   return $false
 }
 
+function Test-BackupLockSharingViolation([object]$ErrorRecord) {
+  $exception = $ErrorRecord.Exception
+  while ($null -ne $exception) {
+    if ($exception -is [System.IO.IOException]) {
+      $nativeErrorCode = $exception.HResult -band 0xffff
+      if ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        return $nativeErrorCode -in @(32, 33)
+      }
+      return $nativeErrorCode -eq 11
+    }
+    $exception = $exception.InnerException
+  }
+  return $false
+}
+
 if ($script:expectedSha256Provided -and $ExpectedSha256 -notmatch '\A[0-9A-Fa-f]{64}\z') {
   Stop-BackupVerification "invalid_expected_sha256" "Expected SHA-256 fingerprint must contain exactly 64 hexadecimal characters."
 }
@@ -57,7 +72,46 @@ try {
   Stop-BackupVerification "invalid_path" "Archive path is invalid."
 }
 $sidecarPath = "$archivePath.sha256"
+$archiveDirectory = [System.IO.Path]::GetDirectoryName($archivePath)
+$archiveName = [System.IO.Path]::GetFileName($archivePath)
+$backupLockPath = Join-Path $archiveDirectory ".$archiveName.lock"
+$backupLockStream = $null
+$backupLockAttributes = $null
 
+try {
+  $backupLockAttributes = [System.IO.File]::GetAttributes($backupLockPath)
+} catch [System.IO.FileNotFoundException] {
+} catch [System.IO.DirectoryNotFoundException] {
+} catch {
+  Stop-BackupVerification "backup_lock_unavailable" "PostgreSQL backup lock marker could not be checked."
+}
+
+if ($null -ne $backupLockAttributes) {
+  if (($backupLockAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
+      ($backupLockAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    Stop-BackupVerification "backup_lock_invalid" "PostgreSQL backup lock marker must be a regular file."
+  }
+
+  try {
+    $backupLockStream = [System.IO.File]::Open(
+      $backupLockPath,
+      [System.IO.FileMode]::Open,
+      [System.IO.FileAccess]::Read,
+      [System.IO.FileShare]::None
+    )
+  } catch [System.IO.FileNotFoundException] {
+    # The marker disappeared after the attributes check; preserve old-backup compatibility.
+  } catch [System.IO.DirectoryNotFoundException] {
+    # The parent disappeared after the attributes check; the archive check below reports it.
+  } catch {
+    if (Test-BackupLockSharingViolation $_) {
+      Stop-BackupVerification "backup_locked" "PostgreSQL backup is being modified by a maintenance operation."
+    }
+    Stop-BackupVerification "backup_lock_unavailable" "PostgreSQL backup lock marker could not be opened."
+  }
+}
+
+try {
 try {
   $archiveAttributes = [System.IO.File]::GetAttributes($archivePath)
 } catch {
@@ -222,4 +276,7 @@ if ($script:expectedSha256Provided) {
   Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, and the supplied SHA-256 fingerprint matches. This confirms the archive matches that fingerprint but does not prove that a full restore will succeed."
 } else {
   Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match. This checks file integrity only; it does not authenticate the backup source or prove that a full restore will succeed."
+}
+} finally {
+  if ($null -ne $backupLockStream) { $backupLockStream.Dispose() }
 }

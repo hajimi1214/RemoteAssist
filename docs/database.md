@@ -98,6 +98,8 @@ For scripts, add `-Json` to emit one machine-readable result while retaining the
 
 Success reports `status: "VERIFIED"`, `valid: true`, the computed lowercase `sha256`, and `error: null`. Failure reports `status: "ERROR"`, `valid: false`, `sha256: null`, and a fixed `error` category such as `sidecar_missing` or `checksum_mismatch`; it exits with code 1 and omits paths and raw exceptions. JSON reports the same integrity and format checks only; it does not authenticate the backup source or guarantee that a complete restore will succeed.
 
+Before reading the archive or sidecar, the verifier checks the sibling `.<archive filename>.lock` marker. If a backup or restore operation currently holds that marker exclusively, verification fails with the fixed `backup_locked` category; retry after the operation finishes. The verifier does not create a marker, so older or externally produced backups without one remain supported.
+
 To review which old default backups exceed the ten-archive retention limit, run the pruner without `-Apply`:
 
 ```powershell

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$ContentsOnly, [switch]$ContentsFailureOnly, [switch]$ExpectedSha256Only)
+param([switch]$ContentsOnly, [switch]$ContentsFailureOnly, [switch]$ExpectedSha256Only, [switch]$LockOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -249,6 +249,66 @@ exit /b 0
   [System.IO.File]::WriteAllBytes($validPath, $validArchive)
   $validHash = (Get-FileHash -LiteralPath $validPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $valid = New-BackupVerifierCase "valid" $validArchive ("  {0}`r`n" -f $validHash.ToUpperInvariant())
+  if ($LockOnly) {
+    $lockPath = Join-Path $fixtureData (".{0}.lock" -f [System.IO.Path]::GetFileName($valid.Archive))
+    Assert-BackupVerifierFixture (!(Test-Path -LiteralPath $lockPath)) "The no-marker fixture must begin without a backup lock file."
+
+    $absentLockResult = Invoke-BackupVerifierCase $valid.Archive -Json
+    $absentLockDocument = $null
+    try { $absentLockDocument = ConvertFrom-Json -InputObject $absentLockResult.Stdout -ErrorAction Stop }
+    catch { throw "Verification without a lock marker did not produce JSON: $($absentLockResult.Stdout)" }
+    Assert-BackupVerifierFixture (!$absentLockResult.TimedOut -and $absentLockResult.ExitCode -eq 0 -and
+      [string]::IsNullOrEmpty($absentLockResult.Stderr) -and $absentLockDocument.status -ceq "VERIFIED" -and
+      $absentLockDocument.valid -eq $true -and !(Test-Path -LiteralPath $lockPath)) "Verification without a lock marker failed or created a marker."
+    $script:passCount++
+    Write-Host "PASS absent lock marker keeps legacy verification and is not created"
+
+    [System.IO.File]::WriteAllBytes($lockPath, [byte[]]@())
+    $unlockedMarkerBefore = Get-BackupVerifierFileState $lockPath
+    $unlockedMarkerResult = Invoke-BackupVerifierCase $valid.Archive -Json
+    $unlockedMarkerDocument = $null
+    try { $unlockedMarkerDocument = ConvertFrom-Json -InputObject $unlockedMarkerResult.Stdout -ErrorAction Stop }
+    catch { throw "Verification with an unlocked marker did not produce JSON: $($unlockedMarkerResult.Stdout)" }
+    Assert-BackupVerifierFixture (!$unlockedMarkerResult.TimedOut -and $unlockedMarkerResult.ExitCode -eq 0 -and
+      [string]::IsNullOrEmpty($unlockedMarkerResult.Stderr) -and $unlockedMarkerDocument.status -ceq "VERIFIED" -and
+      $unlockedMarkerDocument.valid -eq $true -and (Get-BackupVerifierFileState $lockPath) -ceq $unlockedMarkerBefore) "An existing unlocked marker must permit verification without being modified."
+    $script:passCount++
+    Write-Host "PASS existing unlocked marker permits verification and remains unchanged"
+
+    $archiveBeforeLock = Get-BackupVerifierFileState $valid.Archive
+    $sidecarBeforeLock = Get-BackupVerifierFileState $valid.Sidecar
+    $lockHandle = $null
+    $archiveHandle = $null
+    $sidecarHandle = $null
+    try {
+      $lockHandle = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $archiveHandle = [System.IO.File]::Open($valid.Archive, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $sidecarHandle = [System.IO.File]::Open($valid.Sidecar, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $lockedResult = Invoke-BackupVerifierCase $valid.Archive -Json
+      $lockedDocument = $null
+      try { $lockedDocument = ConvertFrom-Json -InputObject $lockedResult.Stdout -ErrorAction Stop }
+      catch { throw "Locked-backup result did not produce JSON: $($lockedResult.Stdout)" }
+      $lockedProperties = @($lockedDocument.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+      Assert-BackupVerifierFixture (!$lockedResult.TimedOut -and $lockedResult.ExitCode -eq 1 -and
+        [string]::IsNullOrEmpty($lockedResult.Stderr) -and ($lockedProperties -join ",") -ceq "error,sha256,status,valid" -and
+        $lockedDocument.status -ceq "ERROR" -and $lockedDocument.valid -eq $false -and
+        $null -eq $lockedDocument.sha256 -and $lockedDocument.error -ceq "backup_locked" -and
+        !$lockedResult.Stdout.Contains($environmentSentinel) -and !$lockedResult.Stdout.Contains("Exception")) "A locked backup must fail before reading files with a fixed redacted backup_locked result. Output=$($lockedResult.Stdout)"
+    } finally {
+      if ($sidecarHandle) { $sidecarHandle.Dispose() }
+      if ($archiveHandle) { $archiveHandle.Dispose() }
+      if ($lockHandle) { $lockHandle.Dispose() }
+    }
+    Assert-BackupVerifierFixture ((Get-BackupVerifierFileState $valid.Archive) -ceq $archiveBeforeLock -and
+      (Get-BackupVerifierFileState $valid.Sidecar) -ceq $sidecarBeforeLock -and
+      (Get-BackupVerifierFileState $lockPath) -ceq $unlockedMarkerBefore) "Locked verification changed the archive, sidecar, or lock marker."
+    $script:passCount++
+    Write-Host "PASS held exclusive lock returns backup_locked without reading or changing archive/sidecar"
+
+    Assert-BackupVerifierFixture (!(Test-Path -LiteralPath $dockerSentinel -PathType Leaf)) "Lock verification invoked Docker."
+    Write-Host ("PASS {0} backup-lock coordination cases" -f $passCount)
+    return
+  }
   if ($ExpectedSha256Only) {
     $archiveBefore = Get-BackupVerifierFileState $valid.Archive
     $sidecarBefore = Get-BackupVerifierFileState $valid.Sidecar
