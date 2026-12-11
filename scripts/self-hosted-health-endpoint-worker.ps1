@@ -8,6 +8,8 @@ $bodyBytes = $null
 $timeout = $null
 $exitCode = 1
 $diagnostic = "worker_failed"
+$certificateCaptureType = $null
+$certificateExpiresUtc = $null
 try {
   if ($PSVersionTable.PSEdition -eq "Desktop") { Add-Type -AssemblyName System.Net.Http -ErrorAction Stop }
   $url = [Console]::In.ReadLine()
@@ -19,6 +21,43 @@ try {
     $handler.AllowAutoRedirect = $false
     $handler.UseDefaultCredentials = $false
     $handler.Credentials = $null
+
+    # Capture only the public leaf expiry after the platform has validated the
+    # certificate chain and name. If this optional callback API is unavailable,
+    # the default handler remains unchanged and the probe simply omits metadata.
+    $certificateCallbackProperty = $handler.GetType().GetProperty("ServerCertificateCustomValidationCallback")
+    if ($certificateCallbackProperty) {
+      try {
+        $certificateCaptureTypeName = "RemoteAssistCertificateCapture_" + [Guid]::NewGuid().ToString("N")
+        $certificateCaptureSource = @"
+using System;
+using System.Globalization;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class $certificateCaptureTypeName {
+  private static readonly object Sync = new object();
+  private static string expiresUtc;
+  public static string GetExpiresUtc() { lock (Sync) { return expiresUtc; } }
+  public static bool Validate(object request, X509Certificate2 certificate, X509Chain chain, SslPolicyErrors errors) {
+    if (errors != SslPolicyErrors.None || certificate == null) return false;
+    try {
+      string value = certificate.NotAfter.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+      lock (Sync) { expiresUtc = value; }
+    } catch { }
+    return true;
+  }
+}
+"@
+        Add-Type -TypeDefinition $certificateCaptureSource -Language CSharp -ErrorAction Stop
+        $certificateCaptureType = $certificateCaptureTypeName -as [type]
+        $validateMethod = $certificateCaptureType.GetMethod("Validate")
+        $certificateCallback = [System.Delegate]::CreateDelegate($certificateCallbackProperty.PropertyType, $validateMethod)
+        $certificateCallbackProperty.SetValue($handler, $certificateCallback)
+      } catch {
+        $certificateCaptureType = $null
+      }
+    }
+
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds(8)
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uri)
@@ -107,5 +146,11 @@ try {
   elseif ($handler) { $handler.Dispose() }
   if ($timeout) { $timeout.Dispose() }
 }
+if ($diagnostic -ceq "healthy" -and $null -ne $certificateCaptureType) {
+  try { $certificateExpiresUtc = [string]$certificateCaptureType.GetMethod("GetExpiresUtc").Invoke($null, @()) } catch { }
+}
 Write-Output $diagnostic
+if ($diagnostic -ceq "healthy" -and $certificateExpiresUtc -match '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z') {
+  Write-Output $certificateExpiresUtc
+}
 exit $exitCode

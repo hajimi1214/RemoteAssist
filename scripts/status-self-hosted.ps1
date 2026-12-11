@@ -310,13 +310,27 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
   }
 }
 
-$healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
+$healthEndpoint = [ordered]@{
+  status = "not_checked"
+  diagnostic = "not_checked"
+  certificateExpiresUtc = $null
+  certificateDaysRemaining = $null
+}
 if ($healthCheckUri) {
   $healthDiagnostic = "worker_failed"
-  $healthEndpointHealthy = Test-HealthEndpointWithDiagnostic $healthCheckUri ([ref]$healthDiagnostic)
+  $certificateMetadata = $null
+  $healthEndpointHealthy = Test-HealthEndpointWithDiagnostic $healthCheckUri ([ref]$healthDiagnostic) ([ref]$certificateMetadata)
   $healthEndpoint.status = if ($healthEndpointHealthy) { "healthy" } else { "unhealthy" }
   $healthEndpoint.diagnostic = $healthDiagnostic
-  if (!$Json) { Write-Output ("  HTTPS /healthz endpoint: {0} (diagnostic={1})" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" }), $healthDiagnostic) }
+  if ($null -ne $certificateMetadata) {
+    $healthEndpoint.certificateExpiresUtc = $certificateMetadata.CertificateExpiresUtc
+    $healthEndpoint.certificateDaysRemaining = $certificateMetadata.CertificateDaysRemaining
+  }
+  if (!$Json) {
+    $certificateExpiresUtc = if ($null -ne $certificateMetadata) { $certificateMetadata.CertificateExpiresUtc } else { "unknown" }
+    $certificateDaysRemaining = if ($null -ne $certificateMetadata) { $certificateMetadata.CertificateDaysRemaining } else { "unknown" }
+    Write-Output ("  HTTPS /healthz endpoint: {0} (diagnostic={1}; certificateExpiresUtc={2}; certificateDaysRemaining={3})" -f $(if ($healthEndpointHealthy) { "HEALTHY" } else { "UNHEALTHY" }), $healthDiagnostic, $certificateExpiresUtc, $certificateDaysRemaining)
+  }
   if (!$healthEndpointHealthy) { $healthy = $false }
 }
 
@@ -348,7 +362,7 @@ if (!$healthy -and $RequireHealthy) {
       status = "ERROR"
       healthy = $false
       services = @()
-      healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
+      healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked"; certificateExpiresUtc = $null; certificateDaysRemaining = $null }
       warnings = @()
       error = $statusFailureCode
     }

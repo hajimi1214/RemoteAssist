@@ -1,7 +1,8 @@
 param(
   [switch]$SignalingReplicasOnly,
   [switch]$QueryTimeoutOnly,
-  [switch]$OomKilledOnly
+  [switch]$OomKilledOnly,
+  [switch]$CertificateExpiryOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -161,6 +162,8 @@ function Invoke-StatusFixtureProcess(
   [int]$HealthStatus = 200,
   [string]$HealthBody = '{"status":"ok"}',
   [string]$HealthFailure = "",
+  [string]$HealthCertificateExpiresUtc = "",
+  [string]$HealthWorkerDiagnostic = "",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$ProjectName = "",
@@ -180,19 +183,30 @@ $logPath = & $decode "__LOG__"
 $healthStatus = [int](& $decode "__STATUS__")
 $healthBody = & $decode "__BODY__"
 $healthFailure = & $decode "__FAILURE__"
+$healthCertificateExpiresUtc = & $decode "__CERTIFICATE_EXPIRY__"
+$healthWorkerDiagnostic = & $decode "__HEALTH_DIAGNOSTIC__"
 $url = [Console]::In.ReadLine()
 $fields = @("GET", $url, "False", "False", "True", "False")
 $record = "health-mock:" + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($fields -join "`t")))
 [System.IO.File]::AppendAllText($logPath, $record + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 if ($healthFailure -ceq "hang") { Start-Sleep -Seconds 60; exit 1 }
-if ($healthFailure -in @("tls", "timeout")) { exit 1 }
-if ($healthStatus -eq 200 -and $healthBody -match '"status"\s*:\s*"ok"') { Write-Output "healthy"; exit 0 }
+if ($healthFailure -in @("tls", "timeout")) {
+  if (![string]::IsNullOrWhiteSpace($healthWorkerDiagnostic)) { Write-Output $healthWorkerDiagnostic }
+  exit 1
+}
+if ($healthStatus -eq 200 -and $healthBody -match '"status"\s*:\s*"ok"') {
+  Write-Output "healthy"
+  if (![string]::IsNullOrWhiteSpace($healthCertificateExpiresUtc)) { Write-Output $healthCertificateExpiresUtc }
+  exit 0
+}
 exit 1
 '@
   $healthWorkerSource = $healthWorkerSource.Replace("__LOG__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($logPath)))
   $healthWorkerSource = $healthWorkerSource.Replace("__STATUS__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$HealthStatus)))
   $healthWorkerSource = $healthWorkerSource.Replace("__BODY__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($HealthBody)))
   $healthWorkerSource = $healthWorkerSource.Replace("__FAILURE__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($HealthFailure)))
+  $healthWorkerSource = $healthWorkerSource.Replace("__CERTIFICATE_EXPIRY__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($HealthCertificateExpiresUtc)))
+  $healthWorkerSource = $healthWorkerSource.Replace("__HEALTH_DIAGNOSTIC__", [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($HealthWorkerDiagnostic)))
   [System.IO.File]::WriteAllText((Join-Path $fixtureScripts "mock-health-worker.ps1"), $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENGINE_EXIT = [string]$EngineExit
@@ -456,6 +470,15 @@ Add-Type @parameters
   $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
   if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "Shared hard-deadline HTTPS helper is missing." }
   Copy-Item -LiteralPath $healthHelperSource -Destination (Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1")
+  $healthSource = [System.IO.File]::ReadAllText($healthHelperSource) + [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"))
+  $strictCertificateValidation = $healthSource -match '(?s)if \(errors != SslPolicyErrors\.None \|\| certificate == null\) return false;.*?return true;'
+  $callbackDefaultFallback = $healthSource -match '(?s)\$certificateCallbackProperty\s*=\s*\$handler\.GetType\(\)\.GetProperty\("ServerCertificateCustomValidationCallback"\).*?if \(\$certificateCallbackProperty\)\s*\{.*?catch\s*\{\s*\$certificateCaptureType\s*=\s*\$null\s*\}\s*\}'
+  Assert-StatusFixture ($strictCertificateValidation -and
+    $callbackDefaultFallback -and
+    $healthSource -match '\$certificateCallbackProperty\.SetValue\(\$handler,\s*\$certificateCallback\)' -and
+    $healthSource -notmatch 'DangerousAcceptAnyServerCertificateValidator|SkipCertificateCheck') "The certificate metadata callback must accept only SslPolicyErrors.None and leave the platform default validation in place when unavailable."
+  Assert-StatusFixture ($healthSource -match 'AllowAutoRedirect\s*=\s*\$false' -and $healthSource -match 'UseDefaultCredentials\s*=\s*\$false' -and $healthSource -match 'Credentials\s*=\s*\$null') "The production probe must disable redirects and default credentials."
+  Write-Host "PASS certificate callback rejects non-None TLS errors and preserves default fallback"
 $processProbeSource = @'
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -548,6 +571,43 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  if ($CertificateExpiryOnly) {
+    $healthProbeUrl = "https://health.example.test/healthz"
+    $certificateExpiry = "2035-06-01T12:34:56Z"
+    $certificateResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthCertificateExpiresUtc $certificateExpiry -Json -RequireHealthy
+    $certificateDocument = Read-StatusFixtureJson $certificateResult "certificate expiry status"
+    $certificateMetadata = $certificateDocument.healthEndpoint
+    Assert-StatusFixture ($certificateResult.ExitCode -eq 0 -and $certificateDocument.status -ceq "HEALTHY" -and $certificateDocument.healthy -eq $true -and $certificateMetadata.status -ceq "healthy") "Certificate metadata changed the successful health result or exit behavior. stdout=$($certificateResult.Stdout); stderr=$($certificateResult.Stderr)"
+    Assert-StatusFixture ($certificateMetadata.status -ceq "healthy") "Certificate metadata changed the health endpoint status. stdout=$($certificateResult.Stdout)"
+    Assert-StatusFixture ($certificateResult.Stdout -match ('"certificateExpiresUtc"\s*:\s*"' + [regex]::Escape($certificateExpiry) + '"')) "Status JSON did not preserve the exact UTC expiry string. stdout=$($certificateResult.Stdout)"
+    Assert-StatusFixture ($certificateMetadata.certificateDaysRemaining -is [double]) "Status JSON did not provide the remaining days as a number. stdout=$($certificateResult.Stdout)"
+    Assert-StatusFixture ($certificateMetadata.certificateDaysRemaining -gt 0) "Status JSON did not provide positive remaining days for a future expiry. stdout=$($certificateResult.Stdout)"
+    Assert-StatusFixture (!$certificateResult.Stdout.Contains($healthProbeUrl) -and !$certificateResult.Transcript.Contains("synthetic-private-certificate") -and !$certificateResult.Transcript.Contains("synthetic-private-key")) "Status JSON leaked the URL or synthetic certificate material."
+    $certificateCalls = @($certificateResult.Calls | Where-Object kind -CEQ "health")
+    Assert-StatusFixture ($certificateCalls.Count -eq 1 -and $certificateCalls[0].method -ceq "GET") "Certificate metadata caused more than the existing single health request."
+    $utcStyles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    Assert-StatusFixture ([Math]::Abs([double]$certificateMetadata.certificateDaysRemaining - (([DateTime]::ParseExact($certificateExpiry, "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture, $utcStyles) - [DateTime]::UtcNow).TotalDays)) -lt 0.02) "Remaining days do not match the public certificate expiry timestamp."
+    Write-Host "PASS status JSON exposes only certificate expiry metadata from the existing successful request"
+
+    $missingCertificateResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -Json -RequireHealthy
+    $missingCertificateDocument = Read-StatusFixtureJson $missingCertificateResult "missing certificate expiry status"
+    Assert-StatusFixture ($missingCertificateResult.ExitCode -eq 0 -and $missingCertificateDocument.status -ceq "HEALTHY" -and $missingCertificateDocument.healthEndpoint.status -ceq "healthy" -and $null -eq $missingCertificateDocument.healthEndpoint.certificateExpiresUtc -and $null -eq $missingCertificateDocument.healthEndpoint.certificateDaysRemaining) "Missing optional certificate metadata changed healthy status or was not null in JSON. stdout=$($missingCertificateResult.Stdout)"
+    Assert-StatusFixture (@($missingCertificateResult.Calls | Where-Object kind -CEQ "health").Count -eq 1 -and !$missingCertificateResult.Transcript.Contains($healthProbeUrl)) "Missing certificate metadata caused extra requests or exposed the endpoint URL."
+    Write-Host "PASS missing optional certificate metadata remains unknown without changing healthy status"
+
+    $unknownCertificateResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthCertificateExpiresUtc "not-a-utc-date synthetic-private-certificate synthetic-private-key" -Json -RequireHealthy
+    $unknownCertificateDocument = Read-StatusFixtureJson $unknownCertificateResult "unknown certificate expiry status"
+    Assert-StatusFixture ($unknownCertificateResult.ExitCode -eq 0 -and $unknownCertificateDocument.status -ceq "HEALTHY" -and $unknownCertificateDocument.healthEndpoint.status -ceq "healthy" -and $null -eq $unknownCertificateDocument.healthEndpoint.certificateExpiresUtc -and $null -eq $unknownCertificateDocument.healthEndpoint.certificateDaysRemaining) "Invalid optional certificate metadata changed healthy status or was not null in JSON. stdout=$($unknownCertificateResult.Stdout)"
+    Assert-StatusFixture (@($unknownCertificateResult.Calls | Where-Object kind -CEQ "health").Count -eq 1 -and !$unknownCertificateResult.Transcript.Contains("synthetic-private-certificate") -and !$unknownCertificateResult.Transcript.Contains("synthetic-private-key")) "Invalid certificate metadata caused extra requests or exposed synthetic certificate/private-key content."
+    Write-Host "PASS invalid optional certificate metadata remains unknown without changing health"
+
+    $tlsCertificateResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthFailure "tls" -HealthWorkerDiagnostic "tls_validation" -Json
+    $tlsCertificateDocument = Read-StatusFixtureJson $tlsCertificateResult "TLS certificate validation status"
+    Assert-StatusFixture ($tlsCertificateResult.ExitCode -eq 0 -and $tlsCertificateDocument.status -ceq "DEGRADED" -and $tlsCertificateDocument.healthEndpoint.status -ceq "unhealthy" -and $tlsCertificateDocument.healthEndpoint.diagnostic -ceq "tls_validation" -and $null -eq $tlsCertificateDocument.healthEndpoint.certificateExpiresUtc -and $null -eq $tlsCertificateDocument.healthEndpoint.certificateDaysRemaining) "TLS failure changed its existing diagnostic/status or exposed certificate expiry. stdout=$($tlsCertificateResult.Stdout)"
+    Assert-StatusFixture (@($tlsCertificateResult.Calls | Where-Object kind -CEQ "health").Count -eq 1 -and !$tlsCertificateResult.Transcript.Contains($healthProbeUrl)) "TLS failure issued extra requests or leaked the endpoint URL."
+    Write-Host "PASS TLS validation failure keeps fixed semantics and unknown certificate metadata"
+    return
+  }
   if ($QueryTimeoutOnly) {
     Assert-BoundedComposeQueryTimeout $powerShellExecutable $timeoutComposeJson
     return
@@ -947,10 +1007,6 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   }
 
   $healthSource = [System.IO.File]::ReadAllText($healthHelperSource) + [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "self-hosted-health-endpoint-worker.ps1"))
-  Assert-StatusFixture ($healthSource -notmatch "ServerCertificateCustomValidationCallback|DangerousAcceptAnyServerCertificateValidator|SkipCertificateCheck") "The production probe must not install a certificate bypass."
-  Assert-StatusFixture ($healthSource -match 'AllowAutoRedirect\s*=\s*\$false' -and $healthSource -match 'UseDefaultCredentials\s*=\s*\$false' -and $healthSource -match 'Credentials\s*=\s*\$null') "The production probe must disable redirects and default credentials."
-  Write-Host "PASS production health probe retains certificate validation and forbids redirects/default credentials"
-
   $healthProbeUrl = "https://health.example.test/healthz"
   $healthProbeHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -RequireHealthy
   Assert-StatusFixture ($healthProbeHealthy.ExitCode -eq 0 -and $healthProbeHealthy.Transcript -match "HTTPS /healthz endpoint: HEALTHY" -and $healthProbeHealthy.Transcript -match "Deployment runtime services: HEALTHY") "HTTP 200 with the expected JSON status must pass the health gate. Exit=$($healthProbeHealthy.ExitCode); output=$($healthProbeHealthy.Transcript)"

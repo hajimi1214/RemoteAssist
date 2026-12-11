@@ -23,22 +23,37 @@ function Set-HealthEndpointDiagnostic([ref]$Diagnostic, [string]$Value) {
   if ($null -ne $Diagnostic) { $Diagnostic.Value = $Value }
 }
 
-function Get-HealthEndpointDiagnostic([string]$Output) {
+function Get-HealthEndpointDiagnostic([string]$Output, [ref]$CertificateMetadata = $null) {
+  if ($null -ne $CertificateMetadata) { $CertificateMetadata.Value = $null }
   $lines = @($Output -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
-  if ($lines.Count -ne 1) { return "worker_failed" }
+  if ($lines.Count -lt 1 -or $lines.Count -gt 2) { return "worker_failed" }
   $candidate = $lines[0]
+  $diagnostic = $candidate
   if ($candidate -in @("healthy", "timeout", "tls_validation", "redirect", "response_too_large", "invalid_json", "unexpected_status", "connection_failed", "worker_failed")) {
-    return $candidate
+  } elseif ($candidate -notmatch '^http_status_(?:1[0-9]{2}|2[0-9]{2}|4[0-9]{2}|5[0-9]{2})$') {
+    return "worker_failed"
   }
-  if ($candidate -match '^http_status_(?:1[0-9]{2}|2[0-9]{2}|4[0-9]{2}|5[0-9]{2})$') { return $candidate }
-  return "worker_failed"
+  if ($diagnostic -ceq "healthy" -and $lines.Count -eq 2 -and $null -ne $CertificateMetadata) {
+    $format = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+    $expiresUtc = [DateTime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    if ([DateTime]::TryParseExact($lines[1], $format, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$expiresUtc)) {
+      $daysRemaining = [Math]::Round(($expiresUtc - [DateTime]::UtcNow).TotalDays, 2, [MidpointRounding]::AwayFromZero)
+      $CertificateMetadata.Value = [pscustomobject]@{
+        CertificateExpiresUtc = $expiresUtc.ToString($format, [Globalization.CultureInfo]::InvariantCulture)
+        CertificateDaysRemaining = [double]$daysRemaining
+      }
+    }
+  }
+  return $diagnostic
 }
 
-function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic) {
+function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic, [ref]$CertificateMetadata = $null) {
   $process = $null
   $deadline = [DateTime]::UtcNow.AddSeconds(8)
   $started = $false
   $healthDiagnostic = "worker_failed"
+  if ($null -ne $CertificateMetadata) { $CertificateMetadata.Value = $null }
   try {
     $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } elseif ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { "pwsh.exe" } else { "pwsh" }
     $shellPath = Join-Path $PSHOME $shellName
@@ -85,8 +100,11 @@ function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic) {
     }
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $null = $stderrTask.GetAwaiter().GetResult()
-    $healthDiagnostic = Get-HealthEndpointDiagnostic $stdout
-    if ($process.ExitCode -ne 0 -and $healthDiagnostic -eq "healthy") { $healthDiagnostic = "worker_failed" }
+    $healthDiagnostic = Get-HealthEndpointDiagnostic $stdout $CertificateMetadata
+    if ($process.ExitCode -ne 0 -and $healthDiagnostic -eq "healthy") {
+      $healthDiagnostic = "worker_failed"
+      if ($null -ne $CertificateMetadata) { $CertificateMetadata.Value = $null }
+    }
     Set-HealthEndpointDiagnostic $Diagnostic $healthDiagnostic
     return $process.ExitCode -eq 0 -and $healthDiagnostic -eq "healthy"
   } catch {
