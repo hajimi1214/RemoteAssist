@@ -3,7 +3,8 @@ param(
   [switch]$DockerTimeoutOnly,
   [switch]$PublishedPortsOnly,
   [switch]$ContainerNameOnly,
-  [switch]$CaddyPortsOnly
+  [switch]$CaddyPortsOnly,
+  [switch]$CaddyDataMountOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,7 +83,8 @@ function New-TestRenderedComposeJson(
   [string]$PortsMode = "missing",
   [string]$ContainerNameService = "",
   [string]$ContainerNameValue = "",
-  [string]$CaddyPortsMode = "default"
+  [string]$CaddyPortsMode = "default",
+  [string]$CaddyDataMode = "volume"
 ) {
   $settings = @{}
   foreach ($line in $fixture) {
@@ -142,6 +144,20 @@ function New-TestRenderedComposeJson(
     healthcheck = [ordered]@{ test = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile") }
     ports = $caddyPorts
   }
+  $caddyDataMounts = switch ($CaddyDataMode) {
+    "volume" { ,@([ordered]@{ type = "volume"; source = "caddy_data"; target = "/data"; read_only = $false }) }
+    "bind" { ,@([ordered]@{ type = "bind"; source = Join-Path $fixtureRoot "caddy-data"; target = "/data"; read_only = $false }) }
+    "missing" { ,@() }
+    "tmpfs" { ,@([ordered]@{ type = "tmpfs"; target = "/data" }) }
+    "readonly" { ,@([ordered]@{ type = "volume"; source = "caddy_data"; target = "/data"; read_only = $true }) }
+    "duplicate" { ,@(
+      [ordered]@{ type = "volume"; source = "caddy_data"; target = "/data"; read_only = $false },
+      [ordered]@{ type = "bind"; source = Join-Path $fixtureRoot "other-caddy-data"; target = "/data"; read_only = $false }
+    ) }
+    "empty-source" { ,@([ordered]@{ type = "volume"; source = ""; target = "/data"; read_only = $false }) }
+    default { throw "Unknown Caddy /data mount fixture mode '$CaddyDataMode'." }
+  }
+  $caddyService.volumes = $caddyDataMounts
   if ($PublishedService -and $PortsMode -ne "missing") {
     switch ($PortsMode) {
       "null" { $ports = $null }
@@ -200,9 +216,10 @@ function Invoke-PublishedPortsVerifier(
   [string]$PortsMode = "missing",
   [string]$ContainerNameService = "",
   [string]$ContainerNameValue = "",
-  [string]$CaddyPortsMode = "default"
+  [string]$CaddyPortsMode = "default",
+  [string]$CaddyDataMode = "volume"
 ) {
-  $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG = New-TestRenderedComposeJson $PublishedService $PortsMode $ContainerNameService $ContainerNameValue $CaddyPortsMode
+  $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG = New-TestRenderedComposeJson $PublishedService $PortsMode $ContainerNameService $ContainerNameValue $CaddyPortsMode $CaddyDataMode
   $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS = 0
   $failureMessage = $null
   try {
@@ -407,6 +424,52 @@ try {
         Write-Host "PASS $($case.Name) is rejected with the fixed Caddy ports error"
       }
       Write-Host "PASS Caddy published-ports synthetic fixture 6/6"
+    } finally {
+      if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
+      else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }
+      foreach ($name in @("REMOTEASSIST_PUBLISHED_PORT_CONFIG", "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS", "LASTEXITCODE")) {
+        $old = switch ($name) {
+          "REMOTEASSIST_PUBLISHED_PORT_CONFIG" { $oldConfigJson }
+          "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS" { $oldDockerCalls }
+          "LASTEXITCODE" { $oldLastExitCode }
+        }
+        if ($old) { Set-Variable -Name $name -Scope Global -Value $old.Value }
+        else { Remove-Variable -Name $name -Scope Global -ErrorAction SilentlyContinue }
+      }
+    }
+    return
+  }
+  if ($CaddyDataMountOnly) {
+    if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
+    $oldDocker = Get-Item Function:\docker -ErrorAction SilentlyContinue
+    $oldConfigJson = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_CONFIG -Scope Global -ErrorAction SilentlyContinue
+    $oldDockerCalls = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS -Scope Global -ErrorAction SilentlyContinue
+    $oldLastExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+    try {
+      function global:docker {
+        $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS++
+        $global:LASTEXITCODE = 0
+        Write-Output $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG
+      }
+
+      foreach ($mode in @("volume", "bind")) {
+        $failure = Invoke-PublishedPortsVerifier "" "missing" "" "" "default" $mode
+        if ($failure) { throw "Caddy /data mount mode '$mode' was rejected: $failure" }
+        Write-Host "PASS writable Caddy /data $mode mount is accepted"
+      }
+
+      $expected = "Caddy must have one writable persistent mount at /data for certificate state."
+      foreach ($mode in @("missing", "tmpfs", "readonly", "duplicate", "empty-source")) {
+        $failure = Invoke-PublishedPortsVerifier "" "missing" "" "" "default" $mode
+        if ($failure -cne $expected) {
+          throw "Caddy /data mount mode '$mode' was not rejected with the fixed message '$expected'; received '$failure'."
+        }
+        foreach ($sensitiveValue in @($envFile, $postgresPassword, $signalingPassword, $jwtSecret, $turnSecret)) {
+          if ($failure.Contains($sensitiveValue)) { throw "Caddy /data mount mode '$mode' rejection exposed an env path or secret." }
+        }
+        Write-Host "PASS invalid Caddy /data mount mode '$mode' is rejected with a fixed message"
+      }
+      Write-Host "PASS Caddy persistent-data-mount synthetic fixture 7/7"
     } finally {
       if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
       else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }

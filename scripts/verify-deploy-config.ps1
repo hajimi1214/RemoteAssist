@@ -372,6 +372,19 @@ $postgresRoleHookMounts = @($compose.services.postgres.volumes | Where-Object {
 if ($postgresRoleHookMounts.Count -ne 1) {
   throw "PostgreSQL must have the read-only roles initialization hook mounted from deploy/postgres/10-remoteassist-roles.sh at $postgresRoleHookTarget."
 }
+$caddyDataMounts = @($compose.services.caddy.volumes | Where-Object { $_.target -ceq "/data" })
+$caddyDataMountIsValid = $caddyDataMounts.Count -eq 1
+if ($caddyDataMountIsValid) {
+  $caddyDataMount = $caddyDataMounts[0]
+  $caddyDataSource = $caddyDataMount.PSObject.Properties["source"]
+  $caddyDataReadOnly = $caddyDataMount.PSObject.Properties["read_only"]
+  $caddyDataMountIsValid = [string]$caddyDataMount.type -cin @("volume", "bind") -and
+    $caddyDataSource -and ![string]::IsNullOrWhiteSpace([string]$caddyDataSource.Value) -and
+    (!$caddyDataReadOnly -or $caddyDataReadOnly.Value -ne $true)
+}
+if (!$caddyDataMountIsValid) {
+  throw "Caddy must have one writable persistent mount at /data for certificate state."
+}
 $postgresNetworks = @($compose.services.postgres.networks.PSObject.Properties.Name)
 $signalingNetworks = @($compose.services.signaling.networks.PSObject.Properties.Name)
 $migrationNetworks = @($compose.services.'signaling-migrate'.networks.PSObject.Properties.Name)
