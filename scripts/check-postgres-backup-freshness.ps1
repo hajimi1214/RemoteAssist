@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$BackupDirectory = "",
-  [int]$MaxAgeHours = 24
+  [int]$MaxAgeHours = 24,
+  [switch]$CheckArchiveContents
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,9 +17,10 @@ function Write-FreshnessResult(
   [int]$ValidBackupCount,
   [object]$ErrorCode,
   [object]$RejectedBackupCount = 0,
-  [object]$Warning = $null
+  [object]$Warning = $null,
+  [object]$ContentsChecked = $null
 ) {
-  [ordered]@{
+  $result = [ordered]@{
     status = $Status
     healthy = $Healthy
     lastBackupUtc = $LastBackupUtc
@@ -28,7 +30,9 @@ function Write-FreshnessResult(
     rejectedBackupCount = $RejectedBackupCount
     warning = $Warning
     error = $ErrorCode
-  } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  }
+  if ($CheckArchiveContents) { $result.contentsChecked = $ContentsChecked }
+  $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
 }
 
 if ($MaxAgeHours -lt 1 -or $MaxAgeHours -gt 8760) {
@@ -139,7 +143,7 @@ try {
       if ($null -ne $checksumStream) { $checksumStream.Dispose() }
     }
 
-    $validBackups.Add([pscustomobject]@{ Timestamp = $timestamp })
+    $validBackups.Add([pscustomobject]@{ Timestamp = $timestamp; ArchivePath = $archivePath })
   }
   $rejectedBackupCount = $candidateBackupCount - $validBackups.Count
   if ($rejectedBackupCount -gt 0) { $rejectionWarning = "backup_candidates_rejected" }
@@ -160,13 +164,62 @@ if ($eligibleBackups.Count -eq 0) {
   exit 1
 }
 
-$latest = $eligibleBackups[0].Timestamp
+$latestBackup = $eligibleBackups[0]
+$latest = $latestBackup.Timestamp
 $age = $utcNow - $latest
 $ageHours = [Math]::Round($age.TotalHours, 2)
 $lastBackupUtc = $latest.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+
+$contentsChecked = $null
+if ($CheckArchiveContents) {
+  $pgRestore = Get-Command -Name "pg_restore" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!$pgRestore) {
+    Write-FreshnessResult "ERROR" $false $lastBackupUtc $ageHours $validBackups.Count "pg_restore_not_found" $rejectedBackupCount $rejectionWarning $false
+    exit 1
+  }
+
+  $previousErrorActionPreference = $ErrorActionPreference
+  $previousLastExitCode = Get-Variable -Name LASTEXITCODE -Scope 0 -ErrorAction SilentlyContinue
+  $errorCountBeforePgRestore = $Error.Count
+  $pgRestoreInvocationFailed = $false
+  $pgRestoreErrorIds = @()
+  try {
+    # Windows PowerShell 5.1 turns native stderr into an error record. Suppress
+    # it locally so the process exit code controls archive parsing status.
+    $ErrorActionPreference = "SilentlyContinue"
+    $LASTEXITCODE = 0
+    & $pgRestore.Source --list $latestBackup.ArchivePath *> $null
+    $pgRestoreExitCode = $LASTEXITCODE
+  } catch {
+    $pgRestoreInvocationFailed = $true
+  } finally {
+    $newPgRestoreErrorCount = [Math]::Max(0, $Error.Count - $errorCountBeforePgRestore)
+    for ($errorIndex = 0; $errorIndex -lt $newPgRestoreErrorCount; $errorIndex++) {
+      $pgRestoreErrorIds += [string]$Error[$errorIndex].FullyQualifiedErrorId
+    }
+    while ($Error.Count -gt $errorCountBeforePgRestore) { $Error.RemoveAt(0) }
+    $ErrorActionPreference = $previousErrorActionPreference
+    if ($null -ne $previousLastExitCode) {
+      $LASTEXITCODE = $previousLastExitCode.Value
+    } else {
+      Remove-Variable -Name LASTEXITCODE -Scope 0 -ErrorAction SilentlyContinue
+    }
+  }
+  if ($pgRestoreInvocationFailed -or $pgRestoreErrorIds -contains "NativeCommandFailed" -or
+      $pgRestoreErrorIds -contains "CommandNotFoundException") {
+    Write-FreshnessResult "ERROR" $false $lastBackupUtc $ageHours $validBackups.Count "pg_restore_failed" $rejectedBackupCount $rejectionWarning $false
+    exit 1
+  }
+  if ($pgRestoreExitCode -ne 0) {
+    Write-FreshnessResult "ERROR" $false $lastBackupUtc $ageHours $validBackups.Count "latest_backup_contents_invalid" $rejectedBackupCount $rejectionWarning $false
+    exit 1
+  }
+  $contentsChecked = $true
+}
+
 if ($age.TotalHours -gt $MaxAgeHours) {
-  Write-FreshnessResult "STALE" $false $lastBackupUtc $ageHours $validBackups.Count "latest_backup_stale" $rejectedBackupCount $rejectionWarning
+  Write-FreshnessResult "STALE" $false $lastBackupUtc $ageHours $validBackups.Count "latest_backup_stale" $rejectedBackupCount $rejectionWarning $contentsChecked
   exit 1
 }
 
-Write-FreshnessResult "HEALTHY" $true $lastBackupUtc $ageHours $validBackups.Count $null $rejectedBackupCount $rejectionWarning
+Write-FreshnessResult "HEALTHY" $true $lastBackupUtc $ageHours $validBackups.Count $null $rejectedBackupCount $rejectionWarning $contentsChecked

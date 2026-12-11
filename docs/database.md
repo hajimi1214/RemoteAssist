@@ -138,6 +138,14 @@ To check whether a recent, valid backup exists for scheduled monitoring, use the
 
 It defaults to the repository's `.local` directory and a 24-hour age limit. It selects the newest archive whose filename contains a valid UTC timestamp and whose custom-archive signature and `.sha256` sidecar verify; it uses that filename timestamp rather than filesystem modification time. A future filename timestamp cannot make a backup pass as fresh. The JSON reports `status` (`HEALTHY`, `STALE`, or `ERROR`), `healthy`, `lastBackupUtc`, `backupAgeHours`, `maxAgeHours`, `validBackupCount`, and a fixed `error` value. It does not print a backup directory, filename, archive contents, or raw exception. The check only reads the selected directory and archive files; it does not contact Docker or PostgreSQL and does not modify or remove backups. A fresh matching sidecar detects accidental changes only and does not authenticate the backup source or prove that a restore will succeed.
 
+To additionally verify that the newest eligible archive's table of contents is readable by the local PostgreSQL client, opt in to `-CheckArchiveContents`:
+
+```powershell
+.\scripts\check-postgres-backup-freshness.ps1 -BackupDirectory D:\RemoteAssistBackups -MaxAgeHours 48 -CheckArchiveContents
+```
+
+The checker runs `pg_restore --list` once for the selected archive after the filename, custom-archive signature, and SHA-256 sidecar checks pass. `pg_restore` must be available on `PATH`. This check does not start Docker, connect to PostgreSQL, restore data, or modify the archive or sidecar; it confirms only that the archive directory can be parsed, not that a full restore will succeed. Missing `pg_restore`, an invocation failure, or an unreadable table of contents returns `ERROR`, a fixed error category (`pg_restore_not_found`, `pg_restore_failed`, or `latest_backup_contents_invalid`), and a nonzero exit. With `-Json`, `contentsChecked` is `true` after a successful check and `false` for these check failures; errors that occur before a backup is selected may report `null`. Without the switch, the existing result fields and behavior remain unchanged.
+
 The JSON also reports `rejectedBackupCount` and `warning`. The count covers only default-named archive candidates that fail the existing timestamp, signature, or sidecar checks; a positive count sets `warning` to `backup_candidates_rejected`, while zero uses `null`. An older valid backup can still determine the health result when a newer candidate is rejected. If no valid backup remains, the checker retains `ERROR` with `no_valid_backups` and reports the rejected count. The warning describes this scan's rejected candidates only; it does not identify files or authenticate backup sources or prove recoverability.
 
 To choose a fixed destination explicitly:

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([switch]$RejectedCandidatesOnly)
+param(
+  [switch]$RejectedCandidatesOnly,
+  [switch]$ContentsOnly
+)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -54,7 +57,7 @@ function Get-FreshnessDirectorySnapshot([string]$Directory) {
   return @($records | Sort-Object)
 }
 
-function Invoke-FreshnessChecker([string]$Directory, [int]$MaxAgeHours) {
+function Invoke-FreshnessChecker([string]$Directory, [int]$MaxAgeHours, [switch]$CheckArchiveContents, [string]$PathOverride = $null) {
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
   if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
@@ -69,6 +72,7 @@ function Invoke-FreshnessChecker([string]$Directory, [int]$MaxAgeHours) {
     "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
     "-File", $sourceScript, "-BackupDirectory", $Directory, "-MaxAgeHours", [string]$MaxAgeHours
   )
+  if ($CheckArchiveContents) { $arguments += "-CheckArchiveContents" }
   if ($startInfo.PSObject.Properties["ArgumentList"]) {
     foreach ($argument in $arguments) { $startInfo.ArgumentList.Add([string]$argument) }
   } else {
@@ -79,6 +83,7 @@ function Invoke-FreshnessChecker([string]$Directory, [int]$MaxAgeHours) {
 
   $process = [System.Diagnostics.Process]::new()
   $process.StartInfo = $startInfo
+  if ($PSBoundParameters.ContainsKey("PathOverride")) { $startInfo.Environment["PATH"] = $PathOverride }
   try {
     if (!$process.Start()) { throw "Could not start the freshness checker fixture." }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
@@ -96,7 +101,7 @@ function Invoke-FreshnessChecker([string]$Directory, [int]$MaxAgeHours) {
   }
 }
 
-function Read-FreshnessJson($Result, [string]$CaseName) {
+function Read-FreshnessJson($Result, [string]$CaseName, [switch]$ExpectContentsField) {
   Assert-FreshnessFixture (!$Result.TimedOut) "${CaseName}: checker exceeded its 15-second bound."
   Assert-FreshnessFixture ([string]::IsNullOrEmpty($Result.Stderr)) "${CaseName}: unexpected stderr: $($Result.Stderr)"
   try {
@@ -105,7 +110,12 @@ function Read-FreshnessJson($Result, [string]$CaseName) {
     throw "${CaseName}: checker did not emit one valid JSON document: $($Result.Stdout)"
   }
   $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-  Assert-FreshnessFixture (($properties -join ",") -ceq "backupAgeHours,error,healthy,lastBackupUtc,maxAgeHours,rejectedBackupCount,status,validBackupCount,warning") "${CaseName}: unexpected JSON fields."
+  $expectedProperties = if ($ExpectContentsField) {
+    "backupAgeHours,contentsChecked,error,healthy,lastBackupUtc,maxAgeHours,rejectedBackupCount,status,validBackupCount,warning"
+  } else {
+    "backupAgeHours,error,healthy,lastBackupUtc,maxAgeHours,rejectedBackupCount,status,validBackupCount,warning"
+  }
+  Assert-FreshnessFixture (($properties -join ",") -ceq $expectedProperties) "${CaseName}: unexpected JSON fields."
   return $document
 }
 
@@ -116,8 +126,8 @@ function Convert-FreshnessTimestamp([object]$Value) {
   return [string]$Value
 }
 
-function Assert-FreshnessResult($Result, [string]$CaseName, [string]$ExpectedStatus, [bool]$ExpectedHealthy, [string]$ExpectedError, [int]$ExpectedValidCount, [int]$ExpectedRejectedCount = 0) {
-  $document = Read-FreshnessJson $Result $CaseName
+function Assert-FreshnessResult($Result, [string]$CaseName, [string]$ExpectedStatus, [bool]$ExpectedHealthy, [string]$ExpectedError, [int]$ExpectedValidCount, [int]$ExpectedRejectedCount = 0, [switch]$ExpectContentsField) {
+  $document = Read-FreshnessJson $Result $CaseName -ExpectContentsField:$ExpectContentsField
   $expectedExit = if ($ExpectedHealthy) { 0 } else { 1 }
   Assert-FreshnessFixture ($Result.ExitCode -eq $expectedExit) "${CaseName}: expected exit $expectedExit, got $($Result.ExitCode), output=$($Result.Stdout)"
   $errorMatches = if ([string]::IsNullOrEmpty($ExpectedError)) { $null -eq $document.error } else { $document.error -ceq $ExpectedError }
@@ -128,6 +138,18 @@ function Assert-FreshnessResult($Result, [string]$CaseName, [string]$ExpectedSta
     $document.rejectedBackupCount -eq $ExpectedRejectedCount -and
     $document.validBackupCount -eq $ExpectedValidCount) "${CaseName}: fixed status fields mismatch: $($Result.Stdout)"
   return $document
+}
+
+function Write-FakePgRestore([string]$Directory, [string]$LogPath, [int]$ExitCode, [switch]$EmitSensitiveOutput) {
+  $scriptPath = Join-Path $Directory "pg_restore.cmd"
+  $lines = @("@echo off", ('echo %*>"{0}"' -f $LogPath))
+  if ($EmitSensitiveOutput) {
+    $lines += "echo PRIVATE-PG-RESTORE-STDOUT-MARKER"
+    $lines += "echo PRIVATE-PG-RESTORE-STDERR-MARKER 1>&2"
+  }
+  $lines += "exit /b $ExitCode"
+  [System.IO.File]::WriteAllLines($scriptPath, [string[]]$lines, [System.Text.Encoding]::ASCII)
+  return $scriptPath
 }
 
 function Assert-FreshnessOutputRedacted($Result, [string]$CaseName, [string]$Directory, [string[]]$SensitiveValues) {
@@ -143,10 +165,60 @@ function Assert-FreshnessOutputRedacted($Result, [string]$CaseName, [string]$Dir
 try {
   New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
   $sourceText = [System.IO.File]::ReadAllText($sourceScript)
-  Assert-FreshnessFixture ($sourceText -notmatch '(?i)\b(docker|docker-compose|psql|pg_dump|pg_restore)\b') "Freshness checker contains a Docker or database command."
+  Assert-FreshnessFixture ($sourceText -notmatch '(?i)\b(docker|docker-compose)\b') "Freshness checker contains a Docker command."
   Assert-FreshnessFixture ($sourceText -notmatch '(?i)\b(New-Item|Remove-Item|Move-Item|Copy-Item|Set-Content|Add-Content|Out-File)\b') "Freshness checker contains a filesystem mutation command."
 
   $now = [DateTime]::UtcNow
+
+  if ($ContentsOnly) {
+    $contentsDirectory = New-FreshnessDirectory "contents"
+    $contentsArchive = Add-FreshnessArchive $contentsDirectory $now.AddHours(-1) "contents-private-marker"
+    $contentsBefore = @(Get-FreshnessDirectorySnapshot $contentsDirectory)
+    $mockToolDirectory = New-FreshnessDirectory "mock-pg-restore"
+    $successLog = Join-Path $fixtureRoot "pg-restore-success.args.log"
+    $failureLog = Join-Path $fixtureRoot "pg-restore-failure.args.log"
+    $null = Write-FakePgRestore $mockToolDirectory $successLog 0
+
+    $defaultResult = Invoke-FreshnessChecker $contentsDirectory 24 -PathOverride $mockToolDirectory
+    $defaultDocument = Assert-FreshnessResult $defaultResult "default content-check mode" "HEALTHY" $true $null 1
+    Assert-FreshnessFixture ($null -eq $defaultDocument.PSObject.Properties["contentsChecked"]) "Default mode unexpectedly added contentsChecked."
+    Assert-FreshnessFixture (!(Test-Path -LiteralPath $successLog)) "Default mode unexpectedly invoked pg_restore."
+    $passCount++
+    Write-Host "PASS default mode preserves JSON schema and skips pg_restore"
+
+    $successResult = Invoke-FreshnessChecker $contentsDirectory 24 -CheckArchiveContents -PathOverride $mockToolDirectory
+    $successDocument = Assert-FreshnessResult $successResult "archive contents valid" "HEALTHY" $true $null 1 0 -ExpectContentsField
+    Assert-FreshnessFixture ($successDocument.contentsChecked -eq $true) "Successful content check did not report contentsChecked=true."
+    Assert-FreshnessFixture (Test-Path -LiteralPath $successLog -PathType Leaf) "Selected content check did not invoke pg_restore."
+    $loggedArguments = [System.IO.File]::ReadAllText($successLog)
+    Assert-FreshnessFixture ($loggedArguments.Contains("--list") -and $loggedArguments.Contains($contentsArchive.Path)) "pg_restore was not called with --list and the selected archive."
+    $passCount++
+    Write-Host "PASS selected fresh archive runs pg_restore --list and reports contentsChecked=true"
+
+    $null = Write-FakePgRestore $mockToolDirectory $failureLog 23 -EmitSensitiveOutput
+    $failureResult = Invoke-FreshnessChecker $contentsDirectory 24 -CheckArchiveContents -PathOverride $mockToolDirectory
+    $failureDocument = Assert-FreshnessResult $failureResult "invalid archive contents" "ERROR" $false "latest_backup_contents_invalid" 1 0 -ExpectContentsField
+    Assert-FreshnessFixture ($failureDocument.contentsChecked -eq $false) "Failed content check did not report contentsChecked=false."
+    Assert-FreshnessFixture (!$failureResult.Stdout.Contains("PRIVATE-PG-RESTORE-STDOUT-MARKER") -and
+      !$failureResult.Stdout.Contains("PRIVATE-PG-RESTORE-STDERR-MARKER") -and
+      !$failureResult.Stderr.Contains("PRIVATE-PG-RESTORE-STDOUT-MARKER") -and
+      !$failureResult.Stderr.Contains("PRIVATE-PG-RESTORE-STDERR-MARKER")) "pg_restore output leaked sensitive diagnostic markers."
+    Assert-FreshnessOutputRedacted $failureResult "invalid archive contents" $contentsDirectory @($contentsArchive.Name, "contents-private-marker")
+    $passCount++
+    Write-Host "PASS nonzero pg_restore result uses a fixed error and redacts stdout/stderr"
+
+    $missingToolDirectory = New-FreshnessDirectory "missing-pg-restore"
+    $missingResult = Invoke-FreshnessChecker $contentsDirectory 24 -CheckArchiveContents -PathOverride $missingToolDirectory
+    $missingDocument = Assert-FreshnessResult $missingResult "pg_restore missing" "ERROR" $false "pg_restore_not_found" 1 0 -ExpectContentsField
+    Assert-FreshnessFixture ($missingDocument.contentsChecked -eq $false) "Missing pg_restore did not report contentsChecked=false."
+    $passCount++
+    Write-Host "PASS missing pg_restore returns the fixed pg_restore_not_found error"
+
+    $contentsAfter = @(Get-FreshnessDirectorySnapshot $contentsDirectory)
+    Assert-FreshnessFixture (($contentsBefore -join "`n") -ceq ($contentsAfter -join "`n")) "Archive contents checks changed the input archive or sidecar."
+    Write-Host ("Freshness archive-contents fixture: {0} focused cases passed; Docker was not invoked." -f $passCount)
+    return
+  }
 
   if ($RejectedCandidatesOnly) {
     $mixedRejectedDirectory = New-FreshnessDirectory "rejected-mixed"
