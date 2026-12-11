@@ -159,6 +159,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  self-hosted-bundle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Package the self-hosted deployment kit
+        shell: pwsh
+        run: .\scripts\package-self-hosted-bundle.ps1 -OutputPath "$env:RUNNER_TEMP\RemoteAssist-SelfHosted-Windows-x64.zip"
+      - name: Verify bundle contents and checksum without Docker
+        shell: pwsh
+        run: .\scripts\test-package-self-hosted-bundle.ps1 -PackagePath "$env:RUNNER_TEMP\RemoteAssist-SelfHosted-Windows-x64.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-SelfHosted-Windows-x64
+          path: |
+            ${{ runner.temp }}/RemoteAssist-SelfHosted-Windows-x64.zip
+            ${{ runner.temp }}/RemoteAssist-SelfHosted-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   compose:
     runs-on: ubuntu-latest
     steps:
