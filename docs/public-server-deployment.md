@@ -325,6 +325,14 @@ The helper checks that the selected files exist, silently validates the effectiv
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail 200 -f signaling
 ```
 
+The Docker Engine `info` check and each non-follow log query have a separate 30-second timeout by default. Set `-DockerTimeoutSeconds` from 1 through 300 to change the limit:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -DockerTimeoutSeconds 60
+```
+
+An Engine timeout returns `docker_engine_query_timeout` and prevents the Compose query; a non-follow log timeout returns `compose_logs_query_timeout`. Timeout errors do not display captured Docker diagnostics. `-Follow` remains a live stream with no total stream deadline; the initial Engine check is still bounded. The hard process timeout applies when Docker resolves to an executable; PowerShell function and `.cmd`/`.bat` compatibility shims use synchronous invocation.
+
 ## Backup
 
 Before backup or restore, you can confirm which storage type backs the running PostgreSQL data directory:
