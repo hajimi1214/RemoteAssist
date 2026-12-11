@@ -301,6 +301,12 @@
 |---|---|---|
 | Explain unavailable device actions across focus, grid and list layouts | **AUTOMATED — `node --experimental-transform-types --test src/deviceAvailabilityHint.test.ts` 6/6 PASS; TypeScript check PASS** | Shared guidance distinguishes the current device, controller-only platforms, old/unknown Windows client versions, unknown presence and offline devices. Disabled connection buttons refer to visible descriptions. The existing connection eligibility and click behavior are unchanged. Browser layouts, assistive-technology interaction and physical-device recovery remain NOT VERIFIED. |
 
+## 2026-12-12 current G1 Windows client package build
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Build a portable client and Windows installer with current G1 changes | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/package-windows.ps1` PASS** | Source HEAD `712689a297c3dc2755d57a3671ac578e4c2eb7e3` built the portable EXE (10,639,360 bytes, SHA-256 `205a1eccf99c846aeae723996401f694465410108c95167312e51a7d456a5bc3`) and NSIS installer (2,462,406 bytes, SHA-256 `5773d265ee15df3733e1c2b81856b0c63ade31b700b4318839ef2395c492b189`). SHA-256 sidecars match. The build used no preset service address and `VITE_LAN_TEST=false`. Both artifacts are unsigned. They were not installed or launched; packaged WebView, authentication, two-PC LAN and public P2P/TURN remain NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |
