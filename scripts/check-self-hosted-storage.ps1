@@ -6,7 +6,8 @@ param(
   [ValidateRange(1, 300)]
   [int]$QueryTimeoutSeconds = 15,
   [switch]$RequirePersistentStorage,
-  [switch]$RequireWritableStorage
+  [switch]$RequireWritableStorage,
+  [long]$MinimumAvailableSpaceBytes = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,17 +23,28 @@ function Write-StorageResult(
   [object]$VolumeName,
   [object]$MountReadOnly,
   [object]$ErrorCode,
-  [int]$ExitCode = 0
+  [int]$ExitCode = 0,
+  [object]$AvailableSpaceBytes = $null
 ) {
-  [ordered]@{
+  $result = [ordered]@{
     status = $Status
     healthy = $Healthy
     storageType = $StorageType
     volumeName = $VolumeName
     mountReadOnly = $MountReadOnly
     error = $ErrorCode
-  } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  }
+  if ($minimumSpaceCheckEnabled) {
+    $result.availableSpaceBytes = $AvailableSpaceBytes
+    $result.minimumAvailableSpaceBytes = $MinimumAvailableSpaceBytes
+  }
+  $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
   if ($ExitCode -ne 0) { exit $ExitCode }
+}
+
+$minimumSpaceCheckEnabled = $MinimumAvailableSpaceBytes -gt 0
+if ($MinimumAvailableSpaceBytes -lt 0) {
+  Write-StorageResult "ERROR" $false $null $null $null "invalid_minimum_available_space" 1
 }
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
@@ -183,4 +195,40 @@ if ($RequireWritableStorage -and !$readWriteProperty.Value) {
   Write-StorageResult "ERROR" $false $storageType $volumeName $true "postgres_data_mount_read_only" 1
 }
 
-Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null
+$availableSpaceBytes = $null
+if ($minimumSpaceCheckEnabled) {
+  $remainingMilliseconds = Get-StorageQueryBudget
+  if ($remainingMilliseconds -le 0) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_query_timeout" 1
+  }
+  try {
+    $spaceResult = Invoke-StorageDockerRead @("exec", $containerIds[0], "df", "-Pk", "/var/lib/postgresql/data") $remainingMilliseconds
+  } catch {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_query_failed" 1
+  }
+  if ($spaceResult.TimedOut) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_query_timeout" 1
+  }
+  if ($spaceResult.ExitCode -ne 0) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_query_failed" 1
+  }
+
+  $spaceLines = @([string]$spaceResult.Output -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+  if ($spaceLines.Count -ne 2) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_output_invalid" 1
+  }
+  $spaceFields = @($spaceLines[1].Trim() -split '\s+')
+  $availableBlocks = [long]0
+  if ($spaceFields.Count -lt 6 -or $spaceFields[-1] -cne "/var/lib/postgresql/data" -or
+      ![long]::TryParse([string]$spaceFields[3], [System.Globalization.NumberStyles]::None,
+        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$availableBlocks) -or
+      $availableBlocks -lt 0 -or $availableBlocks -gt ([long]::MaxValue / 1024)) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_output_invalid" 1
+  }
+  $availableSpaceBytes = $availableBlocks * 1024
+  if ($availableSpaceBytes -lt $MinimumAvailableSpaceBytes) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_below_minimum" 1 $availableSpaceBytes
+  }
+}
+
+Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null 0 $availableSpaceBytes

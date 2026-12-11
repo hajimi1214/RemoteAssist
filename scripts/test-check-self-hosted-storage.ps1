@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$QueryTimeoutOnly, [switch]$PersistentStorageOnly, [switch]$WritableStorageOnly)
+param([switch]$QueryTimeoutOnly, [switch]$PersistentStorageOnly, [switch]$WritableStorageOnly, [switch]$MinimumSpaceOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -25,18 +25,23 @@ function Assert-StorageFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
-function Get-StorageJson([string]$Text, [string]$CaseName) {
+function Get-StorageJson([string]$Text, [string]$CaseName, [switch]$ExpectSpaceFields) {
   try {
     $document = ConvertFrom-Json -InputObject $Text -ErrorAction Stop
   } catch {
     throw "${CaseName}: checker did not emit one valid JSON document: $Text"
   }
   $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-  Assert-StorageFixture (($properties -join ",") -ceq "error,healthy,mountReadOnly,status,storageType,volumeName") "${CaseName}: unexpected JSON fields."
+  $expectedProperties = if ($ExpectSpaceFields) {
+    "availableSpaceBytes,error,healthy,minimumAvailableSpaceBytes,mountReadOnly,status,storageType,volumeName"
+  } else {
+    "error,healthy,mountReadOnly,status,storageType,volumeName"
+  }
+  Assert-StorageFixture (($properties -join ",") -ceq $expectedProperties) "${CaseName}: unexpected JSON fields."
   return $document
 }
 
-function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage, [switch]$RequireWritableStorage) {
+function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage, [switch]$RequireWritableStorage, [long]$MinimumAvailableSpaceBytes = 0) {
   if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
@@ -48,6 +53,7 @@ function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch
   if ($TimeoutSeconds -gt 0) { $startInfo.Arguments += " -QueryTimeoutSeconds $TimeoutSeconds" }
   if ($RequirePersistentStorage) { $startInfo.Arguments += " -RequirePersistentStorage" }
   if ($RequireWritableStorage) { $startInfo.Arguments += " -RequireWritableStorage" }
+  if ($MinimumAvailableSpaceBytes -ne 0) { $startInfo.Arguments += " -MinimumAvailableSpaceBytes $MinimumAvailableSpaceBytes" }
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -114,6 +120,23 @@ function Assert-StorageCalls([string]$CaseName) {
   }
 }
 
+function Assert-StorageSpaceCalls([string]$CaseName, [bool]$ExpectSpaceQuery) {
+  Assert-StorageFixture (Test-Path -LiteralPath $callLog -PathType Leaf) "${CaseName}: fake Docker was not called."
+  $lines = @([System.IO.File]::ReadAllLines($callLog) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+  $expectedCount = if ($ExpectSpaceQuery) { 3 } else { 2 }
+  Assert-StorageFixture ($lines.Count -eq $expectedCount) "${CaseName}: expected $expectedCount Docker read-only calls, got $($lines.Count)."
+  Assert-StorageFixture ($lines[0] -match '^compose\s+.*\bps\s+-q\s+postgres\s*$') "${CaseName}: first call was not Compose postgres status."
+  Assert-StorageFixture ($lines[1] -match '^inspect\s+--format\s+.*\s+([0-9a-fA-F]{12,64})\s*$') "${CaseName}: second call was not read-only inspect."
+  if ($ExpectSpaceQuery) {
+    $inspectId = [regex]::Match($lines[1], '^inspect\s+--format\s+.*\s+([0-9a-fA-F]{12,64})\s*$').Groups[1].Value
+    $execMatch = [regex]::Match($lines[2], '^exec\s+([0-9a-fA-F]{12,64})\s+df\s+-Pk\s+/var/lib/postgresql/data\s*$')
+    Assert-StorageFixture ($execMatch.Success -and $execMatch.Groups[1].Value -ceq $inspectId) "${CaseName}: space query did not use df -Pk on the inspected PostgreSQL container."
+  }
+  foreach ($line in $lines) {
+    Assert-StorageFixture ($line -notmatch '(?i)\b(up|down|start|stop|rm|create|remove|prune)\b') "${CaseName}: Docker write command appeared: $line"
+  }
+}
+
 try {
   New-Item -ItemType Directory -Path $fixtureBin, $fixtureExeBin, $fixtureDeploy -Force | Out-Null
   [System.IO.File]::WriteAllText($fixtureEnv, "# synthetic env; the checker must not read values`n", [System.Text.Encoding]::ASCII)
@@ -147,6 +170,15 @@ if /I "%1"=="inspect" (
     exit /b 0
   )
   echo [{"Type":"volume","Name":"remoteassist_postgres_data","Source":"/var/lib/docker/volumes/private","Destination":"/var/lib/postgresql/data","RW":true}]
+  exit /b 0
+)
+if /I "%1"=="exec" (
+  if /I "%REMOTEASSIST_STORAGE_CASE%"=="space-malformed" (
+    echo PRIVATE-DISK-PATH invalid df output
+    exit /b 0
+  )
+  echo Filesystem 1024-blocks Used Available Capacity Mounted on
+  echo /dev/fake 100000 50000 50000 50%% /var/lib/postgresql/data
   exit /b 0
 )
 exit /b 97
@@ -207,6 +239,49 @@ internal static class FakeStorageDocker {
     Assert-StorageQueryTimeout "compose-timeout" "compose_status_query_timeout" @("compose")
     Assert-StorageQueryTimeout "inspect-timeout" "container_inspect_timeout" @("compose", "inspect")
     Write-Host ("PASS {0} storage-check timeout cases" -f $passCount)
+    return
+  }
+
+  if ($MinimumSpaceOnly) {
+    $negativeResult = Invoke-StorageCase "space-negative" -MinimumAvailableSpaceBytes ([long]-1)
+    Assert-StorageFixture (!$negativeResult.TimedOut) "space-negative: checker exceeded its 15-second bound."
+    Assert-StorageFixture ([string]::IsNullOrEmpty($negativeResult.Stderr)) "space-negative: unexpected stderr: $($negativeResult.Stderr)"
+    Assert-StorageFixture ($negativeResult.ExitCode -eq 1) "space-negative: expected nonzero exit, got $($negativeResult.ExitCode); $($negativeResult.Stdout)"
+    $negativeDocument = Get-StorageJson $negativeResult.Stdout "space-negative"
+    Assert-StorageFixture ($negativeDocument.status -ceq "ERROR" -and $negativeDocument.healthy -eq $false -and
+      $negativeDocument.error -ceq "invalid_minimum_available_space") "space-negative: invalid threshold did not use the fixed error."
+    Assert-StorageFixture (!(Test-Path -LiteralPath $callLog)) "space-negative: invalid threshold invoked Docker."
+    $script:passCount++
+    Write-Host "PASS space-negative: invalid threshold fails before Docker and preserves default JSON schema"
+
+    $spaceCases = @(
+      @{ Name = "space-default"; Minimum = [long]0; ExpectQuery = $false; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-enough"; Minimum = [long]51200000; ExpectQuery = $true; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-low"; Minimum = [long]51200001; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_below_minimum" },
+      @{ Name = "space-malformed"; Minimum = [long]1; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_output_invalid" }
+    )
+    foreach ($case in $spaceCases) {
+      $result = Invoke-StorageCase $case.Name -MinimumAvailableSpaceBytes $case.Minimum
+      Assert-StorageFixture (!$result.TimedOut) "$($case.Name): checker exceeded its 15-second bound."
+      Assert-StorageFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name): unexpected stderr: $($result.Stderr)"
+      Assert-StorageFixture ($result.ExitCode -eq $case.ExitCode) "$($case.Name): expected exit $($case.ExitCode), got $($result.ExitCode); $($result.Stdout)"
+      $document = Get-StorageJson $result.Stdout $case.Name -ExpectSpaceFields:([bool]$case.ExpectQuery)
+      Assert-StorageFixture ($document.status -ceq $case.Status -and $document.healthy -eq $case.Healthy -and $document.error -ceq $case.Error) "$($case.Name): unexpected status fields: $($result.Stdout)"
+      if ($case.ExpectQuery) {
+        Assert-StorageFixture ($document.availableSpaceBytes -eq $(if ($case.Name -eq "space-malformed") { $null } else { 51200000 }) -and
+          $document.minimumAvailableSpaceBytes -eq $case.Minimum) "$($case.Name): available-space fields mismatch: $($result.Stdout)"
+        Assert-StorageFixture ($result.Stdout -notmatch "PRIVATE-DISK-PATH|/var/lib/postgresql/data|/dev/fake") "$($case.Name): raw Docker output or path leaked into JSON."
+      } else {
+        Assert-StorageFixture ($null -eq $document.PSObject.Properties["availableSpaceBytes"] -and
+          $null -eq $document.PSObject.Properties["minimumAvailableSpaceBytes"]) "Default mode unexpectedly added space fields."
+      }
+      Assert-StorageSpaceCalls $case.Name ([bool]$case.ExpectQuery)
+      $script:passCount++
+      Write-Host "PASS $($case.Name): fixed JSON, threshold, redaction, same-container read-only Docker sequence"
+    }
+    $spaceSourceText = [System.IO.File]::ReadAllText($sourceScript)
+    Assert-StorageFixture ($spaceSourceText -notmatch '(?i)docker.*\b(up|down|start|stop|rm|create|remove|prune)\b') "Production checker contains a Docker write command."
+    Write-Host ("PASS {0} focused storage-space cases" -f $passCount)
     return
   }
 
