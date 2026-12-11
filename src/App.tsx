@@ -36,7 +36,7 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
-import { selectDevicePreparationState } from "./devicePreparation";
+import { devicePreparationMessage, selectDevicePreparationState, updateDevicePreparationError } from "./devicePreparation";
 import {
   BOOTSTRAP_DEVICE_IDENTITY_ERROR,
   bootstrapRetryDelay,
@@ -81,6 +81,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(auth?.user ?? null);
   const [device, setDevice] = useState<Device | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [devicePreparationError, setDevicePreparationError] = useState("");
   const [view, setView] = useState<View>("My Devices");
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
@@ -128,7 +129,7 @@ export function App() {
     return () => { cancelled = true; };
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
-  function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
+  function clearAccountData() { setTargetDevice(null);setAssistCode(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
     const initialAuth = authRef.current;
     if (!initialAuth) return null;
@@ -439,6 +440,7 @@ export function App() {
           if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => {
             setServiceStatus("Disconnected");
+            setDevicePreparationError(current => updateDevicePreparationError(current, BOOTSTRAP_DEVICE_IDENTITY_ERROR));
             setError(BOOTSTRAP_DEVICE_IDENTITY_ERROR);
           });
           return;
@@ -455,6 +457,7 @@ export function App() {
         }
         deviceRefreshEpochs.current.applyResult(registrationEpoch, () => {
           setDevice(registered);
+          setDevicePreparationError(current => updateDevicePreparationError(current, null));
           setServiceStatus("Connected");
           setError(clearBootstrapDeviceIdentityError);
         });
@@ -466,15 +469,17 @@ export function App() {
             setDevices(devicesAfterListRefreshSuccess(listed, registered));
             setServiceStatus("Connected");
           });
-        } catch {
+        } catch (error: unknown) {
           if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
             setDevices(previous => devicesAfterListRefreshFailure(previous, registered));
+            setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(error)));
             setServiceStatus("Disconnected");
           });
         }
       } catch (bootstrapError) {
         if (isCurrentBootstrap()) {
+          setDevicePreparationError(current => updateDevicePreparationError(current, friendlyError(bootstrapError)));
           deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => setServiceStatus("Disconnected"));
           const delay = isRetryableBootstrapFailure(bootstrapError) ? bootstrapRetryDelay(retryAttempt) : null;
           if (delay !== null) {
@@ -527,7 +532,7 @@ export function App() {
 
   async function handleAuth(result: AuthResult, remember: boolean) {
     const destination = loginTarget;setTargetDevice(null);setAssistCode(null);
-    setDevice(null); setDevices([]); setDeviceRefreshError(""); setServiceStatus("Connecting");
+    setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
     setNotice("登录成功，选择在线电脑即可直接进入桌面。");
     if (destination) setView(destination.view);
@@ -552,6 +557,7 @@ export function App() {
     setUser(null);
     setDevice(null);
     setDevices([]);
+    setDevicePreparationError("");
     setDeviceRefreshError("");
     setView("My Devices");
     setNotice(credentialsCleared ? "已退出登录，可以继续浏览。" : "已退出登录，但本机保存的登录凭据尚未删除。请查看提示并重试。"); setError(""); setServiceStatus("Disconnected");
@@ -605,6 +611,7 @@ export function App() {
 
   const signedIn = !!auth && !!user;
   const devicePreparationState = selectDevicePreparationState(signedIn, device !== null, serviceStatus);
+  const preparationMessage = devicePreparationState ? devicePreparationMessage(devicePreparationState, devicePreparationError) : null;
   const publicView = signedIn ? user : null;
   const closeWindow = () => guard(() => { void getCurrentWindow().close().catch(() => setError("关闭窗口失败，请重试。")); });
 
@@ -640,7 +647,7 @@ export function App() {
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
           <h2>{devicePreparationState === "failed" ? "这台设备尚未准备就绪" : "正在准备这台设备"}</h2>
-          <p>{devicePreparationState === "failed" ? "设备准备未能完成，暂时无法开始远程连接。可重试准备，或检查连接服务。" : "正在确认登录身份并注册这台设备，完成后即可查看设备和使用远程协助。"}</p>
+          <p>{preparationMessage}</p>
           {devicePreparationState === "failed" && <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>setRetry(value=>value+1)}>重试准备设备</button><button type="button" className="secondary-action" onClick={()=>setServerOpen(true)}>检查服务设置</button></div>}
         </section>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
