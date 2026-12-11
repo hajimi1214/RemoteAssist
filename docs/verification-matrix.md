@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-12 signed-in device preparation
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Show device preparation and recovery actions after sign-in | **AUTOMATED — `node --experimental-transform-types --test src/devicePreparation.test.ts` 4/4 PASS; TypeScript `--noEmit` PASS** | Pure state checks cover preparing, failure, ready devices and guests. My Devices and Remote Assist show preparation or retry/service-settings actions while no device is registered; existing specific errors remain visible, and the direct-host indicator waits for a device. Actual rendering, button interaction and packaged WebView device registration remain **NOT VERIFIED**. |
+
 ## 2026-12-11 HTTPS certificate expiry and resource snapshots
 
 | Area | Status | Evidence and limits |

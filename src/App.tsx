@@ -36,6 +36,7 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
+import { selectDevicePreparationState } from "./devicePreparation";
 import {
   BOOTSTRAP_DEVICE_IDENTITY_ERROR,
   bootstrapRetryDelay,
@@ -603,6 +604,7 @@ export function App() {
   }
 
   const signedIn = !!auth && !!user;
+  const devicePreparationState = selectDevicePreparationState(signedIn, device !== null, serviceStatus);
   const publicView = signedIn ? user : null;
   const closeWindow = () => guard(() => { void getCurrentWindow().close().catch(() => setError("关闭窗口失败，请重试。")); });
 
@@ -635,6 +637,12 @@ export function App() {
         {error && <StatusMessage error>{error}</StatusMessage>}
         {view === "My Devices" && deviceRefreshError && <StatusMessage error>{deviceRefreshError}</StatusMessage>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
+        {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
+          <span className="empty-icon large-empty"><Icon name="devices"/></span>
+          <h2>{devicePreparationState === "failed" ? "这台设备尚未准备就绪" : "正在准备这台设备"}</h2>
+          <p>{devicePreparationState === "failed" ? "设备准备未能完成，暂时无法开始远程连接。可重试准备，或检查连接服务。" : "正在确认登录身份并注册这台设备，完成后即可查看设备和使用远程协助。"}</p>
+          {devicePreparationState === "failed" && <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>setRetry(value=>value+1)}>重试准备设备</button><button type="button" className="secondary-action" onClick={()=>setServerOpen(true)}>检查服务设置</button></div>}
+        </section>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
@@ -645,7 +653,7 @@ export function App() {
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onRetryStorage={journal.retryStorage} onStart={()=>navigate("My Devices")} />}
         {view === "Settings" && <SettingsPage onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />}
-        {signedIn && !controllerOnly && !assistHostActive && <>
+        {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}
