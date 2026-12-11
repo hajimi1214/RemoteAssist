@@ -1,6 +1,7 @@
 param(
   [switch]$SignalingGuardOnly,
-  [switch]$DockerTimeoutOnly
+  [switch]$DockerTimeoutOnly,
+  [switch]$HostPortOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +45,9 @@ $environmentNames = @(
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_STATUS",
   "REMOTEASSIST_START_SELF_HOSTED_HEALTH_BODY",
   "REMOTEASSIST_START_SELF_HOSTED_HANG_PHASE",
+  "REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS",
+  "REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS",
+  "REMOTEASSIST_START_SELF_HOSTED_PORT_QUERY_FAILURE",
   "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH",
   "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE",
   "COMPOSE_PROJECT_NAME"
@@ -54,6 +58,8 @@ foreach ($name in $environmentNames) {
 }
 $previousLastExitCode = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
 $oldHealthWorkerFunction = Get-Item Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
+$oldTcpConnectionFunction = Get-Item Function:\Get-NetTCPConnection -ErrorAction SilentlyContinue
+$oldUdpEndpointFunction = Get-Item Function:\Get-NetUDPEndpoint -ErrorAction SilentlyContinue
 
 function Read-StartFixtureLog([string]$Path) {
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
@@ -324,6 +330,39 @@ function global:docker {
   }
 }
 
+# The startup port fixture mocks the read-only Windows listener APIs directly.
+# Listener values are semicolon-separated `localPort:owningProcessId` pairs.
+function global:Get-NetTCPConnection {
+  [CmdletBinding()]
+  param([int[]]$LocalPort, [string]$State)
+  $record = [ordered]@{ kind = "host-tcp-query"; localPort = $LocalPort; state = $State }
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject $record -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+  if ($env:REMOTEASSIST_START_SELF_HOSTED_PORT_QUERY_FAILURE -ceq "tcp") { throw "synthetic TCP listener query failure" }
+  foreach ($entry in ([string]$env:REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS -split ';' | Where-Object { $_ })) {
+    $parts = $entry.Split(':')
+    if ($parts.Count -ne 2) { throw "invalid synthetic TCP listener fixture" }
+    $port = [int]$parts[0]
+    if ($LocalPort -and $port -notin $LocalPort) { continue }
+    if ($State -and $State -cne "Listen") { continue }
+    [pscustomobject]@{ LocalPort = $port; OwningProcess = [int]$parts[1]; State = "Listen" }
+  }
+}
+
+function global:Get-NetUDPEndpoint {
+  [CmdletBinding()]
+  param([int[]]$LocalPort)
+  $record = [ordered]@{ kind = "host-udp-query"; localPort = $LocalPort }
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_START_SELF_HOSTED_LOG, (ConvertTo-Json -InputObject $record -Compress) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+  if ($env:REMOTEASSIST_START_SELF_HOSTED_PORT_QUERY_FAILURE -ceq "udp") { throw "synthetic UDP listener query failure" }
+  foreach ($entry in ([string]$env:REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS -split ';' | Where-Object { $_ })) {
+    $parts = $entry.Split(':')
+    if ($parts.Count -ne 2) { throw "invalid synthetic UDP listener fixture" }
+    $port = [int]$parts[0]
+    if ($LocalPort -and $port -notin $LocalPort) { continue }
+    [pscustomobject]@{ LocalPort = $port; OwningProcess = [int]$parts[1] }
+  }
+}
+
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $wrapperSource -Destination $wrapperFixture
@@ -340,7 +379,7 @@ try {
   [System.IO.File]::WriteAllText($healthHandlerFixture, $healthHandlerSource, [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($healthWorkerFixture, $healthWorkerSource, [System.Text.UTF8Encoding]::new($false))
   function global:Get-HealthEndpointWorkerPath { return $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH }
-  [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`n", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::WriteAllText($absoluteEnvFile, "SYNTHETIC_SECRET=$syntheticSecret`nPOSTGRES_PASSWORD=$syntheticSecret`nMIGRATION_DB_PASSWORD=$syntheticSecret`nSIGNALING_DB_PASSWORD=$syntheticSecret`nTURN_MIN_PORT=52000`nTURN_MAX_PORT=52002`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($absoluteComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELF_HOSTED_LOG = $logPath
@@ -359,6 +398,83 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELF_HOSTED_VERIFY_EXIT
   # default paths without reading or mutating the real deployment environment.
   Copy-Item -LiteralPath $absoluteEnvFile -Destination (Join-Path $fixtureDeploy ".env")
   Copy-Item -LiteralPath $absoluteComposeFile -Destination (Join-Path $fixtureDeploy "docker-compose.yml")
+
+  if ($HostPortOnly) {
+    $env:REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS = ""
+    $env:REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS = ""
+    $env:REMOTEASSIST_START_SELF_HOSTED_PORT_QUERY_FAILURE = ""
+    $owner = Get-Process -Id $PID -ErrorAction Stop
+    $ownerName = [string]$owner.ProcessName
+    $ownerId = [string]$PID
+    $portCases = @(
+      @{ Protocol = "tcp"; Port = 80; Tcp = "80:$PID"; Udp = "" },
+      @{ Protocol = "tcp"; Port = 443; Tcp = "443:$PID"; Udp = "" },
+      @{ Protocol = "tcp"; Port = 3478; Tcp = "3478:$PID"; Udp = "" },
+      @{ Protocol = "udp"; Port = 3478; Tcp = ""; Udp = "3478:$PID" },
+      @{ Protocol = "udp"; Port = 52000; Tcp = ""; Udp = "52000:$PID" },
+      @{ Protocol = "udp"; Port = 52001; Tcp = ""; Udp = "52001:$PID" },
+      @{ Protocol = "udp"; Port = 52002; Tcp = ""; Udp = "52002:$PID" }
+    )
+    foreach ($case in $portCases) {
+      $env:REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS = $case.Tcp
+      $env:REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS = $case.Udp
+      $result = Invoke-StartFixture
+      Assert-StartFixture ($null -ne $result.Failure) "Startup did not reject occupied $($case.Protocol)/$($case.Port)."
+      $dockerCalls = @($result.Calls | Where-Object kind -CEQ "docker")
+      $phases = @($dockerCalls | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+      Assert-StartFixture (($phases -join ",") -ceq "engine,signaling-status") "Occupied $($case.Protocol)/$($case.Port) reached a Docker startup or migration phase: $($phases -join ',')."
+      $mutations = @($dockerCalls | Where-Object {
+        $arguments = @($_.arguments | ForEach-Object { [string]$_ })
+        @("up", "build", "run", "exec") | Where-Object { $arguments -contains $_ }
+      })
+      Assert-StartFixture ($mutations.Count -eq 0) "Occupied $($case.Protocol)/$($case.Port) produced a Docker mutation."
+      $transcript = [string]::Join("`n", [string[]]$result.Output) + [string]$result.Failure.Exception.Message
+      Assert-StartFixture ($transcript -match "(?i)$($case.Protocol)" -and $transcript -match "\b$($case.Port)\b") "Occupied $($case.Protocol)/$($case.Port) diagnostic omitted the transport or port."
+      Assert-StartFixture ($transcript.Contains($ownerName) -and $transcript.Contains($ownerId)) "Occupied $($case.Protocol)/$($case.Port) diagnostic omitted the owning process name or PID."
+      Assert-StartFixture ($transcript -match "(?i)no services were changed") "Occupied $($case.Protocol)/$($case.Port) did not confirm no services were changed."
+      Assert-StartFixture (!$transcript.Contains($syntheticSecret)) "Occupied $($case.Protocol)/$($case.Port) exposed a deployment secret."
+      Write-Host "PASS occupied $($case.Protocol)/$($case.Port) is diagnosed before Docker mutations"
+    }
+
+    $env:REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS = "52001:$PID;9000:$PID"
+    $env:REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS = "80:$PID;9001:$PID"
+    $freeResult = Invoke-StartFixture
+    Assert-StartFixture ($null -eq $freeResult.Failure) "Free host ports should preserve the existing startup flow. Failure=$($freeResult.Failure.Exception.Message)"
+    $freeDocker = @($freeResult.Calls | Where-Object kind -CEQ "docker")
+    $freePhases = @($freeDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+    Assert-StartFixture (($freePhases -join ",") -ceq "engine,signaling-status,postgres,preflight,build,migrate,services") "Free host ports changed the startup phase order: $($freePhases -join ',')."
+    $tcpQueryIndex = -1
+    $udpQueryIndex = -1
+    $statusCallIndex = -1
+    $postgresCallIndex = -1
+    for ($callIndex = 0; $callIndex -lt $freeResult.Calls.Count; $callIndex++) {
+      $call = $freeResult.Calls[$callIndex]
+      if ($call.kind -ceq "host-tcp-query") { $tcpQueryIndex = $callIndex }
+      if ($call.kind -ceq "host-udp-query") { $udpQueryIndex = $callIndex }
+      if ($call.kind -ceq "docker") {
+        $phase = Get-StartFixturePhase @($call.arguments)
+        if ($phase -ceq "signaling-status") { $statusCallIndex = $callIndex }
+        if ($phase -ceq "postgres") { $postgresCallIndex = $callIndex }
+      }
+    }
+    Assert-StartFixture ($statusCallIndex -ge 0 -and $tcpQueryIndex -gt $statusCallIndex -and $udpQueryIndex -gt $statusCallIndex -and $tcpQueryIndex -lt $postgresCallIndex -and $udpQueryIndex -lt $postgresCallIndex) "Host listener checks did not run after the read-only signaling guard and before PostgreSQL startup."
+    Write-Host "PASS free host ports preserve the existing startup order"
+
+    foreach ($queryFailure in @("tcp", "udp")) {
+      $env:REMOTEASSIST_START_SELF_HOSTED_TCP_LISTENERS = ""
+      $env:REMOTEASSIST_START_SELF_HOSTED_UDP_LISTENERS = ""
+      $env:REMOTEASSIST_START_SELF_HOSTED_PORT_QUERY_FAILURE = $queryFailure
+      $failedQuery = Invoke-StartFixture
+      Assert-StartFixture ($null -ne $failedQuery.Failure) "A $queryFailure listener-query error did not fail closed."
+      $dockerCalls = @($failedQuery.Calls | Where-Object kind -CEQ "docker")
+      Assert-StartFixture (($dockerCalls.Count -eq 2) -and ((@($dockerCalls | ForEach-Object { Get-StartFixturePhase @($_.arguments) }) -join ",") -ceq "engine,signaling-status")) "A $queryFailure listener-query error reached a Docker mutation."
+      $transcript = [string]::Join("`n", [string[]]$failedQuery.Output) + [string]$failedQuery.Failure.Exception.Message
+      Assert-StartFixture ($transcript -match "(?i)(could not|unable to).*(inspect|check|query).*(port|listener)" -and $transcript -match "(?i)no services were changed") "A $queryFailure listener-query error lacked a fixed no-change diagnostic."
+      Assert-StartFixture (!$transcript.Contains("synthetic $($queryFailure.ToUpperInvariant()) listener query failure") -and !$transcript.Contains($syntheticSecret)) "A $queryFailure listener-query failure exposed raw output or a secret."
+      Write-Host "PASS $queryFailure listener-query errors fail closed before Docker mutations"
+    }
+    return
+  }
 
   if ($DockerTimeoutOnly) {
     $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
@@ -779,6 +895,16 @@ try {
     Set-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -Value $oldHealthWorkerFunction.ScriptBlock
   } else {
     Remove-Item -LiteralPath Function:\Get-HealthEndpointWorkerPath -ErrorAction SilentlyContinue
+  }
+  if ($oldTcpConnectionFunction) {
+    Set-Item -LiteralPath Function:\Get-NetTCPConnection -Value $oldTcpConnectionFunction.ScriptBlock
+  } else {
+    Remove-Item -LiteralPath Function:\Get-NetTCPConnection -ErrorAction SilentlyContinue
+  }
+  if ($oldUdpEndpointFunction) {
+    Set-Item -LiteralPath Function:\Get-NetUDPEndpoint -Value $oldUdpEndpointFunction.ScriptBlock
+  } else {
+    Remove-Item -LiteralPath Function:\Get-NetUDPEndpoint -ErrorAction SilentlyContinue
   }
   $temporaryRoot = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
   $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($fixtureRoot)

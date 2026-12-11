@@ -133,7 +133,7 @@ The ICE configuration endpoint requires a valid access token. `STUN_URLS` is opt
 .\scripts\start-self-hosted.ps1
 ```
 
-This is the normal startup entry point. It validates configuration, starts PostgreSQL, checks the database roles, builds signaling, runs migrations, then starts and waits for the services. Add `-HealthCheckUrl https://assist.example.com/healthz` after replacing the example host to also verify the public HTTPS endpoint.
+This is the normal startup entry point. It validates configuration, starts PostgreSQL, checks the database roles, builds signaling, runs migrations, then starts and waits for the services. Before the first mutating startup phase, it checks the configured host bindings: TCP 80, 443, and 3478; UDP 3478; and the configured UDP TURN relay range (`TURN_MIN_PORT`–`TURN_MAX_PORT`, default `49152`–`49200`). If a port is occupied, it reports the protocol, port, and available process name/PID, then exits before starting PostgreSQL, building signaling, or running migrations. If it cannot inspect the listeners, it fails closed without changing services. Stop or reconfigure the conflicting host service, then retry. This preflight applies to `start-self-hosted.ps1`; manual Compose commands do not run it. Add `-HealthCheckUrl https://assist.example.com/healthz` after replacing the example host to also verify the public HTTPS endpoint.
 
 For the complete first-deployment command sequence and failure-diagnosis path, use the [end-to-end workflow](#end-to-end-deployment-workflow) above.
 
