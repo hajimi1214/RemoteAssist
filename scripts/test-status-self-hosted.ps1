@@ -1,4 +1,7 @@
-param([switch]$SignalingReplicasOnly)
+param(
+  [switch]$SignalingReplicasOnly,
+  [switch]$QueryTimeoutOnly
+)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -40,7 +43,9 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER",
-  "REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH"
+  "REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_HANG_PHASE",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_QUERY_TIMEOUT_SECONDS"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -95,6 +100,24 @@ function Assert-StatusJsonError($Result, [string]$CaseName, [string]$ExpectedCod
   return $document
 }
 
+function Assert-BoundedComposeQueryTimeout([string]$PowerShellExecutable, [string]$ComposeJson) {
+  $result = Invoke-StatusFixtureProcess -PowerShellExecutable $PowerShellExecutable -ComposeJson $ComposeJson -UseFakeDockerCli -DockerHangPhase "compose" -QueryTimeoutSeconds 2 -Json -ProcessTimeoutMilliseconds 12000
+  # The measured harness includes child PowerShell startup and mock validation before the 2-second Docker query window.
+  Assert-StatusFixture (!$result.HarnessTimedOut -and $result.ElapsedMilliseconds -lt 5000) "A stuck Docker Compose status query exceeded its configured bounded deadline. Elapsed=$($result.ElapsedMilliseconds)ms"
+  $null = Assert-StatusJsonError $result "hung Compose status JSON" "compose_status_query_timeout"
+  $phases = ($result.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
+  Assert-StatusFixture ($phases -ceq "verify,engine,status") "A timed out Compose status query continued into another Docker phase. phases=$phases"
+  $inspectCalls = @($result.Calls | Where-Object {
+    $_.kind -ceq "docker" -and @($_.arguments | ForEach-Object { [string]$_ })[0] -ceq "inspect"
+  })
+  Assert-StatusFixture ($inspectCalls.Count -eq 0) "A timed out Compose status query still ran Docker inspect."
+  $statusCalls = @($result.Calls | Where-Object {
+    $_.kind -ceq "docker" -and (@($_.arguments | ForEach-Object { [string]$_ }) -contains "ps")
+  })
+  Assert-StatusFixture ($statusCalls.Count -eq 1) "The hung Compose case did not make exactly one status query."
+  Write-Host ("PASS hung Compose status query returns fixed JSON error and exits within deadline ({0:N2}s)" -f ($result.ElapsedMilliseconds / 1000.0))
+}
+
 function Invoke-StatusFixture(
   [int]$VerifyExit = 0,
   [int]$EngineExit = 0,
@@ -141,6 +164,9 @@ function Invoke-StatusFixtureProcess(
   [string]$ComposeFile = "",
   [string]$ProjectName = "",
   [switch]$HideDockerCli,
+  [switch]$UseFakeDockerCli,
+  [string]$DockerHangPhase = "",
+  [int]$QueryTimeoutSeconds = 0,
   [switch]$Json,
   [switch]$RequireHealthy,
   [int]$ProcessTimeoutMilliseconds = 12000
@@ -183,8 +209,10 @@ exit 1
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE = $EnvFile
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE = $ComposeFile
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME = $ProjectName
-  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER = if ($HideDockerCli) { "true" } else { "false" }
-  $env:REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH = $emptyDockerPath
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER = if ($HideDockerCli -or $UseFakeDockerCli) { "true" } else { "false" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_PATH = if ($UseFakeDockerCli) { $fixtureScripts } else { $emptyDockerPath }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_HANG_PHASE = $DockerHangPhase
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_QUERY_TIMEOUT_SECONDS = [string]$QueryTimeoutSeconds
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $PowerShellExecutable
@@ -306,6 +334,58 @@ function Assert-RestartInspect([object[]]$Calls, [string[]]$ExpectedIds, [string
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy, $emptyDockerPath -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $boundedDockerHelper = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+  if (!(Test-Path -LiteralPath $boundedDockerHelper -PathType Leaf)) { throw "Shared bounded Docker helper is missing." }
+  Copy-Item -LiteralPath $boundedDockerHelper -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
+  $fakeDockerSourcePath = Join-Path $fixtureScripts "fake-docker.cs"
+  $fakeDockerExecutable = Join-Path $fixtureScripts "docker.exe"
+  $fakeDockerSource = @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+internal static class FakeDocker {
+  private static bool Contains(string[] args, string value) {
+    foreach (string argument in args) if (String.Equals(argument, value, StringComparison.Ordinal)) return true;
+    return false;
+  }
+
+  private static int Main(string[] args) {
+    string logPath = Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_LOG");
+    string record = new JavaScriptSerializer().Serialize(new { kind = "docker", arguments = args });
+    File.AppendAllText(logPath, record + Environment.NewLine, new System.Text.UTF8Encoding(false));
+
+    if (args.Length == 1 && args[0] == "info") return 0;
+    if (Contains(args, "ps")) {
+      if (Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_DOCKER_HANG_PHASE") == "compose") {
+        Console.Error.WriteLine("raw compose diagnostic " + Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_SECRET"));
+        Thread.Sleep(TimeSpan.FromMinutes(1));
+        return 0;
+      }
+      Console.WriteLine(Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_JSON") ?? "[]");
+      return Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_EXIT"));
+    }
+    if (args.Length > 0 && args[0] == "inspect") {
+      string output = Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT");
+      if (!String.IsNullOrEmpty(output)) Console.WriteLine(output);
+      return Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_EXIT"));
+    }
+    return 97;
+  }
+}
+'@
+  [System.IO.File]::WriteAllText($fakeDockerSourcePath, $fakeDockerSource, [System.Text.UTF8Encoding]::new($false))
+  $frameworkDirectory = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
+  $csharpCompiler = Join-Path $frameworkDirectory "csc.exe"
+  $serializerAssembly = Join-Path $frameworkDirectory "System.Web.Extensions.dll"
+  if (!(Test-Path -LiteralPath $csharpCompiler -PathType Leaf) -or !(Test-Path -LiteralPath $serializerAssembly -PathType Leaf)) {
+    throw "The local .NET Framework C# compiler needed for the fake Docker CLI fixture is unavailable."
+  }
+  & $csharpCompiler /nologo /target:exe ("/out:{0}" -f $fakeDockerExecutable) ("/reference:{0}" -f $serializerAssembly) $fakeDockerSourcePath
+  if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fakeDockerExecutable -PathType Leaf)) {
+    throw "Could not compile the synthetic Docker CLI executable."
+  }
   $processProbeScript = Join-Path $fixtureScripts "invoke-status-process.ps1"
   $healthHandlerSource = @'
 using System;
@@ -416,6 +496,7 @@ if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON -ceq "true") { $scriptArguments.Js
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE)) { $scriptArguments.EnvFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE)) { $scriptArguments.ComposeFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_COMPOSE_FILE }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME)) { $scriptArguments.ProjectName = $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROJECT_NAME }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_QUERY_TIMEOUT_SECONDS -match '\A[1-9][0-9]*\z') { $scriptArguments.QueryTimeoutSeconds = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_QUERY_TIMEOUT_SECONDS }
 & $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT @scriptArguments
 $scriptExitCode = $LASTEXITCODE
 if ($scriptExitCode -ne 0) { exit $scriptExitCode }
@@ -453,6 +534,24 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ ID = "56789abcdef0"; Name = "fixture-signaling-1"; Service = "signaling"; State = "running"; Health = "unhealthy"; Secret = $secret },
     [ordered]@{ ID = "6789abcdef01"; Name = "fixture-coturn-1"; Service = "coturn"; State = "exited"; Health = ""; Secret = $secret }
   ) | ConvertTo-Json -Compress -Depth 4
+  $powerShellExecutable = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" })
+  $timeoutComposeJson = @(
+    [ordered]@{ ID = "0123456789ab"; Name = "fixture-postgres-1"; Service = "postgres"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = "123456789abc"; Name = "fixture-signaling-1"; Service = "signaling"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = "23456789abcd"; Name = "fixture-coturn-1"; Service = "coturn"; State = "running"; Health = "healthy" },
+    [ordered]@{ ID = "3456789abcde"; Name = "fixture-caddy-1"; Service = "caddy"; State = "running"; Health = "healthy" }
+  ) | ConvertTo-Json -Compress -Depth 4
+  $allHealthyJson = @(
+    [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
+    [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+  ) | ConvertTo-Json -Compress -Depth 4
+  if ($QueryTimeoutOnly) {
+    Assert-BoundedComposeQueryTimeout $powerShellExecutable $timeoutComposeJson
+    return
+  }
+
   $statusResult = Invoke-StatusFixture -ComposeJson $statusJson -Parameters @{
     EnvFile = "deploy\operator deployment\custom.env"
     ComposeFile = "deploy\operator deployment\compose override.yml"
@@ -536,14 +635,6 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   Assert-StatusFixture ($composeTranscript -match "(?i)(37|status query failed|could not read)") "Compose failure did not provide a fixed failure hint or exit code."
   Assert-StatusFixture (!$composeTranscript.Contains($secret)) "Compose stderr leaked a synthetic credential."
   Write-Host "PASS Compose status errors are nonzero, sanitized, and non-mutating"
-
-  $powerShellExecutable = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" })
-  $allHealthyJson = @(
-    [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
-    [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
-    [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
-    [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
-  ) | ConvertTo-Json -Compress -Depth 4
 
   if ($SignalingReplicasOnly) {
     $healthyReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy
@@ -793,6 +884,8 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $composeFailurePhases = ($composeFailureJson.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join ","
   Assert-StatusFixture ($composeFailurePhases -ceq "verify,engine,status,compose-stderr") "Compose query JSON status issued an unexpected follow-up phase. phases=$composeFailurePhases"
   Write-Host "PASS -Json classifies a failed Compose status query"
+
+  Assert-BoundedComposeQueryTimeout $powerShellExecutable $timeoutComposeJson
 
   foreach ($invalidComposeOutput in @(
     @{ Name = "malformed JSON"; Value = "not-json" },

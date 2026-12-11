@@ -4,6 +4,8 @@ param(
   [string]$ComposeFile = "",
   [string]$ProjectName,
   [string]$HealthCheckUrl = "",
+  [ValidateRange(1, 300)]
+  [int]$QueryTimeoutSeconds = 15,
   [switch]$RequireHealthy,
   [switch]$Json
 )
@@ -11,6 +13,7 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 . (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 
@@ -46,10 +49,15 @@ if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) {
   $statusFailureCode = "compose_file_not_found"
   throw "Docker Compose file not found: $ComposeFile"
 }
-if (!(Get-Command docker -ErrorAction SilentlyContinue)) {
+$dockerCommand = Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$dockerCommand) {
   $statusFailureCode = "docker_cli_not_found"
   throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry."
 }
+# Keep the existing in-process function mock contract used by the focused
+# fixture. Real application commands run through the bounded child process.
+$useBoundedDockerProcess = $dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application
+$dockerPath = if ($useBoundedDockerProcess) { $dockerCommand.Source } else { $null }
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 $statusFailureCode = "config_validation_failed"
@@ -67,28 +75,59 @@ if ($validationExitCode -ne 0) {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 
+$queryDeadline = [DateTime]::UtcNow.AddSeconds($QueryTimeoutSeconds)
 $dockerEngineAvailable = $false
-$statusFailureCode = "docker_engine_unavailable"
-try {
-  docker info 1>$null 2>$null
-  $dockerEngineAvailable = $LASTEXITCODE -eq 0
-} catch {
-  $dockerEngineAvailable = $false
+$statusFailureCode = "docker_engine_query_timeout"
+$remainingMilliseconds = [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+if ($remainingMilliseconds -le 0) {
+  throw "Docker Engine status query exceeded the configured deadline."
 }
+try {
+  if ($useBoundedDockerProcess) {
+    $engineResult = Invoke-BoundedDockerStatus $dockerPath @("info") $remainingMilliseconds
+  } else {
+    docker info 1>$null 2>$null
+    $engineResult = [pscustomobject]@{ TimedOut = $false; ExitCode = $LASTEXITCODE; Output = "" }
+  }
+} catch {
+  $statusFailureCode = "docker_engine_unavailable"
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+}
+if ($engineResult.TimedOut) {
+  $statusFailureCode = "docker_engine_query_timeout"
+  throw "Docker Engine status query exceeded the configured deadline."
+}
+$dockerEngineAvailable = $engineResult.ExitCode -eq 0
 if (!$dockerEngineAvailable) {
+  $statusFailureCode = "docker_engine_unavailable"
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "ps", "--all", "--format", "json")
-$statusFailureCode = "compose_status_query_failed"
+$statusFailureCode = "compose_status_query_timeout"
+$remainingMilliseconds = [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+if ($remainingMilliseconds -le 0) {
+  throw "Compose service status query exceeded the configured deadline."
+}
 try {
-  $composeOutput = @((docker @composeArguments 2>$null) | ForEach-Object { [string]$_ }) -join "`n"
+  if ($useBoundedDockerProcess) {
+    $composeResult = Invoke-BoundedDockerStatus $dockerPath $composeArguments $remainingMilliseconds
+  } else {
+    $composeOutput = @((docker @composeArguments 2>$null) | ForEach-Object { [string]$_ }) -join "`n"
+    $composeResult = [pscustomobject]@{ TimedOut = $false; ExitCode = $LASTEXITCODE; Output = $composeOutput }
+  }
 } catch {
+  $statusFailureCode = "compose_status_query_failed"
   throw "Could not query the selected Compose service status. Check Docker Compose access and retry."
 }
-$composeExitCode = $LASTEXITCODE
+$composeOutput = [string]$composeResult.Output
+$composeExitCode = [int]$composeResult.ExitCode
+if ($composeResult.TimedOut) {
+  $statusFailureCode = "compose_status_query_timeout"
+  throw "Compose service status query exceeded the configured deadline."
+}
 if ($composeExitCode -ne 0) {
   $statusFailureCode = "compose_status_query_failed"
   throw "Could not query the selected Compose service status (exit $composeExitCode). Check Docker Engine, Compose access, and the selected project."
@@ -149,11 +188,28 @@ $inspectIds = @($containers | Where-Object { $_.Id -match '\A[0-9a-fA-F]{12,64}\
 if ($inspectIds.Count -gt 0) {
   $inspectSucceeded = $false
   $inspectLines = @()
+  $inspectArguments = @("inspect", "--type=container", "--format", "{{json .RestartCount}}") + @($inspectIds)
+  $statusFailureCode = "compose_inspect_query_timeout"
+  $remainingMilliseconds = [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+  if ($remainingMilliseconds -le 0) {
+    throw "Compose container detail query exceeded the configured deadline."
+  }
   try {
-    $inspectLines = @(docker inspect --type=container --format '{{json .RestartCount}}' @inspectIds 2>$null | ForEach-Object { [string]$_ })
-    $inspectSucceeded = $LASTEXITCODE -eq 0
+    if ($useBoundedDockerProcess) {
+      $inspectResult = Invoke-BoundedDockerStatus $dockerPath $inspectArguments $remainingMilliseconds
+    } else {
+      $inspectOutput = @(docker @inspectArguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+      $inspectResult = [pscustomobject]@{ TimedOut = $false; ExitCode = $LASTEXITCODE; Output = $inspectOutput }
+    }
   } catch {
-    $inspectSucceeded = $false
+    $inspectResult = $null
+  }
+  if ($inspectResult -and $inspectResult.TimedOut) {
+    throw "Compose container detail query exceeded the configured deadline."
+  }
+  if ($inspectResult) {
+    $inspectLines = @(([string]$inspectResult.Output -split '\r?\n') | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+    $inspectSucceeded = $inspectResult.ExitCode -eq 0
   }
 
   if ($inspectSucceeded) {
@@ -169,6 +225,7 @@ if ($inspectIds.Count -gt 0) {
     }
   }
 }
+$statusFailureCode = "status_check_failed"
 $global:LASTEXITCODE = $composeExitCode
 foreach ($container in $containers) {
   if ($restartCountById.ContainsKey($container.Id)) {

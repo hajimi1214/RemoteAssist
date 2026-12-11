@@ -3,22 +3,46 @@ function ConvertTo-WindowsCommandLine([string[]]$Arguments) {
 }
 
 function Stop-DockerStatusProcess([System.Diagnostics.Process]$Process) {
-  if ($Process.HasExited) { return }
+  if ($Process.HasExited) { return $true }
+  $killRequested = $false
   $killTree = [System.Diagnostics.Process].GetMethod('Kill', [type[]]@([bool]))
   if ($killTree) {
-    try { $null = $killTree.Invoke($Process, [object[]]@($true)) } catch { }
-  } else {
+    try {
+      $null = $killTree.Invoke($Process, [object[]]@($true))
+      $killRequested = $true
+    } catch { }
+  }
+  if (!$killRequested) {
     $taskkill = if (![string]::IsNullOrWhiteSpace($env:SystemRoot)) { Join-Path $env:SystemRoot 'System32\taskkill.exe' } else { '' }
     if ($taskkill -and (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
       $null = & $taskkill /PID $Process.Id /T /F 2>$null
+      $killRequested = $true
     }
     if (!$Process.HasExited) {
-      try { $Process.Kill() } catch { }
+      try {
+        $Process.Kill()
+        $killRequested = $true
+      } catch { }
     }
   }
-  if (!$Process.WaitForExit(5000)) {
-    try { $Process.Kill() } catch { }
-    $Process.WaitForExit()
+  try {
+    if ($Process.WaitForExit(5000)) { return $true }
+  } catch { }
+  if (!$Process.HasExited) {
+    try {
+      $Process.Kill()
+      $killRequested = $true
+    } catch { }
+  }
+  try { return $Process.WaitForExit(1000) } catch { return $false }
+}
+
+function Get-BoundedDockerStatusOutput([object]$OutputTask, [int]$TimeoutMilliseconds = 5000) {
+  try {
+    if (!$OutputTask.Wait([Math]::Max(1, $TimeoutMilliseconds))) { return '' }
+    return [string]$OutputTask.GetAwaiter().GetResult()
+  } catch {
+    return ''
   }
 }
 
@@ -37,21 +61,26 @@ function Invoke-BoundedDockerStatus([string]$DockerPath, [string[]]$Arguments, [
 
   $process = [System.Diagnostics.Process]::new()
   $process.StartInfo = $startInfo
+  $cleanupAttempted = $false
   try {
     if (!$process.Start()) { throw 'Could not start Docker CLI.' }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     if (!$process.WaitForExit([Math]::Max(1, $TimeoutMilliseconds))) {
-      Stop-DockerStatusProcess $process
-      $null = $stdoutTask.GetAwaiter().GetResult()
-      $null = $stderrTask.GetAwaiter().GetResult()
+      $cleanupAttempted = $true
+      $null = Stop-DockerStatusProcess $process
+      $null = Get-BoundedDockerStatusOutput $stdoutTask 1000
+      $null = Get-BoundedDockerStatusOutput $stderrTask 1000
       return [pscustomobject]@{ TimedOut = $true; ExitCode = $null; Output = '' }
     }
-    $output = $stdoutTask.GetAwaiter().GetResult()
-    $null = $stderrTask.GetAwaiter().GetResult()
+    $output = Get-BoundedDockerStatusOutput $stdoutTask
+    $null = Get-BoundedDockerStatusOutput $stderrTask
     return [pscustomobject]@{ TimedOut = $false; ExitCode = $process.ExitCode; Output = [string]$output }
   } finally {
-    if (!$process.HasExited) { Stop-DockerStatusProcess $process }
+    if (!$process.HasExited -and !$cleanupAttempted) {
+      $cleanupAttempted = $true
+      $null = Stop-DockerStatusProcess $process
+    }
     $process.Dispose()
   }
 }
