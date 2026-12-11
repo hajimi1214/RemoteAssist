@@ -104,6 +104,14 @@ try {
     throw "The certificate is not a CA; no certificate trust was changed."
   }
 
+  $keyUsage = @($certificate.Extensions | Where-Object {
+    $_ -is [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]
+  } | Select-Object -First 1)
+  if ($keyUsage.Count -and
+      (([int]$keyUsage[0].KeyUsages -band [int][System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign) -eq 0)) {
+    throw "The CA certificate Key Usage does not permit certificate signing; no certificate trust was changed."
+  }
+
   $nowUtc = [DateTime]::UtcNow
   $notBeforeUtc = $certificate.NotBefore.ToUniversalTime()
   $notAfterUtc = $certificate.NotAfter.ToUniversalTime()

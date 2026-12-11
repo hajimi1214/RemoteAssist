@@ -19,7 +19,14 @@ function Assert-LanCaFixturePass([string]$Message) {
   Write-Host "PASS $Message"
 }
 
-function New-LanCaFixtureCertificate([string]$Name, [bool]$IsCa, [DateTimeOffset]$NotBefore, [DateTimeOffset]$NotAfter) {
+function New-LanCaFixtureCertificate(
+  [string]$Name,
+  [bool]$IsCa,
+  [DateTimeOffset]$NotBefore,
+  [DateTimeOffset]$NotAfter,
+  [switch]$WithKeyUsage,
+  [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]$KeyUsage = [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature
+) {
   $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new(2048)
   $certificate = $null
   try {
@@ -32,6 +39,11 @@ function New-LanCaFixtureCertificate([string]$Name, [bool]$IsCa, [DateTimeOffset
     $request.CertificateExtensions.Add(
       [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($IsCa, $false, 0, $true)
     )
+    if ($WithKeyUsage) {
+      $request.CertificateExtensions.Add(
+        [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new($KeyUsage, $true)
+      )
+    }
     $certificate = $request.CreateSelfSigned($NotBefore, $NotAfter)
     $der = $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
   } finally {
@@ -132,6 +144,7 @@ function Invoke-LanCaFixture([string]$CertificatePath, [string]$ExpectedSha256, 
 try {
   $now = [DateTimeOffset]::UtcNow
   $validCa = New-LanCaFixtureCertificate "valid-ca" $true $now.AddDays(-1) $now.AddDays(30)
+  $nonSigningCa = New-LanCaFixtureCertificate "non-signing-ca" $true $now.AddDays(-1) $now.AddDays(30) -WithKeyUsage
   $leaf = New-LanCaFixtureCertificate "not-ca" $false $now.AddDays(-1) $now.AddDays(30)
   $expiredCa = New-LanCaFixtureCertificate "expired-ca" $true $now.AddDays(-30) $now.AddDays(-10)
   $futureCa = New-LanCaFixtureCertificate "future-ca" $true $now.AddDays(10) $now.AddDays(30)
@@ -172,6 +185,12 @@ try {
   Assert-LanCaFixture ($null -ne $nonCa.Failure -and $nonCa.Transcript.Contains("certificate is not a CA")) "A non-CA certificate was not rejected."
   Assert-LanCaFixture ($global:LanCaMockState.StoreArguments.Count -eq 0 -and $global:LanCaMockState.AddCount -eq 0) "Non-CA input accessed or changed the trust store."
   Assert-LanCaFixturePass "non-CA certificate is rejected before opening the trust store"
+
+  Reset-LanCaMockStore
+  $invalidKeyUsage = Invoke-LanCaFixture $nonSigningCa.Path $nonSigningCa.Fingerprint -Apply
+  Assert-LanCaFixture ($null -ne $invalidKeyUsage.Failure -and $invalidKeyUsage.Transcript.Contains("Key Usage does not permit certificate signing")) "A CA without KeyCertSign was not rejected."
+  Assert-LanCaFixture ($global:LanCaMockState.StoreArguments.Count -eq 0 -and $global:LanCaMockState.AddCount -eq 0) "A CA without KeyCertSign accessed or changed the trust store."
+  Assert-LanCaFixturePass "CA with Key Usage but without KeyCertSign is rejected before opening the trust store"
 
   foreach ($case in @(
     @{ Name = "expired"; Certificate = $expiredCa; Diagnostic = "has expired" },
