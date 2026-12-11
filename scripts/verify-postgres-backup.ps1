@@ -2,11 +2,13 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$Archive,
+  [switch]$CheckArchiveContents,
   [switch]$ThrowOnFailure,
   [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
 
 function Stop-BackupVerification([string]$Category, [string]$Message) {
   if ($Json) {
@@ -138,13 +140,60 @@ if (![string]::Equals($actualChecksum, $checksumMatch.Groups[1].Value, [System.S
   Stop-BackupVerification "checksum_mismatch" "PostgreSQL backup archive does not match its SHA-256 sidecar."
 }
 
+if ($CheckArchiveContents) {
+  $pgRestore = Get-Command -Name "pg_restore" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!$pgRestore) {
+    Stop-BackupVerification "pg_restore_not_found" "pg_restore is required to check the backup archive contents."
+  }
+
+  $previousErrorActionPreference = $ErrorActionPreference
+  $previousLastExitCode = Get-Variable -Name LASTEXITCODE -Scope 0 -ErrorAction SilentlyContinue
+  $errorCountBeforePgRestore = $Error.Count
+  $pgRestoreInvocationFailed = $false
+  try {
+    # Windows PowerShell 5.1 converts native stderr into NativeCommandError;
+    # suppress it locally so stderr does not override the process exit code.
+    $ErrorActionPreference = "SilentlyContinue"
+    $LASTEXITCODE = 0
+    & $pgRestore.Source --list $archivePath *> $null
+    $pgRestoreExitCode = $LASTEXITCODE
+  } catch {
+    $pgRestoreInvocationFailed = $true
+  } finally {
+    $newPgRestoreErrorCount = [Math]::Max(0, $Error.Count - $errorCountBeforePgRestore)
+    while ($newPgRestoreErrorCount -gt 0) {
+      $Error.RemoveAt(0)
+      $newPgRestoreErrorCount--
+    }
+    $ErrorActionPreference = $previousErrorActionPreference
+    if ($null -ne $previousLastExitCode) {
+      $LASTEXITCODE = $previousLastExitCode.Value
+    } else {
+      Remove-Variable -Name LASTEXITCODE -Scope 0 -ErrorAction SilentlyContinue
+    }
+  }
+  if ($pgRestoreInvocationFailed) {
+    Stop-BackupVerification "pg_restore_failed" "pg_restore could not check the backup archive contents."
+  }
+  if ($pgRestoreExitCode -ne 0) {
+    Stop-BackupVerification "archive_contents_invalid" "pg_restore could not parse the backup archive table of contents."
+  }
+}
+
 if ($Json) {
-  [ordered]@{
+  $result = [ordered]@{
     status = "VERIFIED"
     valid = $true
     sha256 = $actualChecksum
     error = $null
-  } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  }
+  if ($CheckArchiveContents) { $result.contentsChecked = $true }
+  $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  return
+}
+
+if ($CheckArchiveContents) {
+  Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, and pg_restore parsed the archive table of contents. This does not prove that a complete restore will succeed."
   return
 }
 

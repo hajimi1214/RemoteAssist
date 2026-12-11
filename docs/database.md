@@ -82,6 +82,14 @@ After copying an archive and its sidecar to another machine or encrypted storage
 
 The checker reads the custom-archive `PGDMP` signature, computes the archive's SHA-256, and compares it with the adjacent `remoteassist-backup.dump.sha256` file. It does not read deployment configuration or contact Docker, PostgreSQL, or Compose, and it leaves both files unchanged. A pass proves only that the archive matches its sidecar and has the custom-format signature; it does not authenticate the backup's source or prove a complete restore will succeed. Keep the archive and sidecar together, and obtain the expected checksum through a separate trusted channel when you need to authenticate the copy. Use `restore-postgres.ps1 -ValidateOnly` for the separate archive-list check in the selected PostgreSQL container.
 
+To also check that the local PostgreSQL client can parse the archive directory (table of contents), opt in to `-CheckArchiveContents`:
+
+```powershell
+.\scripts\verify-postgres-backup.ps1 -Archive D:\RemoteAssistBackups\remoteassist-backup.dump -CheckArchiveContents
+```
+
+This first performs the signature and sidecar checks above, then runs `pg_restore --list` from the current machine. `pg_restore` must be available on `PATH`. This check does not start Docker, connect to PostgreSQL, restore data, or modify the archive or sidecar; it only confirms the directory can be read, not that a full restore will succeed. Missing `pg_restore` or a directory parsing failure returns a fixed error and nonzero exit without exposing its raw diagnostics or the archive path. Without the switch, the existing verification behavior and output remain unchanged.
+
 For scripts, add `-Json` to emit one machine-readable result while retaining the same validation and exit status:
 
 ```powershell
