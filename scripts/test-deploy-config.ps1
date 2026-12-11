@@ -1,4 +1,7 @@
-param([switch]$AclOnly)
+param(
+  [switch]$AclOnly,
+  [switch]$DockerTimeoutOnly
+)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -118,6 +121,52 @@ function Assert-TestEnvAclRejected([string]$CaseName) {
   Write-Host "PASS $CaseName env-file ACL is rejected before Docker without changing permissions"
 }
 
+function Invoke-DeployConfigTimeoutFixture([string]$DockerPath, [string]$HarnessPath, [string]$TimeoutEnvFile, [string]$TimeoutComposeFile, [string]$CallLog, [string]$TimeoutValue = "1") {
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+  $shellPath = Join-Path $PSHOME $shellName
+  if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $shellPath
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$HarnessPath`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.EnvironmentVariables["PATH"] = (Split-Path -Parent $DockerPath) + [System.IO.Path]::PathSeparator + $env:PATH
+  $startInfo.EnvironmentVariables["REMOTEASSIST_VERIFY_TIMEOUT_WRAPPER"] = (Join-Path $PSScriptRoot "verify-deploy-config.ps1")
+  $startInfo.EnvironmentVariables["REMOTEASSIST_VERIFY_TIMEOUT_ENV"] = $TimeoutEnvFile
+  $startInfo.EnvironmentVariables["REMOTEASSIST_VERIFY_TIMEOUT_COMPOSE"] = $TimeoutComposeFile
+  $startInfo.EnvironmentVariables["REMOTEASSIST_VERIFY_TIMEOUT_LOG"] = $CallLog
+  $startInfo.EnvironmentVariables["REMOTEASSIST_VERIFY_TIMEOUT_VALUE"] = $TimeoutValue
+
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    if (!$process.Start()) { throw "Could not start the bounded deployment-config fixture." }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit(15000)
+    if (!$finished) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+    }
+    $clock.Stop()
+    $stdout = if ($stdoutTask.Wait(1000)) { $stdoutTask.GetAwaiter().GetResult().Trim() } else { "" }
+    $stderr = if ($stderrTask.Wait(1000)) { $stderrTask.GetAwaiter().GetResult().Trim() } else { "" }
+    return @{
+      ExitCode = if ($finished) { $process.ExitCode } else { $null }
+      TimedOut = !$finished
+      ElapsedMilliseconds = $clock.ElapsedMilliseconds
+      Stdout = $stdout
+      Stderr = $stderr
+    }
+  } finally {
+    $process.Dispose()
+  }
+}
+
 New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
 try {
   $initialEnvContent = if ($AclOnly) { @("SYNTHETIC_ACL_MARKER=do-not-display") } else { $fixture }
@@ -133,6 +182,84 @@ try {
     Set-TestExtraPrincipalEnvFileAcl $envFile
     Assert-TestEnvAclRejected "extra-principal"
     Set-TestProtectedEnvFileAcl $envFile
+  }
+  if ($DockerTimeoutOnly) {
+    if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
+    $timeoutComposeFile = Join-Path $fixtureRoot "timeout-compose.yml"
+    $timeoutDockerBin = Join-Path $fixtureRoot "docker-bin"
+    $timeoutDockerSource = Join-Path $fixtureRoot "timeout-docker.cs"
+    $timeoutDockerPath = Join-Path $timeoutDockerBin "docker.exe"
+    $timeoutCallLog = Join-Path $fixtureRoot "timeout-docker-calls.log"
+    $timeoutHarnessPath = Join-Path $fixtureRoot "invoke-verify-timeout.ps1"
+    New-Item -ItemType Directory -Path $timeoutDockerBin -Force | Out-Null
+    [System.IO.File]::WriteAllText($timeoutComposeFile, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
+
+    $timeoutDockerCode = @'
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistVerifyTimeoutDocker {
+  public static int Main(string[] args) {
+    string log = Environment.GetEnvironmentVariable("REMOTEASSIST_VERIFY_TIMEOUT_LOG");
+    File.AppendAllText(log, String.Join("\t", args) + Environment.NewLine, new UTF8Encoding(false));
+    Console.WriteLine("SYNTHETIC_VERIFY_TIMEOUT_STDOUT_SECRET_8c41");
+    Console.Error.WriteLine("SYNTHETIC_VERIFY_TIMEOUT_STDERR_SECRET_2a77");
+    Thread.Sleep(TimeSpan.FromMinutes(1));
+    return 0;
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($timeoutDockerSource, $timeoutDockerCode, [System.Text.UTF8Encoding]::new($false))
+    $compilerCandidates = @(
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    $csharpCompiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$csharpCompiler) { throw "The .NET Framework compiler required for the synthetic Docker executable is unavailable." }
+    $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $timeoutDockerPath) $timeoutDockerSource 2>&1)
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $timeoutDockerPath -PathType Leaf)) {
+      throw ("Could not compile the synthetic Docker timeout executable: " + [string]::Join("`n", [string[]]$compileOutput))
+    }
+    $timeoutHarness = @'
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+try {
+  $timeoutValue = if ([string]::IsNullOrWhiteSpace($env:REMOTEASSIST_VERIFY_TIMEOUT_VALUE)) { "1" } else { $env:REMOTEASSIST_VERIFY_TIMEOUT_VALUE }
+  & $env:REMOTEASSIST_VERIFY_TIMEOUT_WRAPPER `
+    -EnvFile $env:REMOTEASSIST_VERIFY_TIMEOUT_ENV `
+    -ComposeFile $env:REMOTEASSIST_VERIFY_TIMEOUT_COMPOSE `
+    -ProjectName timeout_fixture -DockerTimeoutSeconds $timeoutValue
+  exit 0
+} catch {
+  Write-Output ("FIXTURE_ERROR: " + $_.Exception.Message)
+  exit 7
+}
+'@
+    [System.IO.File]::WriteAllText($timeoutHarnessPath, $timeoutHarness, [System.Text.UTF8Encoding]::new($false))
+    $timeoutResult = Invoke-DeployConfigTimeoutFixture $timeoutDockerPath $timeoutHarnessPath $envFile $timeoutComposeFile $timeoutCallLog
+    if ($timeoutResult.TimedOut -or $timeoutResult.ExitCode -ne 7) {
+      throw "Deployment-config timeout fixture did not return a bounded verifier failure: elapsed=$($timeoutResult.ElapsedMilliseconds)ms exit=$($timeoutResult.ExitCode) stdout=$($timeoutResult.Stdout) stderr=$($timeoutResult.Stderr)"
+    }
+    if (![string]::IsNullOrEmpty($timeoutResult.Stderr)) { throw "Deployment-config timeout fixture emitted unexpected stderr: $($timeoutResult.Stderr)" }
+    if (!$timeoutResult.Stdout.Contains("compose_config_query_timeout")) { throw "Deployment-config timeout omitted the fixed compose_config_query_timeout category: $($timeoutResult.Stdout)" }
+    if ($timeoutResult.Stdout.Contains("SYNTHETIC_VERIFY_TIMEOUT_STDOUT_SECRET_8c41") -or $timeoutResult.Stdout.Contains("SYNTHETIC_VERIFY_TIMEOUT_STDERR_SECRET_2a77")) { throw "Deployment-config timeout leaked Docker diagnostics." }
+    if ($timeoutResult.ElapsedMilliseconds -ge 8000) { throw "Deployment-config timeout exceeded the bounded query and cleanup window: $($timeoutResult.ElapsedMilliseconds)ms" }
+    if (!(Test-Path -LiteralPath $timeoutCallLog -PathType Leaf)) { throw "Deployment-config timeout did not invoke the fake Docker CLI." }
+    $timeoutCalls = @([System.IO.File]::ReadAllLines($timeoutCallLog) | Where-Object { $_ })
+    if ($timeoutCalls.Count -ne 1 -or $timeoutCalls[0] -notmatch '(?i)^compose\s+.*config\s+--format\s+json') { throw "Deployment-config timeout issued unexpected Docker calls: $($timeoutCalls -join '; ')" }
+    if ($timeoutCalls[0] -notmatch [regex]::Escape($envFile) -or $timeoutCalls[0] -notmatch [regex]::Escape($timeoutComposeFile) -or $timeoutCalls[0] -notmatch '(?i)timeout_fixture') { throw "Deployment-config timeout did not preserve selected env/Compose/project arguments: $($timeoutCalls[0])" }
+    Write-Host "PASS Docker Compose config timeout is bounded, fixed, redacted, and preserves selection arguments"
+
+    foreach ($invalidTimeout in @("0", "301")) {
+      $invalidCallLog = Join-Path $fixtureRoot ("invalid-timeout-{0}.log" -f $invalidTimeout)
+      $invalidResult = Invoke-DeployConfigTimeoutFixture $timeoutDockerPath $timeoutHarnessPath $envFile $timeoutComposeFile $invalidCallLog $invalidTimeout
+      if ($invalidResult.TimedOut -or $invalidResult.ExitCode -eq 0) { throw "DockerTimeoutSeconds=$invalidTimeout was accepted or did not return in bounds." }
+      if ((Test-Path -LiteralPath $invalidCallLog -PathType Leaf) -and [System.IO.File]::ReadAllText($invalidCallLog)) { throw "Docker was contacted before rejecting DockerTimeoutSeconds=$invalidTimeout." }
+    }
+    Write-Host "PASS DockerTimeoutSeconds rejects values outside 1..300 before Docker"
+    return
   }
   if ($AclOnly) {
     if (!$isWindowsPlatform) {

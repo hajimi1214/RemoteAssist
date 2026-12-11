@@ -1,7 +1,9 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
-  [string]$ProjectName
+  [string]$ProjectName,
+  [ValidateRange(1, 300)]
+  [int]$DockerTimeoutSeconds = 15
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +12,7 @@ if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
 }
 . (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   $EnvFile = Join-Path $root "deploy\.env"
@@ -309,11 +312,50 @@ if (![int]::TryParse((Get-Setting "TURN_MIN_PORT" "49152"), [ref]$minimum) -or
   throw "TURN_MIN_PORT and TURN_MAX_PORT must describe an ordered UDP relay range within 49152-65535."
 }
 
+function Read-VerifiedComposeConfiguration([string]$DockerPath, [string[]]$ComposeArguments) {
+  $dockerCommand = Get-Command $DockerPath -ErrorAction Stop | Select-Object -First 1
+  $dockerExecutable = if ($dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application) {
+    if (![string]::IsNullOrWhiteSpace([string]$dockerCommand.Source)) { [string]$dockerCommand.Source } else { [string]$dockerCommand.Name }
+  } else {
+    [string]$dockerCommand.Name
+  }
+  $useBoundedDockerProcess = $dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application -and
+    [System.IO.Path]::GetExtension($dockerExecutable).ToLowerInvariant() -notin @(".cmd", ".bat")
+
+  if ($useBoundedDockerProcess) {
+    $arguments = @($ComposeArguments) + @("--profile", "maintenance", "config", "--format", "json")
+    try {
+      $result = Invoke-BoundedDockerStatus $dockerExecutable $arguments ($DockerTimeoutSeconds * 1000)
+    } catch {
+      throw "Docker Compose configuration query could not be started."
+    }
+    if ($result.TimedOut) {
+      throw "Docker Compose configuration query timed out (compose_config_query_timeout)."
+    }
+    if ($result.ExitCode -ne 0) {
+      throw "Docker Compose validation failed (exit $($result.ExitCode))."
+    }
+    $rendered = [string]$result.Output
+  } else {
+    $rendered = @(& $dockerExecutable @ComposeArguments --profile maintenance config --format json 2>$null)
+    $composeExitCode = $LASTEXITCODE
+    if ($composeExitCode -ne 0) { throw "Docker Compose validation failed (exit $composeExitCode)." }
+    $rendered = $rendered -join "`n"
+  }
+
+  try {
+    $configuration = $rendered | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    return ,$configuration
+  } catch {
+    throw "Could not read rendered Docker Compose configuration."
+  }
+}
+
 # Inspect the effective config in memory: Compose environment overrides must not
 # silently point the advertised EIP/UDP range somewhere other than the verified file.
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"), "--env-file", $EnvFile, "-f", $composeFile)
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
-$compose = Read-ComposeConfiguration "docker" $composeArguments
+$compose = Read-VerifiedComposeConfiguration "docker" $composeArguments
 Assert-ComposeDatabaseSettings $compose $values
 $postgresRoleHookTarget = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"
 $postgresRoleHookSource = [System.IO.Path]::GetFullPath((Join-Path $root "deploy\postgres\10-remoteassist-roles.sh"))
