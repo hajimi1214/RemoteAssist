@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MS, FIRST_FRAME_TIMEOUT_MESSAGE, watchForFirstVideoFrame } from "./videoReadiness.ts";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MS, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, watchForFirstVideoFrame } from "./videoReadiness.ts";
+
+test("reports a successful user-initiated playback request", async () => {
+  let calls = 0;
+  const video = { play: async () => { calls += 1; } };
+  assert.equal(await requestVideoPlayback(video), true);
+  assert.equal(calls, 1);
+});
+
+test("turns a rejected playback request into a safe failure result", async () => {
+  const video = { play: async () => { throw new DOMException("autoplay blocked", "NotAllowedError"); } };
+  assert.equal(await requestVideoPlayback(video), false);
+});
 
 function fakeClock() {
   let now = 0;

@@ -3,6 +3,15 @@ export const FIRST_FRAME_TIMEOUT_MESSAGE = "尚未收到电脑画面，请检查
 
 export type VideoReadiness = "idle" | "waiting" | "ready" | "timed-out";
 
+export async function requestVideoPlayback(video: Pick<HTMLMediaElement, "play">): Promise<boolean> {
+  try {
+    await video.play();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => void): () => void {
   const frameVideo = video as HTMLVideoElement & {
     requestVideoFrameCallback?: (callback: () => void) => number;
@@ -59,6 +68,9 @@ export function createVideoReadiness(onChange: (state: VideoReadiness) => void) 
   }
 
   return {
+    getState() {
+      return state;
+    },
     start() {
       clearTimer();
       const current = ++generation;

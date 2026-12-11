@@ -14,7 +14,7 @@ import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
-import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, watchForFirstVideoFrame } from "./videoReadiness.ts";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, watchForFirstVideoFrame } from "./videoReadiness.ts";
 import type { VideoReadiness } from "./videoReadiness.ts";
 
 export function QualityPreference({value,onChange}: {value:VideoPreference;onChange:(value:VideoPreference)=>void}) {
@@ -167,6 +167,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [source, setSource] = useState({ width: 0, height: 0 });
   const [frameReadiness,setFrameReadiness]=useState<{sessionKey?:string;connected:boolean;state:VideoReadiness}>({connected:false,state:"idle"});
+  const [playbackRetryError,setPlaybackRetryError]=useState(false);
   const [mode, setMode] = useState<"fit" | "fill" | "100" | "150">("fit");
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -176,6 +177,8 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const [gameMouseNotice,setGameMouseNotice]=useState("");
   const [gameSensitivity,setGameSensitivity]=useState(()=>{const v=Number(readPreference("remoteassist.gameSensitivity"));return Number.isFinite(v)&&v>=.25&&v<=4?v:1;});
   const gameMouse = useRef(new RelativeMouseAccumulator());
+  const readinessRef=useRef<ReturnType<typeof createVideoReadiness>|null>(null);
+  const stopFrameWatcherRef=useRef<(() => void)|undefined>(undefined);
   const [touchMode,setTouchMode]=useState<TouchMode>("direct");
   const [compact,setCompact]=useState(false),[autoCompact,setAutoCompact]=useState(true);
   const [inputEnabled, setInputEnabled] = useState(false);
@@ -213,17 +216,48 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   function revealBar(){setCompact(false);scheduleCompact();}
 
   useLayoutEffect(()=>{
-    if(!connected){setFrameReadiness({sessionKey,connected:false,state:"idle"});return;}
+    setPlaybackRetryError(false);
+    if(!connected){
+      readinessRef.current=null;
+      stopFrameWatcherRef.current?.();
+      stopFrameWatcherRef.current=undefined;
+      setFrameReadiness({sessionKey,connected:false,state:"idle"});
+      return;
+    }
     let active=true;
     const readiness=createVideoReadiness(state=>{
       if(!active)return;
       setFrameReadiness({sessionKey,connected:true,state});
       if(state==="ready"&&sessionKey)onFrameReadyRef.current?.(sessionKey);
     });
+    readinessRef.current=readiness;
     const current=readiness.start();
-    const stopWatching=videoRef.current?watchForFirstVideoFrame(videoRef.current,()=>readiness.markReady(current)):undefined;
-    return()=>{active=false;readiness.stop();stopWatching?.();};
+    stopFrameWatcherRef.current=videoRef.current?watchForFirstVideoFrame(videoRef.current,()=>readiness.markReady(current)):undefined;
+    return()=>{
+      active=false;
+      readiness.stop();
+      if(readinessRef.current===readiness)readinessRef.current=null;
+      stopFrameWatcherRef.current?.();
+      stopFrameWatcherRef.current=undefined;
+    };
   },[connected,sessionKey,videoRef]);
+
+  function retryVideoPlayback(){
+    const video=videoRef.current;
+    const readiness=readinessRef.current;
+    if(!connected||!firstFrameTimedOut||!video||!readiness)return;
+    setPlaybackRetryError(false);
+    stopFrameWatcherRef.current?.();
+    const current=readiness.start();
+    stopFrameWatcherRef.current=watchForFirstVideoFrame(video,()=>readiness.markReady(current));
+    const requestedSessionKey=sessionKey;
+    void requestVideoPlayback(video).then(played=>{
+      if(!played&&readinessRef.current===readiness&&readiness.getState()!=="ready"&&
+        connected&&sessionKey===requestedSessionKey){
+        setPlaybackRetryError(true);
+      }
+    });
+  }
 
   useEffect(()=>{if(toolContent.current)toolContent.current.scrollTop=0;},[tool,toolsOpen]);
 
@@ -371,7 +405,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
           onPointerUp={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
           onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputActive)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
       </div>
-      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p></div>}
+      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{connected&&(firstFrameTimedOut||playbackRetryError)&&<button type="button" className="secondary-action" onClick={retryVideoPlayback}>重试播放</button>}</div>}
       {hasVideo&&inputEnabled&&touchMode==="touchpad"&&<span className="touchpad-mode-badge">触控板 · 单指移动 / 双指滚动</span>}
     </div>
     {toolsOpen&&<div className="screen-tools-backdrop" aria-hidden="true" onContextMenu={event=>event.preventDefault()} onClick={()=>{setToolsOpen(false);toolToggle.current?.focus({preventScroll:true});}}/>}
