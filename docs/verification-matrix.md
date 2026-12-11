@@ -1,5 +1,12 @@
 # Verification Matrix
 
+## 2026-12-11 HTTPS certificate expiry and resource snapshots
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Show the validated HTTPS health endpoint's certificate expiry | **AUTOMATED — `test-self-hosted-health-endpoint-diagnostics.ps1 -CertificateExpiryOnly` and `test-status-self-hosted.ps1 -CertificateExpiryOnly` PASS on PowerShell 7** | Focused fixtures cover valid UTC expiry and remaining days, missing/invalid metadata, TLS failure, JSON fields, unchanged health/exit semantics and one synthetic request. Windows PowerShell 5.1 callback compilation, delegate binding, strict TLS rejection and production-script AST checks passed; the metadata fixtures on PowerShell 5.1 and real TLS handshakes remain **NOT VERIFIED**. The optional metadata comes from the existing handshake and does not weaken certificate validation. |
+| Read a self-hosted container resource snapshot | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-report-self-hosted-resources.ps1` synthetic fixture 5/5 PASS on PowerShell 7.7.0** | Covers CPU/memory/PID parsing, no running containers, stats failure, invalid output and bounded timeout using fake Docker. The helper uses a selected-project Compose query and one read-only `docker stats --no-stream` query under a shared deadline, without printing IDs or raw diagnostics. `healthy: true` means the snapshot query succeeded, not that services are healthy. Exact custom path values were not asserted by this fixture; Windows PowerShell 5.1 and real Docker remain **NOT VERIFIED**. |
+
 ## 2026-12-11 bounded Docker operations during self-hosted upgrade
 
 | Area | Status | Evidence and limits |

@@ -297,11 +297,26 @@ The status command defaults to `deploy/.env` and `deploy/docker-compose.yml`; re
 
 The Docker CLI preflight, Compose status query, and restart-count inspect share the `-QueryTimeoutSeconds` deadline (default 15 seconds). For example, add `-QueryTimeoutSeconds 15 -Json` for a machine-readable status check. If a Docker query exceeds the deadline, JSON mode returns the fixed `ERROR` result and a nonzero exit status; the checker omits raw Docker diagnostics and stops before later queries. These Docker calls are read-only; the timeout does not start, stop, or modify services.
 
+With `-HealthCheckUrl`, a successful probe also reports the validated leaf certificate's `certificateExpiresUtc` and `certificateDaysRemaining` in text and the JSON `healthEndpoint` object when the runtime can read them. The UTC expiry comes from the same TLS handshake, without an extra request or weaker certificate validation. Unavailable or invalid metadata is `unknown` in text and `null` in JSON; it does not change health classification or exit status. Failed probes omit this metadata. These fields show the observed expiry, not a certificate-renewal guarantee.
+
 Signaling `/healthz` pings the configured identity store. PostgreSQL-backed deployments return HTTP 200 while the database is reachable and HTTP 503 when it is not. If `DATABASE_URL` omits `connect_timeout`, signaling uses two seconds for PostgreSQL connection establishment. This bounds the cancellation connection used by the PostgreSQL driver when a health request times out. A nonzero explicit URL value is preserved. Keep an explicit value at or below four seconds so the Compose probe can receive the response within wget's timeout. The loopback development server uses an in-memory identity store, so its health result does not indicate PostgreSQL readiness. A successful health check does not verify WebRTC media, direct P2P, TURN allocation, or public network reachability.
 
 Coturn's container health check sends an unauthenticated STUN Binding request to its configured local `TURN_RELAY_IP:3478` UDP listener. `docker compose up --wait` waits for this response along with the other configured service health checks. A healthy result verifies listener responsiveness only. It does not verify TURN REST authentication, relay-port allocation, public firewall/NAT behavior, or media forwarding.
 
 Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates initial startup and does not restart an already-running signaling process when its database later becomes unhealthy. The endpoint recovers when PostgreSQL becomes reachable again. Active sessions are process-local. During graceful shutdown, signaling closes both WebSocket peers with a going-away frame, invalidates the in-memory session tokens and share code, then exits. Clients must create or join a new session after a restart. A forced process termination cannot send the graceful WebSocket close frame.
+
+## Resource Snapshot
+
+Inspect the selected deployment's running containers without changing services:
+
+```powershell
+.\scripts\report-self-hosted-resources.ps1
+.\scripts\report-self-hosted-resources.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -ProjectName remoteassist -QueryTimeoutSeconds 15 -Json
+```
+
+The helper defaults to `deploy/.env` and `deploy/docker-compose.yml`; relative paths resolve from the repository root. It queries the selected Compose project's running container IDs, then runs one `docker stats --no-stream` query. Both read-only queries share the `-QueryTimeoutSeconds` deadline (default 15 seconds, range 1–300). Each result includes the container name when safe to display, CPU percentage, memory usage and limit in bytes, and PID count. JSON exposes these as `containers[].name`, `cpuPercent`, `memoryUsageBytes`, `memoryLimitBytes`, and `pids`, with `containerCount` for the total.
+
+`HEALTHY` and JSON `healthy: true` mean the resource snapshot was read successfully; they do not establish service health or predict available capacity. No running containers, a failed or timed-out query, or invalid output produces `ERROR`, a fixed error category and a nonzero exit status. The helper does not print container IDs or raw Docker diagnostics.
 
 ## Logs
 
