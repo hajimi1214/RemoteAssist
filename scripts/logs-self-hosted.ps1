@@ -8,12 +8,15 @@ param(
   [int]$Tail = 200,
   [string]$Since,
   [switch]$Follow,
-  [switch]$Json
+  [switch]$Json,
+  [ValidateRange(1, 300)]
+  [int]$DockerTimeoutSeconds = 30
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, and underscores; start with a lowercase letter or digit."
@@ -36,7 +39,11 @@ $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
-if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry." }
+$dockerCommand = Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$dockerCommand) { throw "Docker CLI was not found. Install Docker Desktop or the Docker CLI, then retry." }
+$dockerPath = if ($dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application) { $dockerCommand.Source } else { $dockerCommand.Name }
+$useBoundedDockerProcess = $dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application -and
+  [System.IO.Path]::GetExtension([string]$dockerPath).ToLowerInvariant() -notin @(".cmd", ".bat")
 foreach ($serviceName in $Service) {
   if ([string]::IsNullOrWhiteSpace($serviceName) -or $serviceName -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
     throw "Invalid Compose service name. Use a service name from the selected Compose file."
@@ -57,14 +64,21 @@ if ($validationExitCode -ne 0) {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 
-$dockerEngineAvailable = $false
+$engineResult = $null
 try {
-  docker info 1>$null 2>$null
-  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+  if ($useBoundedDockerProcess) {
+    $engineResult = Invoke-BoundedDockerStatus $dockerPath @("info") ($DockerTimeoutSeconds * 1000)
+  } else {
+    & $dockerPath info 1>$null 2>$null
+    $engineResult = [pscustomobject]@{ TimedOut = $false; ExitCode = $LASTEXITCODE; Output = "" }
+  }
 } catch {
-  $dockerEngineAvailable = $false
+  $engineResult = $null
 }
-if (!$dockerEngineAvailable) {
+if ($engineResult -and $engineResult.TimedOut) {
+  throw "Docker Engine preflight timed out (docker_engine_query_timeout). Start Docker Desktop or check the active Docker context, then retry."
+}
+if (!$engineResult -or $engineResult.ExitCode -ne 0) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
@@ -111,19 +125,31 @@ function Write-SafeComposeLogRecord([object]$Record) {
 try {
   if ($Follow) {
     # Keep follow mode streaming; each line is sanitized as it arrives.
-    docker @composeArguments 2>&1 | ForEach-Object {
+    & $dockerPath @composeArguments 2>&1 | ForEach-Object {
       Write-SafeComposeLogRecord $_
     }
     $exitCode = $LASTEXITCODE
+  } elseif ($useBoundedDockerProcess) {
+    # Capture through the bounded process helper so timeout output cannot leak.
+    $logsResult = Invoke-BoundedDockerStatus $dockerPath $composeArguments ($DockerTimeoutSeconds * 1000)
   } else {
     # Non-follow mode captures both streams so no raw Compose output can escape.
-    $composeOutput = @(& docker @composeArguments 2>&1)
+    $composeOutput = @(& $dockerPath @composeArguments 2>&1)
     $exitCode = $LASTEXITCODE
-    foreach ($record in $composeOutput) {
-      Write-SafeComposeLogRecord $record
-    }
   }
 } catch {
   throw "Docker Compose logs could not be invoked. Check Docker Compose access and retry."
+}
+if (!$Follow -and $useBoundedDockerProcess) {
+  if ($logsResult.TimedOut) {
+    throw "Docker Compose logs timed out (compose_logs_query_timeout). Check Docker Engine and Compose access, then retry."
+  }
+  $exitCode = $logsResult.ExitCode
+  $composeOutput = @(([string]$logsResult.Output) -split "`r?`n")
+}
+if (!$Follow) {
+  foreach ($record in $composeOutput) {
+    Write-SafeComposeLogRecord $record
+  }
 }
 if ($exitCode -ne 0) { throw "Docker Compose logs failed (exit $exitCode)." }

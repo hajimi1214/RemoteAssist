@@ -1,3 +1,5 @@
+param([switch]$DockerTimeoutOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -16,7 +18,11 @@ $environmentNames = @(
   "REMOTEASSIST_LOGS_SELF_HOSTED_LOG",
   "REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_LOGS_SELF_HOSTED_ENGINE_EXIT",
-  "REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT"
+  "REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_HANG_PHASE",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET",
+  "REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS"
 )
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) {
@@ -84,6 +90,64 @@ function Get-LogsOptionValue([object[]]$Arguments, [string]$Option, [string]$Cas
   $position = [int]$positions[0]
   Assert-LogsFixture ($position + 1 -lt $Arguments.Count) "$CaseName omitted the value for $Option."
   return [string]$Arguments[$position + 1]
+}
+
+function Read-LogsTimeoutFixtureCalls([string]$Path) {
+  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+  return @([System.IO.File]::ReadAllLines($Path) | Where-Object { $_ } | ForEach-Object {
+    ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+  })
+}
+
+function Invoke-LogsDockerTimeoutFixture([string]$HangPhase, [string]$ExecutablePath, [string]$HarnessPath, [string]$EnvPath, [string]$ComposePath, [bool]$Follow = $false) {
+  [System.IO.File]::WriteAllText($env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG, "", [System.Text.UTF8Encoding]::new($false))
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+  $shellPath = Join-Path $PSHOME $shellName
+  if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
+
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $shellPath
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$HarnessPath`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.EnvironmentVariables["PATH"] = (Split-Path -Parent $ExecutablePath) + [System.IO.Path]::PathSeparator + $env:PATH
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SCRIPT"] = $fixtureScript
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_ENV"] = $EnvPath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_COMPOSE"] = $ComposePath
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG"] = $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_HANG_PHASE"] = $HangPhase
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET"] = $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS"] = $env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_MODE"] = [string]$Follow
+
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  try {
+    if (!$process.Start()) { throw "Could not start the bounded logs timeout fixture." }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit(12000)
+    if (!$finished) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+    }
+    $clock.Stop()
+    $stdout = if ($stdoutTask.Wait(1000)) { $stdoutTask.GetAwaiter().GetResult().Trim() } else { "" }
+    $stderr = if ($stderrTask.Wait(1000)) { $stderrTask.GetAwaiter().GetResult().Trim() } else { "" }
+    return @{
+      ExitCode = if ($finished) { $process.ExitCode } else { $null }
+      TimedOut = !$finished
+      ElapsedMilliseconds = $clock.ElapsedMilliseconds
+      Stdout = $stdout
+      Stderr = $stderr
+      Calls = @(Read-LogsTimeoutFixtureCalls $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG)
+    }
+  } finally {
+    $process.Dispose()
+  }
 }
 
 function Assert-LogsCommand(
@@ -183,6 +247,9 @@ function global:docker {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $boundedDockerHelper = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+  if (!(Test-Path -LiteralPath $boundedDockerHelper -PathType Leaf)) { throw "The shared bounded Docker helper is missing." }
+  Copy-Item -LiteralPath $boundedDockerHelper -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
 $verifierSource = @'
 param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $record = [ordered]@{ kind = "verify"; envFile = $EnvFile; composeFile = $ComposeFile; projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
@@ -203,6 +270,123 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
 
   $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
   $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
+
+  if ($DockerTimeoutOnly) {
+    $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG = Join-Path $fixtureRoot "timeout-calls.jsonl"
+    $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET = "SYNTHETIC_LOGS_TIMEOUT_SECRET_8b61"
+    $env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS = "2"
+    $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
+    $mockDockerSourcePath = Join-Path $fixtureScripts "docker-timeout-fixture.cs"
+    $timeoutHarnessPath = Join-Path $fixtureScripts "invoke-logs-timeout-fixture.ps1"
+    $mockDockerSource = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class RemoteAssistLogsTimeoutDockerFixture {
+  private static string Quote(string value) {
+    return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t") + "\"";
+  }
+
+  private static string GetPhase(string[] args) {
+    if (args.Length == 1 && args[0] == "info") return "engine";
+    if (Array.IndexOf(args, "logs") >= 0) return "logs";
+    return "unexpected";
+  }
+
+  public static int Main(string[] args) {
+    string phase = GetPhase(args);
+    string callLog = Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG");
+    StringBuilder encodedArguments = new StringBuilder();
+    for (int i = 0; i < args.Length; i++) {
+      if (i > 0) encodedArguments.Append(',');
+      encodedArguments.Append(Quote(args[i]));
+    }
+    string record = "{\"phase\":" + Quote(phase) + ",\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + encodedArguments + "]}" + Environment.NewLine;
+    File.AppendAllText(callLog, record, new UTF8Encoding(false));
+
+    string secret = Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET");
+    if (phase == Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_HANG_PHASE")) {
+      Console.WriteLine(secret + " stdout diagnostic");
+      Console.Error.WriteLine(secret + " stderr diagnostic");
+      Thread.Sleep(TimeSpan.FromMinutes(1));
+      return 0;
+    }
+    if (phase == "logs" && Array.IndexOf(args, "--follow") >= 0) {
+      Console.WriteLine("service=signaling event=stream-started");
+      Thread.Sleep(TimeSpan.FromSeconds(Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS"))));
+      Console.WriteLine("service=signaling event=stream-continued-after-query-timeout");
+    }
+    return 0;
+  }
+}
+'@
+    [System.IO.File]::WriteAllText($mockDockerSourcePath, $mockDockerSource, [System.Text.UTF8Encoding]::new($false))
+    $compilerCandidates = @(
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+      (Join-Path $env:SystemRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    $csharpCompiler = $compilerCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$csharpCompiler) { throw "The .NET Framework compiler required for the synthetic Docker executable is unavailable." }
+    $compileOutput = @(& $csharpCompiler /nologo /target:exe ("/out:" + $mockDockerPath) $mockDockerSourcePath 2>&1)
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $mockDockerPath -PathType Leaf)) {
+      throw ("Could not compile the synthetic Docker timeout executable: " + [string]::Join("`n", [string[]]$compileOutput))
+    }
+
+    $timeoutHarness = @'
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+try {
+  $parameters = @{
+    EnvFile = $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_ENV
+    ComposeFile = $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_COMPOSE
+    DockerTimeoutSeconds = 1
+  }
+  if ($env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_MODE -ceq "True") {
+    $parameters.Follow = $true
+  }
+  & $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SCRIPT @parameters *>&1 | ForEach-Object { [string]$_ } | Write-Output
+  exit 0
+} catch {
+  Write-Output ("FIXTURE_ERROR: " + $_.Exception.Message)
+  exit 7
+}
+'@
+    [System.IO.File]::WriteAllText($timeoutHarnessPath, $timeoutHarness, [System.Text.UTF8Encoding]::new($false))
+
+    foreach ($case in @(
+      @{ Name = "Docker Engine preflight"; HangPhase = "engine"; ExpectedCode = "docker_engine_query_timeout"; ExpectedPhases = @("engine") },
+      @{ Name = "non-follow Compose logs"; HangPhase = "logs"; ExpectedCode = "compose_logs_query_timeout"; ExpectedPhases = @("engine", "logs") }
+    )) {
+      $env:REMOTEASSIST_LOGS_SELF_HOSTED_HANG_PHASE = $case.HangPhase
+      $result = Invoke-LogsDockerTimeoutFixture $case.HangPhase $mockDockerPath $timeoutHarnessPath $defaultEnvPath $defaultComposePath
+      Assert-LogsFixture (!$result.TimedOut -and $null -ne $result.ExitCode -and $result.ExitCode -eq 7) "$($case.Name) did not return a bounded wrapper failure. elapsed=$($result.ElapsedMilliseconds)ms; stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      Assert-LogsFixture ($result.ElapsedMilliseconds -lt 8000) "$($case.Name) exceeded its one-second deadline and cleanup margin ($($result.ElapsedMilliseconds)ms)."
+      Assert-LogsFixture ($result.Stdout.Contains($case.ExpectedCode)) "$($case.Name) omitted the fixed timeout classification '$($case.ExpectedCode)'."
+      foreach ($secretText in @($env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET, "stdout diagnostic", "stderr diagnostic")) {
+        Assert-LogsFixture (!$result.Stdout.Contains($secretText) -and !$result.Stderr.Contains($secretText)) "$($case.Name) exposed Docker process diagnostics."
+      }
+      Assert-LogsFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name) emitted unexpected PowerShell stderr: $($result.Stderr)"
+      $phases = @($result.Calls | ForEach-Object { [string]$_.phase })
+      Assert-LogsFixture (($phases -join ",") -ceq ($case.ExpectedPhases -join ",")) "$($case.Name) issued unexpected Docker calls: $($phases -join ',')."
+      $hungCall = @($result.Calls | Where-Object { $_.phase -ceq $case.HangPhase })
+      Assert-LogsFixture ($hungCall.Count -eq 1 -and $hungCall[0].pid -gt 0) "$($case.Name) mock did not record its child process."
+      Assert-LogsFixture ($null -eq (Get-Process -Id ([int]$hungCall[0].pid) -ErrorAction SilentlyContinue)) "$($case.Name) left its timed-out Docker process running."
+      Write-Host ("PASS {0} fails within its deadline, redacts diagnostics, and stops later Docker calls ({1:N2}s)" -f $case.Name, ($result.ElapsedMilliseconds / 1000.0))
+    }
+
+    $env:REMOTEASSIST_LOGS_SELF_HOSTED_HANG_PHASE = ""
+    $followResult = Invoke-LogsDockerTimeoutFixture "" $mockDockerPath $timeoutHarnessPath $defaultEnvPath $defaultComposePath $true
+    Assert-LogsFixture (!$followResult.TimedOut -and $null -ne $followResult.ExitCode -and $followResult.ExitCode -eq 0) "Follow logs were incorrectly bounded by the query timeout. elapsed=$($followResult.ElapsedMilliseconds)ms; stdout=$($followResult.Stdout); stderr=$($followResult.Stderr)"
+    Assert-LogsFixture ($followResult.ElapsedMilliseconds -ge 1500) "Follow fixture did not remain open beyond the one-second query timeout."
+    Assert-LogsFixture ($followResult.Stdout.Contains("event=stream-continued-after-query-timeout")) "Follow logs did not preserve records arriving after the query timeout window."
+    Assert-LogsFixture (($followResult.Calls | ForEach-Object { [string]$_.phase }) -join "," -ceq "engine,logs") "Follow logs issued unexpected Docker calls."
+    Write-Host "PASS -Follow streams past the non-follow query timeout and receives later log lines"
+    return
+  }
+
   $defaultResult = Invoke-LogsFixture
   Assert-LogsFixture ($null -eq $defaultResult.Failure) "Default self-hosted logs failed unexpectedly."
   Assert-LogsFixture (($defaultResult.Calls | ForEach-Object { Get-LogsFixturePhase $_ }) -join "," -ceq "verify,engine,logs") "Default logs must validate config, preflight Docker Engine, and then issue one Compose logs command."
