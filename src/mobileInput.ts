@@ -124,6 +124,20 @@ export function dispatchKeyChord(send:(action:MobileAction)=>boolean,key:string,
   return success;
 }
 
+/** Always attempt mouse-up after mouse-down; fall back to release-all if release is not accepted. */
+export function dispatchMouseClick(
+  send: (action: MobileAction) => boolean,
+  payload: Record<string, unknown>,
+  onRelease: () => void,
+): boolean {
+  let downAccepted = false;
+  let upAccepted = false;
+  try { downAccepted = send({ type: "mouse_down", payload }); } catch { /* Still attempt mouse-up. */ }
+  try { upAccepted = send({ type: "mouse_up", payload }); } catch { /* Fall back to release-all below. */ }
+  if (!upAccepted) onRelease();
+  return downAccepted && upAccepted;
+}
+
 /** Fill crops the source at the viewport edges and never stretches its ratio. */
 export function filledVideoLayout(container: {width:number;height:number}, source: {width:number;height:number}) {
   if (![container.width,container.height,source.width,source.height].every(value=>Number.isFinite(value)&&value>0)) return {width:0,height:0,scale:1};

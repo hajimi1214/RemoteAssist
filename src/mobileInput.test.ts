@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TouchController, TouchpadController, dispatchKeyChord, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touch taps click only on release, movement does not accidentally click",()=>{
@@ -118,5 +118,25 @@ test("failed chord delivery attempts every release and a release-all barrier",()
     const actions:MobileAction[]=[];
     const success=dispatchKeyChord(action=>{actions.push(action);if(action.type==="key_down"&&action.payload?.key==="v"){if(throws)throw new Error("closed");return false;}return true;},"v","KeyV",["Control","Alt"]);
     assert.equal(success,false);assert.deepEqual(actions.slice(-4).map(action=>`${action.type}:${action.payload?.key??""}`),["key_up:v","key_up:Alt","key_up:Control","release_all:"]);
+  }
+});
+test("mobile mouse click sends down and up with the same payload when accepted",()=>{
+  const payload={x:.25,y:.75,button:2},actions:MobileAction[]=[];let releases=0;
+  assert.equal(dispatchMouseClick(action=>{actions.push(action);return true;},payload,()=>releases++),true);
+  assert.deepEqual(actions.map(action=>action.type),["mouse_down","mouse_up"]);
+  assert.equal(actions[0].payload,payload);assert.equal(actions[1].payload,payload);assert.equal(releases,0);
+});
+test("mobile mouse click still attempts mouse-up when mouse-down is rejected or throws",()=>{
+  for(const throws of [false,true]){
+    const actions:MobileAction[]=[];let releases=0;
+    const accepted=dispatchMouseClick(action=>{actions.push(action);if(action.type==="mouse_down"){if(throws)throw new Error("send failed");return false;}return true;},{x:.5,y:.5,button:0},()=>releases++);
+    assert.equal(accepted,false);assert.deepEqual(actions.map(action=>action.type),["mouse_down","mouse_up"]);assert.equal(releases,0);
+  }
+});
+test("mobile mouse click falls back to release when mouse-up is rejected or throws",()=>{
+  for(const throws of [false,true]){
+    const actions:MobileAction[]=[];let releases=0;
+    const accepted=dispatchMouseClick(action=>{actions.push(action);if(action.type==="mouse_up"){if(throws)throw new Error("send failed");return false;}return true;},{x:.5,y:.5,button:0},()=>releases++);
+    assert.equal(accepted,false);assert.deepEqual(actions.map(action=>action.type),["mouse_down","mouse_up"]);assert.equal(releases,1);
   }
 });

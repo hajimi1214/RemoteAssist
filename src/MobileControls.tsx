@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { mapVideoPoint } from "./pointerMapping";
-import { TouchController, TouchpadController, dispatchKeyChord, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
 import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadSensitivity } from "./mobileInput";
 import { androidClient } from "./platform";
 import { readPreference, writePreference } from "./preferenceStore";
@@ -66,7 +66,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   function click(button:number){
     if(!enabled||!lastPoint.current)return;
     releaseGestures();const payload={...lastPoint.current,button};
-    const accepted=onAction({type:"mouse_down",payload});onAction({type:"mouse_up",payload});if(!accepted)onRelease();
+    dispatchMouseClick(onAction,payload,onRelease);
   }
   if(!visible)return<button className="touch-tools-toggle" onClick={()=>setVisible(true)}>显示触屏工具</button>;
   return<section className="touch-controls" aria-label="触屏控制工具">

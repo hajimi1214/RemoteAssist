@@ -19,6 +19,18 @@
 |---|---|---|
 | Cancel an in-progress TURN relay connectivity test | **AUTOMATED — `node --experimental-transform-types --test src/turnRelayCheck.test.ts` 8/8 PASS** | The Settings action aborts the current test; the existing cleanup closes both temporary PeerConnections and DataChannels, and cancellation does not start a replacement probe. Actual Settings button interaction and a live TURN service remain **NOT VERIFIED**. |
 
+## 2026-12-12 one-time assist code clipboard fallback
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Copy an eligible one-time assistance code | **AUTOMATED — `node --experimental-transform-types --test src/assistCodeClipboard.test.ts` 7/7 PASS; TypeScript check PASS** | A successful copy keeps the “已复制” state. Clipboard rejection or unavailability shows a fixed manual-copy hint. Consumed, expired, and invalid-expiry codes do not call the clipboard writer. Browser clipboard permissions and actual UI interaction remain **NOT VERIFIED**. |
+
+## 2026-12-12 mobile click-input release
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Release mobile click input | **AUTOMATED — `node --experimental-transform-types --test src/mobileInput.test.ts` 22/22 PASS** | The focused tests cover the mobile click-input release behavior. Real phone touch/UI and remote mouse hardware interaction remain **NOT VERIFIED**. |
+
 ## 2026-12-11 HTTPS certificate expiry and resource snapshots
 
 | Area | Status | Evidence and limits |
