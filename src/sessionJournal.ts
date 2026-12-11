@@ -56,6 +56,10 @@ export function filterSessionSummaries(records:SessionSummary[],role:SessionRole
   return records.filter(record=>(role==="all"||record.role===role)&&(result==="all"||sessionResult(record)===result));
 }
 
+export function removeSessionSummary(records:SessionSummary[],id:string):SessionSummary[] {
+  return records.filter(record=>record.id!==id);
+}
+
 export function sessionDuration(summary:SessionSummary):string {
   if(summary.connectedAt==null)return"未建立连接";
   const total=Math.max(0,Math.floor((summary.endedAt-summary.connectedAt)/1000));

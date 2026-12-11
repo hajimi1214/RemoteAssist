@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sanitizeSummaries } from "./sessionJournal";
+import { removeSessionSummary, sanitizeSummaries } from "./sessionJournal";
 import type { SessionSummary } from "./sessionJournal";
 
 const keyFor=(userId:string)=>`remoteassist.summary.${encodeURIComponent(userId)}`;
@@ -38,6 +38,7 @@ export function useSessionJournal(userId:string|undefined) {
   },[save]);
   const setPersistence=useCallback((enabled:boolean)=>{if(!state.current.userId||account.current!==state.current.userId)return;state.current.persist=enabled;setPersist(enabled);save();},[save]);
   const clear=useCallback(()=>{if(account.current!==state.current.userId)return;state.current.records=[];setRecords([]);save();},[save]);
+  const remove=useCallback((id:string)=>{const current=state.current;if(!current.userId||account.current!==current.userId)return;const records=removeSessionSummary(current.records,id);if(records.length===current.records.length)return;current.records=records;setRecords(records);if(current.persist)save();},[save]);
   const current=state.current.userId===userId;
-  return{records:current?records:[],persist:current?persist:false,storageError:current?storageError:"",add,setPersistence,clear,retryStorage:save};
+  return{records:current?records:[],persist:current?persist:false,storageError:current?storageError:"",add,setPersistence,clear,remove,retryStorage:save};
 }

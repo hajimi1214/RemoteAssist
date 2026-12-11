@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSessionRecorder, filterSessionSummaries, sanitizeSummaries, sessionDuration, sessionOutcome, sessionResult } from "./sessionJournal.ts";
+import { createSessionRecorder, filterSessionSummaries, removeSessionSummary, sanitizeSummaries, sessionDuration, sessionOutcome, sessionResult } from "./sessionJournal.ts";
 import type { SessionRole, SessionSummary } from "./sessionJournal.ts";
 
 function makeSummary(id:string,role:SessionRole,outcome:SessionSummary["outcome"],connectedAt:number|null):SessionSummary {
@@ -47,6 +47,16 @@ test("session history filters combine role and result and all selections preserv
   assert.deepEqual(filterSessionSummaries(records,"all","completed").map(record=>record.id),["local-share-done-001","local-control-done-001"]);
   assert.deepEqual(filterSessionSummaries(records,"all","all"),records);
   assert.deepEqual(filterSessionSummaries(records,"share","all").map(record=>record.id),["local-share-failed-001","local-share-done-001"]);
+});
+test("deleting one session summary preserves the other records in their original order",()=>{
+  const first=makeSummary("local-first-record-01","control","completed",1500);
+  const deleted=makeSummary("local-delete-target-001","share","cancelled",null);
+  const last=makeSummary("local-last-record-001","control","interrupted",1500);
+  assert.deepEqual(removeSessionSummary([first,deleted,last],deleted.id),[first,last]);
+});
+test("deleting a missing session summary leaves records unchanged",()=>{
+  const records=[makeSummary("local-existing-record-01","share","cancelled",null)];
+  assert.deepEqual(removeSessionSummary(records,"local-missing-record-001"),records);
 });
 test("clock rollback does not produce an invalid connection timestamp",()=>{
   let clock=2000;const out:SessionSummary[]=[];const r=createSessionRecorder("control",s=>out.push(s),()=>clock,()=>"local-clock-test");
