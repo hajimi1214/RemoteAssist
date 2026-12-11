@@ -245,6 +245,7 @@ foreach ($container in $containers) {
 
 # The migration container is a one-shot maintenance task, not a long-running service.
 $expectedServices = @("postgres", "signaling", "coturn", "caddy")
+$containerRestartWarningCount = 3
 $healthy = $true
 $serviceResults = @()
 $warnings = @()
@@ -267,6 +268,18 @@ foreach ($service in $expectedServices) {
     $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
     $serviceResult.oomKilled = if ($null -ne $instance.OomKilled) { [bool]$instance.OomKilled } else { $null }
     $serviceResults += [pscustomobject]$serviceResult
+    if ($state -ceq "running" -and $null -ne $instance.RestartCount -and
+        [long]$instance.RestartCount -ge $containerRestartWarningCount) {
+      $warnings += [pscustomobject][ordered]@{
+        code = "container_restart_count_high"
+        service = $service
+        restartCount = [long]$instance.RestartCount
+        message = "Core service container has restarted repeatedly since creation; investigate recent instability."
+      }
+      if (!$Json) {
+        Write-Output ("WARNING: {0} container has restarted {1} times since creation; investigate recent instability." -f $service, [long]$instance.RestartCount)
+      }
+    }
     if (!$Json) {
       $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
       $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }

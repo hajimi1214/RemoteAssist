@@ -3,7 +3,8 @@ param(
   [switch]$QueryTimeoutOnly,
   [switch]$OomKilledOnly,
   [switch]$CertificateExpiryOnly,
-  [switch]$CertificateWarningOnly
+  [switch]$CertificateWarningOnly,
+  [switch]$RestartWarningOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -572,6 +573,77 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  if ($RestartWarningOnly) {
+    $restartIds = @("0123456789ab", "123456789abc", "23456789abcd", "3456789abcde")
+    $restartServices = @("postgres", "signaling", "coturn", "caddy")
+    $makeRestartCompose = {
+      param([string[]]$states)
+      $rows = for ($index = 0; $index -lt $restartIds.Count; $index++) {
+        [ordered]@{
+          ID = $restartIds[$index]
+          Service = $restartServices[$index]
+          State = $states[$index]
+          Health = if ($states[$index] -ceq "running") { "healthy" } else { "" }
+        }
+      }
+      ConvertTo-Json -InputObject @($rows) -Compress -Depth 4
+    }
+    $runningRestartStates = @("running", "running", "running", "running")
+    $healthyRestartComposeJson = & $makeRestartCompose $runningRestartStates
+    $warningMessage = "Core service container has restarted repeatedly since creation; investigate recent instability."
+
+    foreach ($case in @(
+      @{ Count = 2; ShouldWarn = $false },
+      @{ Count = 3; ShouldWarn = $true },
+      @{ Count = 4; ShouldWarn = $true }
+    )) {
+      $inspectOutput = (@("$($case.Count)|false", "0|false", "0|false", "0|false") -join "`n")
+      $result = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $healthyRestartComposeJson -InspectOutput $inspectOutput -Json -RequireHealthy
+      $document = Read-StatusFixtureJson $result "$($case.Count)-restart-count status"
+      $warnings = @($document.warnings | Where-Object code -CEQ "container_restart_count_high")
+      Assert-StatusFixture ($result.ExitCode -eq 0 -and $document.status -ceq "HEALTHY" -and $document.healthy -eq $true) "$($case.Count) restarts changed healthy status or required-health exit behavior. stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      if ($case.ShouldWarn) {
+        Assert-StatusFixture ($warnings.Count -eq 1 -and $warnings[0].service -ceq "postgres" -and $warnings[0].restartCount -eq $case.Count -and $warnings[0].message -ceq $warningMessage) "$($case.Count) restarts must add one fixed warning with a safe service name and numeric count. stdout=$($result.Stdout)"
+      } else {
+        Assert-StatusFixture ($warnings.Count -eq 0) "Two restarts must not emit a high-restart warning. stdout=$($result.Stdout)"
+      }
+      Assert-StatusFixture (!$result.Transcript.Contains($secret)) "$($case.Count)-restart-count warning exposed synthetic secret data."
+      Write-Host "PASS restart count $($case.Count) applies the warning threshold without changing healthy status"
+    }
+
+    $multipleInspectOutput = "3|false`n4|false`n2|false`n3|false"
+    $multipleResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $healthyRestartComposeJson -InspectOutput $multipleInspectOutput -Json -RequireHealthy
+    $multipleDocument = Read-StatusFixtureJson $multipleResult "multiple high restart counts"
+    $multipleWarnings = @($multipleDocument.warnings | Where-Object code -CEQ "container_restart_count_high")
+    Assert-StatusFixture ($multipleResult.ExitCode -eq 0 -and $multipleDocument.status -ceq "HEALTHY" -and $multipleDocument.healthy -eq $true) "Multiple restart warnings changed healthy status or required-health exit behavior. stdout=$($multipleResult.Stdout)"
+    Assert-StatusFixture ($multipleWarnings.Count -eq 3) "Each running core service with at least three restarts must have its own warning. stdout=$($multipleResult.Stdout)"
+    foreach ($expected in @(@{ Service = "postgres"; Count = 3 }, @{ Service = "signaling"; Count = 4 }, @{ Service = "caddy"; Count = 3 })) {
+      $warning = @($multipleWarnings | Where-Object service -CEQ $expected.Service)
+      Assert-StatusFixture ($warning.Count -eq 1 -and $warning[0].restartCount -eq $expected.Count -and $warning[0].message -ceq $warningMessage) "Missing or unsafe restart warning for $($expected.Service). stdout=$($multipleResult.Stdout)"
+    }
+    Assert-StatusFixture (@($multipleWarnings | Where-Object service -CEQ "coturn").Count -eq 0) "A core service below the warning threshold emitted a warning."
+    Write-Host "PASS each running core service at or above three restarts receives its own warning"
+
+    $missingCountResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $healthyRestartComposeJson -InspectExit 37 -InspectOutput "3|false`n0|false`n0|false`n0|false" -Json -RequireHealthy
+    $missingCountDocument = Read-StatusFixtureJson $missingCountResult "missing restart count"
+    $postgresRow = @($missingCountDocument.services | Where-Object name -CEQ "postgres")
+    Assert-StatusFixture ($missingCountResult.ExitCode -eq 0 -and $missingCountDocument.status -ceq "HEALTHY" -and $missingCountDocument.healthy -eq $true -and $postgresRow.Count -eq 1 -and $null -eq $postgresRow[0].restartCount) "A missing restart count must remain unknown without warning or changing healthy status/exit. stdout=$($missingCountResult.Stdout)"
+    Assert-StatusFixture (@($missingCountDocument.warnings | Where-Object code -CEQ "container_restart_count_high").Count -eq 0) "A missing restart count emitted a warning. stdout=$($missingCountResult.Stdout)"
+    Write-Host "PASS missing restart count remains unknown without warning"
+
+    $stoppedRestartStates = @("exited", "running", "running", "running")
+    $stoppedComposeJson = & $makeRestartCompose $stoppedRestartStates
+    $stoppedResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $stoppedComposeJson -InspectOutput "4|false`n0|false`n0|false`n0|false" -Json -RequireHealthy
+    $stoppedDocument = Read-StatusFixtureJson $stoppedResult "stopped container restart count"
+    Assert-StatusFixture ($stoppedResult.ExitCode -ne 0 -and $stoppedDocument.status -ceq "DEGRADED" -and $stoppedDocument.healthy -eq $false) "Stopped core service health/required-health exit semantics changed. stdout=$($stoppedResult.Stdout)"
+    Assert-StatusFixture (@($stoppedDocument.warnings | Where-Object code -CEQ "container_restart_count_high").Count -eq 0) "A stopped core service must not emit a high-restart warning. stdout=$($stoppedResult.Stdout)"
+    Write-Host "PASS stopped core service retains degraded status without restart warning"
+
+    $textResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $healthyRestartComposeJson -InspectOutput "3|false`n0|false`n0|false`n0|false" -RequireHealthy
+    Assert-StatusFixture ($textResult.ExitCode -eq 0 -and $textResult.Stdout -match "WARNING: postgres container has restarted 3 times since creation" -and $textResult.Stdout -match "Deployment runtime services: HEALTHY") "Text output must show the restart warning without changing healthy status/exit. stdout=$($textResult.Stdout); stderr=$($textResult.Stderr)"
+    Write-Host "PASS text status displays restart warning while remaining healthy"
+    return
+  }
   if ($CertificateWarningOnly) {
     $healthProbeUrl = "https://health.example.test/healthz"
     $warningMessage = "The HTTPS health endpoint certificate expires within 30 days. Renew it before expiry."
