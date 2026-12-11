@@ -80,6 +80,14 @@ if (!$basicConstraints.Count -or !$basicConstraints[0].CertificateAuthority) {
 }
 $trustResult.isCa = $true
 
+$keyUsage = @($certificate.Extensions | Where-Object {
+  $_ -is [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]
+} | Select-Object -First 1)
+if ($keyUsage.Count -and
+    (([int]$keyUsage[0].KeyUsages -band [int][System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign) -eq 0)) {
+  Stop-TrustPreflight "The CA certificate Key Usage does not permit certificate signing." "The CA certificate Key Usage does not permit certificate signing."
+}
+
 $now = Get-Date
 $notBefore = [datetime]$certificate.NotBefore
 $notAfter = [datetime]$certificate.NotAfter

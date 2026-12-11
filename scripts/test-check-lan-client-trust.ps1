@@ -57,6 +57,7 @@ function New-LanTrustMock {
     [bool]$IsCa = $true,
     [bool]$Installed = $true,
     [switch]$SameThumbprintDifferentDer,
+    [switch]$WithKeyUsage,
     [datetime]$NotBefore,
     [datetime]$NotAfter
   )
@@ -67,10 +68,17 @@ function New-LanTrustMock {
   $trustedRootRawData = $certificateRawData
   if ($SameThumbprintDifferentDer) { $trustedRootRawData = [byte[]](0x30, 0x03, 0x02, 0x01, 0x02) }
   $basicConstraints = [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($IsCa, $false, 0, $true)
+  $extensions = @($basicConstraints)
+  if ($WithKeyUsage) {
+    $extensions += [System.Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+      [System.Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature,
+      $true
+    )
+  }
   $certificate = [pscustomobject]@{
     Thumbprint = $thumbprint
     RawData = $certificateRawData
-    Extensions = @($basicConstraints)
+    Extensions = $extensions
     NotBefore = $NotBefore
     NotAfter = $NotAfter
   }
@@ -264,6 +272,16 @@ try {
   Assert-Calls $jsonHealthy.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "healthy JSON CA"
   Assert-NoTrustWrites $jsonHealthy.Calls
   Write-Host "PASS -Json reports matching CA fingerprint, UTC validity, remaining time and trusted-root state"
+
+  $jsonNonSigningCaMock = New-LanTrustMock -Installed $true -WithKeyUsage
+  $jsonNonSigningCa = Invoke-LanTrustCheck $jsonNonSigningCaMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ($null -ne $jsonNonSigningCa.Failure -and $null -ne $jsonNonSigningCa.JsonDocument -and
+    $jsonNonSigningCa.JsonDocument.status -ceq "ERROR" -and $jsonNonSigningCa.JsonDocument.healthy -eq $false -and
+    $jsonNonSigningCa.JsonDocument.error -ceq "The CA certificate Key Usage does not permit certificate signing.") "A CA without KeyCertSign did not return the fixed ERROR JSON result. Output=$($jsonNonSigningCa.Output); failure=$($jsonNonSigningCa.Failure)"
+  Assert-LanTrustFixture ([string]::IsNullOrEmpty($jsonNonSigningCa.StorePath)) "A CA without KeyCertSign reached the current-user trust store."
+  Assert-Calls $jsonNonSigningCa.Calls @("Get-FileHash", "Get-PfxCertificate") "JSON CA without KeyCertSign"
+  Assert-NoTrustWrites $jsonNonSigningCa.Calls
+  Write-Host "PASS -Json rejects a CA without KeyCertSign before trust-store access"
 
   $sameThumbprintDifferentDerMock = New-LanTrustMock -Installed $true -SameThumbprintDifferentDer
   $sameThumbprintDifferentDer = Invoke-LanTrustCheck $sameThumbprintDifferentDerMock $temporaryCertificatePath $fingerprint -Json
