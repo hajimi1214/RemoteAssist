@@ -156,7 +156,7 @@ if (@($containerIds | Where-Object { $_ -cnotmatch '\A[0-9a-fA-F]{12,64}\z' }).C
   Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count 0 "compose_container_output_invalid" 1
 }
 
-$inspectArguments = @("inspect", "--type=container", "--format", "{{json .Config.Image}}") + $containerIds
+$inspectArguments = @("inspect", "--type=container", "--format", "{{json .Config.Image}}|{{json .Image}}") + $containerIds
 $remainingMilliseconds = Get-ImageQueryBudget
 if ($remainingMilliseconds -le 0) {
   Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count 0 "container_inspect_timeout" 1
@@ -178,19 +178,27 @@ $inspectLines = @([string]$inspectResult.Output -split "`r?`n" |
 if ($inspectLines.Count -ne $containerIds.Count) {
   Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $inspectLines.Count "container_inspect_invalid_json" 1
 }
-$runningImages = @()
+$runningContainers = @()
 foreach ($line in $inspectLines) {
+  $separatorIndex = $line.IndexOf("|")
+  if ($separatorIndex -le 0 -or $separatorIndex -eq ($line.Length - 1)) {
+    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningContainers.Count "container_inspect_invalid_json" 1
+  }
   try {
-    $image = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+    $imageReference = ConvertFrom-Json -InputObject $line.Substring(0, $separatorIndex) -ErrorAction Stop
+    $imageId = ConvertFrom-Json -InputObject $line.Substring($separatorIndex + 1) -ErrorAction Stop
   } catch {
-    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImages.Count "container_inspect_invalid_json" 1
+    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningContainers.Count "container_inspect_invalid_json" 1
   }
-  if ($image -isnot [string] -or [string]::IsNullOrWhiteSpace($image)) {
-    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImages.Count "container_image_missing" 1
+  if ($imageReference -isnot [string] -or [string]::IsNullOrWhiteSpace($imageReference)) {
+    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningContainers.Count "container_image_missing" 1
   }
-  $runningImages += [string]$image
+  if ($imageId -isnot [string] -or $imageId -cnotmatch '\Asha256:[0-9a-f]{64}\z') {
+    Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningContainers.Count "container_inspect_invalid_json" 1
+  }
+  $runningContainers += [pscustomobject]@{ Reference = [string]$imageReference; ImageId = [string]$imageId }
 }
-$runningImageSet = @($runningImages | Sort-Object -Unique)
+$runningImageSet = @($runningContainers | ForEach-Object { $_.Reference } | Sort-Object -Unique)
 
 $setsMatch = $configuredImageSet.Count -eq $runningImageSet.Count
 if ($setsMatch) {
@@ -201,8 +209,43 @@ if ($setsMatch) {
     }
   }
 }
-if ($setsMatch) {
-  Write-ImageDriftResult "MATCH" $true $configuredImageSet.Count $runningImageSet.Count $null 0
+if (!$setsMatch) {
+  Write-ImageDriftResult "DRIFT" $false $configuredImageSet.Count $runningImageSet.Count "image_drift" 1
   return
 }
-Write-ImageDriftResult "DRIFT" $false $configuredImageSet.Count $runningImageSet.Count "image_drift" 1
+
+$imageInspectArguments = @("image", "inspect", "--format", "{{.Id}}") + $configuredImageSet
+$remainingMilliseconds = Get-ImageQueryBudget
+if ($remainingMilliseconds -le 0) {
+  Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImageSet.Count "local_image_inspect_timeout" 1
+}
+try {
+  $imageInspectResult = Invoke-ImageDockerRead $imageInspectArguments $remainingMilliseconds
+} catch {
+  Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImageSet.Count "local_image_inspect_failed" 1
+}
+if ($imageInspectResult.TimedOut) {
+  Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImageSet.Count "local_image_inspect_timeout" 1
+}
+if ($imageInspectResult.ExitCode -ne 0) {
+  Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImageSet.Count "local_image_inspect_failed" 1
+}
+
+$localImageIds = @([string]$imageInspectResult.Output -split "`r?`n" |
+  ForEach-Object { $_.Trim() } |
+  Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+if ($localImageIds.Count -ne $configuredImageSet.Count -or
+    @($localImageIds | Where-Object { $_ -cnotmatch '\Asha256:[0-9a-f]{64}\z' }).Count -gt 0) {
+  Write-ImageDriftResult "UNKNOWN" $false $configuredImageSet.Count $runningImageSet.Count "local_image_inspect_invalid" 1
+}
+$localImageIdsByReference = @{}
+for ($index = 0; $index -lt $configuredImageSet.Count; $index++) {
+  $localImageIdsByReference[[string]$configuredImageSet[$index]] = [string]$localImageIds[$index]
+}
+foreach ($container in $runningContainers) {
+  if ($localImageIdsByReference[[string]$container.Reference] -cne [string]$container.ImageId) {
+    Write-ImageDriftResult "DRIFT" $false $configuredImageSet.Count $runningImageSet.Count "image_drift" 1
+  }
+}
+Write-ImageDriftResult "MATCH" $true $configuredImageSet.Count $runningImageSet.Count $null 0
+return
