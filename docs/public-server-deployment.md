@@ -298,6 +298,14 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml logs --tail 2
 
 ## Backup
 
+Before backup or restore, you can confirm which storage type backs the running PostgreSQL data directory:
+
+```powershell
+.\scripts\check-self-hosted-storage.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -ProjectName staging_one
+```
+
+The command inspects only the selected Compose project's running `postgres` container and its `/var/lib/postgresql/data` mount. Its JSON reports `storageType` (`volume`, `bind`, or `tmpfs`), `volumeName` for a named volume, `mountReadOnly`, and a fixed `error` category; it never displays the host path or raw Docker inspection output. A stopped PostgreSQL container, missing or ambiguous data mount, or ambiguous container selection returns an error and a nonzero exit code. This is a read-only location check: it does not create, remove, start, stop, or modify containers or volumes, and it does not test backup contents or recoverability.
+
 ```powershell
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```
