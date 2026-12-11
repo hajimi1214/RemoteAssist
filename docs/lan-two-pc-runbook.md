@@ -166,7 +166,22 @@ python -m http.server $LanDownloadPort --bind $LanHostAddress --directory "$LanC
 
 The optional HTTP server exposes only the public CA certificate, manifest, empty CRL, installer and its checksum. It does not carry account credentials, tokens, screen data, or signaling traffic. The `.sha256` file helps detect download corruption, but because it comes from the same HTTP server it does not authenticate the publisher. Compare the installer hash with the value shared separately over a trusted channel. The signaling endpoint remains HTTPS/WSS.
 
-Before downloading anything on the second PC, run the read-only download endpoint preflight. Run it from a trusted checkout of this repository. If the second PC has no checkout, provide `scripts/check-lan-download.ps1` through a separate trusted channel and run it from the directory where it was placed; the installer and HTTP download page do not provide or authenticate this script:
+Before downloading anything on the second PC, use the combined read-only preflight below from a trusted checkout. If the second PC has no checkout, provide `scripts/check-lan-peer.ps1` through a separate trusted channel and run it from the directory where it was placed; the installer and HTTP download page do not provide or authenticate this script:
+
+```powershell
+$LanHostAddress = Read-Host "Enter the host's current private IPv4 address"
+$LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the host")
+.\scripts\check-lan-peer.ps1 -ServerUrl "https://${LanHostAddress}:8443" -Json
+
+# Optional: also check the HTTP download page and its five public files.
+.\scripts\check-lan-peer.ps1 -ServerUrl "https://${LanHostAddress}:8443" `
+  -DownloadUrl "http://${LanHostAddress}:$LanDownloadPort/" -Json
+```
+
+The signaling check makes an anonymous GET to `/healthz`, keeps normal TLS certificate validation, and rejects redirects. If `-DownloadUrl` is supplied, it must be an HTTP root URL on a private IPv4 address with an explicit port; the script checks the page and sends `HEAD` requests for its five listed public files without downloading them. `HEALTHY` means all requested checks passed. `DEGRADED` means signaling passed but the optional download check failed; `ERROR` means the signaling check failed. JSON contains fixed result categories and omits URLs, response bodies, certificate details, and raw exceptions. Run it only after importing the independently verified LAN CA for the current Windows user. A pass confirms reachability from this PC only; it does not verify sign-in, WebSocket signaling, peer connectivity, WebRTC, video, or input. The individual endpoint checks below remain available when you want their standalone output.
+The aggregate uses a 30-second total deadline by default; pass `-TimeoutSeconds 1..300` to choose another bound. A timeout is reported as a fixed error category and never installs trust, changes firewall rules, downloads files, starts a client, or creates a session.
+
+The standalone download check follows; run it when you want its detailed independent result. If the second PC has no checkout, provide `scripts/check-lan-download.ps1` through a separate trusted channel; the installer and HTTP download page do not provide or authenticate this script:
 
 ```powershell
 $LanHostAddress = Read-Host "Enter the host's current private IPv4 address"
