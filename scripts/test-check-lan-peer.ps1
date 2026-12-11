@@ -23,7 +23,7 @@ function Get-LanPeerJson([string]$Text, [string]$CaseName, [switch]$ExpectNextSt
   $expectedProperties = if ($ExpectNextStep) {
     "checksCompleted,checksExpected,download,error,healthy,nextStep,signaling,status"
   } else {
-    "checksCompleted,checksExpected,download,error,healthy,signaling,status"
+    "checksCompleted,checksExpected,download,error,healthy,nextStep,signaling,status"
   }
   Assert-LanPeerFixture (($properties -join ",") -ceq $expectedProperties) "${CaseName}: unexpected top-level JSON fields."
   $signalingProperties = @($document.signaling.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
