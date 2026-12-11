@@ -19,7 +19,7 @@ On the Windows PC that will host the test service, list its RFC1918 IPv4 address
 .\scripts\start-lan-host.ps1 -ListAddresses
 ```
 
-This read-only preview does not choose an address or start the service, build the client, generate a certificate, test ports, change firewall rules, or install certificate trust. Choose the address on the interface the second PC will use, then enter it below. If no RFC1918 address is listed, connect the host to the intended private LAN and run the preview again.
+This read-only preview does not choose an address or start the service, build the client, generate a certificate, test ports, change firewall rules, or install certificate trust. When Windows provides an `AddressState`, the preview lists only RFC1918 IPv4 addresses marked `Preferred`; records without that property keep the existing filtering behavior. Choose the address on the interface the second PC will use, then enter it below. If no RFC1918 address is listed, connect the host to the intended private LAN and run the preview again.
 
 On the second PC, run `ipconfig`. Confirm both addresses are on the same subnet and neither is a guest Wi-Fi client. Do not assume an address from an earlier test is still assigned to the host.
 

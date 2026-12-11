@@ -21,6 +21,11 @@ $root = Split-Path -Parent $PSScriptRoot
 
 if ($ListAddresses) {
   $privateAddressRecords = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object {
+    $addressState = $_.PSObject.Properties["AddressState"]
+    if ($null -ne $addressState -and [string]$addressState.Value -ne "Preferred") {
+      return $false
+    }
+
     $candidateAddress = $null
     if (![Net.IPAddress]::TryParse([string]$_.IPAddress, [ref]$candidateAddress) -or
         $candidateAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) {

@@ -76,13 +76,16 @@ function global:Get-NetIPAddress {
   )
   if ([Environment]::GetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_SCENARIO", "Process") -ceq "empty") {
     return @(
+      [pscustomobject]@{ IPAddress = "192.168.50.22"; InterfaceAlias = "Deprecated"; PrefixLength = 24; AddressState = "Deprecated" },
       [pscustomobject]@{ IPAddress = "169.254.10.2"; InterfaceAlias = "APIPA"; PrefixLength = 16 },
       [pscustomobject]@{ IPAddress = "8.8.8.8"; InterfaceAlias = "Public"; PrefixLength = 24 }
     )
   }
   return @(
-    [pscustomobject]@{ IPAddress = "192.168.50.21"; InterfaceAlias = "Wi-Fi"; PrefixLength = 24 },
-    [pscustomobject]@{ IPAddress = "10.20.3.7"; InterfaceAlias = "Ethernet"; PrefixLength = 16 },
+    [pscustomobject]@{ IPAddress = "192.168.50.21"; InterfaceAlias = "Wi-Fi"; PrefixLength = 24; AddressState = "Preferred" },
+    [pscustomobject]@{ IPAddress = "10.20.3.7"; InterfaceAlias = "Ethernet"; PrefixLength = 16; AddressState = "Preferred" },
+    [pscustomobject]@{ IPAddress = "192.168.50.22"; InterfaceAlias = "Duplicate"; PrefixLength = 24; AddressState = "Duplicate" },
+    [pscustomobject]@{ IPAddress = "192.168.50.23"; InterfaceAlias = "Legacy"; PrefixLength = 24 },
     [pscustomobject]@{ IPAddress = "169.254.10.2"; InterfaceAlias = "APIPA"; PrefixLength = 16 },
     [pscustomobject]@{ IPAddress = "8.8.8.8"; InterfaceAlias = "Public"; PrefixLength = 24 }
   )
@@ -141,9 +144,9 @@ try {
   Assert-LanFixture ($null -eq $listedAddresses.Failure) "Address preview failed for multiple synthetic interfaces: $($listedAddresses.Failure.Exception.Message)"
   $listedText = [string]::Join("`n", [string[]]$listedAddresses.Output)
   Assert-LanFixture ($listedAddresses.Calls.Count -eq 1 -and $listedAddresses.Calls[0].AddressFamily -ceq "IPv4" -and [string]::IsNullOrEmpty([string]$listedAddresses.Calls[0].IPAddress)) "Address preview did not make exactly one read-only IPv4 enumeration."
-  Assert-LanFixture ($listedAddresses.Output.Count -eq 2) "Address preview should list only the two synthetic RFC1918 addresses. Output: $listedText"
-  Assert-LanFixture ($listedText.Contains("Ethernet: 10.20.3.7/16") -and $listedText.Contains("Wi-Fi: 192.168.50.21/24")) "Address preview omitted an interface alias, RFC1918 address, or prefix length. Output: $listedText"
-  Assert-LanFixture (!$listedText.Contains("169.254.10.2") -and !$listedText.Contains("8.8.8.8")) "Address preview included a non-RFC1918 address. Output: $listedText"
+  Assert-LanFixture ($listedAddresses.Output.Count -eq 3) "Address preview should list two Preferred RFC1918 addresses and one legacy address without AddressState. Output: $listedText"
+  Assert-LanFixture ($listedText.Contains("Ethernet: 10.20.3.7/16") -and $listedText.Contains("Wi-Fi: 192.168.50.21/24") -and $listedText.Contains("Legacy: 192.168.50.23/24")) "Address preview omitted a Preferred/legacy interface, address, or prefix length. Output: $listedText"
+  Assert-LanFixture (!$listedText.Contains("192.168.50.22") -and !$listedText.Contains("Duplicate:") -and !$listedText.Contains("169.254.10.2") -and !$listedText.Contains("8.8.8.8")) "Address preview included an address with non-Preferred state or outside RFC1918. Output: $listedText"
   Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Address preview created local certificate, installer, or share output."
   Write-Host "PASS address preview lists each RFC1918 IPv4 with interface and prefix and filters non-private addresses"
   Write-Host "PASS address preview returns before the instrumented startup TCP port probes"
