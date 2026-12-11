@@ -96,9 +96,11 @@ function Assert-LanPeerNextStep($Result, [string]$CaseName, [string]$ExpectedSta
   $healthyMatches = $document.healthy -eq $ExpectedHealthy
   $errorMatches = if ($null -eq $ExpectedError) { $null -eq $document.error } else { [string]$document.error -ceq [string]$ExpectedError }
   $nextStepMatches = $document.nextStep -ceq $ExpectedNextStep
-  Assert-LanPeerFixture ($statusMatches -and $healthyMatches -and $errorMatches -and $nextStepMatches) "${CaseName}: nextStep result mismatch (status=$statusMatches healthy=$healthyMatches error=$errorMatches nextStep=$nextStepMatches): $($Result.Stdout)"
+  $expectedChecksCompleted = if ($ExpectedHealthy) { 1 } else { 0 }
+  $countsMatch = $document.checksCompleted -eq $expectedChecksCompleted -and $document.checksExpected -eq 1
+  Assert-LanPeerFixture ($statusMatches -and $healthyMatches -and $errorMatches -and $nextStepMatches -and $countsMatch) "${CaseName}: nextStep result mismatch (status=$statusMatches healthy=$healthyMatches error=$errorMatches nextStep=$nextStepMatches counts=$countsMatch): $($Result.Stdout)"
   Assert-LanPeerFixture (![string]::IsNullOrWhiteSpace([string]$document.nextStep)) "${CaseName}: nextStep was empty."
-  Assert-LanPeerFixture ($Result.Stdout -notmatch "raw-diagnostic-marker|https://10\.20\.30\.40|http://192\.168\.1\.8|203\.0\.113|Exception") "${CaseName}: URL, raw diagnostics, or exception text leaked into output."
+  Assert-LanPeerFixture ($Result.Stdout -notmatch "raw-diagnostic-marker|fixture-secret-marker|https://10\.20\.30\.40|http://192\.168\.1\.8|203\.0\.113|Exception") "${CaseName}: URL, response body, raw diagnostics, or exception text leaked into output."
   return $document
 }
 
@@ -139,6 +141,10 @@ function Invoke-WebRequest {
   $caseName = $env:REMOTEASSIST_LAN_PEER_CASE
   $isHealth = $Uri.EndsWith("/healthz", [System.StringComparison]::Ordinal)
   if ($isHealth) {
+    if ($caseName -ceq "next-step-timeout") {
+      throw [System.TimeoutException]::new("raw-diagnostic-marker")
+    }
+    if ($caseName -ceq "next-step-success") { $content = '{"status":"ok","token":"fixture-secret-marker"}' }
     if ($caseName -ceq "tls-failure") {
       throw [System.Net.WebException]::new("raw-diagnostic-marker", [System.Net.WebExceptionStatus]::TrustFailure)
     }
@@ -177,7 +183,7 @@ exit 0
   [System.IO.File]::WriteAllText($harnessPath, $harness, [System.Text.UTF8Encoding]::new($false))
 
   if ($NextStepOnly) {
-    $success = Invoke-LanPeerCase "signaling-success"
+    $success = Invoke-LanPeerCase "next-step-success"
     Assert-LanPeerNextStep $success "signaling-success" "HEALTHY" $true $null "可继续执行登录或下载预检。"
     $successRequests = @(Assert-LanPeerRequests "signaling-success" 1 1)
     Assert-LanPeerFixture ($successRequests.Count -eq 1) "signaling-success: nextStep probe changed request count."
@@ -195,6 +201,12 @@ exit 0
     Assert-LanPeerFixture (@(Assert-LanPeerRequests "http-failure" 1 1).Count -eq 1) "http-failure: nextStep probe changed request count."
     $passCount++
     Write-Host "PASS http_status_503 maps to the fixed service/database next step"
+
+    $timeout = Invoke-LanPeerCase "next-step-timeout"
+    Assert-LanPeerNextStep $timeout "timeout" "ERROR" $false "timeout" "检查主机地址、端口、网络和防火墙。"
+    Assert-LanPeerFixture (@(Assert-LanPeerRequests "timeout" 1 1).Count -eq 1) "timeout: nextStep probe changed request count."
+    $passCount++
+    Write-Host "PASS timeout maps to the fixed network next step"
 
     Write-Host ("PASS {0} LAN peer next-step cases" -f $passCount)
     return
