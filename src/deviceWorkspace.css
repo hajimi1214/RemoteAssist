@@ -20,6 +20,7 @@
 .device-platform-icon > svg { inline-size: 22px; block-size: 22px; }
 .device-nav-list > button > i { inline-size: 5px; block-size: 5px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .device-nav-list > button > i.online { background: #21bf70; }
+.device-nav-list > button > i.unknown { background: var(--amber); box-shadow: 0 0 0 2px color-mix(in srgb,var(--amber),transparent 78%); }
 .device-nav-label { display: block; min-inline-size: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
 .device-nav-label small { display: block; font-weight: 400; margin-block-start: 5px; color: var(--muted); font-size: .625rem; }
 .device-nav-favorite { display: inline-flex; color: var(--blue); }
