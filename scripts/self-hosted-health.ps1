@@ -135,11 +135,11 @@ function Invoke-BoundedDockerStatus([string]$DockerPath, [string[]]$Arguments, [
       $null = Stop-DockerStatusProcess $process
       $null = Get-BoundedDockerStatusOutput $stdoutTask 1000
       $null = Get-BoundedDockerStatusOutput $stderrTask 1000
-      return [pscustomobject]@{ TimedOut = $true; ExitCode = $null; Output = '' }
+      return [pscustomobject]@{ TimedOut = $true; ExitCode = $null; Output = ''; Error = '' }
     }
     $output = Get-BoundedDockerStatusOutput $stdoutTask
-    $null = Get-BoundedDockerStatusOutput $stderrTask
-    return [pscustomobject]@{ TimedOut = $false; ExitCode = $process.ExitCode; Output = [string]$output }
+    $errorOutput = Get-BoundedDockerStatusOutput $stderrTask
+    return [pscustomobject]@{ TimedOut = $false; ExitCode = $process.ExitCode; Output = [string]$output; Error = [string]$errorOutput }
   } finally {
     if (!$process.HasExited -and !$cleanupAttempted) {
       $cleanupAttempted = $true

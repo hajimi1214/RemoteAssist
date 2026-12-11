@@ -145,7 +145,15 @@ if (!$Follow -and $useBoundedDockerProcess) {
     throw "Docker Compose logs timed out (compose_logs_query_timeout). Check Docker Engine and Compose access, then retry."
   }
   $exitCode = $logsResult.ExitCode
-  $composeOutput = @(([string]$logsResult.Output) -split "`r?`n")
+  $composeOutput = @()
+  foreach ($nativeStream in @([string]$logsResult.Output, [string]$logsResult.Error)) {
+    if ($nativeStream.EndsWith("`r`n", [System.StringComparison]::Ordinal)) {
+      $nativeStream = $nativeStream.Substring(0, $nativeStream.Length - 2)
+    } elseif ($nativeStream.EndsWith("`n", [System.StringComparison]::Ordinal)) {
+      $nativeStream = $nativeStream.Substring(0, $nativeStream.Length - 1)
+    }
+    if (![string]::IsNullOrEmpty($nativeStream)) { $composeOutput += @($nativeStream -split "`r?`n") }
+  }
 }
 if (!$Follow) {
   foreach ($record in $composeOutput) {

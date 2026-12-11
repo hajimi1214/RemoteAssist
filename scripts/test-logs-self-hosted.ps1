@@ -1,4 +1,4 @@
-param([switch]$DockerTimeoutOnly)
+param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -99,7 +99,7 @@ function Read-LogsTimeoutFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-LogsDockerTimeoutFixture([string]$HangPhase, [string]$ExecutablePath, [string]$HarnessPath, [string]$EnvPath, [string]$ComposePath, [bool]$Follow = $false) {
+function Invoke-LogsDockerTimeoutFixture([string]$HangPhase, [string]$ExecutablePath, [string]$HarnessPath, [string]$EnvPath, [string]$ComposePath, [bool]$Follow = $false, [bool]$Json = $false, [int]$ComposeExit = 0) {
   [System.IO.File]::WriteAllText($env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG, "", [System.Text.UTF8Encoding]::new($false))
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
@@ -121,6 +121,8 @@ function Invoke-LogsDockerTimeoutFixture([string]$HangPhase, [string]$Executable
   $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET"] = $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET
   $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS"] = $env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS
   $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_MODE"] = [string]$Follow
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_JSON_MODE"] = [string]$Json
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT"] = [string]$ComposeExit
 
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $startInfo
@@ -271,7 +273,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
   $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
   $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
 
-  if ($DockerTimeoutOnly) {
+  if ($DockerTimeoutOnly -or $NativeOutputOnly) {
     $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG = Join-Path $fixtureRoot "timeout-calls.jsonl"
     $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET = "SYNTHETIC_LOGS_TIMEOUT_SECRET_8b61"
     $env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS = "2"
@@ -318,6 +320,10 @@ public static class RemoteAssistLogsTimeoutDockerFixture {
       Console.WriteLine("service=signaling event=stream-started");
       Thread.Sleep(TimeSpan.FromSeconds(Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_DELAY_SECONDS"))));
       Console.WriteLine("service=signaling event=stream-continued-after-query-timeout");
+    } else if (phase == "logs") {
+      Console.WriteLine("service=signaling event=stdout-record token=" + secret);
+      Console.Error.WriteLine("service=signaling event=stderr-record token=" + secret);
+      return Int32.Parse(Environment.GetEnvironmentVariable("REMOTEASSIST_LOGS_SELF_HOSTED_COMPOSE_EXIT"));
     }
     return 0;
   }
@@ -347,6 +353,9 @@ try {
   if ($env:REMOTEASSIST_LOGS_SELF_HOSTED_FOLLOW_MODE -ceq "True") {
     $parameters.Follow = $true
   }
+  if ($env:REMOTEASSIST_LOGS_SELF_HOSTED_JSON_MODE -ceq "True") {
+    $parameters.Json = $true
+  }
   & $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SCRIPT @parameters *>&1 | ForEach-Object { [string]$_ } | Write-Output
   exit 0
 } catch {
@@ -355,6 +364,28 @@ try {
 }
 '@
     [System.IO.File]::WriteAllText($timeoutHarnessPath, $timeoutHarness, [System.Text.UTF8Encoding]::new($false))
+
+    if ($NativeOutputOnly) {
+      foreach ($case in @(
+        @{ Name = "successful JSON logs"; Json = $true; ComposeExit = 0; ExpectedExit = 0 },
+        @{ Name = "failed plain-text logs"; Json = $false; ComposeExit = 9; ExpectedExit = 7 }
+      )) {
+        $result = Invoke-LogsDockerTimeoutFixture "" $mockDockerPath $timeoutHarnessPath $defaultEnvPath $defaultComposePath $false $case.Json $case.ComposeExit
+        Assert-LogsFixture (!$result.TimedOut -and $result.ExitCode -eq $case.ExpectedExit) "$($case.Name) returned an unexpected wrapper exit code."
+        Assert-LogsFixture ($result.Stdout.Contains("event=stdout-record token=[REDACTED]")) "$($case.Name) lost or failed to redact the native stdout record."
+        Assert-LogsFixture ($result.Stdout.Contains("event=stderr-record token=[REDACTED]")) "$($case.Name) lost or failed to redact the native stderr record."
+        Assert-LogsFixture (!$result.Stdout.Contains($env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_SECRET) -and [string]::IsNullOrEmpty($result.Stderr)) "$($case.Name) exposed unsanitized native output."
+        if ($case.Json) {
+          $records = @(Assert-LogsJsonRecords @($result.Stdout -split "`r?`n") $case.Name)
+          Assert-LogsFixture ($records.Count -eq 2) "$($case.Name) must emit both native streams as individual JSON records; got $($records.Count): $($result.Stdout)"
+        } else {
+          Assert-LogsFixture ($result.Stdout.Contains("Docker Compose logs failed (exit 9)")) "$($case.Name) omitted the Compose failure exit code."
+        }
+        Assert-LogsFixture (($result.Calls | ForEach-Object { [string]$_.phase }) -join "," -ceq "engine,logs") "$($case.Name) issued unexpected Docker calls."
+        Write-Host "PASS $($case.Name) preserves and redacts native stdout/stderr"
+      }
+      return
+    }
 
     foreach ($case in @(
       @{ Name = "Docker Engine preflight"; HangPhase = "engine"; ExpectedCode = "docker_engine_query_timeout"; ExpectedPhases = @("engine") },
