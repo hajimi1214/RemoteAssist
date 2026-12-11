@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile.ts";
+import { classifyServiceAddress, needsServiceConfiguration, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile.ts";
 
 test("reads the selected client address once for both its display and profile", () => {
   let reads = 0;
@@ -14,6 +14,19 @@ test("service address display distinguishes missing configuration and fails clos
   for (const error of [new Error("invalid_signaling_service_url"), new Error("unexpected-reader-error"), "untyped-reader-error"]) {
     assert.deepEqual(readServiceAddress({ serviceURL: () => { throw error; } }), { address: "", profile: "invalid" });
   }
+});
+
+test("requests service setup for missing, invalid, and CI example addresses", () => {
+  assert.equal(needsServiceConfiguration({ serviceURL: () => { throw new Error("signaling_service_not_configured"); } }), true);
+  assert.equal(needsServiceConfiguration({ serviceURL: () => "http://assist.example.org" }), true);
+  assert.equal(classifyServiceAddress("https://configure-your-server.invalid"), "unconfigured");
+  assert.equal(classifyServiceAddress("http://configure-your-server.invalid"), "invalid");
+  assert.equal(needsServiceConfiguration({ serviceURL: () => "https://configure-your-server.invalid" }), true);
+});
+
+test("does not request service setup for a usable self-hosted or LAN HTTPS address", () => {
+  assert.equal(needsServiceConfiguration({ serviceURL: () => "https://assist.example.org" }), false);
+  assert.equal(needsServiceConfiguration({ serviceURL: () => "https://192.168.0.20:8443" }), false);
 });
 
 test("derives local, LAN, and self-hosted service profiles from the saved address", () => {

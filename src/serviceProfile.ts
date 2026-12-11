@@ -13,6 +13,11 @@ export function readServiceAddress(signaling: { serviceURL(): string }): { addre
   }
 }
 
+export function needsServiceConfiguration(signaling: { serviceURL(): string }): boolean {
+  const { profile } = readServiceAddress(signaling);
+  return profile === "unconfigured" || profile === "invalid";
+}
+
 function isIPv4LinkLocal(host: string): boolean {
   const octets = host.split(".");
   if (octets.length !== 4 || octets.some(part => !/^\d{1,3}$/.test(part))) return false;
@@ -40,6 +45,8 @@ export function classifyServiceAddress(value: string, isDevelopmentBuild = devel
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return "invalid";
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  // CI uses the reserved .invalid domain as a placeholder until the user configures a server.
+  if (url.protocol === "https:" && (host === "invalid" || host.endsWith(".invalid"))) return "unconfigured";
   if (isLoopbackHost(host)) {
     return url.protocol === "https:" || allowsLocalDevelopmentHttp(url, isDevelopmentBuild) ? "local" : "invalid";
   }

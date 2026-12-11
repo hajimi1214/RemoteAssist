@@ -1,7 +1,7 @@
 import { compatibleQualityMode, readQualityPreference } from "./qualityMode";
 import { writePreference } from "./preferenceStore";
 import type { QualityMode } from "./qualityMode";
-import { androidClient, configuredServer, controllerOnly, nativeDesktop, secureCredentialStorage } from "./platform";
+import { androidClient, controllerOnly, nativeDesktop, secureCredentialStorage } from "./platform";
 import { MobileGuestPage, MobileHome, ServerDialog } from "./MobileHome";
 import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -10,7 +10,7 @@ import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import { ControllerPeer, SignalMessage } from "./webrtc";
-import { readServiceAddress } from "./serviceProfile";
+import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
 import type { BoundServiceVersion } from "./serviceVersionBinding";
@@ -200,7 +200,7 @@ export function App() {
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
-  function requestLogin(next: View = view) { if(androidClient&&!configuredServer()&&!import.meta.env.VITE_SIGNALING_URL){setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
+  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
   async function enterControlFullscreen() {
     if(!nativeWindow)return;
     const epoch=++controlFullscreenEpoch.current;
