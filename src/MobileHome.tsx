@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { androidClient } from "./platform";
 import type { SignalingClient } from "./signaling";
@@ -29,6 +29,7 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
   const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string;elapsedMs?:number}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);const [testedAt,setTestedAt]=useState<number|null>(null);
+  const testController = useRef<AbortController | null>(null);
   const [savedAddresses, setSavedAddresses] = useState(() => {
     try { return readSavedServerAddresses(window.localStorage); } catch { return []; }
   });
@@ -66,6 +67,25 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
   const sameAsCurrent = normalizedCandidate !== null && isSameServerAddress(normalizedCandidate, currentAddress);
   const candidateTested = normalizedCandidate !== null && testedAt !== null && isServiceHealthCheckFresh({ address: testedAddress ?? "", checkedAt: testedAt }, normalizedCandidate);
 
+  function abortTestRequest() {
+    const controller = testController.current;
+    testController.current = null;
+    controller?.abort();
+  }
+  useEffect(() => () => abortTestRequest(), []);
+
+  function cancelTestConnection() {
+    abortTestRequest();
+    setTesting(false);
+    setTestedAddress(null);
+    setTestedAt(null);
+    setTestResult({ ok: false, message: "测试已取消。请修改地址后重新测试。" });
+  }
+  function dismiss() {
+    abortTestRequest();
+    onClose();
+  }
+
   useEffect(() => {
     if (testedAt === null) return;
     const timeout = window.setTimeout(() => {
@@ -76,7 +96,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     return () => window.clearTimeout(timeout);
   }, [testedAt]);
   async function testConnection() {
-    if (busy || testing) return;
+    if (busy || testController.current) return;
     let candidate: string;
     try {
       candidate = normalizeServerAddress(url);
@@ -85,24 +105,33 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       return;
     }
 
+    const controller = new AbortController();
+    testController.current = controller;
+    // Controller identity also rejects late results from cancelled or replaced tests.
+    const isCurrent = () => testController.current === controller && !controller.signal.aborted;
     setError("");
     setTestResult(null);
     setTestedAddress(null);
     setTestedAt(null);
     setTesting(true);
     try {
-      const measuredMs = await signaling.testServerHealth(candidate);
+      const measuredMs = await signaling.testServerHealth(candidate, controller.signal);
+      if (!isCurrent()) return;
       const elapsedMs = Number.isFinite(measuredMs) ? Math.max(0, Math.round(measuredMs)) : undefined;
       const checkedAt = Date.now();
       setTestedAddress(candidate);
       setTestedAt(checkedAt);
       setTestResult({ ok: true, elapsedMs, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
     } catch (checkError: unknown) {
+      if (!isCurrent()) return;
       setTestedAddress(null);
       setTestedAt(null);
       setTestResult({ ok: false, message: serviceHealthCheckMessage(checkError) });
     } finally {
-      setTesting(false);
+      if (isCurrent()) {
+        testController.current = null;
+        setTesting(false);
+      }
     }
   }
 
@@ -172,7 +201,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     });
   }
 
-  return <ModalFrame title="连接服务设置" onClose={onClose} className="server-dialog">
+  return <ModalFrame title="连接服务设置" onClose={dismiss} className="server-dialog">
     <span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p>
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
@@ -202,6 +231,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}{testResult.elapsedMs!==undefined&&<> /healthz 健康检查耗时 {testResult.elapsedMs} ms（仅表示服务健康响应时间，不代表远程桌面或输入时延）。</>}</p>}
       <p className="field-hint">{sameAsCurrent?"测试连接只检查当前服务状态，不会保存地址或退出登录。":"切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。"}</p>
       <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
+      {testing&&<button type="button" className="secondary-action wide-action" onClick={cancelTestConnection}>取消测试</button>}
       <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>
     </form>
   </ModalFrame>;

@@ -378,6 +378,152 @@ test("candidate health check returns its measured elapsed milliseconds only afte
   }
 });
 
+test("candidate health check cancellation aborts the pending anonymous request", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const cancellation = new DOMException("Synthetic candidate check cancellation", "AbortError");
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    const signal = init?.signal;
+    assert.ok(signal instanceof AbortSignal);
+    return new Promise<Response>((_resolve, reject) => {
+      if (signal.aborted) { reject(signal.reason); return; }
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    const result = signaling.testServerHealth("https://candidate.example.test:8443/", controller.signal);
+    void result.catch(() => undefined);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://candidate.example.test:8443/healthz");
+    assert.equal(calls[0].init?.method, "GET");
+    assert.equal(calls[0].init?.cache, "no-store");
+    assert.equal(calls[0].init?.credentials, "omit");
+    assert.equal(calls[0].init?.redirect, "error");
+    assert.equal(new Headers(calls[0].init?.headers).has("Authorization"), false);
+    assert.equal(new Headers(calls[0].init?.headers).has("Cookie"), false);
+
+    controller.abort(cancellation);
+    assert.equal(calls[0].init?.signal?.aborted, true);
+    await assert.rejects(result, error => error === cancellation);
+    assert.equal(signaling.serviceURL(), "https://current.example.test");
+  } finally {
+    controller.abort(cancellation);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check cancellation respects an already-aborted caller signal", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const cancellation = new DOMException("Synthetic early cancellation", "AbortError");
+  controller.abort(cancellation);
+  globalThis.fetch = async (_input, init) => {
+    assert.ok(init?.signal instanceof AbortSignal);
+    assert.equal(init.signal.aborted, true);
+    throw init.signal.reason;
+  };
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    await assert.rejects(
+      signaling.testServerHealth("https://candidate.example.test", controller.signal),
+      error => error === cancellation,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check cancellation rejects a healthy response that arrives after abort", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const cancellation = new DOMException("Synthetic late-response cancellation", "AbortError");
+  let deliverResponse!: (response: Response) => void;
+  globalThis.fetch = () => new Promise<Response>(resolve => { deliverResponse = resolve; });
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    const result = signaling.testServerHealth("https://candidate.example.test", controller.signal);
+    void result.catch(() => undefined);
+    controller.abort(cancellation);
+    deliverResponse(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+    await assert.rejects(result, error => error === cancellation);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check cancellation rejects a healthy body that arrives after abort", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const cancellation = new DOMException("Synthetic late-body cancellation", "AbortError");
+  let deliverBody!: (body: unknown) => void;
+  let startBody!: () => void;
+  const bodyStarted = new Promise<void>(resolve => { startBody = resolve; });
+  const delayedBody = new Promise<unknown>(resolve => { deliverBody = resolve; });
+  globalThis.fetch = async () => ({
+    status: 200,
+    json: async () => {
+      startBody();
+      return delayedBody;
+    },
+  } as Response);
+
+  try {
+    const signaling = new SignalingClient("https://current.example.test");
+    const result = signaling.testServerHealth("https://candidate.example.test", controller.signal);
+    void result.catch(() => undefined);
+    await bodyStarted;
+    controller.abort(cancellation);
+    deliverBody({ status: "ok" });
+    await assert.rejects(result, error => error === cancellation);
+  } finally {
+    controller.abort(cancellation);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("candidate health check cancellation keeps the 15-second deadline with or without a caller signal", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTimeout = AbortSignal.timeout;
+  const timeoutDurations: number[] = [];
+
+  try {
+    for (const suppliedCallerSignal of [false, true]) {
+      const deadline = new AbortController();
+      const caller = new AbortController();
+      const timeout = new DOMException("Synthetic health deadline", "TimeoutError");
+      AbortSignal.timeout = milliseconds => {
+        timeoutDurations.push(milliseconds);
+        return deadline.signal;
+      };
+      globalThis.fetch = async (_input, init) => {
+        const signal = init?.signal;
+        assert.ok(signal instanceof AbortSignal);
+        return new Promise<Response>((_resolve, reject) => {
+          if (signal.aborted) { reject(signal.reason); return; }
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      };
+
+      const signaling = new SignalingClient("https://current.example.test");
+      const result = signaling.testServerHealth("https://candidate.example.test", suppliedCallerSignal ? caller.signal : undefined);
+      void result.catch(() => undefined);
+      deadline.abort(timeout);
+      await assert.rejects(result, error => error === timeout);
+      assert.equal(caller.signal.aborted, false);
+    }
+    assert.deepEqual(timeoutDurations, [15_000, 15_000]);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("candidate health check rejects instead of returning elapsed milliseconds on failure", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ status: "unavailable" }), { status: 200 });
