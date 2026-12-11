@@ -95,6 +95,68 @@ if ($engineResult.ExitCode -ne 0) {
 $composePrefix = @("compose", "--project-directory", (Join-Path $root "deploy"))
 if ($projectNameSpecified) { $composePrefix += @("--project-name", $ProjectName) }
 $composePrefix += @("--env-file", $EnvFile, "-f", $ComposeFile)
+$statusResult = $null
+try {
+  $statusResult = Invoke-SelectedDockerCommand ($composePrefix + @("ps", "--all", "--format", "json"))
+} catch {
+  throw "Selected container status query failed (selected_container_query_failed). No services were started."
+}
+if ($statusResult.TimedOut) {
+  throw "Selected container status query timed out (selected_container_query_timeout). No services were started."
+}
+if ($statusResult.ExitCode -ne 0) {
+  throw "Selected container status query failed (selected_container_query_failed). No services were started."
+}
+
+$statusOutput = [string]$statusResult.Output
+$statusRecords = @()
+if (![string]::IsNullOrWhiteSpace($statusOutput)) {
+  $statusParseFailed = $false
+  try {
+    $parsedStatus = ConvertFrom-Json -InputObject $statusOutput -ErrorAction Stop
+  } catch {
+    $statusParseFailed = $true
+  }
+  if ($statusParseFailed) {
+    foreach ($line in @($statusOutput -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) })) {
+      try {
+        $lineRecord = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+      } catch {
+        throw "Selected container status response was invalid (selected_container_status_invalid). No services were started."
+      }
+      if ($null -eq $lineRecord -or $lineRecord -isnot [System.Management.Automation.PSCustomObject]) {
+        throw "Selected container status response was invalid (selected_container_status_invalid). No services were started."
+      }
+      $statusRecords += $lineRecord
+    }
+  } elseif ($null -eq $parsedStatus) {
+    if ($statusOutput.Trim() -notmatch '\A\[\s*\]\z') {
+      throw "Selected container status response was invalid (selected_container_status_invalid). No services were started."
+    }
+  } elseif ($parsedStatus -is [System.Array]) {
+    $statusRecords = @($parsedStatus)
+  } else {
+    $statusRecords = @($parsedStatus)
+  }
+}
+
+$existingServices = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($record in $statusRecords) {
+  if ($null -eq $record -or $record -isnot [System.Management.Automation.PSCustomObject]) {
+    throw "Selected container status response was invalid (selected_container_status_invalid). No services were started."
+  }
+  $serviceProperty = $record.PSObject.Properties["Service"]
+  if (!$serviceProperty -or [string]::IsNullOrWhiteSpace([string]$serviceProperty.Value)) {
+    throw "Selected container status response was invalid (selected_container_status_invalid). No services were started."
+  }
+  [void]$existingServices.Add([string]$serviceProperty.Value)
+}
+
+$missingServices = @($selectedServices | Where-Object { !$existingServices.Contains($_) })
+if ($missingServices.Count -gt 0) {
+  throw "Selected containers are missing: $($missingServices -join ", ") (selected_container_missing). Create the deployment with scripts/start-self-hosted.ps1, then retry. No services were started."
+}
+
 $composeArguments = $composePrefix + @("start") + $selectedServices
 try {
   $composeResult = Invoke-SelectedDockerCommand $composeArguments

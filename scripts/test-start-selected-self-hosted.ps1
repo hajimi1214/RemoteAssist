@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$DockerTimeoutOnly)
+param([switch]$DockerTimeoutOnly, [switch]$ContainerPreflightOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -20,11 +20,14 @@ $verifyFixture = Join-Path $fixtureScripts "verify-deploy-config.ps1"
 $logPath = Join-Path $fixtureRoot "docker-calls.jsonl"
 $statusLogPath = Join-Path $fixtureRoot "docker-status-calls.jsonl"
 $healthDebugPath = Join-Path $fixtureRoot "health-worker-debug.txt"
+$startMarkerPath = Join-Path $fixtureRoot "start-invoked.marker"
 $mockDockerPath = Join-Path $fixtureScripts "docker.exe"
 $environmentNames = @(
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_POST_START_STATUS_JSON",
+  "REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS",
   "REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT",
@@ -66,10 +69,12 @@ function Read-StartSelectedStatusCalls([string]$Path) {
   })
 }
 
-function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [int]$StatusExit = 0, [int]$StatusDelayMilliseconds = 0, [int]$HealthExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [string]$HangPhase = "", [hashtable]$Parameters = @{}) {
+function Invoke-StartSelectedFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$StartExit = 0, [int]$StatusExit = 0, [int]$StatusDelayMilliseconds = 0, [int]$HealthExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [string]$PostStartStatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [string]$HangPhase = "", [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllText($statusLogPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON = $StatusJson
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_POST_START_STATUS_JSON = $PostStartStatusJson
+  Remove-Item -LiteralPath $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER -Force -ErrorAction SilentlyContinue
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT = [string]$StatusExit
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS = [string]$StatusDelayMilliseconds
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
@@ -112,8 +117,20 @@ function global:docker {
     return
   }
   if ($arguments.Count -gt 0 -and $arguments[0] -ceq "compose") {
-    $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT
-    return
+    if ($arguments -contains "ps") {
+      $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT
+      if ($global:LASTEXITCODE -eq 0) {
+        $statusJson = if (Test-Path -LiteralPath $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER) { $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_POST_START_STATUS_JSON } else { $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON }
+        Write-Output $statusJson
+      }
+      return
+    }
+    if ($arguments -contains "start") {
+      [System.IO.File]::WriteAllText($env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER, "started", [System.Text.UTF8Encoding]::new($false))
+      $global:LASTEXITCODE = [int]$env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_EXIT
+      return
+    }
+    throw "Unexpected Compose Docker fixture command: $($arguments -join ' ')"
   }
   throw "Unexpected Docker mock command: $($arguments -join ' ')"
 }
@@ -137,9 +154,17 @@ function Assert-StartCommand([object[]]$Arguments, [string]$ExpectedEnvFile, [st
 }
 
 function Assert-PreflightThenStart([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string[]]$ExpectedServices, [string]$CaseName, [object]$ExpectedProjectName = $null) {
-  Assert-StartSelectedFixture ($Calls.Count -eq 2) "$CaseName must invoke Docker info once and Compose start once."
+  Assert-StartSelectedFixture ($Calls.Count -eq 3) "$CaseName must invoke Docker info, container presence, and start exactly once."
   Assert-EngineInfoCall @($Calls[0].arguments) $CaseName
-  Assert-StartCommand @($Calls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName $ExpectedProjectName
+  Assert-ContainerPresenceQuery $Calls[1] $ExpectedEnvFile $ExpectedComposeFile $CaseName $ExpectedProjectName
+  Assert-StartCommand @($Calls[2].arguments) $ExpectedEnvFile $ExpectedComposeFile $ExpectedServices $CaseName $ExpectedProjectName
+}
+
+function Assert-ContainerPresenceQuery([object]$Call, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [object]$ExpectedProjectName = $null) {
+  $expected = @("compose", "--project-directory", [System.IO.Path]::GetFullPath($fixtureDeploy))
+  if ($null -ne $ExpectedProjectName) { $expected += @("--project-name", $ExpectedProjectName) }
+  $expected += @("--env-file", $ExpectedEnvFile, "-f", $ExpectedComposeFile, "ps", "--all", "--format", "json")
+  Assert-StartSelectedFixture (($Call.arguments.Count -eq $expected.Count) -and [string]::Join("`n", $Call.arguments) -ceq [string]::Join("`n", $expected)) "$CaseName queried container presence with different env, Compose, project, or status arguments."
 }
 
 function Assert-HealthQuery([object]$Call, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [object]$ExpectedProjectName = $null) {
@@ -234,9 +259,12 @@ public static class RemoteAssistStartSelectedDockerFixture
         }
         if (Array.IndexOf(args, "ps") < 0) return 0;
 
+        var startMarker = Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER");
+        var started = !String.IsNullOrEmpty(startMarker) && File.Exists(startMarker);
         var delay = 0;
         Int32.TryParse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_DELAY_MS"), out delay);
-        if (delay > 0)
+        var hangPreflight = !started && Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_HANG_PHASE") == "status";
+        if (delay > 0 && (started || hangPreflight))
         {
             Console.WriteLine("SYNTHETIC_START_STATUS_STDOUT_SENTINEL_27bd");
             Console.Error.WriteLine("SYNTHETIC_START_STATUS_STDERR_SENTINEL_73ce");
@@ -244,7 +272,10 @@ public static class RemoteAssistStartSelectedDockerFixture
         }
         var exitCode = 0;
         Int32.TryParse(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_EXIT"), out exitCode);
-        if (exitCode == 0) Console.WriteLine(Environment.GetEnvironmentVariable("REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON"));
+        var statusJson = Environment.GetEnvironmentVariable(started
+            ? "REMOTEASSIST_START_SELECTED_SELF_HOSTED_POST_START_STATUS_JSON"
+            : "REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_JSON");
+        if (exitCode == 0) Console.WriteLine(statusJson);
         else Console.Error.WriteLine("SYNTHETIC_START_STATUS_RAW_DIAGNOSTIC_827a");
         return exitCode;
     }
@@ -266,6 +297,7 @@ public static class RemoteAssistStartSelectedDockerFixture
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_LOG = $logPath
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_STATUS_LOG = $statusLogPath
+  $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_START_MARKER = $startMarkerPath
   $env:REMOTEASSIST_START_SELECTED_SELF_HOSTED_DEBUG_LOG = $healthDebugPath
   $env:PATH = $fixtureScripts + [System.IO.Path]::PathSeparator + $previousPath
 
@@ -278,10 +310,73 @@ public static class RemoteAssistStartSelectedDockerFixture
   $customEnvPath = [System.IO.Path]::GetFullPath($customEnv)
   $customComposePath = [System.IO.Path]::GetFullPath($customCompose)
 
+  if ($ContainerPreflightOnly) {
+    $selectedServices = @("signaling", "coturn")
+    $parameters = @{
+      EnvFile = "deploy\operator deployment\custom.env"
+      ComposeFile = "deploy\operator deployment\compose override.yml"
+      ProjectName = "tenant_preflight"
+      Service = $selectedServices
+    }
+    $stoppedContainers = @'
+{"Service":"signaling","State":"exited","Health":"not_reported"}
+{"Service":"coturn","State":"stopped","Health":"not_reported"}
+'@
+    $allPresent = Invoke-StartSelectedFixture -StatusJson $stoppedContainers -Parameters $parameters
+    Assert-StartSelectedFixture ($null -eq $allPresent.Failure) "Existing stopped containers were rejected: $($allPresent.Failure.Exception.Message)"
+    Assert-StartSelectedFixture ($allPresent.Calls.Count -eq 3) "Existing containers should produce Engine info, presence query, and one start call."
+    Assert-EngineInfoCall @($allPresent.Calls[0].arguments) "All containers exist"
+    Assert-ContainerPresenceQuery $allPresent.Calls[1] $customEnvPath $customComposePath "All containers exist" "tenant_preflight"
+    Assert-StartCommand @($allPresent.Calls[2].arguments) $customEnvPath $customComposePath $selectedServices "All containers exist" "tenant_preflight"
+    Assert-StartSelectedFixture (([System.IO.File]::ReadAllText($logPath) -notmatch "SYNTHETIC_STATUS_PRIVATE")) "The all-present fixture leaked its private sentinel."
+    Write-Host "PASS all selected containers are allowed when present but stopped, using matching deployment paths"
+
+    $missingContainerSentinel = "unselected-private-service-49cd"
+    $oneMissing = Invoke-StartSelectedFixture -StatusJson ('[{"Service":"signaling","State":"exited"},{"Service":"' + $missingContainerSentinel + '","State":"exited"}]') -Parameters $parameters
+    $missingText = $oneMissing.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$oneMissing.Output)
+    Assert-StartSelectedFixture ($null -ne $oneMissing.Failure) "A missing selected container was allowed to proceed."
+    Assert-StartSelectedFixture ($missingText.Contains("selected_container_missing") -and $missingText.Contains("coturn")) "Missing-service failure omitted its fixed code or selected service name: $missingText"
+    Assert-StartSelectedFixture (!$missingText.Contains($missingContainerSentinel)) "Missing-service failure exposed raw Compose output."
+    Assert-StartSelectedFixture ($oneMissing.Calls.Count -eq 2 -and $oneMissing.Calls[0].arguments[0] -ceq "info") "Missing service did not stop after the read-only Compose status query."
+    Assert-ContainerPresenceQuery $oneMissing.Calls[1] $customEnvPath $customComposePath "Missing selected container" "tenant_preflight"
+    Assert-StartSelectedFixture (!(Test-Path -LiteralPath $startMarkerPath)) "Compose start ran despite a missing selected container."
+    Write-Host "PASS missing selected service fails before any Compose start and omits raw status output"
+
+    foreach ($case in @(
+      @{ Name = "status query failure"; Result = (Invoke-StartSelectedFixture -StatusExit 17 -Parameters $parameters); ErrorCode = "selected_container_query_failed"; Raw = "SYNTHETIC_START_STATUS_RAW_DIAGNOSTIC_827a" },
+      @{ Name = "invalid status output"; Result = (Invoke-StartSelectedFixture -StatusJson ("not-json " + $missingContainerSentinel) -Parameters $parameters); ErrorCode = "selected_container_status_invalid"; Raw = $missingContainerSentinel }
+    )) {
+      $failureText = $case.Result.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$case.Result.Output)
+      Assert-StartSelectedFixture ($null -ne $case.Result.Failure) "$($case.Name) was accepted."
+      Assert-StartSelectedFixture ($failureText.Contains($case.ErrorCode)) "$($case.Name) omitted fixed error code $($case.ErrorCode): $failureText"
+      Assert-StartSelectedFixture (!$failureText.Contains($case.Raw)) "$($case.Name) exposed raw Compose output."
+      Assert-StartSelectedFixture ($case.Result.Calls.Count -eq 2) "$($case.Name) continued to start after the failed status query."
+      Assert-StartSelectedFixture (!(Test-Path -LiteralPath $startMarkerPath)) "$($case.Name) invoked Compose start."
+      Write-Host "PASS $($case.Name) fails closed before Compose start with a redacted diagnostic"
+    }
+
+    $timeoutResult = Invoke-StartSelectedFixture -HangPhase "status" -StatusDelayMilliseconds 60000 -Parameters ($parameters + @{ DockerTimeoutSeconds = 1 })
+    $timeoutText = $timeoutResult.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$timeoutResult.Output)
+    Assert-StartSelectedFixture ($null -ne $timeoutResult.Failure) "A hanging container-presence query was accepted."
+    Assert-StartSelectedFixture ($timeoutText.Contains("selected_container_query_timeout")) "Presence-query timeout omitted its fixed error code: $timeoutText"
+    Assert-StartSelectedFixture (!$timeoutText.Contains("SYNTHETIC_START_TIMEOUT_STDOUT_SECRET_72ab") -and !$timeoutText.Contains("SYNTHETIC_START_TIMEOUT_STDERR_SECRET_19df")) "Presence-query timeout exposed Docker output."
+    $timeoutEvents = @(Read-StartSelectedStatusCalls $statusLogPath | Where-Object kind -CEQ "docker")
+    Assert-StartSelectedFixture ($timeoutEvents.Count -eq 2) "Presence-query timeout ran an unexpected Docker follow-up command."
+    Assert-EngineInfoCall @($timeoutEvents[0].arguments) "Container presence timeout"
+    Assert-ContainerPresenceQuery $timeoutEvents[1] $customEnvPath $customComposePath "Container presence timeout" "tenant_preflight"
+    Assert-StartSelectedFixture (!(Test-Path -LiteralPath $startMarkerPath)) "Compose start ran after the presence query timed out."
+    foreach ($event in $timeoutEvents) {
+      Assert-StartSelectedFixture ($null -eq (Get-Process -Id ([int]$event.pid) -ErrorAction SilentlyContinue)) "Container preflight timeout left Docker child process $($event.pid) alive."
+    }
+    Write-Host "PASS hanging container-presence query is bounded, redacted, and stops before start"
+    Write-Host "PASS selected-container preflight focused fixture"
+    return
+  }
+
   if ($DockerTimeoutOnly) {
     foreach ($case in @(
       @{ Name = "Docker Engine timeout"; HangPhase = "info"; ExpectedCode = "docker_engine_query_timeout"; ExpectedCalls = 1 },
-      @{ Name = "Compose start timeout"; HangPhase = "start"; ExpectedCode = "compose_start_timeout"; ExpectedCalls = 2 }
+      @{ Name = "Compose start timeout"; HangPhase = "start"; ExpectedCode = "compose_start_timeout"; ExpectedCalls = 3 }
     )) {
       $timeoutParameters = @{ Service = @("caddy"); DockerTimeoutSeconds = 1 }
       if ($case.HangPhase -eq "start") {
@@ -301,7 +396,8 @@ public static class RemoteAssistStartSelectedDockerFixture
       Assert-StartSelectedFixture ($events.Count -eq $case.ExpectedCalls) "$($case.Name) launched unexpected Docker follow-up commands: $($events.Count)."
       Assert-EngineInfoCall @($events[0].arguments) $case.Name
       if ($case.HangPhase -eq "start") {
-        Assert-StartCommand @($events[1].arguments) $customEnvPath $customComposePath @("caddy") $case.Name "tenant_timeout"
+        Assert-ContainerPresenceQuery $events[1] $customEnvPath $customComposePath $case.Name "tenant_timeout"
+        Assert-StartCommand @($events[2].arguments) $customEnvPath $customComposePath @("caddy") $case.Name "tenant_timeout"
       }
       foreach ($event in $events) {
         Assert-StartSelectedFixture ($null -eq (Get-Process -Id ([int]$event.pid) -ErrorAction SilentlyContinue)) "$($case.Name) left Docker child process $($event.pid) alive."
