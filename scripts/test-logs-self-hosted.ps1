@@ -1,4 +1,4 @@
-param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly)
+param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly, [switch]$TimestampsOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -161,7 +161,8 @@ function Assert-LogsCommand(
   [string[]]$ExpectedServices,
   [string]$CaseName,
   [object]$ExpectedSince = $null,
-  [object]$ExpectedProjectName = $null
+  [object]$ExpectedProjectName = $null,
+  [object]$ExpectedTimestamps = $null
 ) {
   Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
@@ -193,6 +194,19 @@ function Assert-LogsCommand(
     Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--since" $CaseName) -ceq [string]$ExpectedSince) "$CaseName did not pass the requested log time filter."
   }
 
+  $timestampPositions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq "--timestamps") { $timestampPositions += $i }
+  }
+  if ($null -ne $ExpectedTimestamps) {
+    $expectedTimestampCount = if ([bool]$ExpectedTimestamps) { 1 } else { 0 }
+    Assert-LogsFixture ($timestampPositions.Count -eq $expectedTimestampCount) "$CaseName used the wrong --timestamps setting."
+    if ([bool]$ExpectedTimestamps) {
+      $timestampIndex = [int]$timestampPositions[0]
+      Assert-LogsFixture ($timestampIndex -gt $logsIndex) "$CaseName placed --timestamps before the Compose logs operation."
+    }
+  }
+
   $tailIndex = [Array]::IndexOf([object[]]$Arguments, "--tail")
   Assert-LogsFixture ($tailIndex -gt $logsIndex) "$CaseName placed the tail limit before the logs operation."
   $tailValueIndex = $tailIndex + 1
@@ -205,6 +219,7 @@ function Assert-LogsCommand(
         "--tail" { $i++ }
         "--follow" { }
         "--since" { $i++ }
+        "--timestamps" { }
         default { $actualServices += $composeLogArguments[$i] }
       }
     }
@@ -272,6 +287,42 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
 
   $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
   $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
+
+  if ($TimestampsOnly) {
+    $defaultTimestampResult = Invoke-LogsFixture
+    Assert-LogsFixture ($null -eq $defaultTimestampResult.Failure) "Default logs failed unexpectedly during the timestamps fixture."
+    $defaultTimestampCall = @($defaultTimestampResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($defaultTimestampCall.Count -eq 1) "Default timestamps fixture did not issue exactly one logs operation."
+    Assert-LogsCommand @($defaultTimestampCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Default logs omit timestamps" $null $null $false
+    $defaultTimestampOutput = [string]::Join("`n", [string[]]$defaultTimestampResult.Output)
+    Assert-LogsFixture ($defaultTimestampOutput.Contains("event=started synthetic-log-line") -and
+      !$defaultTimestampOutput.Contains("mock_turn_secret_C4p9W2h6")) "Default timestamps fixture changed normal output or leaked a synthetic secret."
+    Write-Host "PASS default logs omit --timestamps and preserve redaction"
+
+    $timestampResult = Invoke-LogsFixture -Parameters @{
+      Timestamps = $true
+      Follow = $true
+      Json = $true
+      Service = @("signaling")
+      Tail = 23
+    }
+    Assert-LogsFixture ($null -eq $timestampResult.Failure) "Timestamped followed JSON logs failed unexpectedly."
+    $timestampCall = @($timestampResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($timestampCall.Count -eq 1) "Timestamped logs did not issue exactly one logs operation."
+    $timestampArguments = @($timestampCall[0].arguments | ForEach-Object { [string]$_ })
+    Assert-LogsCommand $timestampArguments $defaultEnvPath $defaultComposePath "23" $true @("signaling") "Timestamped followed JSON logs" $null $null $true
+    $timestampRecords = @(Assert-LogsJsonRecords @($timestampResult.Output) "Timestamped followed JSON logs")
+    $timestampText = [string]::Join("`n", [string[]]@($timestampRecords | ForEach-Object { $_.line }))
+    Assert-LogsFixture ($timestampText.Contains("event=started synthetic-log-line") -and
+      !$timestampText.Contains("mock_turn_secret_C4p9W2h6") -and
+      !$timestampText.Contains("mock_jwt_secret_X7n3K5r8") -and
+      !$timestampText.Contains("mock_refresh_token_M2v6J9q4")) "Timestamped JSON logs lost ordinary output or leaked a synthetic credential."
+    $timestampsIndex = [Array]::IndexOf([object[]]$timestampArguments, "--timestamps")
+    $signalingIndex = [Array]::IndexOf([object[]]$timestampArguments, "signaling")
+    Assert-LogsFixture ($timestampsIndex -ge 0 -and $signalingIndex -gt $timestampsIndex) "--timestamps was not placed before the requested service."
+    Write-Host "PASS -Timestamps reaches followed JSON logs once, before services, with redaction intact"
+    return
+  }
 
   if ($DockerTimeoutOnly -or $NativeOutputOnly) {
     $env:REMOTEASSIST_LOGS_SELF_HOSTED_TIMEOUT_LOG = Join-Path $fixtureRoot "timeout-calls.jsonl"

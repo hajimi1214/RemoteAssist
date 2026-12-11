@@ -7,6 +7,7 @@ param(
   [ValidateRange(1, 2147483647)]
   [int]$Tail = 200,
   [string]$Since,
+  [switch]$Timestamps,
   [switch]$Follow,
   [switch]$Json,
   [ValidateRange(1, 300)]
@@ -86,6 +87,7 @@ $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "logs", "--tail", [string]$Tail)
 if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
+if ($Timestamps) { $composeArguments += "--timestamps" }
 if ($Follow) { $composeArguments += "--follow" }
 $composeArguments += $Service
 

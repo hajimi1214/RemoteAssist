@@ -356,6 +356,14 @@ Add `-Json` for one compact JSON object per log line. Each object has a `line` f
 .\scripts\logs-self-hosted.ps1 -Service signaling -Tail 200 -Json -Follow
 ```
 
+Use `-Timestamps` to include each entry's timestamp supplied by Docker Compose; it works with plain text and JSON output, including `-Follow`:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Timestamps -Json -Follow
+```
+
+When omitted, the helper keeps Compose's default timestamp behavior.
+
 Without `-Json`, the helper keeps its existing plain-text output. Service selection, `-Tail`, and `-Since` apply the same way in either output mode.
 
 For a deployment with custom configuration files, pass both paths just as you do to the other self-hosted helpers. Relative paths are resolved from the repository root; absolute paths are also accepted:
@@ -403,6 +411,14 @@ Use `-RequireWritableStorage` to fail when Docker reports the PostgreSQL data mo
 ```
 
 This checks Docker's mount metadata and returns `postgres_data_mount_read_only` with a nonzero exit; it does not attempt a filesystem or database write. It is independent of `-RequirePersistentStorage`, which only rejects `tmpfs`; pass both switches when both conditions matter.
+
+For monitoring, set `-MinimumAvailableSpaceBytes` to require a minimum amount of free space on the PostgreSQL data filesystem:
+
+```powershell
+.\scripts\check-self-hosted-storage.ps1 -MinimumAvailableSpaceBytes 10737418240
+```
+
+When the threshold is positive, the read-only check runs `df -Pk /var/lib/postgresql/data` inside the already-running PostgreSQL container and reports `availableSpaceBytes` and `minimumAvailableSpaceBytes` in JSON. Less available space returns `ERROR` with `postgres_data_space_below_minimum` and a nonzero exit; query timeout, failure, or unrecognized output also fails with a fixed error. The Docker query shares the existing `-QueryTimeoutSeconds` budget. With the default threshold of `0`, no space query runs and the existing JSON fields and behavior are unchanged. This is a point-in-time filesystem reading and does not reserve space or predict future growth.
 
 Docker queries share a 15-second budget by default. Use `-QueryTimeoutSeconds 30` to choose another query budget from 1 to 300 seconds; after timeout, process cleanup may take up to 2 additional seconds. A timeout returns a fixed JSON error and nonzero exit without starting later queries.
 

@@ -14,6 +14,13 @@
 | Area | Status | Evidence and limits |
 |---|---|---|
 | Reject a read-only PostgreSQL data mount when `-RequireWritableStorage` is selected | **AUTOMATED — PowerShell 7 synthetic read-only-volume fixture PASS; PowerShell 5.1 feature NOT VERIFIED** | The fixture returns fixed `postgres_data_mount_read_only` without writing to the mount. PowerShell 5.1 AST parsing passed, but its fixture returned `postgres_data_mount_missing` before reaching the new assertion; the functional scenario is **NOT VERIFIED** on PowerShell 5.1. Real Docker behavior remains **NOT VERIFIED**. |
+| Enforce a minimum free-space threshold on the PostgreSQL data mount | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-check-self-hosted-storage.ps1 -MinimumSpaceOnly` 5/5 PASS on PowerShell 7** | Synthetic cases cover default behavior without `docker exec`, invalid negative threshold, sufficient and insufficient space, and malformed output. The optional read-only `df -Pk` query uses the inspected PostgreSQL container under the existing query deadline and emits a fixed error when below threshold. PowerShell 5.1 and real Docker/filesystem behavior remain **NOT VERIFIED**. |
+
+## 2026-12-11 Compose log timestamps
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Include Docker Compose timestamps in self-hosted logs | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-logs-self-hosted.ps1 -TimestampsOnly` 2 focused scenarios PASS on PowerShell 7** | The fixture confirms the default omits `--timestamps` and the opt-in passes it once for followed JSON logs while preserving credential redaction. PowerShell 5.1, real Docker Compose, and a live log stream remain **NOT VERIFIED**. |
 
 ## 2026-12-11 bounded Docker operations during self-hosted upgrade
 
