@@ -83,7 +83,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [serviceCopyNotice, setServiceCopyNotice] = useState("");
   const [serviceHealthCheckPending, setServiceHealthCheckPending] = useState(false);
   const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string; checkedAt: number } | null>(null);
-  const [, setHealthResultExpiryTick] = useState(0);
+  const [healthResultExpiryTick, setHealthResultExpiryTick] = useState(0);
   const serviceHealthCheckGeneration = useRef(0);
   const serviceHealthCheckBusy = useRef(false);
   const autoCheckedServiceAddresses = useRef(new Set<string>());
@@ -139,12 +139,18 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   }, [auth, turnRelayIdentity]);
 
   useEffect(() => {
-    if (user !== null || !serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
-    const expiresAt = serviceHealthCheckResult.checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1;
+    if (!serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
+    const { checkedAt } = serviceHealthCheckResult;
+    const expiresAt = checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1;
     const timeout = window.setTimeout(
       () => {
         autoCheckedServiceAddresses.current.delete(serviceURL);
         setHealthResultExpiryTick(tick => tick + 1);
+        if (user !== null) {
+          setServiceHealthCheckResult(current =>
+            current?.address === serviceURL && current.checkedAt === checkedAt ? null : current,
+          );
+        }
       },
       Math.max(0, expiresAt - Date.now()),
     );
@@ -317,7 +323,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
       serviceHealthCheckBusy.current,
     )) return;
     void checkCurrentServiceHealth();
-  }, [user, section, serviceURL, serviceHealthCheckAvailable, serviceHealthCheckResult, checkCurrentServiceHealth]);
+  }, [user, section, serviceURL, serviceHealthCheckAvailable, serviceHealthCheckResult, healthResultExpiryTick, checkCurrentServiceHealth]);
 
   return <section className="settings-experience" aria-label="设置中心">
     <aside className="settings-sidebar">

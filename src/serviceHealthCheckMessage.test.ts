@@ -106,6 +106,36 @@ test("signed-in service card follows live status and ignores the anonymous healt
   assert.equal(status.online, false);
 });
 
+test("expired signed-in health result is hidden without changing the live connection status", () => {
+  const healthResult = { address: "https://lan.example.test:8443", ok: true, message: "stale anonymous success", checkedAt: 1_000 };
+  const status = serviceHealthCheckStatus({
+    userPresent: true,
+    serviceStatus: "Connected",
+    currentAddress: healthResult.address,
+    healthResult,
+    now: healthResult.checkedAt + 30_001,
+  });
+
+  assert.equal(status.label, "信令服务在线");
+  assert.equal(status.online, true);
+  assert.equal(status.healthResult, null);
+});
+
+test("signed-in health result remains visible at the 30-second expiry boundary", () => {
+  const healthResult = { address: "https://lan.example.test:8443", ok: false, message: "health check failed", checkedAt: 1_000 };
+  const status = serviceHealthCheckStatus({
+    userPresent: true,
+    serviceStatus: "Disconnected",
+    currentAddress: healthResult.address,
+    healthResult,
+    now: healthResult.checkedAt + 30_000,
+  });
+
+  assert.equal(status.label, "信令服务暂时无法连接");
+  assert.equal(status.online, false);
+  assert.equal(status.healthResult, healthResult);
+});
+
 test("successful health check message reports elapsed check time without calling it network latency", () => {
   const message = serviceHealthCheckSuccessMessage(17.5);
   assert.match(message, /健康检查通过/);

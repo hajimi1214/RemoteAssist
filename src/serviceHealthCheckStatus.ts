@@ -57,6 +57,6 @@ export function serviceHealthCheckStatus({
   return {
     label: serviceStatus === "Connected" ? "信令服务在线" : serviceStatus === "Connecting" ? "正在连接信令服务…" : "信令服务暂时无法连接",
     online: serviceStatus === "Connected",
-    healthResult: currentResult,
+    healthResult: isServiceHealthCheckFresh(currentResult, currentAddress, now) ? currentResult : null,
   };
 }
