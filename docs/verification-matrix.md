@@ -289,6 +289,12 @@
 |---|---|---|
 | Optionally include PostgreSQL backup freshness in self-hosted status without changing service health | **AUTOMATED — `pwsh -NoProfile -File scripts/test-status-self-hosted.ps1 -BackupFreshnessOnly` PASS** | Synthetic archives cover fresh, stale, empty and missing backup directories; status preserves its default JSON shape, keeps backup results advisory, retains `-RequireHealthy` service behavior, emits a normalized UTC timestamp and redacts paths. The helper runs in a bounded PowerShell child process. Real Docker, PostgreSQL, backup storage and restore behavior remain NOT VERIFIED. |
 
+## 2026-12-12 pre-session service diagnostics
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Copy a privacy-filtered signaling-service diagnostic before a remote session exists | **AUTOMATED — `node --experimental-transform-types --test src/serviceDiagnosticReport.test.ts` 4/4 PASS; `npm run build` PASS; focused privacy review PASS** | The report uses allowlisted app/service state, maps connection state to fixed values, checks health-result address and freshness, and constrains remote version text. It omits addresses, account identity, credentials, transport details, response bodies and raw errors. The report is only generated for clipboard writing; failed-copy feedback does not persist it. Settings UI interaction remains NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |

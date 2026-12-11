@@ -12,6 +12,7 @@ import { androidClient, nativeDesktop } from "./platform";
 import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
+import { createServiceDiagnosticReport } from "./serviceDiagnosticReport";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
 import { claimServiceHealthAutoCheck, SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
 import { testTurnRelay, TURN_RELAY_CHECK_TIMEOUT_MS, type TurnRelayCheckResult } from "./turnRelayCheck";
@@ -81,6 +82,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetNotice, setResetNotice] = useState("");
   const [serviceCopyNotice, setServiceCopyNotice] = useState("");
+  const [serviceDiagnosticCopyNotice, setServiceDiagnosticCopyNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [serviceHealthCheckPending, setServiceHealthCheckPending] = useState(false);
   const [serviceHealthCheckResult, setServiceHealthCheckResult] = useState<{ address: string; ok: boolean; message: string; checkedAt: number } | null>(null);
   const [healthResultExpiryTick, setHealthResultExpiryTick] = useState(0);
@@ -218,6 +220,25 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
       setServiceCopyNotice(copied ? "已复制当前服务地址。" : "复制失败，请检查剪贴板权限，或手动选择服务地址。");
     } catch {
       setServiceCopyNotice("复制失败，请检查剪贴板权限，或手动选择服务地址。");
+    }
+  }
+
+  async function copyServiceDiagnostic() {
+    const report = createServiceDiagnosticReport({
+      clientVersion: version,
+      serviceProfile,
+      signalingStatus: serviceStatus,
+      serviceAddress: serviceURL,
+      healthCheckPending: serviceHealthCheckPending,
+      healthCheckResult: serviceHealthCheckResult,
+      serverVersion: currentServiceVersion,
+    });
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard_unavailable");
+      await navigator.clipboard.writeText(report);
+      setServiceDiagnosticCopyNotice({ ok: true, message: "已复制服务诊断。" });
+    } catch {
+      setServiceDiagnosticCopyNotice({ ok: false, message: "复制服务诊断失败；报告未保存，请检查剪贴板权限。" });
     }
   }
 
@@ -379,6 +400,8 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
           <Panel icon="grid" title="连接服务" description="手机、平板和电脑需要使用同一个服务地址。">
             <div className="settings-service-card"><span className={`settings-service-mark ${serviceHealthStatus.online ? "online" : ""}`}><i/></span><div className="settings-service-copy"><strong role="status" aria-live="polite">{serviceLabel}</strong><small>{serviceURL || serviceProfileLabel(serviceProfile)}</small><small>服务类型：{serviceProfileLabel(serviceProfile)}</small><small>服务端版本：{currentServiceVersion ?? "未知"}</small></div><button id={`${id}-copy-server`} className="secondary-action" type="button" onClick={() => void copyCurrentServiceAddress()} disabled={!serviceAddressCopyable}>复制当前服务地址</button><button id={`${id}-server`} className="secondary-action" type="button" onClick={onChangeServer}>修改服务地址</button></div>
             {serviceCopyNotice && <p className="field-hint" role="status" aria-live="polite">{serviceCopyNotice}</p>}
+            <div className="settings-action-row"><button id={`${id}-copy-service-diagnostic`} type="button" className="secondary-action" onClick={() => void copyServiceDiagnostic()}>复制服务诊断</button></div>
+            {serviceDiagnosticCopyNotice && <p className="field-hint" role={serviceDiagnosticCopyNotice.ok ? "status" : "alert"} aria-live={serviceDiagnosticCopyNotice.ok ? "polite" : "assertive"}>{serviceDiagnosticCopyNotice.message}</p>}
             <div className="settings-action-row"><button id={`${id}-check-server`} type="button" className="secondary-action" onClick={() => void checkCurrentServiceHealth()} disabled={!serviceHealthCheckAvailable || serviceHealthCheckPending}>{serviceHealthCheckPending ? "正在检查当前服务…" : "检查当前服务"}</button></div>
             {serviceHealthCheckPending && <p className="field-hint" role="status" aria-live="polite">正在匿名检查当前服务健康状态…</p>}
             {serviceHealthStatus.healthResult && <p className="field-hint" role={serviceHealthStatus.healthResult.ok ? "status" : "alert"} aria-live={serviceHealthStatus.healthResult.ok ? "polite" : "assertive"}>{serviceHealthStatus.healthResult.message}</p>}
