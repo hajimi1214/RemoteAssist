@@ -36,7 +36,12 @@ import { DeviceWorkspace } from "./DeviceWorkspace";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
-import { bootstrapRetryDelay, isRetryableBootstrapFailure } from "./bootstrapRetry";
+import {
+  BOOTSTRAP_DEVICE_IDENTITY_ERROR,
+  bootstrapRetryDelay,
+  clearBootstrapDeviceIdentityError,
+  isRetryableBootstrapFailure,
+} from "./bootstrapRetry";
 import { getOrCreateDeviceFingerprint, getOrCreateIndexedDbFingerprint } from "./deviceFingerprint";
 import {
   AuthStateGuard,
@@ -433,7 +438,7 @@ export function App() {
           if (!isCurrentBootstrap()) return;
           deviceRefreshEpochs.current.applyResult(bootstrapEpoch, () => {
             setServiceStatus("Disconnected");
-            setError("无法保存这台设备的稳定身份，设备尚未注册。请检查应用存储权限后重试。");
+            setError(BOOTSTRAP_DEVICE_IDENTITY_ERROR);
           });
           return;
         }
@@ -450,6 +455,7 @@ export function App() {
         deviceRefreshEpochs.current.applyResult(registrationEpoch, () => {
           setDevice(registered);
           setServiceStatus("Connected");
+          setError(clearBootstrapDeviceIdentityError);
         });
         const listRequestEpoch = deviceRefreshEpochs.current.beginRequest();
         try {

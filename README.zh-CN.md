@@ -2,11 +2,11 @@
 
 RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面项目。项目作者不提供或运营公共信令服务器、TURN 服务器或中继流量服务。用户需要配置自己运营、信任且有权使用的服务端。桌面正式构建不会默认连接作者或未经用户选择的第三方公共服务器。
 
-项目目前仍处于 `0.15.1-alpha`。RemoteAssist 自有项目代码采用 Apache License 2.0，见根目录的 [`LICENSE`](LICENSE)。第三方组件继续遵循各自许可证，清单见 [`LICENSES.md`](LICENSES.md) 和 [组件清单](docs/third-party-components.csv)。Windows 安装包未签名，目前还没有正式二进制 Release。GitHub 提供一个[临时 Windows x64 测试安装包和 SHA256 文件](https://github.com/hajimi1214/RemoteAssist/actions/runs/46360018706)，保留至 2026-12-14。该包使用示例服务器地址，需先在设置中改为你自己的服务地址。
+项目目前仍处于 `0.15.1-alpha`。RemoteAssist 自有项目代码采用 Apache License 2.0，见根目录的 [`LICENSE`](LICENSE)。第三方组件继续遵循各自许可证，清单见 [`LICENSES.md`](LICENSES.md) 和 [组件清单](docs/third-party-components.csv)。Windows 安装包未签名，目前还没有正式二进制 Release。获取临时 Windows x64 测试安装包时，请打开 [Windows CI 工作流](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml)，选择最新一次成功且 `windows-installer` 作业成功的运行，再从 Artifacts 下载 `RemoteAssist-Windows-x64-unsigned`。CI artifact 保留 14 天。该包包含许可证清单和 SHA-256 文件，内置的是示例服务地址，使用前必须在设置中改为你自己的服务地址；它不是正式 Release。
 
 ## 快速开始
 
-1. 正式版请查看 [GitHub Releases](https://github.com/hajimi1214/RemoteAssist/releases)。目前尚无正式安装包。你可以下载[临时 CI 测试安装包](https://github.com/hajimi1214/RemoteAssist/actions/runs/46360018706)，保留至 2026-12-14，或按下方步骤从源码构建。测试包未签名，且需先配置自己的服务器。
+1. 正式版请查看 [GitHub Releases](https://github.com/hajimi1214/RemoteAssist/releases)，目前尚无正式安装包。获取临时测试包，请打开 [Windows CI 工作流](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml)，选择最新一次成功且 `windows-installer` 作业成功的运行，再下载 `RemoteAssist-Windows-x64-unsigned` artifact。Artifact 保留 14 天。该包未签名，使用示例服务器地址，必须先配置自己的服务；也可以按下方步骤从源码构建。
 2. 准备一个你自行部署或明确选择的 HTTPS 信令服务。项目不提供作者运营的公共服务器。跟随[服务端部署指南](docs/public-server-deployment.md)启动信令、PostgreSQL、Coturn 和 Caddy。
 3. 打开 RemoteAssist，在“设置 → 连接服务”填写服务 HTTPS 地址。两台 Windows 设备必须使用同一个服务地址。若不需要服务端或公网接入，可先按[双机 LAN HTTPS 手册](docs/lan-two-pc-runbook.md)在同一可信局域网测试。
 4. 登录同一账号，在“我的设备”选择在线电脑开始连接。协助另一位用户时，由主机生成一次性连接码，控制端使用自己的账号输入连接码。

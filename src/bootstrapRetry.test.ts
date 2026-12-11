@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SignalingHttpError } from "./signaling.ts";
-import { bootstrapRetryDelay, isRetryableBootstrapFailure } from "./bootstrapRetry.ts";
+import {
+  BOOTSTRAP_DEVICE_IDENTITY_ERROR,
+  bootstrapRetryDelay,
+  clearBootstrapDeviceIdentityError,
+  isRetryableBootstrapFailure,
+} from "./bootstrapRetry.ts";
+
+test("successful device registration clears its prior identity-storage error", () => {
+  assert.equal(clearBootstrapDeviceIdentityError(BOOTSTRAP_DEVICE_IDENTITY_ERROR), "");
+});
+
+test("successful device registration preserves unrelated errors", () => {
+  assert.equal(clearBootstrapDeviceIdentityError("A different operation failed."), "A different operation failed.");
+});
+
+test("successful device registration preserves an empty error", () => {
+  assert.equal(clearBootstrapDeviceIdentityError(""), "");
+});
 
 test("bootstrap retry delays increase and stay capped after repeated failures", () => {
   assert.deepEqual(
