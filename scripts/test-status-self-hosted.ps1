@@ -1,6 +1,7 @@
 param(
   [switch]$SignalingReplicasOnly,
-  [switch]$QueryTimeoutOnly
+  [switch]$QueryTimeoutOnly,
+  [switch]$OomKilledOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -317,7 +318,7 @@ function Assert-RestartInspect([object[]]$Calls, [string[]]$ExpectedIds, [string
   })
   Assert-StatusFixture ($inspectCalls.Count -eq 1) "$CaseName must issue exactly one batched read-only docker inspect call."
   $arguments = @($inspectCalls[0].arguments | ForEach-Object { [string]$_ })
-  Assert-StatusFixture ($arguments.Count -eq (4 + $ExpectedIds.Count) -and $arguments[1] -ceq "--type=container" -and $arguments[2] -ceq "--format" -and $arguments[3] -ceq "{{json .RestartCount}}") "$CaseName used an unexpected Docker inspect contract."
+  Assert-StatusFixture ($arguments.Count -eq (4 + $ExpectedIds.Count) -and $arguments[1] -ceq "--type=container" -and $arguments[2] -ceq "--format" -and $arguments[3] -ceq "{{json .RestartCount}}|{{json .State.OOMKilled}}") "$CaseName used an unexpected Docker inspect contract."
   Assert-StatusFixture ([string]::Join("`n", $arguments[4..($arguments.Count - 1)]) -ceq [string]::Join("`n", $ExpectedIds)) "$CaseName did not inspect exactly the Compose container IDs in order."
   $statusIndex = -1
   $inspectIndex = -1
@@ -549,6 +550,53 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   ) | ConvertTo-Json -Compress -Depth 4
   if ($QueryTimeoutOnly) {
     Assert-BoundedComposeQueryTimeout $powerShellExecutable $timeoutComposeJson
+    return
+  }
+  if ($OomKilledOnly) {
+    $oomKilledIds = @("0123456789ab", "123456789abc", "23456789abcd", "3456789abcde")
+    $oomKilledComposeJson = @(
+      [ordered]@{ ID = $oomKilledIds[0]; Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $oomKilledIds[1]; Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $oomKilledIds[2]; Service = "coturn"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $oomKilledIds[3]; Service = "caddy"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $inspectOutput = "0|true`n3|false`n12|invalid`n99"
+
+    $textResult = Invoke-StatusFixture -ComposeJson $oomKilledComposeJson -InspectOutput $inspectOutput -Parameters @{ RequireHealthy = $true }
+    Assert-StatusFixture ($null -eq $textResult.Failure -and (Get-StatusFixtureTranscript $textResult) -match "Deployment runtime services: HEALTHY") "Text status with OOM metadata must preserve the existing healthy exit behavior. Output=$(Get-StatusFixtureTranscript $textResult)"
+    foreach ($expected in @(
+      "postgres: state=running; health=healthy; status=not reported; restartCount=0; oomKilled=True",
+      "signaling: state=running; health=healthy; status=not reported; restartCount=3; oomKilled=False",
+      "coturn: state=running; health=healthy; status=not reported; restartCount=12; oomKilled=unknown",
+      "caddy: state=running; health=healthy; status=not reported; restartCount=99; oomKilled=unknown"
+    )) {
+      Assert-StatusFixture ((Get-StatusFixtureTranscript $textResult).Contains($expected)) "Text OOM status omitted or misreported '$expected'. Output=$(Get-StatusFixtureTranscript $textResult)"
+    }
+    Assert-StatusFixture (($textResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr,inspect") "Text OOM status changed the Docker call sequence."
+    Assert-RestartInspect $textResult.Calls $oomKilledIds "Text OOM status"
+    Write-Host "PASS text status reports true, false, and unknown OOM metadata without changing health"
+
+    $jsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $oomKilledComposeJson -InspectOutput $inspectOutput -Json -RequireHealthy
+    $jsonDocument = Read-StatusFixtureJson $jsonResult "OOM-killed JSON status"
+    Assert-StatusFixture ($jsonResult.ExitCode -eq 0 -and $jsonDocument.status -ceq "HEALTHY" -and $jsonDocument.healthy -eq $true) "Invalid or missing OOM metadata changed the healthy JSON gate. stdout=$($jsonResult.Stdout); stderr=$($jsonResult.Stderr)"
+    foreach ($expected in @(
+      @{ Name = "postgres"; Value = $true; IsNull = $false },
+      @{ Name = "signaling"; Value = $false; IsNull = $false },
+      @{ Name = "coturn"; Value = $null; IsNull = $true },
+      @{ Name = "caddy"; Value = $null; IsNull = $true }
+    )) {
+      $row = @($jsonDocument.services | Where-Object { $_.name -ceq $expected.Name })
+      $property = if ($row.Count -eq 1) { $row[0].PSObject.Properties["oomKilled"] } else { $null }
+      Assert-StatusFixture ($null -ne $property) "JSON OOM status omitted the oomKilled field for $($expected.Name). stdout=$($jsonResult.Stdout)"
+      if ($expected.IsNull) {
+        Assert-StatusFixture ($null -eq $property.Value) "JSON OOM status did not use null for unknown $($expected.Name) metadata. stdout=$($jsonResult.Stdout)"
+      } else {
+        Assert-StatusFixture ($property.Value -is [bool] -and $property.Value -eq $expected.Value) "JSON OOM status returned the wrong boolean for $($expected.Name). stdout=$($jsonResult.Stdout)"
+      }
+    }
+    Assert-StatusFixture (($jsonResult.Calls | ForEach-Object { Get-StatusFixturePhase $_ }) -join "," -ceq "verify,engine,status,compose-stderr,inspect") "JSON OOM status changed the Docker call sequence."
+    Assert-RestartInspect $jsonResult.Calls $oomKilledIds "JSON OOM status"
+    Write-Host "PASS JSON status emits boolean/null OOM metadata and keeps HEALTHY/exit-0 semantics"
     return
   }
 

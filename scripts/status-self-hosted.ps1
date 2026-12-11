@@ -178,17 +178,19 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
       Status = if ($statusProperty) { [string]$statusProperty.Value } else { "" }
       ExitCode = if ($exitCodeProperty -and $null -ne $exitCodeProperty.Value) { [int]$exitCodeProperty.Value } else { $null }
       RestartCount = $null
+      OomKilled = $null
     }
   }
 }
 $statusFailureCode = "status_check_failed"
 
 $restartCountById = @{}
+$oomKilledById = @{}
 $inspectIds = @($containers | Where-Object { $_.Id -match '\A[0-9a-fA-F]{12,64}\z' } | ForEach-Object { $_.Id } | Select-Object -Unique)
 if ($inspectIds.Count -gt 0) {
   $inspectSucceeded = $false
   $inspectLines = @()
-  $inspectArguments = @("inspect", "--type=container", "--format", "{{json .RestartCount}}") + @($inspectIds)
+  $inspectArguments = @("inspect", "--type=container", "--format", "{{json .RestartCount}}|{{json .State.OOMKilled}}") + @($inspectIds)
   $statusFailureCode = "compose_inspect_query_timeout"
   $remainingMilliseconds = [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
   if ($remainingMilliseconds -le 0) {
@@ -216,10 +218,15 @@ if ($inspectIds.Count -gt 0) {
     $inspectLines = @($inspectLines | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
     if ($inspectLines.Count -eq $inspectIds.Count) {
       for ($index = 0; $index -lt $inspectIds.Count; $index++) {
+        $inspectFields = [string]$inspectLines[$index] -split '\|', 2
         $restartCount = [long]0
-        if ([long]::TryParse([string]$inspectLines[$index], [System.Globalization.NumberStyles]::Integer,
+        if ($inspectFields.Count -ge 1 -and [long]::TryParse([string]$inspectFields[0], [System.Globalization.NumberStyles]::Integer,
             [System.Globalization.CultureInfo]::InvariantCulture, [ref]$restartCount) -and $restartCount -ge 0) {
           $restartCountById[$inspectIds[$index]] = $restartCount
+        }
+        $oomKilled = $false
+        if ($inspectFields.Count -ge 2 -and [bool]::TryParse([string]$inspectFields[1], [ref]$oomKilled)) {
+          $oomKilledById[$inspectIds[$index]] = $oomKilled
         }
       }
     }
@@ -230,6 +237,9 @@ $global:LASTEXITCODE = $composeExitCode
 foreach ($container in $containers) {
   if ($restartCountById.ContainsKey($container.Id)) {
     $container.RestartCount = [long]$restartCountById[$container.Id]
+  }
+  if ($oomKilledById.ContainsKey($container.Id)) {
+    $container.OomKilled = [bool]$oomKilledById[$container.Id]
   }
 }
 
@@ -254,13 +264,15 @@ foreach ($service in $expectedServices) {
     $serviceResult = [ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
     if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
     $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
+    $serviceResult.oomKilled = if ($null -ne $instance.OomKilled) { [bool]$instance.OomKilled } else { $null }
     $serviceResults += [pscustomobject]$serviceResult
     if (!$Json) {
       $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
       $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
       $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
       $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
-      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount)
+      $oomKilled = if ($null -ne $instance.OomKilled) { [string]$instance.OomKilled } else { "unknown" }
+      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled)
     }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
@@ -286,13 +298,15 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
   $serviceResult = [ordered]@{ name = $instance.Service; state = $state; health = $health; required = $false; present = $true }
   if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
   $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
+  $serviceResult.oomKilled = if ($null -ne $instance.OomKilled) { [bool]$instance.OomKilled } else { $null }
   $serviceResults += [pscustomobject]$serviceResult
   if (!$Json) {
     $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
     $status = if ([string]::IsNullOrWhiteSpace($instance.Status)) { "not reported" } else { $instance.Status }
     $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
     $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
-    Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode, $restartCount)
+    $oomKilled = if ($null -ne $instance.OomKilled) { [string]$instance.OomKilled } else { "unknown" }
+    Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled)
   }
 }
 
