@@ -28,6 +28,7 @@ import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } 
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
+import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
 import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
@@ -74,6 +75,8 @@ export function App() {
   const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
+  const [pendingLoginView, setPendingLoginView] = useState<View | null>(null);
+  const [resumedLoginView, setResumedLoginView] = useState<View | null>(null);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -109,6 +112,17 @@ export function App() {
   const unauthorizedAccessRecoveryRef = useRef<UnauthorizedAccessRecovery>(async () => null);
   unauthorizedAccessRecoveryRef.current = recoverUnauthorizedAccess;
   const currentServiceVersion = selectBoundServiceVersion(serviceVersionResult, currentServiceAddress, auth?.user.id);
+
+  useEffect(() => {
+    const continuationView = consumeLoginContinuation(currentServiceAddress);
+    if (continuationView) setResumedLoginView(continuationView);
+  }, []);
+
+  useEffect(() => {
+    if (!authLoaded || !resumedLoginView) return;
+    setLoginTarget({ view: resumedLoginView });
+    setResumedLoginView(null);
+  }, [authLoaded, resumedLoginView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -202,7 +216,7 @@ export function App() {
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
-  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
+  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginView(next);setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
   async function enterControlFullscreen() {
     if(!nativeWindow)return;
     const epoch=++controlFullscreenEpoch.current;
@@ -583,7 +597,11 @@ export function App() {
           rememberServerAddress(historyStorage, url);
         }
       },
-      () => window.location.reload(),
+      () => {
+        clearLoginContinuation();
+        if (pendingLoginView) rememberLoginContinuation(pendingLoginView, url);
+        window.location.reload();
+      },
       () => {
         if (authRef.current !== null || authRef.identityGeneration !== identityGeneration) {
           throw new Error("stored_auth_clear_failed");
@@ -666,7 +684,7 @@ export function App() {
         </>}
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
-      {serverOpen && <ServerDialog signaling={signaling} onClose={()=>setServerOpen(false)} onSave={changeServer}/>}
+      {serverOpen && <ServerDialog signaling={signaling} onClose={()=>{clearLoginContinuation();setPendingLoginView(null);setServerOpen(false);}} onSave={changeServer}/>}
       {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>

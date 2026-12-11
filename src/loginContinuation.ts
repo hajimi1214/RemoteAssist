@@ -1,0 +1,38 @@
+import type { View } from "./ux";
+
+const storageKey = "remoteassist.loginContinuation";
+const validViews = new Set<View>(["Dashboard", "My Devices", "Remote Assist", "Sessions", "Settings"]);
+
+export type LoginContinuationStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type LoginContinuationStorageSource = () => LoginContinuationStorage;
+
+const browserStorage: LoginContinuationStorageSource = () => globalThis.sessionStorage;
+
+export function rememberLoginContinuation(view: View, serviceAddress: string, getStorage: LoginContinuationStorageSource = browserStorage): boolean {
+  if (!serviceAddress) return false;
+  try {
+    getStorage().setItem(storageKey, JSON.stringify({ view, serviceAddress }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function consumeLoginContinuation(serviceAddress: string, getStorage: LoginContinuationStorageSource = browserStorage): View | null {
+  try {
+    const storage = getStorage();
+    const raw = storage.getItem(storageKey);
+    try { storage.removeItem(storageKey); } catch { /* Sign-in must still work if cleanup is unavailable. */ }
+    if (!raw) return null;
+    const continuation: unknown = JSON.parse(raw);
+    if (!continuation || typeof continuation !== "object") return null;
+    const { view, serviceAddress: savedAddress } = continuation as { view?: unknown; serviceAddress?: unknown };
+    return savedAddress === serviceAddress && typeof view === "string" && validViews.has(view as View) ? view as View : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearLoginContinuation(getStorage: LoginContinuationStorageSource = browserStorage): void {
+  try { getStorage().removeItem(storageKey); } catch { /* Session storage is optional. */ }
+}
