@@ -44,7 +44,19 @@ The Compose services and signaling Dockerfile base images are pinned to multi-pl
 
 The production Compose topology terminates public HTTPS at Caddy. Go signaling listens on port 8080 inside the proxy network and is not published directly. PostgreSQL is attached only to the internal `database` network shared with signaling and the one-shot migration service. Caddy cannot connect directly to PostgreSQL, and the migration service is not attached to the proxy network. Signaling uses the directly connected proxy and database subnets and currently has no configured external-provider dependency. The deployment guide supports Docker Compose v2 without a narrower minimum. Compose `gw_priority` requires version 2.33.1 or newer, so this configuration leaves signaling's default gateway unspecified. If signaling gains an external egress dependency, update the Compose minimum and verify the selected route. Coturn remains on its separate TURN network. Do not mount a development LAN certificate into the public deployment by setting `TLS_CERT_FILE` or `TLS_KEY_FILE` unless you also redesign and review the Caddy-to-signaling transport. For a standalone trusted-LAN test only, `scripts/dev-lan.ps1` can start the Go listener with an IP-SAN certificate and matching `PUBLIC_BASE_URL`; follow the certificate creation, per-user trust, key protection, fingerprint verification and trust-removal steps in the [LAN two-PC runbook](lan-two-pc-runbook.md). This direct LAN mode is separate from the production Caddy deployment.
 
-Point the domain A/AAAA record to the server. Caddy listens on TCP `80` and `443` and obtains TLS certificates automatically.
+Point the domain A/AAAA record to the server. Before starting Caddy or relying on automatic ACME issuance, query the domain with the read-only DNS preflight:
+
+```powershell
+.\scripts\check-public-server-dns.ps1 -Domain assist.example.com -ExpectedAddress 203.0.113.10
+```
+
+If the service is expected to answer on both IPv4 and IPv6, provide the complete expected address set; the script compares the DNS A/AAAA answer set with the supplied addresses:
+
+```powershell
+.\scripts\check-public-server-dns.ps1 -Domain assist.example.com -ExpectedAddress 203.0.113.10,2001:db8::10 -Json
+```
+
+The query uses the DNS resolver configured on the machine where the command runs and reports that resolver's current snapshot. A matching result does not prove that the DNS change has propagated to every recursive resolver, that public TCP/TLS traffic can reach the server, or that Caddy can obtain a certificate. The script does not modify DNS or read `.env` files. Caddy listens on TCP `80` and `443` and obtains TLS certificates automatically when the public deployment and ACME prerequisites are met.
 
 ## Ports
 
