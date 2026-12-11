@@ -2,6 +2,8 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$ServerUrl,
+  [ValidateRange(1, 60)]
+  [int]$TimeoutSeconds = 10,
   [switch]$Json
 )
 
@@ -34,13 +36,13 @@ $healthUrl = $uri.GetLeftPart([System.UriPartial]::Authority) + "/healthz"
 $request = @{
   Uri = $healthUrl
   Method = "Get"
-  TimeoutSec = 10
+  TimeoutSec = $TimeoutSeconds
   MaximumRedirection = 0
   UseBasicParsing = $true
   ErrorAction = "Stop"
 }
 if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey("OperationTimeoutSeconds")) {
-  $request.OperationTimeoutSeconds = 10
+  $request.OperationTimeoutSeconds = $TimeoutSeconds
 }
 
 $response = $null
@@ -101,7 +103,7 @@ try {
     Stop-LanEndpointCheck "redirect" "LAN HTTPS endpoint redirected the health check; redirects are not followed."
   }
   if ($isTimeout) {
-    Stop-LanEndpointCheck "timeout" "LAN HTTPS health check timed out after 10 seconds."
+    Stop-LanEndpointCheck "timeout" ("LAN HTTPS health check timed out after {0} seconds." -f $TimeoutSeconds)
   }
   Stop-LanEndpointCheck "connection_failed" "Could not reach the LAN HTTPS health endpoint. Check the server address, service, and LAN connectivity."
 }
@@ -130,7 +132,7 @@ if ($Json) {
   [ordered]@{ status = "HEALTHY"; healthy = $true; error = $null } | ConvertTo-Json -Depth 3 -Compress | Write-Output
   return
 }
-Write-Output "PASS: anonymous HTTPS health check returned HTTP 200 with JSON status=ok. This verifies TLS and the service health endpoint only; it does not verify client authentication, LAN peer reachability, or remote desktop connectivity."
+Write-Output ("PASS: anonymous HTTPS health check returned HTTP 200 with JSON status=ok (timeout limit: {0} seconds). This verifies TLS and the service health endpoint only; it does not verify client authentication, LAN peer reachability, or remote desktop connectivity." -f $TimeoutSeconds)
 } catch {
   if (!$Json) { throw }
   [ordered]@{ status = "ERROR"; healthy = $false; error = $script:lanEndpointFailureCategory } | ConvertTo-Json -Depth 3 -Compress | Write-Output

@@ -1,3 +1,6 @@
+[CmdletBinding()]
+param([switch]$TimeoutOnly)
+
 $ErrorActionPreference = "Stop"
 
 $sourceScript = Join-Path $PSScriptRoot "check-lan-endpoint.ps1"
@@ -35,7 +38,7 @@ function Read-LanEndpointRequests([string]$Path) {
   })
 }
 
-function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "https://lan.example:8443", [string]$MethodName = "Check", [switch]$Json) {
+function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "https://lan.example:8443", [string]$MethodName = "Check", [switch]$Json, [int]$TimeoutSeconds = 10) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   [Environment]::SetEnvironmentVariable($scenarioName, $Scenario, "Process")
   if ($Json) {
@@ -43,6 +46,7 @@ function Invoke-LanEndpointFixture([string]$Scenario, [string]$ServerUrl = "http
     $workerPreamble = @'
 $ServerUrl = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_URL", "Process")
 $Json = $true
+$TimeoutSeconds = 10
 $logPath = [Environment]::GetEnvironmentVariable("REMOTEASSIST_LAN_ENDPOINT_JSON_LOG", "Process")
 $scenarioName = "REMOTEASSIST_LAN_ENDPOINT_SCENARIO"
 function global:Invoke-WebRequest {
@@ -91,7 +95,7 @@ function global:Invoke-WebRequest {
   $failure = $null
   $output = @()
   try {
-    $output = @(& $fixtureScript -ServerUrl $ServerUrl *>&1)
+    $output = @(& $fixtureScript -ServerUrl $ServerUrl -TimeoutSeconds $TimeoutSeconds *>&1)
   } catch {
     $failure = $_
   }
@@ -121,12 +125,12 @@ function Assert-LanEndpointJsonResult($Result, [string]$Status, [bool]$Healthy, 
   return $document
 }
 
-function Assert-LanEndpointRequest($Result, [string]$ExpectedUri, [string]$CaseName) {
+function Assert-LanEndpointRequest($Result, [string]$ExpectedUri, [string]$CaseName, [int]$ExpectedTimeoutSeconds = 10) {
   Assert-LanEndpointFixture ($Result.Requests.Count -eq 1) "$CaseName must make exactly one anonymous health request."
   $request = $Result.Requests[0]
   Assert-LanEndpointFixture ($request.Uri -ceq $ExpectedUri) "$CaseName requested an unexpected URI: $($request.Uri)"
   Assert-LanEndpointFixture ($request.Method -ceq "Get") "$CaseName must issue GET only."
-  Assert-LanEndpointFixture ($request.TimeoutSec -eq 10) "$CaseName must cap the request timeout at 10 seconds."
+  Assert-LanEndpointFixture ($request.TimeoutSec -eq $ExpectedTimeoutSeconds) "$CaseName must use the selected $ExpectedTimeoutSeconds-second timeout."
   Assert-LanEndpointFixture ($request.MaximumRedirection -eq 0) "$CaseName must not follow redirects."
   Assert-LanEndpointFixture ([string]::IsNullOrEmpty([string]$request.HeadersAuthorization)) "$CaseName must not send an Authorization header."
   Assert-LanEndpointFixture (!$request.ContainsSkipCertificateCheck) "$CaseName attempted to bypass TLS certificate validation."
@@ -187,6 +191,17 @@ function global:Invoke-WebRequest {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+
+  if ($TimeoutOnly) {
+    $customSuccess = Invoke-LanEndpointFixture -Scenario "success" -TimeoutSeconds 23
+    Assert-LanEndpointFixture ($null -eq $customSuccess.Failure) "A custom 23-second request timeout should pass. $($customSuccess.Transcript)"
+    Assert-LanEndpointRequest $customSuccess "https://lan.example:8443/healthz" "custom timeout success" 23
+    $customTimeout = Invoke-LanEndpointFixture -Scenario "timeout" -TimeoutSeconds 23
+    Assert-LanEndpointFixture ($null -ne $customTimeout.Failure -and $customTimeout.Transcript -match "23 seconds") "A timeout should report the selected 23-second limit. $($customTimeout.Transcript)"
+    Assert-LanEndpointRequest $customTimeout "https://lan.example:8443/healthz" "custom timeout failure" 23
+    Write-Host "PASS custom timeout bounds the health request and is reflected in timeout guidance"
+    return
+  }
 
   $success = Invoke-LanEndpointFixture -Scenario "success"
   Assert-LanEndpointFixture ($null -eq $success.Failure) "An HTTP 200 response should pass. Output: $($success.Transcript)"
