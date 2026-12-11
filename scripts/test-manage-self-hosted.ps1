@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -65,7 +65,7 @@ try {
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
 
-  if (!$HttpsStatusOnly -and !$RestartOnly) {
+  if (!$HttpsStatusOnly -and !$RestartOnly -and !$UpgradeOnly) {
   # Configure is delegated with the entered inputs and the same deployment paths.
   $configure = Invoke-ManageFixture @("1", "ra.example.test", "203.0.113.9", "0")
   Assert-ManageFixture ($null -eq $configure.Failure) "The configure menu action failed unexpectedly: $($configure.Failure.Exception.Message)"
@@ -98,7 +98,7 @@ try {
   Write-Host "PASS menu dispatches validate, start, status, and logs"
   }
 
-  if (!$RestartOnly) {
+  if (!$RestartOnly -and !$UpgradeOnly) {
   $healthCheckUrl = "https://ra.example.test/healthz"
   $httpsStatus = Invoke-ManageFixture @("4", $healthCheckUrl, "0")
   Assert-ManageFixture ($null -eq $httpsStatus.Failure) "The HTTPS status action failed unexpectedly: $($httpsStatus.Failure.Exception.Message)"
@@ -123,7 +123,7 @@ try {
   Write-Host "PASS direct status forwards an explicit HTTPS endpoint without prompting"
   }
 
-  if (!$HttpsStatusOnly) {
+  if (!$HttpsStatusOnly -and !$UpgradeOnly) {
   $restart = Invoke-ManageFixture @("7", "rEsTaRt", "0")
   Assert-ManageFixture ($null -eq $restart.Failure) "The confirmed signaling restart failed unexpectedly: $($restart.Failure.Exception.Message)"
   Assert-ManageFixture ($restart.Calls.Count -eq 1 -and $restart.Calls[0].script -ceq "restart-self-hosted") "Confirming Restart signaling did not delegate exactly once to the restart command."
@@ -149,7 +149,36 @@ try {
   Write-Host "PASS direct restart forwards explicit HTTPS endpoint without prompting for it"
   }
 
-  if (!$HttpsStatusOnly -and !$RestartOnly) {
+  if ($UpgradeOnly) {
+    $upgrade = Invoke-ManageFixture @("8", "uPgRaDe", "0")
+    Assert-ManageFixture ($null -eq $upgrade.Failure) "The confirmed signaling upgrade failed unexpectedly: $($upgrade.Failure.Exception.Message)"
+    Assert-ManageFixture ($upgrade.Calls.Count -eq 1 -and $upgrade.Calls[0].script -ceq "upgrade-self-hosted") "Confirming Upgrade signaling did not delegate exactly once to the existing upgrade command."
+    Assert-ManageFixture ($upgrade.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $upgrade.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Upgrade signaling changed the selected deployment paths."
+    Assert-ManageFixture ($upgrade.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Upgrade signaling without an endpoint unexpectedly forwarded HealthCheckUrl."
+    Assert-ManageFixture ($upgrade.RemainingResponses -eq 0) "Upgrade signaling requested input beyond its menu selection, confirmation, and exit selection."
+    $upgradeText = [string]::Join("`n", [string[]]@($upgrade.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($upgradeText -match "(?i)interrupts active RemoteAssist sessions" -and $upgradeText -match "(?i)backup") "Upgrade confirmation omitted the active-session interruption or verified-backup warning."
+    Write-Host "PASS confirmed menu upgrade forwards the selected deployment without requesting an external endpoint"
+
+    $cancelUpgrade = Invoke-ManageFixture @("no") "Upgrade"
+    Assert-ManageFixture ($null -eq $cancelUpgrade.Failure) "Cancelling Upgrade signaling should return normally: $($cancelUpgrade.Failure.Exception.Message)"
+    Assert-ManageFixture ($cancelUpgrade.Calls.Count -eq 0) "Cancelling Upgrade signaling invoked a deployment command."
+    Assert-ManageFixture ($cancelUpgrade.RemainingResponses -eq 0) "Upgrade cancellation did not consume exactly one confirmation."
+    $cancelText = [string]::Join("`n", [string[]]@($cancelUpgrade.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($cancelText -match "(?i)upgrade cancelled.*no services were changed") "Cancelled upgrade did not explain that services were unchanged."
+    Write-Host "PASS cancelled upgrade delegates no service-changing command"
+
+    $healthCheckUrl = "https://ra.example.test/healthz"
+    $explicitUpgrade = Invoke-ManageFixture @("UPGRADE") "Upgrade" $healthCheckUrl
+    Assert-ManageFixture ($null -eq $explicitUpgrade.Failure) "Direct signaling upgrade with HTTPS verification failed unexpectedly: $($explicitUpgrade.Failure.Exception.Message)"
+    Assert-ManageFixture ($explicitUpgrade.Calls.Count -eq 1 -and $explicitUpgrade.Calls[0].script -ceq "upgrade-self-hosted") "Direct signaling upgrade did not delegate exactly once to the existing upgrade command."
+    Assert-ManageFixture ($explicitUpgrade.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $explicitUpgrade.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct signaling upgrade changed the selected deployment paths."
+    Assert-ManageFixture ($explicitUpgrade.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Direct signaling upgrade did not forward the explicit HTTPS health endpoint."
+    Assert-ManageFixture ($explicitUpgrade.RemainingResponses -eq 0) "Direct signaling upgrade requested input beyond its confirmation."
+    Write-Host "PASS direct upgrade forwards an explicit HTTPS endpoint without prompting for it"
+  }
+
+  if (!$HttpsStatusOnly -and !$RestartOnly -and !$UpgradeOnly) {
   # Declining the explicit STOP confirmation must not delegate the stop command.
   $cancelStop = Invoke-ManageFixture @("NO") "Stop"
   Assert-ManageFixture ($null -eq $cancelStop.Failure) "Cancelling stop should return normally: $($cancelStop.Failure.Exception.Message)"

@@ -79,6 +79,7 @@ try {
       "scripts/verify-deploy-config.ps1",
       "scripts/start-self-hosted.ps1",
       "scripts/restart-self-hosted.ps1",
+      "scripts/upgrade-self-hosted.ps1",
       "scripts/status-self-hosted.ps1",
       "scripts/logs-self-hosted.ps1",
       "scripts/stop-self-hosted.ps1",
@@ -99,7 +100,7 @@ try {
     foreach ($entryCommand in @("manage-self-hosted.ps1")) {
       Assert-True $startHere.Contains($entryCommand) "START-HERE lists $entryCommand"
     }
-    foreach ($menuAction in @("Configure", "Validate", "Start", "Status", "Logs", "Restart signaling", "Stop")) {
+    foreach ($menuAction in @("Configure", "Validate", "Start", "Status", "Logs", "Restart signaling", "Upgrade signaling", "Stop")) {
       Assert-True $startHere.Contains("**$menuAction**") "START-HERE explains the $menuAction menu action"
     }
 

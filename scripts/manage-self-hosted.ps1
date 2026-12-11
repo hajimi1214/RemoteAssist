@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Restart", "Stop")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Restart", "Upgrade", "Stop")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -94,6 +94,17 @@ function Invoke-ManageAction([string]$SelectedAction) {
       if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
       Invoke-ManageSelfHostedScript "restart-self-hosted" $arguments
     }
+    "Upgrade" {
+      Write-Host "Upgrading signaling interrupts active RemoteAssist sessions. The existing upgrade command verifies a backup before migration."
+      $confirmation = Read-ManageInput 'Type UPGRADE to confirm'
+      if (![string]::Equals($confirmation, "UPGRADE", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "Upgrade cancelled; no services were changed."
+        return
+      }
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
+      Invoke-ManageSelfHostedScript "upgrade-self-hosted" $arguments
+    }
     "Stop" {
       Write-Host "Stopping signaling interrupts active RemoteAssist sessions. PostgreSQL data volumes are preserved."
       $confirmation = Read-ManageInput 'Type STOP to confirm'
@@ -124,6 +135,7 @@ while ($true) {
   Write-Host "5. Logs"
   Write-Host "6. Stop"
   Write-Host "7. Restart signaling"
+  Write-Host "8. Upgrade signaling"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -134,7 +146,8 @@ while ($true) {
     "5" { Invoke-ManageAction "Logs" }
     "6" { Invoke-ManageAction "Stop" }
     "7" { Invoke-ManageAction "Restart" }
+    "8" { Invoke-ManageAction "Upgrade" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 7." }
+    default { Write-Host "Choose a number from 0 through 8." }
   }
 }

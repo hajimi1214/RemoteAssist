@@ -1,6 +1,6 @@
 # RemoteAssist Self-Hosted Bundle — Start Here
 
-This ZIP contains the RemoteAssist server source, Docker Compose configuration, and Windows PowerShell tools for setup, validation, start, restart, status, logs, and stop. It is a deployment bundle, not a Windows application installer. It does not install Docker, open ports, change Windows Firewall, install certificates, or alter other system settings.
+This ZIP contains the RemoteAssist server source, Docker Compose configuration, and Windows PowerShell tools for setup, validation, start, restart, upgrade, status, logs, and stop. It is a deployment bundle, not a Windows application installer. It does not install Docker, open ports, change Windows Firewall, install certificates, or alter other system settings.
 
 The bundle workflow uploads the `RemoteAssist-SelfHosted-Windows-x64` GitHub Actions artifact. Open its latest successful run, select the `self-hosted-bundle` job, and download that artifact. CI artifacts are retained for 14 days. The ZIP is not code-signed. Windows 10/11 x64, Docker Desktop with Compose v2, and a running Docker Engine are required.
 
@@ -16,7 +16,7 @@ Extract the ZIP to a directory where you want the deployment files and database 
 
 Choose **Configure** to enter the public DNS hostname and TURN IPv4 address and create `deploy\.env`. The entry point will not read or overwrite an existing `.env`; review and edit the generated settings before continuing. The initializer validates address formats and creates distinct secrets, but it does not query DNS, open network ports, or prove that the host is reachable.
 
-The menu offers **Configure**, **Validate**, **Start**, **Status**, **Logs**, **Restart signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
+The menu offers **Configure**, **Validate**, **Start**, **Status**, **Logs**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
 
 ```powershell
 .\scripts\manage-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
@@ -29,6 +29,14 @@ On Windows, **Validate** checks that `.env` is restricted to the current user be
 Choose **Logs** to inspect the deployment. The helper redacts common credential fields, but review output before sharing it. The menu's **Stop** action warns that active sessions will be interrupted and requires you to type `STOP`; cancelling makes no service changes. Stopping leaves the PostgreSQL data volume in place.
 
 Choose **Restart signaling** to restart only the signaling service when it needs recovery. It requires you to type `RESTART`; cancelling makes no service changes. A restart interrupts active sessions, and clients must create or join a new session afterward. The existing restart command waits for the selected service's health check and can optionally verify an HTTPS `/healthz` endpoint; it does not rebuild images or run database migrations.
+
+Choose **Upgrade signaling** only when you intend to apply an upgrade. Before it proceeds, type `UPGRADE`; cancelling makes no service changes. The existing upgrade script validates the deployment, creates and verifies a PostgreSQL backup, checks database roles, builds the signaling image, stops signaling (interrupting active sessions), applies migrations, and starts services with Compose health checks. A migration failure leaves signaling stopped and does not automatically roll back the database; keep the verified backup and follow the documented restore procedure if recovery is needed. An external HTTPS `/healthz` request runs only when you explicitly provide `-HealthCheckUrl`, for example:
+
+```powershell
+.\scripts\manage-self-hosted.ps1 -Action Upgrade -HealthCheckUrl "https://assist.example.com/healthz"
+```
+
+This command still asks you to type `UPGRADE` before it calls the upgrade script.
 
 The underlying wrappers remain available for automation:
 
