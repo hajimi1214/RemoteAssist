@@ -19,6 +19,10 @@ test("unconnected attempts and failed connected sessions remain distinct",()=>{
   assert.equal(results[0].outcome,"cancelled");assert.equal(results[1].outcome,"interrupted");
   assert.equal(sessionOutcome("Disconnected",true),"interrupted");assert.equal(sessionOutcome("Session expired",true),"expired");
 });
+test("connected assistance interrupted by signaling shutdown is not marked completed",()=>{
+  assert.equal(sessionOutcome("Signaling service unavailable",true),"interrupted");
+  assert.equal(sessionOutcome("Stopped by controller",true),"completed");
+});
 test("session results distinguish failed connection attempts from interrupted connections",()=>{
   assert.equal(sessionResult(makeSummary("local-failed-001","control","interrupted",null)),"failed");
   assert.equal(sessionResult(makeSummary("local-interrupted-001","control","interrupted",1500)),"interrupted");
