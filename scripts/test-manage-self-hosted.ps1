@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$HttpsStatusOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu") {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "") {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   foreach ($response in $Responses) { $responseQueue.Enqueue([string]$response) }
@@ -45,8 +45,10 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu") {
   }.GetNewClosure()
   $failure = $null
   $output = @()
+  $entryArguments = @{ Action = $Action; EnvFile = $envFile; ComposeFile = $composeFile; CommandInvoker = $commandInvoker; InputProvider = $inputProvider }
+  if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $entryArguments.HealthCheckUrl = $HealthCheckUrl }
   try {
-    $output = @(& $entryPoint -Action $Action -EnvFile $envFile -ComposeFile $composeFile -CommandInvoker $commandInvoker -InputProvider $inputProvider *>&1)
+    $output = @(& $entryPoint @entryArguments *>&1)
   } catch {
     $failure = $_
   }
@@ -63,6 +65,7 @@ try {
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
 
+  if (!$HttpsStatusOnly) {
   # Configure is delegated with the entered inputs and the same deployment paths.
   $configure = Invoke-ManageFixture @("1", "ra.example.test", "203.0.113.9", "0")
   Assert-ManageFixture ($null -eq $configure.Failure) "The configure menu action failed unexpectedly: $($configure.Failure.Exception.Message)"
@@ -83,20 +86,49 @@ try {
   Write-Host "PASS existing .env is neither overwritten nor exposed"
 
   # The menu dispatches the ordinary operational choices with one consistent path pair.
-  $menu = Invoke-ManageFixture @("2", "3", "4", "5", "0")
+  $menu = Invoke-ManageFixture @("2", "3", "4", "", "5", "0")
   Assert-ManageFixture ($null -eq $menu.Failure) "The operational menu dispatch failed unexpectedly: $($menu.Failure.Exception.Message)"
   Assert-ManageFixture (($menu.Calls.script -join ",") -ceq "verify-deploy-config,start-self-hosted,status-self-hosted,logs-self-hosted") "The menu did not dispatch Validate, Start, Status, and Logs in selection order."
   foreach ($call in $menu.Calls) {
     Assert-ManageFixture ($call.arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $call.arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "$($call.script) did not receive the selected EnvFile and ComposeFile."
   }
+  $statusCall = @($menu.Calls | Where-Object script -CEQ "status-self-hosted")[0]
+  Assert-ManageFixture ($statusCall.arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Skipping the optional HTTPS endpoint still forwarded HealthCheckUrl."
+  Assert-ManageFixture ($menu.RemainingResponses -eq 0) "The menu did not consume exactly one optional HTTPS endpoint response."
   Write-Host "PASS menu dispatches validate, start, status, and logs"
+  }
 
+  $healthCheckUrl = "https://ra.example.test/healthz"
+  $httpsStatus = Invoke-ManageFixture @("4", $healthCheckUrl, "0")
+  Assert-ManageFixture ($null -eq $httpsStatus.Failure) "The HTTPS status action failed unexpectedly: $($httpsStatus.Failure.Exception.Message)"
+  Assert-ManageFixture ($httpsStatus.Calls.Count -eq 1 -and $httpsStatus.Calls[0].script -ceq "status-self-hosted") "HTTPS status did not delegate exactly once to the existing status command."
+  Assert-ManageFixture ($httpsStatus.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $httpsStatus.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "HTTPS status changed the selected deployment paths."
+  Assert-ManageFixture ($httpsStatus.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "HTTPS status did not forward the entered health endpoint."
+  Assert-ManageFixture ($httpsStatus.RemainingResponses -eq 0) "HTTPS status did not consume its menu selection, endpoint response, and exit selection."
+  Write-Host "PASS menu status forwards the optional HTTPS endpoint with the selected deployment paths"
+
+  $directStatus = Invoke-ManageFixture @() "Status"
+  Assert-ManageFixture ($null -eq $directStatus.Failure) "Direct status without a health endpoint should not prompt: $($directStatus.Failure.Exception.Message)"
+  Assert-ManageFixture ($directStatus.Calls.Count -eq 1 -and $directStatus.Calls[0].script -ceq "status-self-hosted") "Direct status did not delegate exactly once to the existing status command."
+  Assert-ManageFixture ($directStatus.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $directStatus.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct status changed the selected deployment paths."
+  Assert-ManageFixture ($directStatus.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Direct status without an endpoint forwarded HealthCheckUrl."
+  Write-Host "PASS direct status without an endpoint remains noninteractive"
+
+  $explicitStatus = Invoke-ManageFixture @() "Status" $healthCheckUrl
+  Assert-ManageFixture ($null -eq $explicitStatus.Failure) "Direct status with a health endpoint should not prompt: $($explicitStatus.Failure.Exception.Message)"
+  Assert-ManageFixture ($explicitStatus.Calls.Count -eq 1 -and $explicitStatus.Calls[0].script -ceq "status-self-hosted") "Direct HTTPS status did not delegate exactly once to the existing status command."
+  Assert-ManageFixture ($explicitStatus.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $explicitStatus.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct HTTPS status changed the selected deployment paths."
+  Assert-ManageFixture ($explicitStatus.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Direct HTTPS status did not forward the explicit health endpoint."
+  Write-Host "PASS direct status forwards an explicit HTTPS endpoint without prompting"
+
+  if (!$HttpsStatusOnly) {
   # Declining the explicit STOP confirmation must not delegate the stop command.
   $cancelStop = Invoke-ManageFixture @("NO") "Stop"
   Assert-ManageFixture ($null -eq $cancelStop.Failure) "Cancelling stop should return normally: $($cancelStop.Failure.Exception.Message)"
   Assert-ManageFixture ($cancelStop.Calls.Count -eq 0) "Cancelling stop invoked a script; no Docker-capable command should run."
   Assert-ManageFixture ($cancelStop.RemainingResponses -eq 0) "Stop cancellation did not consume exactly one confirmation."
   Write-Host "PASS cancelled stop delegates no service-changing command"
+  }
 } finally {
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $priorCallLog, "Process")
   if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }

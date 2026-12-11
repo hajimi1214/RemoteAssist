@@ -4,6 +4,7 @@ param(
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
+  [string]$HealthCheckUrl = "",
   [scriptblock]$CommandInvoker,
   [scriptblock]$InputProvider
 )
@@ -71,7 +72,13 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Invoke-ManageSelfHostedScript "start-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
     "Status" {
-      Invoke-ManageSelfHostedScript "status-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      $selectedHealthCheckUrl = $HealthCheckUrl
+      if ($Action -eq "Menu" -and [string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) {
+        $selectedHealthCheckUrl = Read-ManageInput "Optional HTTPS /healthz URL (press Enter to skip)"
+      }
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $arguments.HealthCheckUrl = $selectedHealthCheckUrl }
+      Invoke-ManageSelfHostedScript "status-self-hosted" $arguments
     }
     "Logs" {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }

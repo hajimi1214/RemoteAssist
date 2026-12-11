@@ -24,6 +24,8 @@ The menu offers **Configure**, **Validate**, **Start**, **Status**, **Logs**, an
 
 On Windows, **Validate** checks that `.env` is restricted to the current user before calling Docker Compose. **Start** revalidates configuration, orders database initialization and migrations, then waits for container health checks; use it after Docker Desktop reports a running Engine. A healthy container reports service health only. It does not prove that another computer can sign in, establish a P2P path, allocate a TURN relay, or send media.
 
+**Status** also offers an optional HTTPS health URL, such as `https://assist.example.com/healthz`. Leave it empty to inspect containers only. Once DNS and the certificate are ready, enter the URL to include a request with normal TLS certificate validation. For repeated use, pass `-HealthCheckUrl` when opening the menu or running `-Action Status`.
+
 Choose **Logs** to inspect the deployment. The helper redacts common credential fields, but review output before sharing it. The menu's **Stop** action warns that active sessions will be interrupted and requires you to type `STOP`; cancelling makes no service changes. Stopping leaves the PostgreSQL data volume in place.
 
 The underlying wrappers remain available for automation:
