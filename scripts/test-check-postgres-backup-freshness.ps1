@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$RejectedCandidatesOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -105,7 +105,7 @@ function Read-FreshnessJson($Result, [string]$CaseName) {
     throw "${CaseName}: checker did not emit one valid JSON document: $($Result.Stdout)"
   }
   $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-  Assert-FreshnessFixture (($properties -join ",") -ceq "backupAgeHours,error,healthy,lastBackupUtc,maxAgeHours,status,validBackupCount") "${CaseName}: unexpected JSON fields."
+  Assert-FreshnessFixture (($properties -join ",") -ceq "backupAgeHours,error,healthy,lastBackupUtc,maxAgeHours,rejectedBackupCount,status,validBackupCount,warning") "${CaseName}: unexpected JSON fields."
   return $document
 }
 
@@ -116,15 +116,28 @@ function Convert-FreshnessTimestamp([object]$Value) {
   return [string]$Value
 }
 
-function Assert-FreshnessResult($Result, [string]$CaseName, [string]$ExpectedStatus, [bool]$ExpectedHealthy, [string]$ExpectedError, [int]$ExpectedValidCount) {
+function Assert-FreshnessResult($Result, [string]$CaseName, [string]$ExpectedStatus, [bool]$ExpectedHealthy, [string]$ExpectedError, [int]$ExpectedValidCount, [int]$ExpectedRejectedCount = 0) {
   $document = Read-FreshnessJson $Result $CaseName
   $expectedExit = if ($ExpectedHealthy) { 0 } else { 1 }
   Assert-FreshnessFixture ($Result.ExitCode -eq $expectedExit) "${CaseName}: expected exit $expectedExit, got $($Result.ExitCode), output=$($Result.Stdout)"
   $errorMatches = if ([string]::IsNullOrEmpty($ExpectedError)) { $null -eq $document.error } else { $document.error -ceq $ExpectedError }
+  $expectedWarning = if ($ExpectedRejectedCount -gt 0) { "backup_candidates_rejected" } else { $null }
+  $warningMatches = if ($null -eq $expectedWarning) { $null -eq $document.warning } else { $document.warning -ceq $expectedWarning }
   Assert-FreshnessFixture ($document.status -ceq $ExpectedStatus -and $document.healthy -eq $ExpectedHealthy -and
-    $document.maxAgeHours -eq 24 -and $errorMatches -and
+    $document.maxAgeHours -eq 24 -and $errorMatches -and $warningMatches -and
+    $document.rejectedBackupCount -eq $ExpectedRejectedCount -and
     $document.validBackupCount -eq $ExpectedValidCount) "${CaseName}: fixed status fields mismatch: $($Result.Stdout)"
   return $document
+}
+
+function Assert-FreshnessOutputRedacted($Result, [string]$CaseName, [string]$Directory, [string[]]$SensitiveValues) {
+  $output = [string]$Result.Stdout
+  Assert-FreshnessFixture (!$output.Contains($Directory)) "${CaseName}: output exposed the backup directory."
+  foreach ($value in $SensitiveValues) {
+    if (![string]::IsNullOrEmpty($value)) {
+      Assert-FreshnessFixture (!$output.Contains($value)) "${CaseName}: output exposed a backup filename or content marker."
+    }
+  }
 }
 
 try {
@@ -134,6 +147,72 @@ try {
   Assert-FreshnessFixture ($sourceText -notmatch '(?i)\b(New-Item|Remove-Item|Move-Item|Copy-Item|Set-Content|Add-Content|Out-File)\b') "Freshness checker contains a filesystem mutation command."
 
   $now = [DateTime]::UtcNow
+
+  if ($RejectedCandidatesOnly) {
+    $mixedRejectedDirectory = New-FreshnessDirectory "rejected-mixed"
+    $mixedValidArchive = Add-FreshnessArchive $mixedRejectedDirectory $now.AddHours(-2) "mixed-valid-private-marker"
+    $mixedInvalidArchive = Add-FreshnessArchive $mixedRejectedDirectory $now.AddHours(-1) "mixed-invalid-private-marker" -ChecksumMismatch
+    $orphanTimestamp = $now.AddHours(-1).ToString("yyyyMMddTHHmmssfffZ", [Globalization.CultureInfo]::InvariantCulture)
+    $orphanBaseName = "remoteassist-backup-$orphanTimestamp-$([Guid]::NewGuid().ToString('N')).dump"
+    $orphanSidecarName = "$orphanBaseName.sha256"
+    [System.IO.File]::WriteAllText((Join-Path $mixedRejectedDirectory $orphanSidecarName), ("0" * 64) + "`n", [System.Text.Encoding]::ASCII)
+    $customArchiveName = "custom-backup-private-marker.dump"
+    [System.IO.File]::WriteAllBytes((Join-Path $mixedRejectedDirectory $customArchiveName), [System.Text.Encoding]::ASCII.GetBytes("PGDMP custom-name-private-marker"))
+    [System.IO.File]::WriteAllText((Join-Path $mixedRejectedDirectory "notes-private-marker.txt"), "unrelated-private-marker")
+    $mixedRejectedBefore = @(Get-FreshnessDirectorySnapshot $mixedRejectedDirectory)
+    $mixedRejectedResult = Invoke-FreshnessChecker $mixedRejectedDirectory 24
+    $mixedRejectedDocument = Assert-FreshnessResult $mixedRejectedResult "valid and newer invalid candidates" "HEALTHY" $true $null 1 1
+    Assert-FreshnessOutputRedacted $mixedRejectedResult "valid and newer invalid candidates" $mixedRejectedDirectory @(
+      $mixedValidArchive.Name, $mixedInvalidArchive.Name, $orphanSidecarName, $customArchiveName,
+      "mixed-valid-private-marker", "mixed-invalid-private-marker", "unrelated-private-marker"
+    )
+    $mixedRejectedAfter = @(Get-FreshnessDirectorySnapshot $mixedRejectedDirectory)
+    Assert-FreshnessFixture (($mixedRejectedBefore -join "`n") -ceq ($mixedRejectedAfter -join "`n")) "Mixed rejected-candidate scan changed an input file."
+    Assert-FreshnessFixture ((Convert-FreshnessTimestamp $mixedRejectedDocument.lastBackupUtc) -ceq $mixedValidArchive.TimestampText) "Newer checksum-invalid candidate replaced the latest valid backup."
+    $passCount++
+    Write-Host "PASS a rejected newer default candidate warns while preserving healthy state and ignoring unrelated files"
+
+    $allValidDirectory = New-FreshnessDirectory "all-valid"
+    $allValidArchive = Add-FreshnessArchive $allValidDirectory $now.AddHours(-1) "all-valid-private-marker"
+    $allValidBefore = @(Get-FreshnessDirectorySnapshot $allValidDirectory)
+    $allValidResult = Invoke-FreshnessChecker $allValidDirectory 24
+    $null = Assert-FreshnessResult $allValidResult "all candidates valid" "HEALTHY" $true $null 1 0
+    Assert-FreshnessOutputRedacted $allValidResult "all candidates valid" $allValidDirectory @($allValidArchive.Name, "all-valid-private-marker")
+    $allValidAfter = @(Get-FreshnessDirectorySnapshot $allValidDirectory)
+    Assert-FreshnessFixture (($allValidBefore -join "`n") -ceq ($allValidAfter -join "`n")) "All-valid scan changed an input file."
+    $passCount++
+    Write-Host "PASS all valid candidates return zero rejected and no warning"
+
+    $onlyInvalidDirectory = New-FreshnessDirectory "only-invalid"
+    $onlyInvalidArchive = Add-FreshnessArchive $onlyInvalidDirectory $now.AddHours(-1) "only-invalid-private-marker" -ChecksumMismatch
+    $onlyInvalidBefore = @(Get-FreshnessDirectorySnapshot $onlyInvalidDirectory)
+    $onlyInvalidResult = Invoke-FreshnessChecker $onlyInvalidDirectory 24
+    $onlyInvalidDocument = Assert-FreshnessResult $onlyInvalidResult "only invalid candidate" "ERROR" $false "no_valid_backups" 0 1
+    Assert-FreshnessFixture ($onlyInvalidDocument.lastBackupUtc -eq $null -and $onlyInvalidDocument.backupAgeHours -eq $null) "Only-invalid result reported a usable backup timestamp or age."
+    Assert-FreshnessOutputRedacted $onlyInvalidResult "only invalid candidate" $onlyInvalidDirectory @($onlyInvalidArchive.Name, "only-invalid-private-marker")
+    $onlyInvalidAfter = @(Get-FreshnessDirectorySnapshot $onlyInvalidDirectory)
+    Assert-FreshnessFixture (($onlyInvalidBefore -join "`n") -ceq ($onlyInvalidAfter -join "`n")) "Only-invalid scan changed an input file."
+    $passCount++
+    Write-Host "PASS only invalid candidates retain no_valid_backups and report the rejected count"
+
+    $futureCandidateDirectory = New-FreshnessDirectory "future-candidate"
+    $futureTimestamp = Add-FreshnessArchive $futureCandidateDirectory $now.AddHours(1) "future-valid-private-marker"
+    $currentTimestamp = Add-FreshnessArchive $futureCandidateDirectory $now.AddHours(-1) "current-valid-private-marker"
+    $futureCandidateBefore = @(Get-FreshnessDirectorySnapshot $futureCandidateDirectory)
+    $futureCandidateResult = Invoke-FreshnessChecker $futureCandidateDirectory 24
+    $futureCandidateDocument = Assert-FreshnessResult $futureCandidateResult "future timestamp is not rejected" "HEALTHY" $true $null 2 0
+    Assert-FreshnessOutputRedacted $futureCandidateResult "future timestamp is not rejected" $futureCandidateDirectory @(
+      $futureTimestamp.Name, $currentTimestamp.Name, "future-valid-private-marker", "current-valid-private-marker"
+    )
+    $futureCandidateAfter = @(Get-FreshnessDirectorySnapshot $futureCandidateDirectory)
+    Assert-FreshnessFixture (($futureCandidateBefore -join "`n") -ceq ($futureCandidateAfter -join "`n")) "Future-candidate scan changed an input file."
+    Assert-FreshnessFixture ((Convert-FreshnessTimestamp $futureCandidateDocument.lastBackupUtc) -ceq $currentTimestamp.TimestampText) "A future valid candidate changed existing timestamp selection."
+    $passCount++
+    Write-Host "PASS future valid candidate is not marked rejected and does not become the latest eligible backup"
+
+    Write-Host ("Freshness rejected-candidate fixture: {0} focused cases passed." -f $passCount)
+    return
+  }
 
   $freshDirectory = New-FreshnessDirectory "fresh"
   $freshArchive = Add-FreshnessArchive $freshDirectory $now.AddHours(-1) "fresh"
@@ -162,7 +241,7 @@ try {
   $mismatchArchive = Add-FreshnessArchive $mismatchDirectory $now.AddHours(-1) "newer-mismatch" -ChecksumMismatch
   $mismatchBefore = @(Get-FreshnessDirectorySnapshot $mismatchDirectory)
   $mismatchResult = Invoke-FreshnessChecker $mismatchDirectory 24
-  $mismatchDocument = Assert-FreshnessResult $mismatchResult "checksum-mismatch-only backup" "ERROR" $false "no_valid_backups" 0
+  $mismatchDocument = Assert-FreshnessResult $mismatchResult "checksum-mismatch-only backup" "ERROR" $false "no_valid_backups" 0 1
   $mismatchAfter = @(Get-FreshnessDirectorySnapshot $mismatchDirectory)
   Assert-FreshnessFixture (($mismatchBefore -join "`n") -ceq ($mismatchAfter -join "`n")) "Checksum-mismatch backup changed its input directory."
   Assert-FreshnessFixture ($mismatchDocument.lastBackupUtc -eq $null -and $mismatchDocument.backupAgeHours -eq $null) "No-valid-backup result reported a timestamp or age."
@@ -174,7 +253,7 @@ try {
   $newerMismatch = Add-FreshnessArchive $mixedDirectory $now.AddHours(-1) "newer-mismatch" -ChecksumMismatch
   $mixedBefore = @(Get-FreshnessDirectorySnapshot $mixedDirectory)
   $mixedResult = Invoke-FreshnessChecker $mixedDirectory 24
-  $mixedDocument = Assert-FreshnessResult $mixedResult "newer mismatch excluded" "STALE" $false "latest_backup_stale" 1
+  $mixedDocument = Assert-FreshnessResult $mixedResult "newer mismatch excluded" "STALE" $false "latest_backup_stale" 1 1
   $mixedAfter = @(Get-FreshnessDirectorySnapshot $mixedDirectory)
   Assert-FreshnessFixture (($mixedBefore -join "`n") -ceq ($mixedAfter -join "`n")) "Mixed backup directory changed its input files."
   $mixedTimestamp = Convert-FreshnessTimestamp $mixedDocument.lastBackupUtc

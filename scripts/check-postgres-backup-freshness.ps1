@@ -14,7 +14,9 @@ function Write-FreshnessResult(
   [object]$LastBackupUtc,
   [object]$BackupAgeHours,
   [int]$ValidBackupCount,
-  [object]$ErrorCode
+  [object]$ErrorCode,
+  [object]$RejectedBackupCount = 0,
+  [object]$Warning = $null
 ) {
   [ordered]@{
     status = $Status
@@ -23,6 +25,8 @@ function Write-FreshnessResult(
     backupAgeHours = $BackupAgeHours
     maxAgeHours = $MaxAgeHours
     validBackupCount = $ValidBackupCount
+    rejectedBackupCount = $RejectedBackupCount
+    warning = $Warning
     error = $ErrorCode
   } | ConvertTo-Json -Depth 3 -Compress | Write-Output
 }
@@ -50,6 +54,9 @@ if ($usesDefaultBackupDirectory) {
 $backupPattern = '\Aremoteassist-backup-(\d{8}T\d{9}Z)-[0-9a-f]{32}\.dump\z'
 $backupTimestampFormat = "yyyyMMdd'T'HHmmssfff'Z'"
 $validBackups = [System.Collections.Generic.List[object]]::new()
+$candidateBackupCount = 0
+$rejectedBackupCount = $null
+$rejectionWarning = $null
 $utcNow = [DateTime]::UtcNow
 
 try {
@@ -66,6 +73,7 @@ try {
   foreach ($entry in @(Get-ChildItem -LiteralPath $backupDirectory -Force -ErrorAction Stop)) {
     $nameMatch = [regex]::Match($entry.Name, $backupPattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
     if (!$nameMatch.Success) { continue }
+    $candidateBackupCount++
 
     $timestamp = [DateTime]::MinValue
     try {
@@ -133,20 +141,22 @@ try {
 
     $validBackups.Add([pscustomobject]@{ Timestamp = $timestamp })
   }
+  $rejectedBackupCount = $candidateBackupCount - $validBackups.Count
+  if ($rejectedBackupCount -gt 0) { $rejectionWarning = "backup_candidates_rejected" }
 } catch {
-  Write-FreshnessResult "ERROR" $false $null $null $validBackups.Count "backup_directory_unreadable"
+  Write-FreshnessResult "ERROR" $false $null $null $validBackups.Count "backup_directory_unreadable" $null $null
   exit 1
 }
 
 if ($validBackups.Count -eq 0) {
-  Write-FreshnessResult "ERROR" $false $null $null 0 "no_valid_backups"
+  Write-FreshnessResult "ERROR" $false $null $null 0 "no_valid_backups" $rejectedBackupCount $rejectionWarning
   exit 1
 }
 
 # A future filename timestamp is never allowed to make an otherwise old backup look fresh.
 $eligibleBackups = @($validBackups | Where-Object { $_.Timestamp -le $utcNow } | Sort-Object -Property Timestamp -Descending)
 if ($eligibleBackups.Count -eq 0) {
-  Write-FreshnessResult "ERROR" $false $null $null $validBackups.Count "future_backup_timestamp"
+  Write-FreshnessResult "ERROR" $false $null $null $validBackups.Count "future_backup_timestamp" $rejectedBackupCount $rejectionWarning
   exit 1
 }
 
@@ -155,8 +165,8 @@ $age = $utcNow - $latest
 $ageHours = [Math]::Round($age.TotalHours, 2)
 $lastBackupUtc = $latest.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
 if ($age.TotalHours -gt $MaxAgeHours) {
-  Write-FreshnessResult "STALE" $false $lastBackupUtc $ageHours $validBackups.Count "latest_backup_stale"
+  Write-FreshnessResult "STALE" $false $lastBackupUtc $ageHours $validBackups.Count "latest_backup_stale" $rejectedBackupCount $rejectionWarning
   exit 1
 }
 
-Write-FreshnessResult "HEALTHY" $true $lastBackupUtc $ageHours $validBackups.Count $null
+Write-FreshnessResult "HEALTHY" $true $lastBackupUtc $ageHours $validBackups.Count $null $rejectedBackupCount $rejectionWarning
