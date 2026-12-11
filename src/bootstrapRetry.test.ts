@@ -39,6 +39,13 @@ test("bootstrap retry policy retries network TypeErrors and server errors", () =
   assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(500, "server error")), true);
 });
 
+test("bootstrap retry policy retries temporary rate limits but rejects deterministic client failures", () => {
+  assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(429, "rate limited")), true);
+  for (const status of [400, 401, 403, 404, 409]) {
+    assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(status, "client error")), false, `HTTP ${status} must not retry`);
+  }
+});
+
 test("bootstrap retry policy does not retry auth, client, or generic errors", () => {
   assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(401, "unauthorized")), false);
   assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(400, "bad request")), false);

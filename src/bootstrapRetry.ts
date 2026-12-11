@@ -13,7 +13,7 @@ export function bootstrapRetryDelay(attempt: number): number | null {
 
 export function isRetryableBootstrapFailure(error: unknown): boolean {
   if (error instanceof SignalingHttpError) {
-    return error.status >= 500;
+    return error.status === 429 || error.status >= 500;
   }
   return error instanceof TypeError ||
     (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
