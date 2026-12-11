@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$TimeoutOnly)
+param([switch]$TimeoutOnly, [switch]$DockerTimeoutOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -23,6 +23,7 @@ $environmentNames = @(
   "REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT",
   "REMOTEASSIST_RESTART_SELF_HOSTED_INFO_EXIT",
   "REMOTEASSIST_RESTART_SELF_HOSTED_RESTART_EXIT",
+  "REMOTEASSIST_RESTART_SELF_HOSTED_HANG_PHASE",
   "REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_EXIT",
   "REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON",
   "REMOTEASSIST_RESTART_SELF_HOSTED_INFO_THROW",
@@ -52,7 +53,7 @@ function Read-RestartFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-RestartFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$RestartExit = 0, [int]$StatusExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [hashtable]$Parameters = @{}) {
+function Invoke-RestartFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$RestartExit = 0, [int]$StatusExit = 0, [string]$StatusJson = '[{"Service":"postgres","State":"running","Health":"healthy"},{"Service":"signaling","State":"running","Health":"healthy"},{"Service":"coturn","State":"running","Health":"healthy"},{"Service":"caddy","State":"running","Health":"healthy"}]', [switch]$InfoThrows, [string]$HangPhase = "", [hashtable]$Parameters = @{}) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT = [string]$VerifyExit
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_INFO_EXIT = [string]$InfoExit
@@ -60,12 +61,24 @@ function Invoke-RestartFixture([int]$VerifyExit = 0, [int]$InfoExit = 0, [int]$R
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_EXIT = [string]$StatusExit
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON = $StatusJson
   $env:REMOTEASSIST_RESTART_SELF_HOSTED_INFO_THROW = if ($InfoThrows) { "1" } else { "0" }
+  $env:REMOTEASSIST_RESTART_SELF_HOSTED_HANG_PHASE = $HangPhase
   $failure = $null
   $output = @()
+  $dockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
+  $priorPath = $env:PATH
+  if ($HangPhase) {
+    Remove-Item Function:\docker -ErrorAction SilentlyContinue
+    $env:PATH = $fixtureScripts + [System.IO.Path]::PathSeparator + $priorPath
+  }
   try {
     $output = @(& $fixtureScript @Parameters *>&1)
   } catch {
     $failure = $_
+  } finally {
+    if ($HangPhase) {
+      $env:PATH = $priorPath
+      if ($dockerFunction) { Set-Item Function:\docker -Value $dockerFunction.ScriptBlock }
+    }
   }
   return @{ Failure = $failure; Output = $output; Calls = @(Read-RestartFixtureCalls $logPath) }
 }
@@ -164,6 +177,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 public static class RemoteAssistRestartStatusDockerFixture
 {
@@ -180,8 +194,19 @@ public static class RemoteAssistRestartStatusDockerFixture
             if (index > 0) arguments.Append(',');
             arguments.Append(Quote(args[index]));
         }
-        var record = "{\"kind\":\"docker\",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
+        var record = "{\"kind\":\"docker\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"arguments\":[" + arguments + "]}" + Environment.NewLine;
         File.AppendAllText(Environment.GetEnvironmentVariable("REMOTEASSIST_RESTART_SELF_HOSTED_LOG"), record, new UTF8Encoding(false));
+        var hangPhase = Environment.GetEnvironmentVariable("REMOTEASSIST_RESTART_SELF_HOSTED_HANG_PHASE");
+        var isInfo = args.Length == 1 && args[0] == "info";
+        var isRestart = Array.IndexOf(args, "restart") >= 0;
+        if ((hangPhase == "info" && isInfo) || (hangPhase == "restart" && isRestart))
+        {
+            Console.WriteLine("SYNTHETIC_RESTART_TIMEOUT_STDOUT_SECRET_6bd2");
+            Console.Error.WriteLine("SYNTHETIC_RESTART_TIMEOUT_STDERR_SECRET_1f8a");
+            Thread.Sleep(60000);
+            return 0;
+        }
+        if (isInfo) return 0;
         if (Array.IndexOf(args, "ps") < 0) return 90;
         var output = Environment.GetEnvironmentVariable("REMOTEASSIST_RESTART_SELF_HOSTED_STATUS_JSON");
         if (!String.IsNullOrEmpty(output)) Console.WriteLine(output);
@@ -233,6 +258,40 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_RESTART_SELF_HOSTED_VERIFY_EXIT
   [System.IO.File]::WriteAllText($customCompose, "services: {}`n", [System.Text.UTF8Encoding]::new($false))
   $customEnvPath = [System.IO.Path]::GetFullPath($customEnv)
   $customComposePath = [System.IO.Path]::GetFullPath($customCompose)
+
+  if ($DockerTimeoutOnly) {
+    foreach ($case in @(
+      @{ Name = "Docker Engine timeout"; HangPhase = "info"; ExpectedCode = "docker_engine_query_timeout"; ExpectedCalls = 1 },
+      @{ Name = "Compose restart timeout"; HangPhase = "restart"; ExpectedCode = "compose_restart_timeout"; ExpectedCalls = 2 }
+    )) {
+      $timeoutParameters = @{ Service = @("caddy"); DockerTimeoutSeconds = 1 }
+      if ($case.HangPhase -eq "restart") {
+        $timeoutParameters.EnvFile = "deploy\operator deployment\custom.env"
+        $timeoutParameters.ComposeFile = "deploy\operator deployment\compose override.yml"
+        $timeoutParameters.ProjectName = "tenant_timeout"
+      }
+      $timeoutClock = [System.Diagnostics.Stopwatch]::StartNew()
+      $timeoutResult = Invoke-RestartFixture -HangPhase $case.HangPhase -Parameters $timeoutParameters
+      $timeoutClock.Stop()
+      Assert-RestartFixture ($null -ne $timeoutResult.Failure) "$($case.Name) was accepted."
+      $timeoutDiagnostic = $timeoutResult.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$timeoutResult.Output)
+      Assert-RestartFixture ($timeoutDiagnostic.Contains($case.ExpectedCode)) "$($case.Name) omitted fixed error code $($case.ExpectedCode): $timeoutDiagnostic"
+      Assert-RestartFixture (!$timeoutDiagnostic.Contains("SYNTHETIC_RESTART_TIMEOUT_STDOUT_SECRET_6bd2") -and !$timeoutDiagnostic.Contains("SYNTHETIC_RESTART_TIMEOUT_STDERR_SECRET_1f8a")) "$($case.Name) exposed Docker stdout/stderr."
+      Assert-RestartFixture ($timeoutClock.Elapsed.TotalSeconds -lt 8) "$($case.Name) exceeded its bounded process window ($($timeoutClock.Elapsed.TotalSeconds)s)."
+      $events = @(Read-RestartFixtureCalls $logPath | Where-Object kind -CEQ "docker")
+      Assert-RestartFixture ($events.Count -eq $case.ExpectedCalls) "$($case.Name) launched unexpected Docker follow-up commands: $($events.Count)."
+      Assert-EngineInfoCall @($events[0].arguments) $case.Name
+      if ($case.HangPhase -eq "restart") {
+        Assert-RestartCommand @($events[1].arguments) $customEnvPath $customComposePath @("caddy") $case.Name "tenant_timeout"
+      }
+      foreach ($event in $events) {
+        Assert-RestartFixture ($null -eq (Get-Process -Id ([int]$event.pid) -ErrorAction SilentlyContinue)) "$($case.Name) left Docker child process $($event.pid) alive."
+      }
+      Write-Host "PASS $($case.Name): bounded, redacted, and stopped before follow-up queries"
+    }
+    Write-Host "PASS 2 restart Docker timeout cases"
+    return
+  }
 
   if ($TimeoutOnly) {
     $mockDockerPath = Join-Path $fixtureScripts "docker.exe"

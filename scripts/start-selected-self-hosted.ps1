@@ -6,7 +6,9 @@ param(
   [string]$HealthCheckUrl = "",
   [string[]]$Service = @(),
   [ValidateRange(1, 300)]
-  [int]$HealthTimeoutSeconds = 60
+  [int]$HealthTimeoutSeconds = 60,
+  [ValidateRange(1, 300)]
+  [int]$DockerTimeoutSeconds = 15
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,7 +50,20 @@ $EnvFile = Resolve-RepoPath $EnvFile "deploy\.env"
 $ComposeFile = Resolve-RepoPath $ComposeFile "deploy\docker-compose.yml"
 if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw "Deployment env file not found: $EnvFile" }
 if (!(Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Docker Compose file not found: $ComposeFile" }
-if (!(Get-Command docker -ErrorAction SilentlyContinue)) { throw "Docker CLI was not found." }
+$dockerCommand = Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$dockerCommand) { throw "Docker CLI was not found." }
+$dockerPath = if ($dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application) { $dockerCommand.Source } else { $dockerCommand.Name }
+$useBoundedDockerProcess = $dockerCommand.CommandType -eq [System.Management.Automation.CommandTypes]::Application -and
+  [System.IO.Path]::GetExtension([string]$dockerPath).ToLowerInvariant() -notin @(".cmd", ".bat")
+
+function Invoke-SelectedDockerCommand([string[]]$Arguments) {
+  if ($useBoundedDockerProcess) {
+    return Invoke-BoundedDockerStatus $dockerPath $Arguments ($DockerTimeoutSeconds * 1000)
+  }
+  $output = @(& $dockerPath @Arguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+  $exitCode = $LASTEXITCODE
+  return [pscustomobject]@{ TimedOut = $false; ExitCode = $exitCode; Output = $output }
+}
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
 try {
@@ -64,14 +79,16 @@ if ($validationExitCode -ne 0) {
   throw "Deployment configuration validation failed. Correct the selected env and Compose files, then retry."
 }
 
-$dockerEngineAvailable = $false
+$engineResult = $null
 try {
-  docker info 1>$null 2>$null
-  $dockerEngineAvailable = $LASTEXITCODE -eq 0
+  $engineResult = Invoke-SelectedDockerCommand @("info")
 } catch {
-  $dockerEngineAvailable = $false
+  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
-if (!$dockerEngineAvailable) {
+if ($engineResult.TimedOut) {
+  throw "Docker Engine preflight timed out (docker_engine_query_timeout). Start Docker Desktop or check the active Docker context, then retry."
+}
+if ($engineResult.ExitCode -ne 0) {
   throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
 }
 
@@ -80,12 +97,14 @@ if ($projectNameSpecified) { $composePrefix += @("--project-name", $ProjectName)
 $composePrefix += @("--env-file", $EnvFile, "-f", $ComposeFile)
 $composeArguments = $composePrefix + @("start") + $selectedServices
 try {
-  $null = @(docker @composeArguments 2>&1)
+  $composeResult = Invoke-SelectedDockerCommand $composeArguments
 } catch {
   throw "Docker Compose start could not be invoked. Check Docker Compose access and retry."
 }
-$exitCode = $LASTEXITCODE
-if ($exitCode -ne 0) { throw "Docker Compose start failed (exit $exitCode). Confirm that the selected containers already exist, then retry." }
+if ($composeResult.TimedOut) {
+  throw "Docker Compose start timed out (compose_start_timeout). The selected containers may already be starting; no services were stopped or rolled back."
+}
+if ($composeResult.ExitCode -ne 0) { throw "Docker Compose start failed (exit $($composeResult.ExitCode)). Confirm that the selected containers already exist, then retry." }
 
 Wait-SelfHostedServicesHealthy -Action "Start" -DockerArguments $composePrefix -SelectedServices $selectedServices -TimeoutSeconds $HealthTimeoutSeconds
 
