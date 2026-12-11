@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthResult, SignalingClient } from "./signaling";
 import { BrandMark, ButtonSpinner, Icon, StatusMessage } from "./ui";
 import { ModalFrame } from "./workspaceChrome";
-import { friendlyError } from "./ux";
+import { authDialogErrorMessage } from "./authErrorMessage";
 import { FloatingField, PasswordStrength, PasswordVisibility } from "./forms";
 import { validateAuth, validateAuthField } from "./formRules";
 import type { AuthErrors, AuthField } from "./formRules";
@@ -56,7 +56,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
       const result = mode === "signin" ? await signaling.login(form.login.trim(), form.password, controller.signal) : await signaling.register(form.username.trim(), form.email.trim(), form.password, controller.signal);
       if (!active.current || controller.signal.aborted) { void signaling.logout(result.refreshToken).catch(() => undefined); return; }
       await onAuth(result, remember);
-    } catch (err) { if (active.current && !controller.signal.aborted) onError(friendlyError(err)); } finally { if (active.current) setBusy(false); }
+    } catch (err) { if (active.current && !controller.signal.aborted) onError(authDialogErrorMessage(mode, err)); } finally { if (active.current) setBusy(false); }
   }
   function changeMode() { onError(""); setFieldErrors({}); setRegisterStep(0); setShowPassword(false); setFocusField(mode === "signin" ? "username" : "login"); setForm({...form,password:"",confirm:""}); onMode(mode === "signin" ? "register" : "signin"); }
   const passwordStep = mode === "signin" || registerStep === 1;
