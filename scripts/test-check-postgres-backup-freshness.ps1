@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [switch]$RejectedCandidatesOnly,
-  [switch]$ContentsOnly
+  [switch]$ContentsOnly,
+  [switch]$LockOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -169,6 +170,60 @@ try {
   Assert-FreshnessFixture ($sourceText -notmatch '(?i)\b(New-Item|Remove-Item|Move-Item|Copy-Item|Set-Content|Add-Content|Out-File)\b') "Freshness checker contains a filesystem mutation command."
 
   $now = [DateTime]::UtcNow
+
+  if ($LockOnly) {
+    $unlockedDirectory = New-FreshnessDirectory "unlocked-backup"
+    $unlockedArchive = Add-FreshnessArchive $unlockedDirectory $now.AddHours(-1) "unlocked-private-marker"
+    $unlockedMarkerPath = Join-Path $unlockedDirectory ".$($unlockedArchive.Name).lock"
+    $absentMarkerBefore = @(Get-FreshnessDirectorySnapshot $unlockedDirectory)
+    $absentMarkerResult = Invoke-FreshnessChecker $unlockedDirectory 24
+    $null = Assert-FreshnessResult $absentMarkerResult "backup without lock marker" "HEALTHY" $true $null 1 0
+    Assert-FreshnessFixture (!(Test-Path -LiteralPath $unlockedMarkerPath)) "Freshness scan created a lock marker for a legacy backup."
+    $absentMarkerAfter = @(Get-FreshnessDirectorySnapshot $unlockedDirectory)
+    Assert-FreshnessFixture (($absentMarkerBefore -join "`n") -ceq ($absentMarkerAfter -join "`n")) "Scanning a backup without a lock marker changed its input files."
+    $passCount++
+    Write-Host "PASS backup without lock marker remains valid and no marker is created"
+
+    [System.IO.File]::WriteAllBytes($unlockedMarkerPath, [byte[]]@())
+    $unlockedBefore = @(Get-FreshnessDirectorySnapshot $unlockedDirectory)
+    $unlockedResult = Invoke-FreshnessChecker $unlockedDirectory 24
+    $null = Assert-FreshnessResult $unlockedResult "backup with unlocked marker" "HEALTHY" $true $null 1 0
+    $unlockedAfter = @(Get-FreshnessDirectorySnapshot $unlockedDirectory)
+    Assert-FreshnessFixture (($unlockedBefore -join "`n") -ceq ($unlockedAfter -join "`n")) "Scanning a backup with an unlocked marker changed its archive, sidecar or marker."
+    $passCount++
+    Write-Host "PASS existing unlocked marker permits validation and remains unchanged"
+
+    $lockedDirectory = New-FreshnessDirectory "locked-backup"
+    $olderArchive = Add-FreshnessArchive $lockedDirectory $now.AddHours(-2) "older-valid-private-marker"
+    $lockedArchive = Add-FreshnessArchive $lockedDirectory $now.AddHours(-1) "locked-newer-private-marker"
+    $lockedMarkerPath = Join-Path $lockedDirectory ".$($lockedArchive.Name).lock"
+    [System.IO.File]::WriteAllBytes($lockedMarkerPath, [byte[]]@())
+    $lockedBefore = @(Get-FreshnessDirectorySnapshot $lockedDirectory)
+    $markerHandle = $null
+    $archiveHandle = $null
+    $sidecarHandle = $null
+    try {
+      $markerHandle = [System.IO.File]::Open($lockedMarkerPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $archiveHandle = [System.IO.File]::Open($lockedArchive.Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $sidecarHandle = [System.IO.File]::Open("$($lockedArchive.Path).sha256", [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $lockedResult = Invoke-FreshnessChecker $lockedDirectory 24
+      $lockedDocument = Assert-FreshnessResult $lockedResult "newest backup locked" "HEALTHY" $true $null 1 0
+      Assert-FreshnessFixture ((Convert-FreshnessTimestamp $lockedDocument.lastBackupUtc) -ceq $olderArchive.TimestampText) "A locked newest candidate replaced the latest available valid backup."
+      Assert-FreshnessOutputRedacted $lockedResult "newest backup locked" $lockedDirectory @(
+        $olderArchive.Name, $lockedArchive.Name, "older-valid-private-marker", "locked-newer-private-marker"
+      )
+    } finally {
+      if ($sidecarHandle) { $sidecarHandle.Dispose() }
+      if ($archiveHandle) { $archiveHandle.Dispose() }
+      if ($markerHandle) { $markerHandle.Dispose() }
+    }
+    $lockedAfter = @(Get-FreshnessDirectorySnapshot $lockedDirectory)
+    Assert-FreshnessFixture (($lockedBefore -join "`n") -ceq ($lockedAfter -join "`n")) "Skipping a locked candidate changed its archive, sidecar or marker."
+    $passCount++
+    Write-Host "PASS held exclusive marker skips the newest candidate without rejection and selects the older valid backup"
+    Write-Host ("Freshness lock fixture: {0} focused cases passed." -f $passCount)
+    return
+  }
 
   if ($ContentsOnly) {
     $contentsDirectory = New-FreshnessDirectory "contents"

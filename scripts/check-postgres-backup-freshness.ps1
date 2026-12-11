@@ -35,6 +35,21 @@ function Write-FreshnessResult(
   $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
 }
 
+function Test-BackupLockSharingViolation([object]$ErrorRecord) {
+  $exception = $ErrorRecord.Exception
+  while ($null -ne $exception) {
+    if ($exception -is [System.IO.IOException]) {
+      $nativeErrorCode = $exception.HResult -band 0xffff
+      if ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        return $nativeErrorCode -in @(32, 33)
+      }
+      return $nativeErrorCode -eq 11
+    }
+    $exception = $exception.InnerException
+  }
+  return $false
+}
+
 if ($MaxAgeHours -lt 1 -or $MaxAgeHours -gt 8760) {
   Write-FreshnessResult "ERROR" $false $null $null 0 "invalid_max_age_hours"
   exit 1
@@ -93,6 +108,36 @@ try {
 
     $archivePath = Join-Path $backupDirectory $entry.Name
     $sidecarPath = "$archivePath.sha256"
+    $backupLockPath = Join-Path $backupDirectory ".$($entry.Name).lock"
+    $backupLockStream = $null
+    try {
+      $backupLockAttributes = $null
+      try {
+        $backupLockAttributes = [System.IO.File]::GetAttributes($backupLockPath)
+      } catch [System.IO.FileNotFoundException] {
+      } catch [System.IO.DirectoryNotFoundException] {
+      } catch {
+        continue
+      }
+      if ($null -ne $backupLockAttributes) {
+        if (($backupLockAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
+            ($backupLockAttributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        try {
+          $backupLockStream = [System.IO.File]::Open(
+            $backupLockPath,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::None
+          )
+        } catch [System.IO.FileNotFoundException] {
+        } catch [System.IO.DirectoryNotFoundException] {
+        } catch {
+          # A backup being published is not a rejected or corrupt candidate.
+          if (Test-BackupLockSharingViolation $_) { $candidateBackupCount-- }
+          continue
+        }
+      }
+
     $archiveStream = $null
     $hasher = $null
     try {
@@ -144,6 +189,9 @@ try {
     }
 
     $validBackups.Add([pscustomobject]@{ Timestamp = $timestamp; ArchivePath = $archivePath })
+    } finally {
+      if ($null -ne $backupLockStream) { $backupLockStream.Dispose() }
+    }
   }
   $rejectedBackupCount = $candidateBackupCount - $validBackups.Count
   if ($rejectedBackupCount -gt 0) { $rejectionWarning = "backup_candidates_rejected" }
