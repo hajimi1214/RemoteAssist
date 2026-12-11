@@ -2,6 +2,16 @@ type HealthResult = { address: string; ok: boolean; message: string; checkedAt: 
 
 export const SERVICE_HEALTH_RESULT_TTL_MS = 30_000;
 
+export function isServiceHealthCheckFresh(
+  result: { address: string; checkedAt: number } | null,
+  currentAddress: string,
+  now = Date.now(),
+): boolean {
+  if (!result || result.address !== currentAddress || !Number.isFinite(result.checkedAt) || !Number.isFinite(now)) return false;
+  const age = now - result.checkedAt;
+  return age >= 0 && age <= SERVICE_HEALTH_RESULT_TTL_MS;
+}
+
 export function serviceHealthCheckStatus({
   userPresent,
   serviceStatus,

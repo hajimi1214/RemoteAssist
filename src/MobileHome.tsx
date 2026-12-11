@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { androidClient } from "./platform";
 import type { SignalingClient } from "./signaling";
@@ -6,6 +6,7 @@ import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
+import { isServiceHealthCheckFresh, SERVICE_HEALTH_RESULT_TTL_MS } from "./serviceHealthCheckStatus";
 import { readSavedServerAddresses, removeSavedServerAddress, setSavedServerAddressName } from "./serverAddressStorage";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
@@ -27,7 +28,7 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
 }
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
-  const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string;elapsedMs?:number}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);
+  const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string;elapsedMs?:number}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);const [testedAt,setTestedAt]=useState<number|null>(null);
   const [savedAddresses, setSavedAddresses] = useState(() => {
     try { return readSavedServerAddresses(window.localStorage); } catch { return []; }
   });
@@ -60,7 +61,17 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
   try { normalizedCandidate = normalizeServerAddress(url); } catch { /* Invalid input remains available for correction. */ }
   const currentAddress = readServiceAddress(signaling).address;
   const sameAsCurrent = normalizedCandidate !== null && isSameServerAddress(normalizedCandidate, currentAddress);
-  const candidateTested = normalizedCandidate !== null && testedAddress === normalizedCandidate;
+  const candidateTested = normalizedCandidate !== null && testedAt !== null && isServiceHealthCheckFresh({ address: testedAddress ?? "", checkedAt: testedAt }, normalizedCandidate);
+
+  useEffect(() => {
+    if (testedAt === null) return;
+    const timeout = window.setTimeout(() => {
+      setTestedAddress(null);
+      setTestedAt(null);
+      setTestResult({ ok: false, message: "健康检查已超过 30 秒有效期，请重新测试后再保存。" });
+    }, Math.max(0, testedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1 - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [testedAt]);
   async function testConnection() {
     if (busy || testing) return;
     let candidate: string;
@@ -74,14 +85,18 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     setError("");
     setTestResult(null);
     setTestedAddress(null);
+    setTestedAt(null);
     setTesting(true);
     try {
       const measuredMs = await signaling.testServerHealth(candidate);
       const elapsedMs = Number.isFinite(measuredMs) ? Math.max(0, Math.round(measuredMs)) : undefined;
+      const checkedAt = Date.now();
       setTestedAddress(candidate);
+      setTestedAt(checkedAt);
       setTestResult({ ok: true, elapsedMs, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
     } catch (checkError: unknown) {
       setTestedAddress(null);
+      setTestedAt(null);
       setTestResult({ ok: false, message: serviceHealthCheckMessage(checkError) });
     } finally {
       setTesting(false);
@@ -140,8 +155,10 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       setTestResult({ ok: true, message: "这是当前服务地址，无需切换、退出登录或重新加载。" });
       return;
     }
-    if (testedAddress !== next) {
-      setTestResult({ ok: false, message: "请先成功测试当前服务地址，再保存并切换。" });
+    if (!isServiceHealthCheckFresh(testedAddress && testedAt !== null ? { address: testedAddress, checkedAt: testedAt } : null, next)) {
+      setTestedAddress(null);
+      setTestedAt(null);
+      setTestResult({ ok: false, message: "请先测试当前服务地址；成功的健康检查仅在 30 秒内可用于切换。" });
       return;
     }
 
@@ -157,7 +174,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
       {savedAddresses.length > 0 && <>
-        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);setHistoryError("");const saved=savedAddresses.find(item=>item.address===address);setSelectedSavedName(saved&&saved.name!==saved.address?saved.name:"");if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
+        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);setHistoryError("");const saved=savedAddresses.find(item=>item.address===address);setSelectedSavedName(saved&&saved.name!==saved.address?saved.name:"");if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);setTestedAt(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
         {selectedSavedAddress&&<>
           <FloatingField label="服务名称（仅保存在本机）" help="最多 32 个字符；留空则用地址显示。名称不会发送到服务器。" value={selectedSavedName} onChange={event=>{setSelectedSavedName(event.target.value);setHistoryError("");}} autoComplete="off" disabled={busy||testing}/>
           <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={saveSelectedAddressName}>保存名称</button>
@@ -165,7 +182,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
         <button type="button" className="secondary-action wide-action" disabled={busy||testing||!selectedSavedAddress} onClick={removeSelectedAddress}>移除历史地址</button>
         {historyError&&<p className="field-hint" role="alert" aria-live="assertive">{historyError}</p>}
       </>}
-      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setSelectedSavedName("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
+      <FloatingField label="服务地址" help={transportHelp} value={url} onChange={event=>{setSelectedSavedAddress("");setSelectedSavedName("");setService({address:event.target.value,profile:classifyServiceAddress(event.target.value)});setError("");setTestResult(null);setTestedAddress(null);setTestedAt(null);}} type="url" autoCapitalize="none" spellCheck={false} autoComplete="url" data-initial-focus required error={error} disabled={busy||testing}/>
       {sameAsCurrent&&<p className="field-hint" role="status" aria-live="polite">当前服务地址已生效，无需切换或重新加载。</p>}
       {testing&&<p className="field-hint" role="status" aria-live="polite">正在检查候选服务…</p>}
       {testResult&&<p className="field-hint" role={testResult.ok?"status":"alert"} aria-live={testResult.ok?"polite":"assertive"}>{testResult.message}{testResult.elapsedMs!==undefined&&<> /healthz 健康检查耗时 {testResult.elapsedMs} ms（仅表示服务健康响应时间，不代表远程桌面或输入时延）。</>}</p>}
