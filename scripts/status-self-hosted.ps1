@@ -7,6 +7,7 @@ param(
   [ValidateRange(1, 300)]
   [int]$QueryTimeoutSeconds = 15,
   [switch]$RequireHealthy,
+  [switch]$IncludeUptime,
   [switch]$Json
 )
 
@@ -179,6 +180,8 @@ if (![string]::IsNullOrWhiteSpace($composeOutput)) {
       ExitCode = if ($exitCodeProperty -and $null -ne $exitCodeProperty.Value) { [int]$exitCodeProperty.Value } else { $null }
       RestartCount = $null
       OomKilled = $null
+      StartedAtUtc = $null
+      UptimeSeconds = $null
     }
   }
 }
@@ -186,11 +189,15 @@ $statusFailureCode = "status_check_failed"
 
 $restartCountById = @{}
 $oomKilledById = @{}
+$startedAtUtcById = @{}
+$uptimeSecondsById = @{}
 $inspectIds = @($containers | Where-Object { $_.Id -match '\A[0-9a-fA-F]{12,64}\z' } | ForEach-Object { $_.Id } | Select-Object -Unique)
 if ($inspectIds.Count -gt 0) {
   $inspectSucceeded = $false
   $inspectLines = @()
-  $inspectArguments = @("inspect", "--type=container", "--format", "{{json .RestartCount}}|{{json .State.OOMKilled}}") + @($inspectIds)
+  $inspectFormat = "{{json .RestartCount}}|{{json .State.OOMKilled}}"
+  if ($IncludeUptime) { $inspectFormat += "|{{json .State.StartedAt}}" }
+  $inspectArguments = @("inspect", "--type=container", "--format", $inspectFormat) + @($inspectIds)
   $statusFailureCode = "compose_inspect_query_timeout"
   $remainingMilliseconds = [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
   if ($remainingMilliseconds -le 0) {
@@ -218,7 +225,11 @@ if ($inspectIds.Count -gt 0) {
     $inspectLines = @($inspectLines | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
     if ($inspectLines.Count -eq $inspectIds.Count) {
       for ($index = 0; $index -lt $inspectIds.Count; $index++) {
-        $inspectFields = [string]$inspectLines[$index] -split '\|', 2
+        $inspectFields = if ($IncludeUptime) {
+          [string]$inspectLines[$index] -split '\|', 3
+        } else {
+          [string]$inspectLines[$index] -split '\|', 2
+        }
         $restartCount = [long]0
         if ($inspectFields.Count -ge 1 -and [long]::TryParse([string]$inspectFields[0], [System.Globalization.NumberStyles]::Integer,
             [System.Globalization.CultureInfo]::InvariantCulture, [ref]$restartCount) -and $restartCount -ge 0) {
@@ -227,6 +238,26 @@ if ($inspectIds.Count -gt 0) {
         $oomKilled = $false
         if ($inspectFields.Count -ge 2 -and [bool]::TryParse([string]$inspectFields[1], [ref]$oomKilled)) {
           $oomKilledById[$inspectIds[$index]] = $oomKilled
+        }
+        if ($IncludeUptime -and $inspectFields.Count -ge 3) {
+          $startedAtJson = [string]$inspectFields[2]
+          $startedAtText = if ($startedAtJson.Length -ge 2 -and $startedAtJson[0] -ceq '"' -and
+              $startedAtJson[$startedAtJson.Length - 1] -ceq '"') {
+            $startedAtJson.Substring(1, $startedAtJson.Length - 2)
+          } else { $null }
+          $container = @($containers | Where-Object { $_.Id -ceq $inspectIds[$index] } | Select-Object -First 1)
+          $startedAt = [DateTimeOffset]::MinValue
+          if ($container.Count -eq 1 -and ([string]$container[0].State).Trim() -ieq "running" -and
+              $startedAtText -is [string] -and $startedAtText -match '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z' -and
+              [DateTimeOffset]::TryParse([string]$startedAtText, [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$startedAt)) {
+            $startedAt = $startedAt.ToUniversalTime()
+            $uptime = ([DateTimeOffset]::UtcNow - $startedAt).TotalSeconds
+            if ($startedAt.Year -gt 1 -and $uptime -ge 0 -and ![double]::IsNaN($uptime) -and ![double]::IsInfinity($uptime)) {
+              $startedAtUtcById[$inspectIds[$index]] = $startedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+              $uptimeSecondsById[$inspectIds[$index]] = [long][Math]::Floor($uptime)
+            }
+          }
         }
       }
     }
@@ -240,6 +271,10 @@ foreach ($container in $containers) {
   }
   if ($oomKilledById.ContainsKey($container.Id)) {
     $container.OomKilled = [bool]$oomKilledById[$container.Id]
+  }
+  if ($startedAtUtcById.ContainsKey($container.Id)) {
+    $container.StartedAtUtc = [string]$startedAtUtcById[$container.Id]
+    $container.UptimeSeconds = [long]$uptimeSecondsById[$container.Id]
   }
 }
 
@@ -267,6 +302,10 @@ foreach ($service in $expectedServices) {
     if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
     $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
     $serviceResult.oomKilled = if ($null -ne $instance.OomKilled) { [bool]$instance.OomKilled } else { $null }
+    if ($IncludeUptime) {
+      $serviceResult.startedAtUtc = $instance.StartedAtUtc
+      $serviceResult.uptimeSeconds = if ($null -ne $instance.UptimeSeconds) { [long]$instance.UptimeSeconds } else { $null }
+    }
     $serviceResults += [pscustomobject]$serviceResult
     if ($state -ceq "running" -and $null -ne $instance.RestartCount -and
         [long]$instance.RestartCount -ge $containerRestartWarningCount) {
@@ -286,7 +325,12 @@ foreach ($service in $expectedServices) {
       $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
       $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
       $oomKilled = if ($null -ne $instance.OomKilled) { [string]$instance.OomKilled } else { "unknown" }
-      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled)
+      $uptimeText = if ($IncludeUptime) {
+        $startedAt = if ($null -ne $instance.StartedAtUtc) { [string]$instance.StartedAtUtc } else { "unknown" }
+        $uptimeSeconds = if ($null -ne $instance.UptimeSeconds) { [string]$instance.UptimeSeconds } else { "unknown" }
+        "; startedAtUtc=$startedAt; uptimeSeconds=$uptimeSeconds"
+      } else { "" }
+      Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6}{7}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled, $uptimeText)
     }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
@@ -313,6 +357,10 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
   if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
   $serviceResult.restartCount = if ($null -ne $instance.RestartCount) { [long]$instance.RestartCount } else { $null }
   $serviceResult.oomKilled = if ($null -ne $instance.OomKilled) { [bool]$instance.OomKilled } else { $null }
+  if ($IncludeUptime) {
+    $serviceResult.startedAtUtc = $instance.StartedAtUtc
+    $serviceResult.uptimeSeconds = if ($null -ne $instance.UptimeSeconds) { [long]$instance.UptimeSeconds } else { $null }
+  }
   $serviceResults += [pscustomobject]$serviceResult
   if (!$Json) {
     $displayHealth = if ($health -ceq "not_reported") { "not reported" } else { $health }
@@ -320,7 +368,12 @@ foreach ($instance in @($containers | Where-Object { $_.Service -cnotin $expecte
     $exitCode = if ($null -ne $instance.ExitCode) { "; exitCode=$($instance.ExitCode)" } else { "" }
     $restartCount = if ($null -ne $instance.RestartCount) { [string]$instance.RestartCount } else { "unknown" }
     $oomKilled = if ($null -ne $instance.OomKilled) { [string]$instance.OomKilled } else { "unknown" }
-    Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled)
+    $uptimeText = if ($IncludeUptime) {
+      $startedAt = if ($null -ne $instance.StartedAtUtc) { [string]$instance.StartedAtUtc } else { "unknown" }
+      $uptimeSeconds = if ($null -ne $instance.UptimeSeconds) { [string]$instance.UptimeSeconds } else { "unknown" }
+      "; startedAtUtc=$startedAt; uptimeSeconds=$uptimeSeconds"
+    } else { "" }
+    Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}; oomKilled={6}{7} (non-runtime service)" -f $instance.Service, $state, $displayHealth, $status, $exitCode, $restartCount, $oomKilled, $uptimeText)
   }
 }
 

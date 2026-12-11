@@ -4,7 +4,8 @@ param(
   [switch]$OomKilledOnly,
   [switch]$CertificateExpiryOnly,
   [switch]$CertificateWarningOnly,
-  [switch]$RestartWarningOnly
+  [switch]$RestartWarningOnly,
+  [switch]$UptimeOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +35,7 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_SECRET",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE",
@@ -175,6 +177,7 @@ function Invoke-StatusFixtureProcess(
   [int]$QueryTimeoutSeconds = 0,
   [switch]$Json,
   [switch]$RequireHealthy,
+  [switch]$IncludeUptime,
   [int]$ProcessTimeoutMilliseconds = 12000
 ) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -218,6 +221,7 @@ exit 1
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_INSPECT_OUTPUT = $InspectOutput
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT = $fixtureScript
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT = if ($RequireHealthy) { "-RequireHealthy" } else { "" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME = if ($IncludeUptime) { "true" } else { "false" }
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS = [string]$HealthStatus
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY = $HealthBody
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
@@ -346,6 +350,17 @@ function Assert-RestartInspect([object[]]$Calls, [string[]]$ExpectedIds, [string
     }
   }
   Assert-StatusFixture ($statusIndex -ge 0 -and $inspectIndex -gt $statusIndex) "$CaseName ran inspect before the Compose status query."
+}
+
+function Assert-UptimeInspect([object[]]$Calls, [string[]]$ExpectedIds, [string]$CaseName) {
+  $inspectCalls = @($Calls | Where-Object {
+    $_.kind -ceq "docker" -and @($_.arguments | ForEach-Object { [string]$_ })[0] -ceq "inspect"
+  })
+  Assert-StatusFixture ($inspectCalls.Count -eq 1) "$CaseName must keep uptime in one batched docker inspect call."
+  $arguments = @($inspectCalls[0].arguments | ForEach-Object { [string]$_ })
+  Assert-StatusFixture ($arguments.Count -eq (4 + $ExpectedIds.Count) -and $arguments[1] -ceq "--type=container" -and
+    $arguments[2] -ceq "--format" -and $arguments[3] -match '\{\{json \.RestartCount\}\}.*\{\{json \.State\.OOMKilled\}\}.*\{\{json \.State\.StartedAt\}\}') "$CaseName did not request StartedAt alongside the existing inspect fields."
+  Assert-StatusFixture ([string]::Join("`n", $arguments[4..($arguments.Count - 1)]) -ceq [string]::Join("`n", $ExpectedIds)) "$CaseName did not inspect exactly the Compose container IDs in order."
 }
 
 try {
@@ -517,6 +532,7 @@ if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER -ceq "true") {
 }
 $scriptArguments = @{}
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") { $scriptArguments.RequireHealthy = $true }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME -ceq "true") { $scriptArguments.IncludeUptime = $true }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL)) { $scriptArguments.HealthCheckUrl = $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL }
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON -ceq "true") { $scriptArguments.Json = $true }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE)) { $scriptArguments.EnvFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE }
@@ -717,6 +733,70 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     Assert-StatusFixture ($tlsCertificateResult.ExitCode -eq 0 -and $tlsCertificateDocument.status -ceq "DEGRADED" -and $tlsCertificateDocument.healthEndpoint.status -ceq "unhealthy" -and $tlsCertificateDocument.healthEndpoint.diagnostic -ceq "tls_validation" -and $null -eq $tlsCertificateDocument.healthEndpoint.certificateExpiresUtc -and $null -eq $tlsCertificateDocument.healthEndpoint.certificateDaysRemaining) "TLS failure changed its existing diagnostic/status or exposed certificate expiry. stdout=$($tlsCertificateResult.Stdout)"
     Assert-StatusFixture (@($tlsCertificateResult.Calls | Where-Object kind -CEQ "health").Count -eq 1 -and !$tlsCertificateResult.Transcript.Contains($healthProbeUrl)) "TLS failure issued extra requests or leaked the endpoint URL."
     Write-Host "PASS TLS validation failure keeps fixed semantics and unknown certificate metadata"
+    return
+  }
+  if ($UptimeOnly) {
+    $uptimeIds = @("0123456789ab", "123456789abc", "23456789abcd", "3456789abcde")
+    $uptimeRows = @(
+      [ordered]@{ ID = $uptimeIds[0]; Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $uptimeIds[1]; Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $uptimeIds[2]; Service = "coturn"; State = "running"; Health = "healthy" },
+      [ordered]@{ ID = $uptimeIds[3]; Service = "caddy"; State = "running"; Health = "healthy" }
+    )
+    $uptimeComposeJson = ConvertTo-Json -InputObject $uptimeRows -Compress -Depth 4
+
+    $defaultResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $uptimeComposeJson -InspectOutput "0|false`n0|false`n0|false`n0|false" -Json -RequireHealthy
+    $defaultDocument = Read-StatusFixtureJson $defaultResult "default status uptime compatibility"
+    Assert-StatusFixture ($defaultResult.ExitCode -eq 0 -and $defaultDocument.status -ceq "HEALTHY" -and $defaultDocument.healthy -eq $true) "Default status behavior changed without -IncludeUptime. stdout=$($defaultResult.Stdout); stderr=$($defaultResult.Stderr)"
+    foreach ($serviceName in @("postgres", "signaling", "coturn", "caddy")) {
+      $row = @($defaultDocument.services | Where-Object { $_.name -ceq $serviceName })
+      Assert-StatusFixture ($row.Count -eq 1 -and !$row[0].PSObject.Properties["startedAtUtc"] -and !$row[0].PSObject.Properties["uptimeSeconds"]) "Default JSON schema gained uptime fields for $serviceName without -IncludeUptime. stdout=$($defaultResult.Stdout)"
+    }
+    Assert-RestartInspect $defaultResult.Calls $uptimeIds "Default status uptime compatibility"
+    Assert-StatusFixture ((@($defaultResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "inspect" }).Count) -eq 1) "Default uptime compatibility added another inspect call."
+    $defaultTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $uptimeComposeJson -InspectOutput "0|false`n0|false`n0|false`n0|false" -RequireHealthy
+    Assert-StatusFixture ($defaultTextResult.ExitCode -eq 0 -and $defaultTextResult.Transcript -match "Deployment runtime services: HEALTHY" -and
+      $defaultTextResult.Transcript -notmatch "startedAtUtc|uptimeSeconds") "Default human-readable status fields changed without -IncludeUptime. output=$($defaultTextResult.Transcript)"
+    Assert-RestartInspect $defaultTextResult.Calls $uptimeIds "Default text status uptime compatibility"
+    Write-Host "PASS default JSON/text fields and single inspect remain unchanged without -IncludeUptime"
+
+    $startedAt = [DateTime]::UtcNow.AddMinutes(-30)
+    $startedAtText = $startedAt.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $expectedStartedAtUtc = [DateTimeOffset]::ParseExact($startedAtText, "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture,
+      [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $uptimeInspect = @(
+      ('0|false|"{0}"' -f $startedAtText),
+      ('2|false|"{0}"' -f $startedAtText),
+      ('0|false|"{0}"' -f $startedAtText),
+      '4|false|"not-a-date"'
+    ) -join "`n"
+    $uptimeResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $uptimeComposeJson -InspectOutput $uptimeInspect -Json -RequireHealthy -IncludeUptime
+    $uptimeDocument = Read-StatusFixtureJson $uptimeResult "enabled status uptime"
+    Assert-StatusFixture ($uptimeResult.ExitCode -eq 0 -and $uptimeDocument.status -ceq "HEALTHY" -and $uptimeDocument.healthy -eq $true) "Uptime diagnostics changed healthy status or -RequireHealthy exit behavior. stdout=$($uptimeResult.Stdout); stderr=$($uptimeResult.Stderr)"
+    foreach ($serviceName in @("postgres", "signaling", "coturn")) {
+      $row = @($uptimeDocument.services | Where-Object { $_.name -ceq $serviceName })
+      $actualStartedAtUtc = if ($row.Count -eq 1 -and $row[0].startedAtUtc -is [DateTime]) {
+        $row[0].startedAtUtc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+      } elseif ($row.Count -eq 1) { [string]$row[0].startedAtUtc } else { "" }
+      Assert-StatusFixture ($row.Count -eq 1 -and $actualStartedAtUtc -ceq $expectedStartedAtUtc -and
+        $row[0].uptimeSeconds -is [System.ValueType] -and $row[0].uptimeSeconds -ge 1770 -and $row[0].uptimeSeconds -le 1830) "Running $serviceName uptime was missing or outside the synthetic 30-minute window. stdout=$($uptimeResult.Stdout)"
+    }
+    $invalidDateRow = @($uptimeDocument.services | Where-Object { $_.name -ceq "caddy" })
+    Assert-StatusFixture ($invalidDateRow.Count -eq 1 -and $null -eq $invalidDateRow[0].startedAtUtc -and $null -eq $invalidDateRow[0].uptimeSeconds) "Invalid StartedAt was not reported as unknown. stdout=$($uptimeResult.Stdout)"
+    Assert-UptimeInspect $uptimeResult.Calls $uptimeIds "Enabled status uptime"
+    Assert-StatusFixture (!$uptimeResult.Transcript.Contains($secret) -and !$uptimeResult.Transcript.Contains("not-a-date")) "Uptime status leaked a raw timestamp or synthetic secret."
+    Write-Host "PASS running uptime is reported from one inspect and invalid time stays unknown without changing health"
+
+    $stoppedRows = @($uptimeRows)
+    $stoppedRows[2] = [ordered]@{ ID = $uptimeIds[2]; Service = "coturn"; State = "exited"; Health = "" }
+    $stoppedComposeJson = ConvertTo-Json -InputObject $stoppedRows -Compress -Depth 4
+    $stoppedResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $stoppedComposeJson -InspectOutput $uptimeInspect -Json -IncludeUptime
+    $stoppedDocument = Read-StatusFixtureJson $stoppedResult "stopped status uptime"
+    $stoppedRow = @($stoppedDocument.services | Where-Object { $_.name -ceq "coturn" })
+    Assert-StatusFixture ($stoppedResult.ExitCode -eq 0 -and $stoppedDocument.status -ceq "DEGRADED" -and $stoppedDocument.healthy -eq $false -and
+      $stoppedRow.Count -eq 1 -and $null -eq $stoppedRow[0].startedAtUtc -and $null -eq $stoppedRow[0].uptimeSeconds) "Stopped-service uptime must be unknown while preserving the existing informational degraded result. stdout=$($stoppedResult.Stdout)"
+    Assert-UptimeInspect $stoppedResult.Calls $uptimeIds "Stopped status uptime"
+    Write-Host "PASS stopped service uptime is unknown and existing informational health behavior remains"
     return
   }
   if ($QueryTimeoutOnly) {
