@@ -13,7 +13,7 @@ import { friendlyError } from "./ux";
 import { readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
 import { canCopyServiceAddress, copyServiceAddress } from "./serviceAddressClipboard";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
-import { SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
+import { claimServiceHealthAutoCheck, SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
 import { testTurnRelay, TURN_RELAY_CHECK_TIMEOUT_MS, type TurnRelayCheckResult } from "./turnRelayCheck";
 import type { View } from "./ux";
 
@@ -139,14 +139,17 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   }, [auth, turnRelayIdentity]);
 
   useEffect(() => {
-    if (user !== null || section !== "connection" || !serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
+    if (user !== null || !serviceHealthCheckResult || serviceHealthCheckResult.address !== serviceURL) return;
     const expiresAt = serviceHealthCheckResult.checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1;
     const timeout = window.setTimeout(
-      () => setHealthResultExpiryTick(tick => tick + 1),
+      () => {
+        autoCheckedServiceAddresses.current.delete(serviceURL);
+        setHealthResultExpiryTick(tick => tick + 1);
+      },
       Math.max(0, expiresAt - Date.now()),
     );
     return () => window.clearTimeout(timeout);
-  }, [user, section, serviceURL, serviceHealthCheckResult]);
+  }, [user, serviceURL, serviceHealthCheckResult]);
 
   useEffect(() => {
     let cancelled = false;
@@ -306,10 +309,15 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     : null;
 
   useEffect(() => {
-    if (user !== null || section !== "connection" || !serviceHealthCheckAvailable || autoCheckedServiceAddresses.current.has(serviceURL)) return;
-    autoCheckedServiceAddresses.current.add(serviceURL);
+    if (user !== null || section !== "connection" || !serviceHealthCheckAvailable) return;
+    if (!claimServiceHealthAutoCheck(
+      autoCheckedServiceAddresses.current,
+      serviceURL,
+      serviceHealthCheckResult,
+      serviceHealthCheckBusy.current,
+    )) return;
     void checkCurrentServiceHealth();
-  }, [user, section, serviceURL, serviceHealthCheckAvailable, checkCurrentServiceHealth]);
+  }, [user, section, serviceURL, serviceHealthCheckAvailable, serviceHealthCheckResult, checkCurrentServiceHealth]);
 
   return <section className="settings-experience" aria-label="设置中心">
     <aside className="settings-sidebar">

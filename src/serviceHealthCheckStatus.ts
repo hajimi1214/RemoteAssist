@@ -12,6 +12,19 @@ export function isServiceHealthCheckFresh(
   return age >= 0 && age <= SERVICE_HEALTH_RESULT_TTL_MS;
 }
 
+export function claimServiceHealthAutoCheck(
+  checkedAddresses: Set<string>,
+  address: string,
+  result: { address: string; checkedAt: number } | null,
+  inFlight: boolean,
+  now = Date.now(),
+): boolean {
+  if (inFlight || isServiceHealthCheckFresh(result, address, now)) return false;
+  checkedAddresses.delete(address);
+  checkedAddresses.add(address);
+  return true;
+}
+
 export function serviceHealthCheckStatus({
   userPresent,
   serviceStatus,
