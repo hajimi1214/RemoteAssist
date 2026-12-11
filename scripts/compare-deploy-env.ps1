@@ -2,11 +2,38 @@
 param(
   [string]$EnvFile = "",
   [string]$TemplateFile = "",
-  [switch]$FailOnDrift
+  [switch]$FailOnDrift,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+
+function Write-EnvComparisonJson(
+  [string]$Status,
+  [string[]]$TemplateOnlyKeys = @(),
+  [string[]]$LocalOnlyKeys = @(),
+  [string[]]$DuplicateLocalKeys = @(),
+  [string[]]$DuplicateTemplateKeys = @(),
+  [object]$ErrorCode = $null
+) {
+  [ordered]@{
+    status = $Status
+    templateOnlyKeys = @($TemplateOnlyKeys)
+    localOnlyKeys = @($LocalOnlyKeys)
+    duplicateLocalKeys = @($DuplicateLocalKeys)
+    duplicateTemplateKeys = @($DuplicateTemplateKeys)
+    error = $ErrorCode
+  } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+}
+
+function Stop-EnvComparison([string]$Category, [string]$Message) {
+  if ($Json) {
+    Write-EnvComparisonJson -Status "ERROR" -ErrorCode $Category
+    exit 1
+  }
+  throw $Message
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) { $Path = Join-Path $root $DefaultRelativePath }
@@ -14,8 +41,13 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   return [System.IO.Path]::GetFullPath($Path)
 }
 
-function Read-EnvironmentKeys([string]$Path, [string]$Label) {
-  if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "$Label file not found: $Path" }
+function Read-EnvironmentKeys([string]$Path, [string]$Label, [string]$CategoryPrefix) {
+  try {
+    $exists = Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop
+  } catch {
+    Stop-EnvComparison ($CategoryPrefix + "_file_unreadable") "$Label file could not be read."
+  }
+  if (!$exists) { Stop-EnvComparison ($CategoryPrefix + "_file_not_found") "$Label file not found: $Path" }
   $keys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   $duplicates = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   try {
@@ -25,15 +57,28 @@ function Read-EnvironmentKeys([string]$Path, [string]$Label) {
       }
     }
   } catch {
-    throw "$Label file could not be read."
+    Stop-EnvComparison ($CategoryPrefix + "_file_unreadable") "$Label file could not be read."
   }
   return [pscustomobject]@{ Keys = $keys; Duplicates = @($duplicates | Sort-Object -CaseSensitive) }
 }
 
-$local = Read-EnvironmentKeys (Resolve-RepoPath $EnvFile "deploy\.env") "Deployment env"
-$template = Read-EnvironmentKeys (Resolve-RepoPath $TemplateFile "deploy\.env.example") "Template env"
+try { $envPath = Resolve-RepoPath $EnvFile "deploy\.env" }
+catch { Stop-EnvComparison "env_path_invalid" "Deployment env path is invalid." }
+$local = Read-EnvironmentKeys $envPath "Deployment env" "env"
+try { $templatePath = Resolve-RepoPath $TemplateFile "deploy\.env.example" }
+catch { Stop-EnvComparison "template_path_invalid" "Template env path is invalid." }
+$template = Read-EnvironmentKeys $templatePath "Template env" "template"
 $templateOnly = @($template.Keys | Where-Object { !$local.Keys.Contains($_) } | Sort-Object -CaseSensitive)
 $localOnly = @($local.Keys | Where-Object { !$template.Keys.Contains($_) } | Sort-Object -CaseSensitive)
+$hasDrift = $templateOnly.Count -or $localOnly.Count -or $local.Duplicates.Count -or $template.Duplicates.Count
+
+if ($Json) {
+  $status = if ($hasDrift) { "DRIFT" } else { "IN_SYNC" }
+  $errorCode = if ($hasDrift) { "env_key_drift" } else { $null }
+  Write-EnvComparisonJson $status $templateOnly $localOnly $local.Duplicates $template.Duplicates $errorCode
+  if ($FailOnDrift -and $hasDrift) { exit 1 }
+  return
+}
 
 Write-Output "Environment key comparison (names only):"
 function Write-KeyGroup([string]$Title, [string[]]$Keys) {
@@ -51,6 +96,6 @@ if (!$templateOnly.Count -and !$localOnly.Count) {
   else { Write-Output "Unique environment key names are in sync; review duplicate keys above." }
 }
 
-if ($FailOnDrift -and ($templateOnly.Count -or $localOnly.Count -or $local.Duplicates.Count -or $template.Duplicates.Count)) {
+if ($FailOnDrift -and $hasDrift) {
   throw "Environment key drift or duplicate names detected; review the names above."
 }

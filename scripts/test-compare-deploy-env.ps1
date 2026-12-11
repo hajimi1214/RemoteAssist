@@ -1,4 +1,4 @@
-param([switch]$FailOnDriftOnly)
+param([switch]$FailOnDriftOnly, [switch]$JsonOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -51,6 +51,60 @@ function Get-EnvCompareSnapshot([string[]]$Paths) {
   })
 }
 
+function Invoke-JsonEnvCompareFixture([hashtable]$Parameters, [string]$LockedPath = "") {
+  $paths = @([string]$Parameters.EnvFile, [string]$Parameters.TemplateFile)
+  $before = @(Get-EnvCompareSnapshot $paths)
+  $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
+  $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+  $startInfo.FileName = Join-Path $PSHOME $shellName
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$jsonHarnessPath`""
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $startInfo.EnvironmentVariables["REMOTEASSIST_ENV_JSON_SCRIPT"] = $fixtureScript
+  $startInfo.EnvironmentVariables["REMOTEASSIST_ENV_JSON_ENV"] = [string]$Parameters.EnvFile
+  $startInfo.EnvironmentVariables["REMOTEASSIST_ENV_JSON_TEMPLATE"] = [string]$Parameters.TemplateFile
+  $startInfo.EnvironmentVariables["REMOTEASSIST_ENV_JSON_STRICT"] = [string][bool]$Parameters.FailOnDrift
+  $startInfo.EnvironmentVariables["REMOTEASSIST_ENV_JSON_DOCKER_LOG"] = $jsonDockerLog
+  $process = New-Object System.Diagnostics.Process
+  $process.StartInfo = $startInfo
+  $fileLock = $null
+  try {
+    if ($LockedPath) { $fileLock = [System.IO.File]::Open($LockedPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None) }
+    if (!$process.Start()) { throw "Could not start the env comparison JSON fixture." }
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    if (!$process.WaitForExit(10000)) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+      throw "The env comparison JSON fixture did not finish within ten seconds."
+    }
+    $result = @{
+      ExitCode = $process.ExitCode
+      Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
+      Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
+    }
+  } finally {
+    if ($fileLock) { $fileLock.Dispose() }
+    $process.Dispose()
+  }
+  $after = @(Get-EnvCompareSnapshot $paths)
+  Assert-EnvCompareFixture (($before -join "`n") -ceq ($after -join "`n")) "JSON comparison modified an input file."
+  Assert-EnvCompareFixture (!(Test-Path -LiteralPath $jsonDockerLog)) "JSON comparison called Docker."
+  Assert-EnvCompareFixture ([string]::IsNullOrWhiteSpace($result.Stderr)) "JSON comparison emitted an exception or stderr instead of one JSON document."
+  Assert-EnvCompareFixture ($result.Stdout -notmatch 'synthetic-json-private-value' -and !$result.Stdout.Contains($fixtureRoot)) "JSON comparison exposed an env value or source path."
+  Assert-EnvCompareFixture (@($result.Stdout -split "`r?`n").Count -eq 1) "JSON comparison emitted more than one output record."
+  $document = ConvertFrom-Json -InputObject $result.Stdout -ErrorAction Stop
+  $fields = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+  Assert-EnvCompareFixture (($fields -join ",") -ceq "duplicateLocalKeys,duplicateTemplateKeys,error,localOnlyKeys,status,templateOnlyKeys") "JSON comparison returned unexpected fields."
+  foreach ($name in @("templateOnlyKeys", "localOnlyKeys", "duplicateLocalKeys", "duplicateTemplateKeys")) {
+    Assert-EnvCompareFixture ($document.$name -is [array]) "JSON field '$name' must always be an array."
+  }
+  $result.Document = $document
+  return $result
+}
+
 function global:docker {
   $script:dockerWasCalled = $true
   throw "Docker must not be called by the env-key comparison helper."
@@ -79,6 +133,64 @@ try {
   )
   [System.IO.File]::WriteAllLines($defaultTemplate, $templateLines, [System.Text.UTF8Encoding]::new($false))
   [System.IO.File]::WriteAllLines($defaultEnv, $localLines, [System.Text.UTF8Encoding]::new($false))
+
+  if ($JsonOnly) {
+    $jsonHarnessPath = Join-Path $fixtureScripts "invoke-json-case.ps1"
+    $jsonDockerLog = Join-Path $fixtureRoot "docker-calls.log"
+    $jsonHarness = @'
+$ErrorActionPreference = "Stop"
+$global:LASTEXITCODE = 0
+function global:docker {
+  [System.IO.File]::AppendAllText($env:REMOTEASSIST_ENV_JSON_DOCKER_LOG, "called")
+  throw "Docker must not be called by env comparison."
+}
+$parameters = @{ Json = $true; EnvFile = $env:REMOTEASSIST_ENV_JSON_ENV; TemplateFile = $env:REMOTEASSIST_ENV_JSON_TEMPLATE }
+if ($env:REMOTEASSIST_ENV_JSON_STRICT -ceq "True") { $parameters.FailOnDrift = $true }
+& $env:REMOTEASSIST_ENV_JSON_SCRIPT @parameters
+exit $LASTEXITCODE
+'@
+    [System.IO.File]::WriteAllText($jsonHarnessPath, $jsonHarness, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllLines($customTemplate, @("B_KEY=synthetic-json-private-value-template", "A_KEY=synthetic-json-private-value-template"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllLines($customEnv, @("A_KEY=synthetic-json-private-value-local", "B_KEY=synthetic-json-private-value-local"), [System.Text.UTF8Encoding]::new($false))
+    $inSyncJson = Invoke-JsonEnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $true }
+    Assert-EnvCompareFixture ($inSyncJson.ExitCode -eq 0 -and $inSyncJson.Document.status -ceq "IN_SYNC" -and $null -eq $inSyncJson.Document.error) "Matching JSON key sets did not report successful IN_SYNC."
+    foreach ($name in @("templateOnlyKeys", "localOnlyKeys", "duplicateLocalKeys", "duplicateTemplateKeys")) {
+      Assert-EnvCompareFixture ($inSyncJson.Document.$name.Count -eq 0) "IN_SYNC JSON field '$name' was not empty."
+    }
+    Write-Host "PASS JSON matching keys emit one IN_SYNC document with empty arrays and no side effects"
+
+    [System.IO.File]::WriteAllLines($customTemplate, @("Z_TEMPLATE=synthetic-json-private-value", "A_TEMPLATE=synthetic-json-private-value", "SHARED=synthetic-json-private-value", "Z_DUP_TEMPLATE=synthetic-json-private-value", "Z_DUP_TEMPLATE=synthetic-json-private-value", "A_DUP_TEMPLATE=synthetic-json-private-value", "A_DUP_TEMPLATE=synthetic-json-private-value", "Z_DUP_LOCAL=synthetic-json-private-value", "A_DUP_LOCAL=synthetic-json-private-value"), [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllLines($customEnv, @("Z_LOCAL=synthetic-json-private-value", "A_LOCAL=synthetic-json-private-value", "SHARED=synthetic-json-private-value", "Z_DUP_LOCAL=synthetic-json-private-value", "Z_DUP_LOCAL=synthetic-json-private-value", "A_DUP_LOCAL=synthetic-json-private-value", "A_DUP_LOCAL=synthetic-json-private-value", "Z_DUP_TEMPLATE=synthetic-json-private-value", "A_DUP_TEMPLATE=synthetic-json-private-value"), [System.Text.UTF8Encoding]::new($false))
+    foreach ($strict in @($false, $true)) {
+      $driftJson = Invoke-JsonEnvCompareFixture @{ EnvFile = $customEnv; TemplateFile = $customTemplate; FailOnDrift = $strict }
+      $expectedExit = if ($strict) { 1 } else { 0 }
+      Assert-EnvCompareFixture ($driftJson.ExitCode -eq $expectedExit -and $driftJson.Document.status -ceq "DRIFT" -and $driftJson.Document.error -ceq "env_key_drift") "JSON drift status or FailOnDrift exit semantics were incorrect (strict=$strict)."
+      foreach ($expected in @(
+        @{ Name = "templateOnlyKeys"; Keys = "A_TEMPLATE,Z_TEMPLATE" },
+        @{ Name = "localOnlyKeys"; Keys = "A_LOCAL,Z_LOCAL" },
+        @{ Name = "duplicateLocalKeys"; Keys = "A_DUP_LOCAL,Z_DUP_LOCAL" },
+        @{ Name = "duplicateTemplateKeys"; Keys = "A_DUP_TEMPLATE,Z_DUP_TEMPLATE" }
+      )) {
+        Assert-EnvCompareFixture (($driftJson.Document.($expected.Name) -join ",") -ceq $expected.Keys) "JSON drift array '$($expected.Name)' omitted, misclassified or failed to sort keys."
+      }
+      Write-Host "PASS JSON drift reports all four sorted key arrays before the expected exit (strict=$strict)"
+    }
+
+    foreach ($errorCase in @(
+      @{ Name = "missing env"; Env = (Join-Path $fixtureRoot "missing.env"); Template = $customTemplate; Locked = ""; Code = "env_file_not_found" },
+      @{ Name = "missing template"; Env = $customEnv; Template = (Join-Path $fixtureRoot "missing-template.env"); Locked = ""; Code = "template_file_not_found" },
+      @{ Name = "file-share-locked env"; Env = $customEnv; Template = $customTemplate; Locked = $customEnv; Code = "env_file_unreadable" },
+      @{ Name = "file-share-locked template"; Env = $customEnv; Template = $customTemplate; Locked = $customTemplate; Code = "template_file_unreadable" }
+    )) {
+      $errorJson = Invoke-JsonEnvCompareFixture @{ EnvFile = $errorCase.Env; TemplateFile = $errorCase.Template } $errorCase.Locked
+      Assert-EnvCompareFixture ($errorJson.ExitCode -ne 0 -and $errorJson.Document.status -ceq "ERROR" -and $errorJson.Document.error -ceq $errorCase.Code) "JSON $($errorCase.Name) did not return its fixed error and nonzero exit."
+      foreach ($name in @("templateOnlyKeys", "localOnlyKeys", "duplicateLocalKeys", "duplicateTemplateKeys")) {
+        Assert-EnvCompareFixture ($errorJson.Document.$name.Count -eq 0) "JSON $($errorCase.Name) included partial key differences."
+      }
+      Write-Host "PASS JSON $($errorCase.Name) returns $($errorCase.Code) without values, paths or Docker calls"
+    }
+    return
+  }
 
   $before = @(Get-EnvCompareSnapshot @($defaultEnv, $defaultTemplate))
   $comparison = Invoke-EnvCompareFixture
