@@ -16,6 +16,28 @@ test("error text never reflects server payloads or credentials", () => {
   assert.equal(friendlyError(new Error("private-diagnostic")), "操作未完成，请检查连接后重试。");
 });
 
+test("403 shows fixed permission guidance without reflecting the server response body", () => {
+  const error = Object.assign(new Error("internal policy detail and secret-value"), { status: 403 });
+  const message = friendlyError(error);
+
+  assert.equal(message, "服务器拒绝此操作，请确认账号或设备权限；如果问题持续，请联系服务管理员。");
+  assert.doesNotMatch(message, /internal policy detail|secret-value/);
+});
+
+test("existing authentication and resource status guidance remains unchanged", () => {
+  const expectedByStatus: Record<number, string> = {
+    401: "登录已过期或账号密码不正确，请重新登录。",
+    404: "未找到该设备或会话，请检查设备状态后重试。",
+    409: "当前状态已改变，或账号已存在。请刷新后重试。",
+    410: "远程会话已过期，请重新进入设备。",
+    429: "操作有些频繁，请稍候再试。",
+  };
+
+  for (const [status, expected] of Object.entries(expectedByStatus)) {
+    assert.equal(friendlyError({ status: Number(status), message: "private-server-response" }), expected, `status ${status}`);
+  }
+});
+
 test("connection route text distinguishes connection progress from an unavailable path", () => {
   assert.equal(connectionRouteLabel("connecting", "Unknown"), "等待路径检测");
   assert.equal(connectionRouteLabel("new", "Unknown"), "等待路径检测");

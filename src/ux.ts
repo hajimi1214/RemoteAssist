@@ -22,6 +22,7 @@ export function friendlyError(error: unknown): string {
   const name = error instanceof Error ? error.name : "";
   const message = error instanceof Error ? error.message : "";
   if (status === 401) return "登录已过期或账号密码不正确，请重新登录。";
+  if (status === 403) return "服务器拒绝此操作，请确认账号或设备权限；如果问题持续，请联系服务管理员。";
   if (status === 404) return "未找到该设备或会话，请检查设备状态后重试。";
   if (status === 409) return "当前状态已改变，或账号已存在。请刷新后重试。";
   if (status === 410) return "远程会话已过期，请重新进入设备。";
