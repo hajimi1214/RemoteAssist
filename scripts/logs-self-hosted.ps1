@@ -7,6 +7,7 @@ param(
   [ValidateRange(1, 2147483647)]
   [int]$Tail = 200,
   [string]$Since,
+  [string]$Until,
   [switch]$Timestamps,
   [switch]$NoColor,
   [switch]$Follow,
@@ -25,6 +26,10 @@ if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $
 }
 $sinceSpecified = $PSBoundParameters.ContainsKey("Since")
 if ($sinceSpecified -and $Since -notmatch '^0*[1-9][0-9]*[smh]$') {
+  throw "Invalid log time range. Use a positive integer followed by s, m, or h (for example, 30m)."
+}
+$untilSpecified = $PSBoundParameters.ContainsKey("Until")
+if ($untilSpecified -and $Until -notmatch '^0*[1-9][0-9]*[smh]$') {
   throw "Invalid log time range. Use a positive integer followed by s, m, or h (for example, 30m)."
 }
 
@@ -88,6 +93,7 @@ $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "logs", "--tail", [string]$Tail)
 if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
+if ($untilSpecified) { $composeArguments += @("--until", $Until) }
 if ($Timestamps) { $composeArguments += "--timestamps" }
 if ($NoColor) { $composeArguments += "--no-color" }
 if ($Follow) { $composeArguments += "--follow" }

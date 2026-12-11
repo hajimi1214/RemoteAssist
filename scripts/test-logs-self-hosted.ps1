@@ -1,4 +1,4 @@
-param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly, [switch]$TimestampsOnly, [switch]$NoColorOnly)
+param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly, [switch]$TimestampsOnly, [switch]$NoColorOnly, [switch]$UntilOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -163,7 +163,8 @@ function Assert-LogsCommand(
   [object]$ExpectedSince = $null,
   [object]$ExpectedProjectName = $null,
   [object]$ExpectedTimestamps = $null,
-  [object]$ExpectedNoColor = $null
+  [object]$ExpectedNoColor = $null,
+  [object]$ExpectedUntil = $null
 ) {
   Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
@@ -193,6 +194,17 @@ function Assert-LogsCommand(
   } else {
     Assert-LogsFixture ($sincePositions.Count -eq 1) "$CaseName must contain --since exactly once."
     Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--since" $CaseName) -ceq [string]$ExpectedSince) "$CaseName did not pass the requested log time filter."
+  }
+
+  $untilPositions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq "--until") { $untilPositions += $i }
+  }
+  if ($null -eq $ExpectedUntil) {
+    Assert-LogsFixture ($untilPositions.Count -eq 0) "$CaseName unexpectedly added an upper log time filter."
+  } else {
+    Assert-LogsFixture ($untilPositions.Count -eq 1) "$CaseName must contain --until exactly once."
+    Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--until" $CaseName) -ceq [string]$ExpectedUntil) "$CaseName did not pass the requested upper log time filter."
   }
 
   $timestampPositions = @()
@@ -232,6 +244,7 @@ function Assert-LogsCommand(
         "--tail" { $i++ }
         "--follow" { }
         "--since" { $i++ }
+        "--until" { $i++ }
         "--timestamps" { }
         "--no-color" { }
         default { $actualServices += $composeLogArguments[$i] }
@@ -372,6 +385,48 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
     $signalingIndex = [Array]::IndexOf([object[]]$timestampArguments, "signaling")
     Assert-LogsFixture ($timestampsIndex -ge 0 -and $signalingIndex -gt $timestampsIndex) "--timestamps was not placed before the requested service."
     Write-Host "PASS -Timestamps reaches followed JSON logs once, before services, with redaction intact"
+    return
+  }
+
+  if ($UntilOnly) {
+    $defaultUntilResult = Invoke-LogsFixture
+    Assert-LogsFixture ($null -eq $defaultUntilResult.Failure) "Default logs failed unexpectedly during the until fixture."
+    $defaultUntilCall = @($defaultUntilResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($defaultUntilCall.Count -eq 1) "Default until fixture did not issue exactly one logs operation."
+    Assert-LogsCommand @($defaultUntilCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Default logs omit until"
+    Write-Host "PASS default logs omit --until"
+
+    $untilResult = Invoke-LogsFixture -Parameters @{
+      Since = "2h"
+      Until = "30m"
+      Follow = $true
+      Json = $true
+      Service = @("signaling")
+      Tail = 19
+    }
+    Assert-LogsFixture ($null -eq $untilResult.Failure) "Logs with both -Since and -Until failed unexpectedly."
+    $untilCall = @($untilResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($untilCall.Count -eq 1) "Since/until logs did not issue exactly one Compose logs operation."
+    $untilArguments = @($untilCall[0].arguments | ForEach-Object { [string]$_ })
+    Assert-LogsCommand $untilArguments $defaultEnvPath $defaultComposePath "19" $true @("signaling") "Follow JSON logs with since and until" "2h" $null $null $null "30m"
+    $logsIndex = [Array]::IndexOf([object[]]$untilArguments, "logs")
+    $untilIndex = [Array]::IndexOf([object[]]$untilArguments, "--until")
+    $serviceIndex = [Array]::IndexOf([object[]]$untilArguments, "signaling")
+    Assert-LogsFixture ($untilIndex -gt $logsIndex -and $serviceIndex -gt ($untilIndex + 1)) "--until was not passed once between logs and the selected service."
+    $untilRecords = @(Assert-LogsJsonRecords @($untilResult.Output) "Follow JSON logs with since and until")
+    $untilText = [string]::Join("`n", [string[]]@($untilRecords | ForEach-Object { $_.line }))
+    Assert-LogsFixture ($untilText.Contains("event=started synthetic-log-line") -and
+      !$untilText.Contains("mock_turn_secret_C4p9W2h6") -and
+      !$untilText.Contains("mock_jwt_secret_X7n3K5r8") -and
+      !$untilText.Contains("mock_refresh_token_M2v6J9q4")) "Upper-filtered JSON logs lost ordinary output or leaked a synthetic credential."
+    Write-Host "PASS -Until 30m combines with -Since 2h for followed JSON logs and preserves redaction"
+
+    foreach ($invalidUntil in @("0m", "30d")) {
+      $invalidResult = Invoke-LogsFixture -Parameters @{ Until = $invalidUntil }
+      Assert-LogsFixture ($null -ne $invalidResult.Failure) "Invalid -Until '$invalidUntil' was accepted."
+      Assert-LogsFixture ($invalidResult.Calls.Count -eq 0) "Docker was called for invalid -Until '$invalidUntil'."
+      Write-Host "PASS invalid -Until $invalidUntil fails before Docker"
+    }
     return
   }
 
