@@ -233,6 +233,16 @@ The upgrade above assumes the data volume already has the separate bootstrap, mi
 
 ### Upgrade an existing PostgreSQL volume
 
+If you need to authenticate a received backup against a checksum obtained through an independent trusted channel, pass that 64-character SHA-256 to the verifier. Replace the placeholder with the separately supplied value; a digest copied from the same untrusted archive or sidecar does not establish independent trust:
+
+```powershell
+$backupArchive = "D:\EncryptedBackups\remoteassist-received.dump"
+$trustedSha256 = "<64-hex SHA-256 from a separate trusted channel>"
+.\scripts\verify-postgres-backup.ps1 -Archive $backupArchive -ExpectedSha256 $trustedSha256 -CheckArchiveContents
+```
+
+The verifier checks that the archive hash matches both its `.sha256` sidecar and the supplied fingerprint before running `pg_restore --list`. An invalid fingerprint or mismatch returns a fixed error and prevents the `pg_restore` check. Passing this check confirms the checksum match and, when requested, that the archive table of contents can be parsed; it does not prove that a full restore will succeed.
+
 The PostgreSQL image's initialization scripts run only for an empty data directory. Changing `POSTGRES_USER`, `POSTGRES_PASSWORD`, or adding a role hook does not update an existing volume. Keep the existing `POSTGRES_USER` and `POSTGRES_PASSWORD` values unchanged: they are the real administrator credentials already stored in the cluster. Do not delete or recreate the volume.
 
 First make an encrypted backup and retain its archive and `.sha256` sidecar together in access-restricted storage. Keep a copy of the current `deploy/.env` and the previous Compose files. Add distinct `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `SIGNALING_DB_USER`, `SIGNALING_DB_PASSWORD`, `MIGRATION_DATABASE_URL`, and `DATABASE_URL` values. Point both URLs at the existing `POSTGRES_DB`; do not put the administrator URL in `DATABASE_URL`.

@@ -2,6 +2,7 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$Archive,
+  [string]$ExpectedSha256,
   [switch]$CheckArchiveContents,
   [switch]$ThrowOnFailure,
   [switch]$Json
@@ -9,15 +10,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+$script:expectedSha256Provided = $PSBoundParameters.ContainsKey("ExpectedSha256")
+$script:expectedSha256Checked = $false
 
 function Stop-BackupVerification([string]$Category, [string]$Message) {
   if ($Json) {
-    [ordered]@{
+    $result = [ordered]@{
       status = "ERROR"
       valid = $false
       sha256 = $null
       error = $Category
-    } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+    }
+    if ($script:expectedSha256Provided) { $result.expectedSha256Checked = $script:expectedSha256Checked }
+    $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
     exit 1
   }
   if ($ThrowOnFailure) {
@@ -36,6 +41,10 @@ function Test-BackupVerificationFailure([object]$ErrorRecord) {
     $exception = $exception.InnerException
   }
   return $false
+}
+
+if ($script:expectedSha256Provided -and $ExpectedSha256 -notmatch '\A[0-9A-Fa-f]{64}\z') {
+  Stop-BackupVerification "invalid_expected_sha256" "Expected SHA-256 fingerprint must contain exactly 64 hexadecimal characters."
 }
 
 if ([string]::IsNullOrWhiteSpace($Archive)) {
@@ -140,6 +149,13 @@ if (![string]::Equals($actualChecksum, $checksumMatch.Groups[1].Value, [System.S
   Stop-BackupVerification "checksum_mismatch" "PostgreSQL backup archive does not match its SHA-256 sidecar."
 }
 
+if ($script:expectedSha256Provided) {
+  if (![string]::Equals($actualChecksum, $ExpectedSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Stop-BackupVerification "expected_sha256_mismatch" "PostgreSQL backup archive does not match the supplied SHA-256 fingerprint."
+  }
+  $script:expectedSha256Checked = $true
+}
+
 if ($CheckArchiveContents) {
   $pgRestore = Get-Command -Name "pg_restore" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (!$pgRestore) {
@@ -187,14 +203,23 @@ if ($Json) {
     sha256 = $actualChecksum
     error = $null
   }
+  if ($script:expectedSha256Provided) { $result.expectedSha256Checked = $true }
   if ($CheckArchiveContents) { $result.contentsChecked = $true }
   $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
   return
 }
 
 if ($CheckArchiveContents) {
-  Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, and pg_restore parsed the archive table of contents. This does not prove that a complete restore will succeed."
+  if ($script:expectedSha256Provided) {
+    Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, the supplied SHA-256 fingerprint matches, and pg_restore parsed the archive table of contents. This does not prove that a complete restore will succeed."
+  } else {
+    Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, and pg_restore parsed the archive table of contents. This does not prove that a complete restore will succeed."
+  }
   return
 }
 
-Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match. This checks file integrity only; it does not authenticate the backup source or prove that a full restore will succeed."
+if ($script:expectedSha256Provided) {
+  Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match, and the supplied SHA-256 fingerprint matches. This confirms the archive matches that fingerprint but does not prove that a full restore will succeed."
+} else {
+  Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match. This checks file integrity only; it does not authenticate the backup source or prove that a full restore will succeed."
+}

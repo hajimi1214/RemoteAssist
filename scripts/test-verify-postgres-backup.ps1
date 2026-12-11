@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$ContentsOnly, [switch]$ContentsFailureOnly)
+param([switch]$ContentsOnly, [switch]$ContentsFailureOnly, [switch]$ExpectedSha256Only)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -62,7 +62,7 @@ function Get-BackupVerifierFileState([string]$Path) {
   return ("file:{0}:{1}:{2}:{3}" -f $item.Name, $item.Length, $hash, $attributes)
 }
 
-function Invoke-BackupVerifierCase([string]$ArchivePath, [switch]$Json, [switch]$CheckArchiveContents, [switch]$HidePgRestore, [string]$PgRestoreMode = "success") {
+function Invoke-BackupVerifierCase([string]$ArchivePath, [switch]$Json, [switch]$CheckArchiveContents, [switch]$HidePgRestore, [string]$PgRestoreMode = "success", [string]$ExpectedSha256 = $null) {
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
   if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
@@ -71,7 +71,8 @@ function Invoke-BackupVerifierCase([string]$ArchivePath, [switch]$Json, [switch]
   $startInfo.FileName = $shellPath
   $jsonArgument = if ($Json) { " -Json" } else { "" }
   $contentsArgument = if ($CheckArchiveContents) { " -CheckArchiveContents" } else { "" }
-  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$fixtureScript`" -Archive `"$ArchivePath`"$jsonArgument$contentsArgument"
+  $expectedSha256Argument = if ($PSBoundParameters.ContainsKey("ExpectedSha256")) { ' -ExpectedSha256 "{0}"' -f ([string]$ExpectedSha256).Replace('"', '\"') } else { "" }
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$fixtureScript`" -Archive `"$ArchivePath`"$jsonArgument$contentsArgument$expectedSha256Argument"
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -248,6 +249,101 @@ exit /b 0
   [System.IO.File]::WriteAllBytes($validPath, $validArchive)
   $validHash = (Get-FileHash -LiteralPath $validPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $valid = New-BackupVerifierCase "valid" $validArchive ("  {0}`r`n" -f $validHash.ToUpperInvariant())
+  if ($ExpectedSha256Only) {
+    $archiveBefore = Get-BackupVerifierFileState $valid.Archive
+    $sidecarBefore = Get-BackupVerifierFileState $valid.Sidecar
+
+    $defaultResult = Invoke-BackupVerifierCase $valid.Archive -Json
+    Assert-BackupVerifierFixture (!$defaultResult.TimedOut -and $defaultResult.ExitCode -eq 0 -and
+      [string]::IsNullOrEmpty($defaultResult.Stderr)) "Default mode failed during the trusted-fingerprint fixture."
+    $defaultDocument = $null
+    try { $defaultDocument = ConvertFrom-Json -InputObject $defaultResult.Stdout -ErrorAction Stop }
+    catch { throw "Default JSON changed or became invalid with the trusted-fingerprint option available: $($defaultResult.Stdout)" }
+    $defaultProperties = @($defaultDocument.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-BackupVerifierFixture (($defaultProperties -join ",") -ceq "error,sha256,status,valid" -and
+      $defaultDocument.sha256 -ceq $validHash -and !$defaultDocument.PSObject.Properties["expectedSha256Checked"] -and
+      !(Test-Path -LiteralPath $pgRestoreCallLog -PathType Leaf)) "Default mode changed its JSON schema or unexpectedly invoked pg_restore."
+    $script:passCount++
+    Write-Host "PASS default mode retains the original JSON schema and skips pg_restore"
+
+    $matchResult = Invoke-BackupVerifierCase $valid.Archive -Json -CheckArchiveContents -ExpectedSha256 $validHash
+    Assert-BackupVerifierFixture (!$matchResult.TimedOut -and $matchResult.ExitCode -eq 0 -and
+      [string]::IsNullOrEmpty($matchResult.Stderr)) "Matching trusted SHA-256 did not verify successfully: $($matchResult.Stdout)"
+    $matchDocument = $null
+    try { $matchDocument = ConvertFrom-Json -InputObject $matchResult.Stdout -ErrorAction Stop }
+    catch { throw "Matching trusted SHA-256 did not produce valid JSON: $($matchResult.Stdout)" }
+    $matchProperties = @($matchDocument.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-BackupVerifierFixture (($matchProperties -join ",") -ceq "contentsChecked,error,expectedSha256Checked,sha256,status,valid" -and
+      $matchDocument.status -ceq "VERIFIED" -and $matchDocument.valid -eq $true -and
+      $matchDocument.sha256 -ceq $validHash -and $matchDocument.expectedSha256Checked -eq $true -and
+      $matchDocument.contentsChecked -eq $true -and $null -eq $matchDocument.error) "Matching trusted SHA-256 returned unexpected verification fields."
+    Assert-BackupVerifierFixture ($matchResult.Stdout -notmatch [regex]::Escape($valid.Archive) -and
+      !$matchResult.Stdout.Contains($environmentSentinel) -and
+      !$matchResult.Stdout.Contains("Exception")) "Matching trusted SHA-256 exposed an archive path, environment marker, or raw exception."
+    Assert-BackupVerifierFixture ((Test-Path -LiteralPath $pgRestoreCallLog -PathType Leaf) -and
+      !(Test-Path -LiteralPath $dockerSentinel -PathType Leaf)) "Matching trusted SHA-256 did not invoke only the pg_restore fixture."
+    $calls = [System.IO.File]::ReadAllLines($pgRestoreCallLog)
+    Assert-BackupVerifierFixture ($calls.Count -eq 1 -and $calls[0].Contains("--list") -and
+      $calls[0].Contains($valid.Archive)) "Matching trusted SHA-256 did not perform one --list check for the selected archive."
+    $script:passCount++
+    Write-Host "PASS matching trusted SHA-256 is reported and archive-content check runs once"
+
+    $mismatchFingerprint = "0" * 64
+    Assert-BackupVerifierFixture ($mismatchFingerprint -cne $validHash) "Synthetic mismatch fingerprint unexpectedly equals the valid archive hash."
+    $mismatchResult = Invoke-BackupVerifierCase $valid.Archive -Json -CheckArchiveContents -ExpectedSha256 $mismatchFingerprint
+    Assert-BackupVerifierFixture (!$mismatchResult.TimedOut -and $mismatchResult.ExitCode -eq 1 -and
+      [string]::IsNullOrEmpty($mismatchResult.Stderr)) "Mismatching trusted SHA-256 did not fail cleanly: $($mismatchResult.Stdout)"
+    $mismatchDocument = $null
+    try { $mismatchDocument = ConvertFrom-Json -InputObject $mismatchResult.Stdout -ErrorAction Stop }
+    catch { throw "Mismatching trusted SHA-256 did not produce valid JSON: $($mismatchResult.Stdout)" }
+    $mismatchProperties = @($mismatchDocument.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    $mismatchSchema = $mismatchProperties -join ","
+    Assert-BackupVerifierFixture (($mismatchSchema -ceq "error,expectedSha256Checked,sha256,status,valid" -or
+      $mismatchSchema -ceq "contentsChecked,error,expectedSha256Checked,sha256,status,valid") -and
+      $mismatchDocument.status -ceq "ERROR" -and $mismatchDocument.valid -eq $false -and
+      $null -eq $mismatchDocument.sha256 -and $mismatchDocument.error -ceq "expected_sha256_mismatch" -and
+      $mismatchDocument.expectedSha256Checked -eq $false) "Mismatching trusted SHA-256 did not return its fixed error fields."
+    if ($null -ne $mismatchDocument.PSObject.Properties["contentsChecked"]) {
+      Assert-BackupVerifierFixture ($mismatchDocument.contentsChecked -eq $false) "Rejected fingerprint reported archive contents as checked."
+    }
+    Assert-BackupVerifierFixture ($mismatchResult.Stdout -notmatch [regex]::Escape($valid.Archive) -and
+      $mismatchResult.Stdout -notmatch [regex]::Escape($mismatchFingerprint) -and !$mismatchResult.Stdout.Contains($environmentSentinel) -and
+      !$mismatchResult.Stdout.Contains("Exception")) "Mismatching trusted SHA-256 exposed a path, supplied fingerprint, environment marker, or raw exception."
+    Assert-BackupVerifierFixture (!(Test-Path -LiteralPath $pgRestoreCallLog -PathType Leaf) -and
+      !(Test-Path -LiteralPath $dockerSentinel -PathType Leaf)) "Rejected trusted SHA-256 invoked pg_restore or Docker."
+    $script:passCount++
+    Write-Host "PASS mismatching trusted SHA-256 fails before pg_restore with a fixed redacted error"
+
+    $invalidFingerprint = "not-a-sha256"
+    $invalidResult = Invoke-BackupVerifierCase $valid.Archive -Json -CheckArchiveContents -ExpectedSha256 $invalidFingerprint
+    Assert-BackupVerifierFixture (!$invalidResult.TimedOut -and $invalidResult.ExitCode -eq 1 -and
+      [string]::IsNullOrEmpty($invalidResult.Stderr)) "Malformed trusted SHA-256 did not fail cleanly: $($invalidResult.Stdout)"
+    $invalidDocument = $null
+    try { $invalidDocument = ConvertFrom-Json -InputObject $invalidResult.Stdout -ErrorAction Stop }
+    catch { throw "Malformed trusted SHA-256 did not produce valid JSON: $($invalidResult.Stdout)" }
+    $invalidProperties = @($invalidDocument.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    $invalidSchema = $invalidProperties -join ","
+    Assert-BackupVerifierFixture (($invalidSchema -ceq "error,expectedSha256Checked,sha256,status,valid" -or
+      $invalidSchema -ceq "contentsChecked,error,expectedSha256Checked,sha256,status,valid") -and
+      $invalidDocument.status -ceq "ERROR" -and $invalidDocument.valid -eq $false -and
+      $null -eq $invalidDocument.sha256 -and $invalidDocument.error -ceq "invalid_expected_sha256" -and
+      $invalidDocument.expectedSha256Checked -eq $false) "Malformed trusted SHA-256 did not return its fixed error fields."
+    if ($null -ne $invalidDocument.PSObject.Properties["contentsChecked"]) {
+      Assert-BackupVerifierFixture ($invalidDocument.contentsChecked -eq $false) "Malformed fingerprint reported archive contents as checked."
+    }
+    Assert-BackupVerifierFixture ($invalidResult.Stdout -notmatch [regex]::Escape($valid.Archive) -and
+      !$invalidResult.Stdout.Contains($invalidFingerprint) -and !$invalidResult.Stdout.Contains($environmentSentinel) -and
+      !$invalidResult.Stdout.Contains("Exception")) "Malformed trusted SHA-256 exposed a path, supplied value, environment marker, or raw exception."
+    Assert-BackupVerifierFixture (!(Test-Path -LiteralPath $pgRestoreCallLog -PathType Leaf) -and
+      !(Test-Path -LiteralPath $dockerSentinel -PathType Leaf)) "Malformed trusted SHA-256 invoked pg_restore or Docker."
+    $script:passCount++
+    Write-Host "PASS malformed trusted SHA-256 fails before pg_restore with a fixed redacted error"
+
+    Assert-BackupVerifierFixture ((Get-BackupVerifierFileState $valid.Archive) -ceq $archiveBefore -and
+      (Get-BackupVerifierFileState $valid.Sidecar) -ceq $sidecarBefore) "Trusted SHA-256 verification changed the archive or sidecar."
+    Write-Host ("PASS {0} trusted-fingerprint cases" -f $passCount)
+    return
+  }
   if ($ContentsFailureOnly) {
     $tocArchive = New-BackupVerifierCase "toc failure archive with spaces" $validArchive ("{0}`n" -f $validHash)
     $tocArchive.Hash = (Get-FileHash -LiteralPath $tocArchive.Archive -Algorithm SHA256).Hash.ToLowerInvariant()
