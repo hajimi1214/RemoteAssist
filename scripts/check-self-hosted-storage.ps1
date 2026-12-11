@@ -5,7 +5,8 @@ param(
   [string]$ProjectName,
   [ValidateRange(1, 300)]
   [int]$QueryTimeoutSeconds = 15,
-  [switch]$RequirePersistentStorage
+  [switch]$RequirePersistentStorage,
+  [switch]$RequireWritableStorage
 )
 
 $ErrorActionPreference = "Stop"
@@ -177,6 +178,9 @@ if ($storageType -ceq "volume") {
 
 if ($RequirePersistentStorage -and $storageType -ceq "tmpfs") {
   Write-StorageResult "ERROR" $false $storageType $null ([bool]!$readWriteProperty.Value) "postgres_data_mount_ephemeral" 1
+}
+if ($RequireWritableStorage -and !$readWriteProperty.Value) {
+  Write-StorageResult "ERROR" $false $storageType $volumeName $true "postgres_data_mount_read_only" 1
 }
 
 Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null

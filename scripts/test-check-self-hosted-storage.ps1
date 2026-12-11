@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$QueryTimeoutOnly, [switch]$PersistentStorageOnly)
+param([switch]$QueryTimeoutOnly, [switch]$PersistentStorageOnly, [switch]$WritableStorageOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -36,7 +36,7 @@ function Get-StorageJson([string]$Text, [string]$CaseName) {
   return $document
 }
 
-function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage) {
+function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage, [switch]$RequireWritableStorage) {
   if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
@@ -47,6 +47,7 @@ function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch
   $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sourceScript`" -EnvFile `"$fixtureEnv`" -ComposeFile `"$fixtureCompose`" -ProjectName remoteassist-test"
   if ($TimeoutSeconds -gt 0) { $startInfo.Arguments += " -QueryTimeoutSeconds $TimeoutSeconds" }
   if ($RequirePersistentStorage) { $startInfo.Arguments += " -RequirePersistentStorage" }
+  if ($RequireWritableStorage) { $startInfo.Arguments += " -RequireWritableStorage" }
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -185,7 +186,7 @@ internal static class FakeStorageDocker {
         Thread.Sleep(TimeSpan.FromMinutes(1));
         return 0;
       }
-      Console.WriteLine("[]");
+      Console.WriteLine("[{\"Type\":\"volume\",\"Name\":\"remoteassist_postgres_data\",\"Source\":\"/var/lib/docker/volumes/private\",\"Destination\":\"/var/lib/postgresql/data\",\"RW\":false}]");
       return 0;
     }
     return 97;
@@ -209,7 +210,9 @@ internal static class FakeStorageDocker {
     return
   }
 
-  $cases = if ($PersistentStorageOnly) { @(
+  $cases = if ($WritableStorageOnly) { @(
+    @{ Name = "read-only-volume"; UseExecutableDocker = $true; RequireWritableStorage = $true; Pass = $false; Status = "ERROR"; Healthy = $false; StorageType = "volume"; VolumeName = "remoteassist_postgres_data"; MountReadOnly = $true; Error = "postgres_data_mount_read_only" }
+  ) } elseif ($PersistentStorageOnly) { @(
     @{ Name = "tmpfs"; RequirePersistentStorage = $true; Pass = $false; Status = "ERROR"; Healthy = $false; StorageType = "tmpfs"; VolumeName = $null; MountReadOnly = $false; Error = "postgres_data_mount_ephemeral" },
     @{ Name = "volume"; RequirePersistentStorage = $true; Pass = $true; Status = "INSPECTED"; Healthy = $true; StorageType = "volume"; VolumeName = "remoteassist_postgres_data"; MountReadOnly = $false; Error = $null },
     @{ Name = "bind"; RequirePersistentStorage = $true; Pass = $true; Status = "INSPECTED"; Healthy = $true; StorageType = "bind"; VolumeName = $null; MountReadOnly = $true; Error = $null },
@@ -223,20 +226,21 @@ internal static class FakeStorageDocker {
   ) }
 
   foreach ($case in $cases) {
-    $result = Invoke-StorageCase $case.Name -RequirePersistentStorage:([bool]$case.RequirePersistentStorage)
+    $result = Invoke-StorageCase $case.Name -UseExecutableDocker:([bool]$case.UseExecutableDocker) -RequirePersistentStorage:([bool]$case.RequirePersistentStorage) -RequireWritableStorage:([bool]$case.RequireWritableStorage)
     Assert-StorageFixture (!$result.TimedOut) "$($case.Name): checker exceeded its 15-second bound."
     Assert-StorageFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name): unexpected stderr: $($result.Stderr)"
     Assert-StorageFixture ($null -ne $result.ExitCode -and (($result.ExitCode -eq 0) -eq $case.Pass)) "$($case.Name): expected success=$($case.Pass), exit=$($result.ExitCode), output=$($result.Stdout)"
     $document = Get-StorageJson $result.Stdout $case.Name
+    $caseCalls = if (Test-Path -LiteralPath $callLog -PathType Leaf) { [string]::Join(",", [string[]]([System.IO.File]::ReadAllLines($callLog))) } else { "missing" }
     Assert-StorageFixture ($document.status -ceq $case.Status -and $document.healthy -eq $case.Healthy -and
       $document.storageType -ceq $case.StorageType -and $document.volumeName -ceq $case.VolumeName -and
-      $document.mountReadOnly -eq $case.MountReadOnly -and $document.error -ceq $case.Error) "$($case.Name): result fields did not match the storage contract."
+      $document.mountReadOnly -eq $case.MountReadOnly -and $document.error -ceq $case.Error) "$($case.Name): result fields did not match the storage contract: $($result.Stdout) calls=$caseCalls"
     if ($case.Name -in @("bind", "tmpfs")) {
       Assert-StorageFixture (!$result.Stdout.Contains("private-secret") -and !$result.Stdout.Contains("postgres-data") -and !$result.Stdout.Contains("private-memory-path")) "$($case.Name): host mount path leaked in output."
     }
     Assert-StorageCalls $case.Name
     $script:passCount++
-    Write-Host "PASS $($case.Name) (require persistent: $([bool]$case.RequirePersistentStorage)): fixed JSON result, exit status, redaction, and read-only Docker calls"
+    Write-Host "PASS $($case.Name) (require persistent: $([bool]$case.RequirePersistentStorage), require writable: $([bool]$case.RequireWritableStorage)): fixed JSON result, exit status, redaction, and read-only Docker calls"
   }
 
   $sourceText = [System.IO.File]::ReadAllText($sourceScript)
