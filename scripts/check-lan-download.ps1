@@ -12,6 +12,25 @@ $script:lanDownloadChecksCount = 0
 $script:lanDownloadExpectedChecksCount = 6
 $script:lanDownloadFailureCategory = "check_failed"
 
+function Get-LanDownloadNextStep([string]$Category) {
+  if ([string]::IsNullOrEmpty($Category)) {
+    return "继续通过独立可信渠道核对安装程序和 CA 的 SHA-256，再信任证书或运行安装程序。"
+  }
+  if ($Category -cmatch '\Ahttp_status_[0-9]+\z') {
+    return "检查下载服务是否直接返回 HTTP 200，并确认所需公开文件可用。"
+  }
+  switch ($Category) {
+    "invalid_url" { return "确认使用下载页的私网 IPv4 根地址和显式 TCP 端口。" }
+    "non_private_address" { return "使用 RFC1918 私网 IPv4 地址运行局域网预检。" }
+    "invalid_port" { return "确认使用 1024 到 65535 范围内的显式 TCP 端口。" }
+    "invalid_page" { return "检查下载服务和页面是否列出一个安装程序及其 SHA-256、CA 证书、manifest 和 CRL 文件。" }
+    "redirect" { return "检查下载服务响应是否直接提供所需页面和文件；预检不会跟随重定向。" }
+    "timeout" { return "核对主机地址、端口、网络和防火墙。" }
+    "connection_failed" { return "核对主机地址、端口、网络和防火墙。" }
+    default { return "检查局域网下载地址和服务配置后重试。" }
+  }
+}
+
 function Stop-LanDownloadCheck([string]$Category, [string]$Message) {
   $script:lanDownloadFailureCategory = $Category
   throw $Message
@@ -169,6 +188,7 @@ if ($Json) {
     checksCount = $script:lanDownloadChecksCount
     expectedChecksCount = $script:lanDownloadExpectedChecksCount
     error = $null
+    nextStep = (Get-LanDownloadNextStep $null)
   } | ConvertTo-Json -Depth 4 -Compress | Write-Output
 } else {
   Write-Output "PASS: LAN download page and all five public files returned HTTP 200 from $baseUrl. This confirms reachability only; it does not verify HTTPS, certificate trust, file authenticity, or WebRTC. Independently compare the installer and CA SHA-256 over a trusted channel before trusting or running downloaded files."
@@ -181,6 +201,7 @@ if ($Json) {
     checksCount = $script:lanDownloadChecksCount
     expectedChecksCount = $script:lanDownloadExpectedChecksCount
     error = $script:lanDownloadFailureCategory
+    nextStep = (Get-LanDownloadNextStep $script:lanDownloadFailureCategory)
   } | ConvertTo-Json -Depth 4 -Compress | Write-Output
   exit 1
 }

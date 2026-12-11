@@ -132,7 +132,7 @@ exit 0
   return @{ Failure = $failure; Output = $output; Requests = $requests; Transcript = $transcript }
 }
 
-function Assert-LanDownloadJsonResult($Result, [string]$Status, [bool]$Healthy, [int]$ExitCode, [string]$ErrorCategory = $null) {
+function Assert-LanDownloadJsonResult($Result, [string]$Status, [bool]$Healthy, [int]$ExitCode, [string]$ExpectedNextStep, [string]$ErrorCategory = $null) {
   Assert-LanDownloadFixture (!$Result.TimedOut) "The JSON fixture process exceeded its 15-second local bound."
   Assert-LanDownloadFixture ($Result.ExitCode -eq $ExitCode) "Expected JSON checker exit $ExitCode, got $($Result.ExitCode). stderr=$($Result.Stderr)"
   Assert-LanDownloadFixture ([string]::IsNullOrWhiteSpace($Result.Stderr)) "JSON checker wrote unexpected stderr: $($Result.Stderr)"
@@ -141,6 +141,7 @@ function Assert-LanDownloadJsonResult($Result, [string]$Status, [bool]$Healthy, 
   try { $document = ConvertFrom-Json -InputObject $text -ErrorAction Stop } catch { throw "JSON mode did not produce one parseable document: $text" }
   Assert-LanDownloadFixture ($document.status -ceq $Status) "Expected JSON status '$Status', got '$($document.status)'."
   Assert-LanDownloadFixture ($document.healthy -eq $Healthy) "Expected JSON healthy=$Healthy, got '$($document.healthy)'."
+  Assert-LanDownloadFixture ($document.nextStep -ceq $ExpectedNextStep) "Expected fixed nextStep '$ExpectedNextStep', got '$($document.nextStep)'."
   if ($Healthy) {
     Assert-LanDownloadFixture ($document.checksCount -eq 6 -and $document.expectedChecksCount -eq 6) "Healthy JSON must report all six page/file checks."
     Assert-LanDownloadFixture ($null -eq $document.error) "Healthy JSON must have a null error."
@@ -204,6 +205,7 @@ function global:Invoke-WebRequest {
 
   $scenario = [Environment]::GetEnvironmentVariable($scenarioName, "Process")
   if ($scenario -eq "timeout") { throw [System.TimeoutException]::new("Synthetic request timeout synthetic-private-exception-7a981f") }
+  if ($scenario -eq "connection-failed") { throw [System.Net.WebException]::new("Synthetic connection failure synthetic-private-exception-7a981f") }
 
   if ($requestUri -ceq $expectedPageUrl) {
     if ($scenario -eq "home-redirect") {
@@ -217,7 +219,7 @@ function global:Invoke-WebRequest {
     }
 
     $html = $pageHtml
-    if ($scenario -eq "missing-link") { $html = $html.Replace('<a href="./lan-ca.crl">CRL</a>', "") }
+    if ($scenario -eq "missing-link") { $html = [regex]::Replace($html, '(?is)<a\b[^>]*href\s*=\s*["'']\./lan-ca\.crl["''][^>]*>.*?</a>', "") }
     if ($scenario -eq "unsafe-link") { $html = $html.Replace('href="./manifest.json"', 'href="https://untrusted.invalid/manifest.json"') }
     return [pscustomobject]@{ StatusCode = 200; Headers = @{}; Content = $html }
   }
@@ -261,29 +263,45 @@ try {
   Write-Host "PASS the default 10-second timeout applies to the page and all five file probes"
 
   $jsonSuccess = Invoke-LanDownloadFixture -Scenario "success" -Json
-  $jsonSuccessDocument = Assert-LanDownloadJsonResult $jsonSuccess "HEALTHY" $true 0
+  $successNextStep = "继续通过独立可信渠道核对安装程序和 CA 的 SHA-256，再信任证书或运行安装程序。"
+  $jsonSuccessDocument = Assert-LanDownloadJsonResult $jsonSuccess "HEALTHY" $true 0 $successNextStep
   Assert-LanDownloadFixture ($jsonSuccess.Requests.Count -eq 6) "Healthy JSON must issue exactly one page GET and five file HEAD probes."
   Assert-LanDownloadRequests $jsonSuccess 7 "JSON success"
   Write-Host "PASS JSON success reports all six anonymous reachability checks without exposing the URL"
 
   $jsonUnavailable = Invoke-LanDownloadFixture -Scenario "home-503" -Json
   $http503Category = "http_status_" + "503"
-  $jsonUnavailableDocument = Assert-LanDownloadJsonResult $jsonUnavailable "ERROR" $false 1 $http503Category
+  $httpNextStep = "检查下载服务是否直接返回 HTTP 200，并确认所需公开文件可用。"
+  $jsonUnavailableDocument = Assert-LanDownloadJsonResult $jsonUnavailable "ERROR" $false 1 $httpNextStep $http503Category
   Assert-LanDownloadFixture ($jsonUnavailable.Requests.Count -eq 1) "JSON HTTP 503 must stop before public-file probes."
   Write-Host "PASS JSON HTTP 503 reports a fixed status category and stops after the page request"
 
   $jsonRedirect = Invoke-LanDownloadFixture -Scenario "home-redirect" -Json
-  $null = Assert-LanDownloadJsonResult $jsonRedirect "ERROR" $false 1 "redirect"
+  $redirectNextStep = "检查下载服务响应是否直接提供所需页面和文件；预检不会跟随重定向。"
+  $null = Assert-LanDownloadJsonResult $jsonRedirect "ERROR" $false 1 $redirectNextStep "redirect"
   Assert-LanDownloadFixture ($jsonRedirect.Requests.Count -eq 1) "JSON redirect failure must not request its redirect target."
   Write-Host "PASS JSON redirect failure is sanitized and the redirect target is not followed"
 
   $jsonTimeout = Invoke-LanDownloadFixture -Scenario "timeout" -Json
-  $null = Assert-LanDownloadJsonResult $jsonTimeout "ERROR" $false 1 "timeout"
+  $networkNextStep = "核对主机地址、端口、网络和防火墙。"
+  $null = Assert-LanDownloadJsonResult $jsonTimeout "ERROR" $false 1 $networkNextStep "timeout"
   Assert-LanDownloadFixture ($jsonTimeout.Requests.Count -eq 1) "JSON timeout must stop before public-file probes."
   Write-Host "PASS JSON timeout uses a fixed failure category without leaking exception detail"
 
+  $jsonConnectionFailure = Invoke-LanDownloadFixture -Scenario "connection-failed" -Json
+  $null = Assert-LanDownloadJsonResult $jsonConnectionFailure "ERROR" $false 1 $networkNextStep "connection_failed"
+  Assert-LanDownloadFixture ($jsonConnectionFailure.Requests.Count -eq 1) "JSON connection failure must stop before public-file probes."
+  Write-Host "PASS JSON connection failure gives the same bounded network hint"
+
+  $jsonInvalidPage = Invoke-LanDownloadFixture -Scenario "missing-link" -Json
+  $invalidPageNextStep = "检查下载服务和页面是否列出一个安装程序及其 SHA-256、CA 证书、manifest 和 CRL 文件。"
+  $null = Assert-LanDownloadJsonResult $jsonInvalidPage "ERROR" $false 1 $invalidPageNextStep "invalid_page"
+  Assert-LanDownloadFixture ($jsonInvalidPage.Requests.Count -eq 1) "JSON invalid page must stop after the landing-page GET."
+  Write-Host "PASS JSON invalid page points to the required public files"
+
   $jsonInvalidUrl = Invoke-LanDownloadFixture -Scenario "success" -Url "http://test-user@192.168.50.25:19090/" -Json
-  $null = Assert-LanDownloadJsonResult $jsonInvalidUrl "ERROR" $false 1 "invalid_url"
+  $invalidUrlNextStep = "确认使用下载页的私网 IPv4 根地址和显式 TCP 端口。"
+  $null = Assert-LanDownloadJsonResult $jsonInvalidUrl "ERROR" $false 1 $invalidUrlNextStep "invalid_url"
   Assert-LanDownloadFixture ($jsonInvalidUrl.Requests.Count -eq 0) "Invalid JSON-mode URL validation must happen before any request."
   Write-Host "PASS JSON invalid URL is sanitized and rejected before any request"
 
