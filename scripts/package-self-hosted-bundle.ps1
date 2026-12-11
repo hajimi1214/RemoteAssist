@@ -70,6 +70,7 @@ try {
     "scripts\postgres-role-preflight.ps1",
     "scripts\manage-self-hosted.ps1",
     "scripts\start-self-hosted.ps1",
+    "scripts\restart-self-hosted.ps1",
     "scripts\status-self-hosted.ps1",
     "scripts\logs-self-hosted.ps1",
     "scripts\stop-self-hosted.ps1",

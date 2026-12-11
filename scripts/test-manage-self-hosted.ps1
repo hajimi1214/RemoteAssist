@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -65,7 +65,7 @@ try {
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
 
-  if (!$HttpsStatusOnly) {
+  if (!$HttpsStatusOnly -and !$RestartOnly) {
   # Configure is delegated with the entered inputs and the same deployment paths.
   $configure = Invoke-ManageFixture @("1", "ra.example.test", "203.0.113.9", "0")
   Assert-ManageFixture ($null -eq $configure.Failure) "The configure menu action failed unexpectedly: $($configure.Failure.Exception.Message)"
@@ -98,6 +98,7 @@ try {
   Write-Host "PASS menu dispatches validate, start, status, and logs"
   }
 
+  if (!$RestartOnly) {
   $healthCheckUrl = "https://ra.example.test/healthz"
   $httpsStatus = Invoke-ManageFixture @("4", $healthCheckUrl, "0")
   Assert-ManageFixture ($null -eq $httpsStatus.Failure) "The HTTPS status action failed unexpectedly: $($httpsStatus.Failure.Exception.Message)"
@@ -120,8 +121,35 @@ try {
   Assert-ManageFixture ($explicitStatus.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $explicitStatus.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct HTTPS status changed the selected deployment paths."
   Assert-ManageFixture ($explicitStatus.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Direct HTTPS status did not forward the explicit health endpoint."
   Write-Host "PASS direct status forwards an explicit HTTPS endpoint without prompting"
+  }
 
   if (!$HttpsStatusOnly) {
+  $restart = Invoke-ManageFixture @("7", "rEsTaRt", "0")
+  Assert-ManageFixture ($null -eq $restart.Failure) "The confirmed signaling restart failed unexpectedly: $($restart.Failure.Exception.Message)"
+  Assert-ManageFixture ($restart.Calls.Count -eq 1 -and $restart.Calls[0].script -ceq "restart-self-hosted") "Confirming Restart signaling did not delegate exactly once to the restart command."
+  Assert-ManageFixture ($restart.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $restart.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Restart signaling changed the selected deployment paths."
+  Assert-ManageFixture ((@($restart.Calls[0].arguments.Service) -join ",") -ceq "signaling") "Restart signaling did not restrict restart to the signaling service."
+  Assert-ManageFixture ($restart.RemainingResponses -eq 0) "Restart signaling did not consume the menu selection, confirmation, and exit selection."
+  Write-Host "PASS confirmed menu restart delegates only the selected signaling service"
+
+  $cancelRestart = Invoke-ManageFixture @("no") "Restart"
+  Assert-ManageFixture ($null -eq $cancelRestart.Failure) "Cancelling Restart signaling should return normally: $($cancelRestart.Failure.Exception.Message)"
+  Assert-ManageFixture ($cancelRestart.Calls.Count -eq 0) "Cancelling Restart signaling invoked a service-changing command."
+  Assert-ManageFixture ($cancelRestart.RemainingResponses -eq 0) "Restart cancellation did not consume exactly one confirmation."
+  Write-Host "PASS cancelled signaling restart delegates no service-changing command"
+
+  $healthCheckUrl = "https://ra.example.test/healthz"
+  $explicitRestart = Invoke-ManageFixture @("RESTART") "Restart" $healthCheckUrl
+  Assert-ManageFixture ($null -eq $explicitRestart.Failure) "Direct signaling restart with HTTPS check failed unexpectedly: $($explicitRestart.Failure.Exception.Message)"
+  Assert-ManageFixture ($explicitRestart.Calls.Count -eq 1 -and $explicitRestart.Calls[0].script -ceq "restart-self-hosted") "Direct signaling restart did not delegate exactly once to the restart command."
+  Assert-ManageFixture ($explicitRestart.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Direct signaling restart did not forward the explicit HTTPS health endpoint."
+  Assert-ManageFixture ($explicitRestart.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $explicitRestart.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct signaling restart changed the selected deployment paths."
+  Assert-ManageFixture ((@($explicitRestart.Calls[0].arguments.Service) -join ",") -ceq "signaling") "Direct signaling restart did not restrict restart to the signaling service."
+  Assert-ManageFixture ($explicitRestart.RemainingResponses -eq 0) "Direct signaling restart did not consume exactly one confirmation."
+  Write-Host "PASS direct restart forwards explicit HTTPS endpoint without prompting for it"
+  }
+
+  if (!$HttpsStatusOnly -and !$RestartOnly) {
   # Declining the explicit STOP confirmation must not delegate the stop command.
   $cancelStop = Invoke-ManageFixture @("NO") "Stop"
   Assert-ManageFixture ($null -eq $cancelStop.Failure) "Cancelling stop should return normally: $($cancelStop.Failure.Exception.Message)"

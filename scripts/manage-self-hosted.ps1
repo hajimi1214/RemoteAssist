@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Stop")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Restart", "Stop")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -83,6 +83,17 @@ function Invoke-ManageAction([string]$SelectedAction) {
     "Logs" {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
+    "Restart" {
+      Write-Host "Restarting signaling interrupts active RemoteAssist sessions. No image rebuild or database migration will run."
+      $confirmation = Read-ManageInput 'Type RESTART to confirm'
+      if (![string]::Equals($confirmation, "RESTART", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "Restart cancelled; no services were changed."
+        return
+      }
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; Service = @("signaling") }
+      if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
+      Invoke-ManageSelfHostedScript "restart-self-hosted" $arguments
+    }
     "Stop" {
       Write-Host "Stopping signaling interrupts active RemoteAssist sessions. PostgreSQL data volumes are preserved."
       $confirmation = Read-ManageInput 'Type STOP to confirm'
@@ -112,6 +123,7 @@ while ($true) {
   Write-Host "4. Status"
   Write-Host "5. Logs"
   Write-Host "6. Stop"
+  Write-Host "7. Restart signaling"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -121,7 +133,8 @@ while ($true) {
     "4" { Invoke-ManageAction "Status" }
     "5" { Invoke-ManageAction "Logs" }
     "6" { Invoke-ManageAction "Stop" }
+    "7" { Invoke-ManageAction "Restart" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 6." }
+    default { Write-Host "Choose a number from 0 through 7." }
   }
 }
