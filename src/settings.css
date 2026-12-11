@@ -78,6 +78,10 @@
 .settings-service-copy strong { font-size: .875rem; }
 .settings-service-copy small { font-size: .75rem; line-height: 1.5; margin-block-start: 5px; color: var(--muted); }
 .settings-service-card button { flex: 0 0 auto; }
+.settings-service-diagnostic { margin-block-start: 12px; }
+.settings-service-diagnostic summary { padding-block: 12px; font-size: .8125rem; line-height: 1.5; cursor: pointer; }
+.settings-service-diagnostic textarea { display: block; width: 100%; min-inline-size: 0; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); font: inherit; font-size: .875rem; line-height: 1.65; }
+.settings-service-diagnostic summary:focus-visible,.settings-service-diagnostic textarea:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
 .settings-feature-list { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
 .settings-feature-list li { display: flex; align-items: flex-start; gap: 9px; font-size: .8125rem; color: var(--muted); line-height: 1.6; }
 .settings-feature-list .ui-icon { width: 16px; height: 16px; flex: 0 0 auto; margin-block-start: 2px; color: var(--green); }

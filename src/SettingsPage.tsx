@@ -120,6 +120,15 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const currentServiceVersion = user && serviceVersionResult?.address === serviceURL && serviceVersionResult.userId === user.id
     ? serviceVersionResult.version
     : null;
+  const serviceDiagnosticReport = createServiceDiagnosticReport({
+    clientVersion: version,
+    serviceProfile,
+    signalingStatus: serviceStatus,
+    serviceAddress: serviceURL,
+    healthCheckPending: serviceHealthCheckPending,
+    healthCheckResult: serviceHealthCheckResult,
+    serverVersion: currentServiceVersion,
+  });
 
   useEffect(() => {
     if (previousServiceURL.current === serviceURL) return;
@@ -224,21 +233,12 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   }
 
   async function copyServiceDiagnostic() {
-    const report = createServiceDiagnosticReport({
-      clientVersion: version,
-      serviceProfile,
-      signalingStatus: serviceStatus,
-      serviceAddress: serviceURL,
-      healthCheckPending: serviceHealthCheckPending,
-      healthCheckResult: serviceHealthCheckResult,
-      serverVersion: currentServiceVersion,
-    });
     try {
       if (!navigator.clipboard?.writeText) throw new Error("clipboard_unavailable");
-      await navigator.clipboard.writeText(report);
+      await navigator.clipboard.writeText(serviceDiagnosticReport);
       setServiceDiagnosticCopyNotice({ ok: true, message: "已复制服务诊断。" });
     } catch {
-      setServiceDiagnosticCopyNotice({ ok: false, message: "复制服务诊断失败；报告未保存，请检查剪贴板权限。" });
+      setServiceDiagnosticCopyNotice({ ok: false, message: "自动复制失败，请展开“查看服务诊断”并选择文本手动复制。" });
     }
   }
 
@@ -406,6 +406,11 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
             {serviceCopyNotice && <p className="field-hint" role="status" aria-live="polite">{serviceCopyNotice}</p>}
             <div className="settings-action-row"><button id={`${id}-copy-service-diagnostic`} type="button" className="secondary-action" onClick={() => void copyServiceDiagnostic()}>复制服务诊断</button></div>
             {serviceDiagnosticCopyNotice && <p className="field-hint" role={serviceDiagnosticCopyNotice.ok ? "status" : "alert"} aria-live={serviceDiagnosticCopyNotice.ok ? "polite" : "assertive"}>{serviceDiagnosticCopyNotice.message}</p>}
+            <details className="settings-service-diagnostic">
+              <summary>查看服务诊断</summary>
+              <p id={`${id}-service-diagnostic-help`} className="field-hint">可选择下方文本手动复制。报告会随当前服务和健康状态更新。</p>
+              <textarea aria-label="服务诊断报告（只读）" aria-describedby={`${id}-service-diagnostic-help`} readOnly rows={8} value={serviceDiagnosticReport} onFocus={event => event.currentTarget.select()}/>
+            </details>
             <div className="settings-action-row"><button id={`${id}-check-server`} type="button" className="secondary-action" onClick={() => void checkCurrentServiceHealth()} disabled={!serviceHealthCheckAvailable || serviceHealthCheckPending}>{serviceHealthCheckPending ? "正在检查当前服务…" : "检查当前服务"}</button></div>
             {serviceHealthCheckPending && <p className="field-hint" role="status" aria-live="polite">正在匿名检查当前服务健康状态…</p>}
             {serviceHealthStatus.healthResult && <p className="field-hint" role={serviceHealthStatus.healthResult.ok ? "status" : "alert"} aria-live={serviceHealthStatus.healthResult.ok ? "polite" : "assertive"}>{serviceHealthStatus.healthResult.message}</p>}
