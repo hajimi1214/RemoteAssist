@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -151,6 +151,53 @@ try {
     Assert-ManageFixture ($cancelSidecarOnlyOverwrite.RemainingResponses -eq 0) "Cancelling the sidecar-only overwrite did not return to the menu for the exit selection."
     Write-Host "PASS cancelling sidecar-only overwrite preserves the sidecar without invoking backup"
     Write-Host "PASS manual database backup fixture"
+    return
+  }
+
+  if ($RestoreOnly) {
+    $latestRestore = Invoke-ManageFixture @("11", "", "RESTORE", "0")
+    Assert-ManageFixture ($null -eq $latestRestore.Failure) "The confirmed latest-backup restore failed unexpectedly: $($latestRestore.Failure.Exception.Message)"
+    Assert-ManageFixture ($latestRestore.Calls.Count -eq 1 -and $latestRestore.Calls[0].script -ceq "restore-postgres") "The latest-backup restore did not delegate exactly once to the restore command."
+    Assert-ManageFixture ($latestRestore.Calls[0].arguments.Latest -eq $true -and $latestRestore.Calls[0].arguments.RequireChecksum -eq $true) "The latest-backup restore did not require the adjacent SHA-256 sidecar."
+    Assert-ManageFixture ($latestRestore.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "InputFile") "The latest-backup restore unexpectedly overrode the latest archive selection."
+    Assert-ManageFixture ($latestRestore.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $latestRestore.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The latest-backup restore did not preserve the selected deployment paths."
+    Assert-ManageFixture ($latestRestore.RemainingResponses -eq 0) "The latest-backup restore did not consume its selection, empty path, confirmation, and exit inputs."
+    Write-Host "PASS confirmed latest restore requires checksum and preserves deployment paths"
+
+    $requestedArchive = Join-Path $fixtureRoot "selected recovery archive.dump"
+    $customRestore = Invoke-ManageFixture @("11", $requestedArchive, "RESTORE", "0")
+    Assert-ManageFixture ($null -eq $customRestore.Failure) "The confirmed custom-archive restore failed unexpectedly: $($customRestore.Failure.Exception.Message)"
+    Assert-ManageFixture ($customRestore.Calls.Count -eq 1 -and $customRestore.Calls[0].script -ceq "restore-postgres") "The custom-archive restore did not delegate exactly once."
+    Assert-ManageFixture ($customRestore.Calls[0].arguments.InputFile -ceq $requestedArchive -and $customRestore.Calls[0].arguments.RequireChecksum -eq $true) "The custom-archive restore did not forward its exact path and require SHA-256 validation."
+    Assert-ManageFixture ($customRestore.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "Latest") "The custom-archive restore also selected the latest archive."
+    Assert-ManageFixture ($customRestore.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $customRestore.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The custom-archive restore did not preserve the selected deployment paths."
+    Assert-ManageFixture ($customRestore.RemainingResponses -eq 0) "The custom-archive restore did not consume its selection, archive, confirmation, and exit inputs."
+    Write-Host "PASS confirmed custom-archive restore forwards the path and requires checksum"
+
+    foreach ($confirmation in @("restore", "")) {
+      $cancelledRestore = Invoke-ManageFixture @("11", $requestedArchive, $confirmation, "0")
+      Assert-ManageFixture ($null -eq $cancelledRestore.Failure) "Restore should return to the menu without an exact RESTORE confirmation: $($cancelledRestore.Failure.Exception.Message)"
+      Assert-ManageFixture ($cancelledRestore.Calls.Count -eq 0) "Restore delegated without an exact RESTORE confirmation."
+      Assert-ManageFixture ($cancelledRestore.RemainingResponses -eq 0) "Cancelled restore did not consume the confirmation and exit inputs."
+      Write-Host "PASS restore confirmation '$confirmation' does not delegate"
+    }
+
+    $directRestore = Invoke-ManageFixture @() "Restore"
+    Assert-ManageFixture ($null -ne $directRestore.Failure) "Direct -Action Restore bypassed the interactive confirmation flow."
+    Assert-ManageFixture ($directRestore.Calls.Count -eq 0) "Direct -Action Restore invoked a destructive command."
+    Write-Host "PASS direct -Action Restore cannot bypass interactive confirmation"
+
+    $failedRestore = Invoke-ManageFixture @("11", "", "RESTORE", "0") "Menu" "" "restore-postgres"
+    Assert-ManageFixture ($null -eq $failedRestore.Failure) "A failed restore should return to the menu and allow exit: $($failedRestore.Failure.Exception.Message)"
+    Assert-ManageFixture ($failedRestore.Calls.Count -eq 1 -and $failedRestore.Calls[0].script -ceq "restore-postgres") "The failed restore was retried or did not invoke the restore command exactly once."
+    Assert-ManageFixture ($failedRestore.RemainingResponses -eq 0) "The menu did not return after restore failure so the fixture could exit."
+    $failedRestoreText = [string]::Join("`n", [string[]]@($failedRestore.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedRestoreText -match "(?i)may already be restored") "Restore failure did not warn that some data may already have been restored."
+    Assert-ManageFixture ($failedRestoreText -match "(?i)do not retry") "Restore failure did not warn against blind retry."
+    Assert-ManageFixture ($failedRestoreText -match "(?i)inspect the target database" -and $failedRestoreText -match "docs/database\.md") "Restore failure did not direct the operator to inspect the database and follow docs/database.md."
+    Assert-ManageFixture (!$failedRestoreText.Contains($secretMarker) -and !$failedRestoreText.Contains("Synthetic delegated failure")) "Restore failure exposed the delegated error or synthetic secret marker."
+    Write-Host "PASS restore failure warns to inspect before retrying, hides delegated output, and returns to the menu"
+    Write-Host "PASS interactive restore fixture"
     return
   }
 

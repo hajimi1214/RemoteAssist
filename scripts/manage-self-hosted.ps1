@@ -155,6 +155,19 @@ function Invoke-ManageAction([string]$SelectedAction) {
       }
       Invoke-ManageSelfHostedScript "backup-postgres" $arguments
     }
+    "Restore" {
+      $inputFile = Read-ManageInput "Backup archive path (press Enter to use the latest archive under .local)"
+      Write-Host "Restore writes into an empty, dedicated RemoteAssist database. Review the selected environment and Compose target; stop signaling before restoring into the active DATABASE_URL database. Existing data is not dropped, but the target must be empty. A matching SHA-256 sidecar is required. Restore only archives from a trusted source; the sidecar detects changes but does not prove who created the archive."
+      $confirmation = Read-ManageInput 'Type RESTORE to continue'
+      if (![string]::Equals($confirmation, "RESTORE", [System.StringComparison]::Ordinal)) {
+        Write-Host "Restore cancelled; no database command was run."
+        return
+      }
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; RequireChecksum = $true }
+      if ([string]::IsNullOrWhiteSpace($inputFile)) { $arguments.Latest = $true }
+      else { $arguments.InputFile = $inputFile }
+      Invoke-ManageSelfHostedScript "restore-postgres" $arguments
+    }
     "Restart" {
       Write-Host "Restarting signaling interrupts active RemoteAssist sessions. No image rebuild or database migration will run."
       $confirmation = Read-ManageInput 'Type RESTART to confirm'
@@ -195,7 +208,11 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
   try {
     Invoke-ManageAction $SelectedAction
   } catch {
-    Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
+    if ($SelectedAction -ceq "Restore") {
+      Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
+    } else {
+      Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
+    }
   } finally {
     $script:ManageMenuMode = $false
   }
@@ -221,6 +238,7 @@ while ($true) {
   Write-Host "8. Upgrade signaling"
   Write-Host "9. Start selected services"
   Write-Host "10. Back up the database"
+  Write-Host "11. Restore a database backup"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -234,7 +252,8 @@ while ($true) {
     "8" { Invoke-ManageMenuAction "Upgrade" }
     "9" { Invoke-ManageMenuAction "StartSelected" }
     "10" { Invoke-ManageMenuAction "Backup" }
+    "11" { Invoke-ManageMenuAction "Restore" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 10." }
+    default { Write-Host "Choose a number from 0 through 11." }
   }
 }
