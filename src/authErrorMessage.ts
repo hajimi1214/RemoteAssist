@@ -5,5 +5,8 @@ export function authDialogErrorMessage(mode: "signin" | "register", error: unkno
   if (mode === "signin" && error instanceof SignalingHttpError && error.status === 401) {
     return "账号或密码不正确，请检查后重试。";
   }
+  if (mode === "register" && error instanceof SignalingHttpError && error.status === 409) {
+    return "用户名或邮箱已被使用，请修改后重试，或返回登录。";
+  }
   return friendlyError(error);
 }
