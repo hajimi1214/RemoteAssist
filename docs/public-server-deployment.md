@@ -156,13 +156,15 @@ For another deployment, select its env file and compare it with the current temp
 .\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example -FailOnDrift
 ```
 
-To check whether running containers use the image references selected by the current Compose files, run the read-only image check before an upgrade:
+To check whether running containers use the images selected by the current Compose files and local image tags, run the read-only image check before an upgrade:
 
 ```powershell
 .\scripts\check-self-hosted-image-drift.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -ProjectName legacy -Json
 ```
 
-It compares Compose's configured image references with `.Config.Image` on running project containers. `MATCH` means the references match; `DRIFT` means they differ; `UNKNOWN` means the check could not complete or there are no running containers. JSON reports counts and a fixed error code without printing image references or raw Docker diagnostics. Docker queries share a 15-second budget by default; set `-QueryTimeoutSeconds` from 1 to 300 seconds to change it. This does not verify image contents, registry freshness, or provenance.
+It compares Compose's configured image references with `.Config.Image` on running project containers. When those references match, it also compares each container's image ID with the ID currently resolved by the corresponding local image reference. This detects a container still using an older image after a mutable tag such as `latest` has been updated locally. `MATCH` means both references and local image IDs match; either mismatch returns `DRIFT` with `image_drift`. `UNKNOWN` means the check could not complete or there are no running containers. Local-image lookup failures, timeouts, and invalid output use the fixed categories `local_image_inspect_failed`, `local_image_inspect_timeout`, and `local_image_inspect_invalid`.
+
+JSON reports counts and a fixed error code without printing image references, image IDs, or raw Docker diagnostics. All Docker queries, including local-image inspection, share a 15-second budget by default; set `-QueryTimeoutSeconds` from 1 to 300 seconds to change it. The check does not pull images or change containers or services. It checks local Docker state only; it does not query a registry or verify image contents, registry freshness, or provenance.
 
 Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
 
@@ -342,6 +344,14 @@ Before backup or restore, you can confirm which storage type backs the running P
 ```
 
 The command inspects only the selected Compose project's running `postgres` container and its `/var/lib/postgresql/data` mount. Its JSON reports `storageType` (`volume`, `bind`, or `tmpfs`), `volumeName` for a named volume, `mountReadOnly`, and a fixed `error` category; it never displays the host path or raw Docker inspection output. A stopped PostgreSQL container, missing or ambiguous data mount, or ambiguous container selection returns an error and a nonzero exit code. This is a read-only location check: it does not create, remove, start, stop, or modify containers or volumes, and it does not test backup contents or recoverability.
+
+By default, a `tmpfs` mount is reported as the storage location. Add `-RequirePersistentStorage` when a deployment check should fail if PostgreSQL data is mounted on `tmpfs`:
+
+```powershell
+.\scripts\check-self-hosted-storage.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -ProjectName staging_one -RequirePersistentStorage
+```
+
+In strict mode, `tmpfs` returns `ERROR` with `postgres_data_mount_ephemeral` and a nonzero exit; volume and bind mounts remain reportable. This option only rejects the known ephemeral mount type. It does not prove that a volume or bind mount is durable, protected from loss, or recoverable from backup.
 
 Docker queries share a 15-second budget by default. Use `-QueryTimeoutSeconds 30` to choose another query budget from 1 to 300 seconds; after timeout, process cleanup may take up to 2 additional seconds. A timeout returns a fixed JSON error and nonzero exit without starting later queries.
 
