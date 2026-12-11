@@ -3,6 +3,7 @@ import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
 import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
+import { copyAssistCode } from "./assistCodeClipboard";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 
@@ -58,6 +59,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
 }) {
   const [enteredCode, setEnteredCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const host = useCodeAssistHost(
     auth,
     device,
@@ -82,16 +84,31 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
   const codeExpired = !codeConsumed && remainingSeconds === 0;
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
   const codeVisible = !!host?.code && shouldRevealAssistCode(codeConsumed, remainingSeconds);
+  useEffect(() => {
+    setCopied(false);
+    setCopyFailed(false);
+  }, [host?.code?.id]);
   const remainingLabel = remainingSeconds === null
     ? ""
     : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
   const validCode = /^\d{8}$/.test(enteredCode);
   const copyCode = async () => {
-    if (!host?.code || codeConsumed) return;
-    const currentRemainingSeconds = remainingAssistCodeSeconds(host.code.expiresAt);
-    if (currentRemainingSeconds === null || currentRemainingSeconds === 0) return;
-    try { await navigator.clipboard.writeText(host.code.code); setCopied(true); window.setTimeout(() => setCopied(false), 1600); }
-    catch { setCopied(false); }
+    if (!host?.code) return;
+    setCopied(false);
+    setCopyFailed(false);
+    const result = await copyAssistCode(
+      host.code.code,
+      host.code.expiresAt,
+      codeConsumed,
+      text => navigator.clipboard.writeText(text),
+    );
+    if (result === "unavailable") return;
+    if (result === "failed") {
+      setCopyFailed(true);
+      return;
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
   };
 
   return <section className="remote-assist-page">
@@ -101,6 +118,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
         {host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
+          {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {codeConsumed
             ? <p>{host.controllerName}</p>
             : codeExpired
