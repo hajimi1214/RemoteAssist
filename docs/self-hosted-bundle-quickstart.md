@@ -1,6 +1,6 @@
 # RemoteAssist Self-Hosted Bundle — Start Here
 
-This ZIP contains the RemoteAssist server source, Docker Compose configuration, and Windows PowerShell tools for setup, validation, start, restart, upgrade, status, logs, and stop. It is a deployment bundle, not a Windows application installer. It does not install Docker, open ports, change Windows Firewall, install certificates, or alter other system settings.
+This ZIP contains the RemoteAssist server source, Docker Compose configuration, and Windows PowerShell tools for setup, validation, start, backup, restart, upgrade, status, logs, and stop. It is a deployment bundle, not a Windows application installer. It does not install Docker, open ports, change Windows Firewall, install certificates, or alter other system settings.
 
 The bundle workflow uploads the `RemoteAssist-SelfHosted-Windows-x64` GitHub Actions artifact. Open its latest successful run, select the `self-hosted-bundle` job, and download that artifact. CI artifacts are retained for 14 days. The ZIP is not code-signed. Windows 10/11 x64, Docker Desktop with Compose v2, and a running Docker Engine are required.
 
@@ -16,7 +16,7 @@ Extract the ZIP to a directory where you want the deployment files and database 
 
 Choose **Configure** to enter the public DNS hostname and TURN IPv4 address and create `deploy\.env`. The entry point will not read or overwrite an existing `.env`; review and edit the generated settings before continuing. The initializer validates address formats and creates distinct secrets, but it does not query DNS, open network ports, or prove that the host is reachable.
 
-The menu offers **Configure**, **Validate**, **Start**, **Start selected services**, **Status**, **Logs**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
+The menu offers **Configure**, **Validate**, **Start**, **Start selected services**, **Status**, **Logs**, **Backup**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
 
 ```powershell
 .\scripts\manage-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
@@ -29,6 +29,8 @@ Choose **Start selected services** when you only need to start part of an existi
 **Status** also offers an optional HTTPS health URL, such as `https://assist.example.com/healthz`. Leave it empty to inspect containers only. Once DNS and the certificate are ready, enter the URL to include a request with normal TLS certificate validation. For repeated use, pass `-HealthCheckUrl` when opening the menu or running `-Action Status`.
 
 To include the age and validity of a recent PostgreSQL backup, run `./scripts/status-self-hosted.ps1 -IncludeBackupFreshness -BackupMaxAgeHours 24 -Json`. Without `-IncludeBackupFreshness`, the status command does not inspect backups. When enabled, it checks `.local` by default, or a directory you select with `-BackupDirectory`. A missing or stale backup appears as a recovery warning and does not change service health or `-RequireHealthy` behavior; this check does not prove that a backup can be fully restored.
+
+Choose **Backup** to create a PostgreSQL custom-format archive and its adjacent SHA-256 sidecar. Leave the optional output path empty to use a unique timestamped archive under `.local`, or enter a path for a different destination. If the target archive or its `.sha256` sidecar already exists, the menu asks you to type `OVERWRITE`; cancelling preserves the existing file(s). The archive contains account and device records, refresh-token hashes, and session and audit records; stored one-time connection-code values may be present in session records. Treat both files as sensitive: limit access and store them encrypted. The checksum detects changes to the archive but does not authenticate its source or prove that a full restore will succeed. No database restore is performed by this menu action.
 
 Choose **Logs** to inspect the deployment. The helper redacts common credential fields, but review output before sharing it. The menu's **Stop** action warns that active sessions will be interrupted and requires you to type `STOP`; cancelling makes no service changes. The stop script also warns that database-dependent signaling requests and health checks may be temporarily unavailable whenever the stop includes PostgreSQL. Using the underlying script to stop PostgreSQL alone does not necessarily end active sessions. Stopping leaves the PostgreSQL data volume in place.
 

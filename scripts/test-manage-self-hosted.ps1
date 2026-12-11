@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -92,6 +92,65 @@ try {
       Write-Host "PASS $($case.Name) is rejected before command invocation"
     }
     Write-Host "PASS selected-service menu fixture"
+    return
+  }
+
+  if ($BackupOnly) {
+    $requestedOutput = Join-Path $fixtureRoot "manual backup.dump"
+    $customBackup = Invoke-ManageFixture @("10", $requestedOutput, "0")
+    Assert-ManageFixture ($null -eq $customBackup.Failure) "The menu backup action failed unexpectedly: $($customBackup.Failure.Exception.Message)"
+    Assert-ManageFixture ($customBackup.Calls.Count -eq 1 -and $customBackup.Calls[0].script -ceq "backup-postgres") "The backup menu action did not delegate exactly once to the backup command."
+    Assert-ManageFixture ($customBackup.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $customBackup.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The backup menu action did not preserve the selected deployment paths."
+    Assert-ManageFixture ($customBackup.Calls[0].arguments.Output -ceq $requestedOutput) "The backup menu action did not forward the requested output path unchanged."
+    Assert-ManageFixture ($customBackup.RemainingResponses -eq 0) "The backup menu action did not consume its selection, output path, and exit inputs."
+    Write-Host "PASS menu backup forwards the selected deployment and custom output paths exactly once"
+
+    $defaultBackup = Invoke-ManageFixture @("10", "", "0")
+    Assert-ManageFixture ($null -eq $defaultBackup.Failure) "The default-output backup action failed unexpectedly: $($defaultBackup.Failure.Exception.Message)"
+    Assert-ManageFixture ($defaultBackup.Calls.Count -eq 1 -and $defaultBackup.Calls[0].script -ceq "backup-postgres") "The default-output backup action did not delegate exactly once."
+    Assert-ManageFixture ($defaultBackup.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $defaultBackup.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The default-output backup action did not preserve the selected deployment paths."
+    Assert-ManageFixture ($defaultBackup.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "Output") "The default-output backup action overrode the backup script's unique default path."
+    Assert-ManageFixture ($defaultBackup.RemainingResponses -eq 0) "The default-output backup action did not consume its selection, empty output path, and exit inputs."
+    Write-Host "PASS empty backup output preserves the backup command's unique default path"
+
+    $directBackup = Invoke-ManageFixture @() "Backup"
+    Assert-ManageFixture ($null -eq $directBackup.Failure) "Direct -Action Backup should use the default output without prompting: $($directBackup.Failure.Exception.Message)"
+    Assert-ManageFixture ($directBackup.Calls.Count -eq 1 -and $directBackup.Calls[0].script -ceq "backup-postgres") "Direct -Action Backup did not delegate exactly once."
+    Assert-ManageFixture ($directBackup.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $directBackup.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct -Action Backup did not preserve the selected deployment paths."
+    Assert-ManageFixture ($directBackup.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "Output" -and $directBackup.RemainingResponses -eq 0) "Direct -Action Backup prompted for or overrode the default output path."
+    Write-Host "PASS direct -Action Backup is noninteractive and uses the unique default path"
+
+    $existingOutput = Join-Path $fixtureRoot "existing backup.dump"
+    $originalArchive = "SYNTHETIC_EXISTING_ARCHIVE_CONTENT"
+    $originalSidecar = "SYNTHETIC_EXISTING_SIDECAR_CONTENT"
+    [System.IO.File]::WriteAllText($existingOutput, $originalArchive, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText("$existingOutput.sha256", $originalSidecar, [System.Text.UTF8Encoding]::new($false))
+    $cancelOverwrite = Invoke-ManageFixture @("10", $existingOutput, "CANCEL", "0")
+    Assert-ManageFixture ($null -eq $cancelOverwrite.Failure) "Cancelling replacement of an existing backup should return normally: $($cancelOverwrite.Failure.Exception.Message)"
+    Assert-ManageFixture ($cancelOverwrite.Calls.Count -eq 0) "The backup command ran before overwrite was explicitly confirmed."
+    Assert-ManageFixture ([System.IO.File]::ReadAllText($existingOutput) -ceq $originalArchive -and [System.IO.File]::ReadAllText("$existingOutput.sha256") -ceq $originalSidecar) "Cancelling overwrite changed the existing archive or sidecar."
+    Assert-ManageFixture ($cancelOverwrite.RemainingResponses -eq 0) "Cancelling overwrite did not return to the menu for the exit selection."
+    Write-Host "PASS cancelling overwrite preserves the synthetic archive and sidecar without invoking backup"
+
+    $confirmedOverwrite = Invoke-ManageFixture @("10", $existingOutput, "OVERWRITE", "0")
+    Assert-ManageFixture ($null -eq $confirmedOverwrite.Failure) "Explicitly confirming backup overwrite failed unexpectedly: $($confirmedOverwrite.Failure.Exception.Message)"
+    Assert-ManageFixture ($confirmedOverwrite.Calls.Count -eq 1 -and $confirmedOverwrite.Calls[0].script -ceq "backup-postgres") "Explicit OVERWRITE did not delegate the backup command exactly once."
+    Assert-ManageFixture ($confirmedOverwrite.Calls[0].arguments.Output -ceq $existingOutput) "Explicit OVERWRITE did not forward the existing archive path unchanged."
+    Assert-ManageFixture ($confirmedOverwrite.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $confirmedOverwrite.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Explicit OVERWRITE did not preserve the selected deployment paths."
+    Assert-ManageFixture ($confirmedOverwrite.RemainingResponses -eq 0) "Explicit OVERWRITE did not consume its confirmation and exit selections."
+    Write-Host "PASS explicit OVERWRITE delegates exactly once with the selected archive path"
+
+    $sidecarOnlyOutput = Join-Path $fixtureRoot "sidecar-only backup.dump"
+    $sidecarOnlyContent = "SYNTHETIC_ORPHAN_SIDECAR_CONTENT"
+    [System.IO.File]::WriteAllText("$sidecarOnlyOutput.sha256", $sidecarOnlyContent, [System.Text.UTF8Encoding]::new($false))
+    Assert-ManageFixture (!(Test-Path -LiteralPath $sidecarOnlyOutput -PathType Leaf)) "The sidecar-only fixture unexpectedly created an archive."
+    $cancelSidecarOnlyOverwrite = Invoke-ManageFixture @("10", $sidecarOnlyOutput, "CANCEL", "0")
+    Assert-ManageFixture ($null -eq $cancelSidecarOnlyOverwrite.Failure) "Cancelling replacement when only a sidecar exists should return normally: $($cancelSidecarOnlyOverwrite.Failure.Exception.Message)"
+    Assert-ManageFixture ($cancelSidecarOnlyOverwrite.Calls.Count -eq 0) "The backup command ran when only an existing sidecar was present and overwrite was cancelled."
+    Assert-ManageFixture (!(Test-Path -LiteralPath $sidecarOnlyOutput -PathType Leaf) -and [System.IO.File]::ReadAllText("$sidecarOnlyOutput.sha256") -ceq $sidecarOnlyContent) "Cancelling the sidecar-only overwrite changed or removed the existing sidecar."
+    Assert-ManageFixture ($cancelSidecarOnlyOverwrite.RemainingResponses -eq 0) "Cancelling the sidecar-only overwrite did not return to the menu for the exit selection."
+    Write-Host "PASS cancelling sidecar-only overwrite preserves the sidecar without invoking backup"
+    Write-Host "PASS manual database backup fixture"
     return
   }
 

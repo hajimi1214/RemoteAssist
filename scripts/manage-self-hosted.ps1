@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Logs", "Restart", "Upgrade", "Stop")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Logs", "Restart", "Upgrade", "Stop", "Backup")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -135,6 +135,26 @@ function Invoke-ManageAction([string]$SelectedAction) {
     "Logs" {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
+    "Backup" {
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if ($Action -eq "Menu") {
+        Write-Host "Backups may contain account/device records, token hashes, audit records, and stored one-time connection-code/session data. Treat them as sensitive; restrict access and store them encrypted."
+        $output = Read-ManageInput "Optional backup output path (press Enter for a unique file under .local)"
+        if (![string]::IsNullOrWhiteSpace($output)) {
+          # Match backup-postgres.ps1: relative output paths resolve from the caller's current directory.
+          if ((Test-Path -LiteralPath $output) -or (Test-Path -LiteralPath "$output.sha256")) {
+            Write-Host "An archive or SHA-256 sidecar already exists at the selected output path."
+            $confirmation = Read-ManageInput "Type OVERWRITE to replace the existing backup"
+            if (![string]::Equals($confirmation, "OVERWRITE", [System.StringComparison]::Ordinal)) {
+              Write-Host "Backup cancelled; existing files were not changed."
+              return
+            }
+          }
+          $arguments.Output = $output
+        }
+      }
+      Invoke-ManageSelfHostedScript "backup-postgres" $arguments
+    }
     "Restart" {
       Write-Host "Restarting signaling interrupts active RemoteAssist sessions. No image rebuild or database migration will run."
       $confirmation = Read-ManageInput 'Type RESTART to confirm'
@@ -200,6 +220,7 @@ while ($true) {
   Write-Host "7. Restart signaling"
   Write-Host "8. Upgrade signaling"
   Write-Host "9. Start selected services"
+  Write-Host "10. Back up the database"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -212,7 +233,8 @@ while ($true) {
     "7" { Invoke-ManageMenuAction "Restart" }
     "8" { Invoke-ManageMenuAction "Upgrade" }
     "9" { Invoke-ManageMenuAction "StartSelected" }
+    "10" { Invoke-ManageMenuAction "Backup" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 9." }
+    default { Write-Host "Choose a number from 0 through 10." }
   }
 }
