@@ -61,6 +61,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
   try { normalizedCandidate = normalizeServerAddress(url); } catch { /* Invalid input remains available for correction. */ }
   const currentService = readServiceAddress(signaling);
   const currentAddress = currentService.address;
+  const savedNameCodePoints = Array.from(selectedSavedName.trim()).length;
+  const savedNameError = savedNameCodePoints > 32 ? "服务名称最多 32 个字符。" : undefined;
   const sameAsCurrent = normalizedCandidate !== null && isSameServerAddress(normalizedCandidate, currentAddress);
   const candidateTested = normalizedCandidate !== null && testedAt !== null && isServiceHealthCheckFresh({ address: testedAddress ?? "", checkedAt: testedAt }, normalizedCandidate);
 
@@ -188,8 +190,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
           setService(address?{address,profile:classifyServiceAddress(address)}:currentService);
         }}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
         {selectedSavedAddress&&<>
-          <FloatingField label="服务名称（仅保存在本机）" help="最多 32 个字符；留空则用地址显示。名称不会发送到服务器。" value={selectedSavedName} onChange={event=>{setSelectedSavedName(event.target.value);setHistoryError("");}} autoComplete="off" disabled={busy||testing}/>
-          <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={saveSelectedAddressName}>保存名称</button>
+          <FloatingField label="服务名称（仅保存在本机）" help="最多 32 个字符；留空则用地址显示。名称不会发送到服务器。" value={selectedSavedName} onChange={event=>{setSelectedSavedName(event.target.value);setHistoryError("");}} autoComplete="off" disabled={busy||testing} trailing={<span aria-live="polite">{savedNameCodePoints}/32</span>} error={savedNameError}/>
+          <button type="button" className="secondary-action wide-action" disabled={busy||testing||!!savedNameError} onClick={saveSelectedAddressName}>保存名称</button>
         </>}
         <button type="button" className="secondary-action wide-action" disabled={busy||testing||!selectedSavedAddress} onClick={removeSelectedAddress}>移除历史地址</button>
         {historyError&&<p className="field-hint" role="alert" aria-live="assertive">{historyError}</p>}

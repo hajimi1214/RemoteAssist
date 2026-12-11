@@ -165,6 +165,28 @@ test("saved service address names reject more than 32 characters without overwri
   }]);
 });
 
+test("saved service address names count Unicode code points at the 32-character limit", () => {
+  const storage = createHistoryStorage(JSON.stringify([
+    { address: "https://named.example.invalid", name: "Keep this label" }
+  ]));
+  const maxLengthName = "😀".repeat(32);
+
+  setSavedServerAddressName(storage, "https://named.example.invalid", maxLengthName);
+  assert.deepEqual(readSavedServerAddresses(storage)[0], {
+    address: "https://named.example.invalid",
+    name: maxLengthName
+  });
+
+  assert.throws(
+    () => setSavedServerAddressName(storage, "https://named.example.invalid", `${maxLengthName}😀`),
+    /saved_server_address_name_too_long/
+  );
+  assert.deepEqual(readSavedServerAddresses(storage)[0], {
+    address: "https://named.example.invalid",
+    name: maxLengthName
+  });
+});
+
 test("remembering an address preserves its custom name while moving it to the front and retaining the five-address cap", () => {
   const storage = createHistoryStorage(JSON.stringify([
     { address: "https://one.example.invalid", name: "Primary" },
