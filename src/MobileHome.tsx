@@ -59,7 +59,8 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
         : "填写手机和电脑都能访问的 RemoteAssist HTTPS 服务地址。跨网连接时可能需要中继服务。";
   let normalizedCandidate: string | null = null;
   try { normalizedCandidate = normalizeServerAddress(url); } catch { /* Invalid input remains available for correction. */ }
-  const currentAddress = readServiceAddress(signaling).address;
+  const currentService = readServiceAddress(signaling);
+  const currentAddress = currentService.address;
   const sameAsCurrent = normalizedCandidate !== null && isSameServerAddress(normalizedCandidate, currentAddress);
   const candidateTested = normalizedCandidate !== null && testedAt !== null && isServiceHealthCheckFresh({ address: testedAddress ?? "", checkedAt: testedAt }, normalizedCandidate);
 
@@ -174,7 +175,18 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
       {savedAddresses.length > 0 && <>
-        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{const address=event.target.value;setSelectedSavedAddress(address);setHistoryError("");const saved=savedAddresses.find(item=>item.address===address);setSelectedSavedName(saved&&saved.name!==saved.address?saved.name:"");if(address){setService({address,profile:classifyServiceAddress(address)});setError("");setTestResult(null);setTestedAddress(null);setTestedAt(null);}}}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
+        <label className="form-field"><span>已切换的服务</span><select aria-label="选择已切换的服务地址" value={selectedSavedAddress} disabled={busy||testing} onChange={event=>{
+          const address=event.target.value;
+          setSelectedSavedAddress(address);
+          setHistoryError("");
+          const saved=savedAddresses.find(item=>item.address===address);
+          setSelectedSavedName(saved&&saved.name!==saved.address?saved.name:"");
+          setError("");
+          setTestResult(null);
+          setTestedAddress(null);
+          setTestedAt(null);
+          setService(address?{address,profile:classifyServiceAddress(address)}:currentService);
+        }}><option value="">从历史地址中选择</option>{savedAddresses.map(saved=><option key={saved.address} value={saved.address}>{saved.name!==saved.address?`${saved.name} — ${saved.address}`:saved.address}</option>)}</select><span className="field-hint">选择后仍需测试连接，确认可用后才能切换。</span></label>
         {selectedSavedAddress&&<>
           <FloatingField label="服务名称（仅保存在本机）" help="最多 32 个字符；留空则用地址显示。名称不会发送到服务器。" value={selectedSavedName} onChange={event=>{setSelectedSavedName(event.target.value);setHistoryError("");}} autoComplete="off" disabled={busy||testing}/>
           <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={saveSelectedAddressName}>保存名称</button>
