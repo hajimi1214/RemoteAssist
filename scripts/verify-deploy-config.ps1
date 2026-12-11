@@ -357,6 +357,12 @@ $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $compose = Read-VerifiedComposeConfiguration "docker" $composeArguments
 Assert-ComposeDatabaseSettings $compose $values
+foreach ($serviceProperty in $compose.services.PSObject.Properties) {
+  $containerName = $serviceProperty.Value.PSObject.Properties["container_name"]
+  if ($containerName -and ![string]::IsNullOrWhiteSpace([string]$containerName.Value)) {
+    throw "Compose services must not set container_name; use the Compose project name to isolate deployments."
+  }
+}
 $postgresRoleHookTarget = "/docker-entrypoint-initdb.d/10-remoteassist-roles.sh"
 $postgresRoleHookSource = [System.IO.Path]::GetFullPath((Join-Path $root "deploy\postgres\10-remoteassist-roles.sh"))
 $postgresRoleHookMounts = @($compose.services.postgres.volumes | Where-Object {
@@ -386,6 +392,28 @@ $caddyHealthcheck = @($compose.services.caddy.healthcheck.test)
 $expectedCaddyHealthcheck = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
 if (($caddyHealthcheck -join "|") -cne ($expectedCaddyHealthcheck -join "|")) {
   throw "Caddy health check must validate the mounted Caddyfile."
+}
+$caddyPorts = @($compose.services.caddy.ports)
+$validCaddyPorts = @(
+  @{ target = "80"; published = "80"; protocol = "tcp" },
+  @{ target = "443"; published = "443"; protocol = "tcp" }
+)
+$caddyPortsAreValid = $caddyPorts.Count -eq $validCaddyPorts.Count
+if ($caddyPortsAreValid) {
+  foreach ($expectedPort in $validCaddyPorts) {
+    $matchingPorts = @($caddyPorts | Where-Object {
+      [string]$_.target -ceq $expectedPort.target -and
+      [string]$_.published -ceq $expectedPort.published -and
+      [string]$_.protocol -ceq $expectedPort.protocol
+    })
+    if ($matchingPorts.Count -ne 1) {
+      $caddyPortsAreValid = $false
+      break
+    }
+  }
+}
+if (!$caddyPortsAreValid) {
+  throw "Caddy must publish only TCP ports 80 and 443 with matching host and container port numbers."
 }
 $turn = $compose.services.coturn
 $coturnHealthcheck = @($turn.healthcheck.test)

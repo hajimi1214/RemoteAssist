@@ -1,7 +1,9 @@
 param(
   [switch]$AclOnly,
   [switch]$DockerTimeoutOnly,
-  [switch]$PublishedPortsOnly
+  [switch]$PublishedPortsOnly,
+  [switch]$ContainerNameOnly,
+  [switch]$CaddyPortsOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -75,7 +77,13 @@ function Get-TestEnvFileSddl([string]$Path) {
   return (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All)
 }
 
-function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$PortsMode = "missing") {
+function New-TestRenderedComposeJson(
+  [string]$PublishedService = "",
+  [string]$PortsMode = "missing",
+  [string]$ContainerNameService = "",
+  [string]$ContainerNameValue = "",
+  [string]$CaddyPortsMode = "default"
+) {
   $settings = @{}
   foreach ($line in $fixture) {
     if ($line -match '^([^=]+)=(.*)$') { $settings[$Matches[1]] = $Matches[2] }
@@ -115,6 +123,25 @@ function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$Po
     environment = [ordered]@{ MIGRATION_DATABASE_URL = $settings.MIGRATION_DATABASE_URL; SIGNALING_DB_USER = $settings.SIGNALING_DB_USER }
     networks = [ordered]@{ database = @{} }
   }
+  $defaultCaddyPorts = @(
+    [ordered]@{ target = 80; published = 80; protocol = "tcp" },
+    [ordered]@{ target = 443; published = 443; protocol = "tcp" }
+  )
+  $caddyPorts = switch ($CaddyPortsMode) {
+    "default" { $defaultCaddyPorts }
+    "missing" { @() }
+    "one-port" { @($defaultCaddyPorts[0]) }
+    "wrong-published" { @($defaultCaddyPorts[0], [ordered]@{ target = 443; published = 444; protocol = "tcp" }) }
+    "wrong-protocol" { @($defaultCaddyPorts[0], [ordered]@{ target = 443; published = 443; protocol = "udp" }) }
+    "extra" { @($defaultCaddyPorts) + @([ordered]@{ target = 8443; published = 8443; protocol = "tcp" }) }
+    default { throw "Unknown Caddy ports fixture mode '$CaddyPortsMode'." }
+  }
+  $caddyService = [ordered]@{
+    environment = [ordered]@{ PUBLIC_DOMAIN = $settings.PUBLIC_DOMAIN }
+    networks = [ordered]@{ default = @{} }
+    healthcheck = [ordered]@{ test = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile") }
+    ports = $caddyPorts
+  }
   if ($PublishedService -and $PortsMode -ne "missing") {
     switch ($PortsMode) {
       "null" { $ports = $null }
@@ -128,6 +155,11 @@ function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$Po
     if ($PublishedService -ceq "postgres") { $postgresService.ports = $ports }
     elseif ($PublishedService -ceq "signaling") { $signalingService.ports = $ports }
     else { throw "Unsupported published-port fixture service." }
+  }
+  if ($ContainerNameService) {
+    if ($ContainerNameService -ceq "postgres") { $postgresService.container_name = $ContainerNameValue }
+    elseif ($ContainerNameService -ceq "signaling") { $signalingService.container_name = $ContainerNameValue }
+    else { throw "Unsupported container-name fixture service." }
   }
 
   $coturnCommand = @(
@@ -144,11 +176,7 @@ function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$Po
     postgres = $postgresService
     signaling = $signalingService
     "signaling-migrate" = $migrationService
-    caddy = [ordered]@{
-      environment = [ordered]@{ PUBLIC_DOMAIN = $settings.PUBLIC_DOMAIN }
-      networks = [ordered]@{ default = @{} }
-      healthcheck = [ordered]@{ test = @("CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile") }
-    }
+    caddy = $caddyService
     coturn = [ordered]@{
       command = $coturnCommand
       networks = [ordered]@{ turn = [ordered]@{ ipv4_address = "172.30.218.2" } }
@@ -167,8 +195,14 @@ function New-TestRenderedComposeJson([string]$PublishedService = "", [string]$Po
   return ConvertTo-Json -InputObject $configuration -Depth 20 -Compress
 }
 
-function Invoke-PublishedPortsVerifier([string]$PublishedService = "", [string]$PortsMode = "missing") {
-  $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG = New-TestRenderedComposeJson $PublishedService $PortsMode
+function Invoke-PublishedPortsVerifier(
+  [string]$PublishedService = "",
+  [string]$PortsMode = "missing",
+  [string]$ContainerNameService = "",
+  [string]$ContainerNameValue = "",
+  [string]$CaddyPortsMode = "default"
+) {
+  $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG = New-TestRenderedComposeJson $PublishedService $PortsMode $ContainerNameService $ContainerNameValue $CaddyPortsMode
   $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS = 0
   $failureMessage = $null
   try {
@@ -323,6 +357,104 @@ try {
         Write-Host "PASS $serviceName published host ports are rejected"
       }
       Write-Host "PASS PostgreSQL/signaling published-port guard synthetic fixture 5/5"
+    } finally {
+      if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
+      else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }
+      foreach ($name in @("REMOTEASSIST_PUBLISHED_PORT_CONFIG", "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS", "LASTEXITCODE")) {
+        $old = switch ($name) {
+          "REMOTEASSIST_PUBLISHED_PORT_CONFIG" { $oldConfigJson }
+          "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS" { $oldDockerCalls }
+          "LASTEXITCODE" { $oldLastExitCode }
+        }
+        if ($old) { Set-Variable -Name $name -Scope Global -Value $old.Value }
+        else { Remove-Variable -Name $name -Scope Global -ErrorAction SilentlyContinue }
+      }
+    }
+    return
+  }
+  if ($CaddyPortsOnly) {
+    if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
+    $oldDocker = Get-Item Function:\docker -ErrorAction SilentlyContinue
+    $oldConfigJson = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_CONFIG -Scope Global -ErrorAction SilentlyContinue
+    $oldDockerCalls = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS -Scope Global -ErrorAction SilentlyContinue
+    $oldLastExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+    try {
+      function global:docker {
+        $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS++
+        $global:LASTEXITCODE = 0
+        Write-Output $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG
+      }
+
+      $failure = Invoke-PublishedPortsVerifier "" "missing" "" "" "default"
+      if ($failure) { throw "Default TCP 80/443 Caddy port mapping was rejected: $failure" }
+      Write-Host "PASS Caddy TCP ports 80 and 443 with matching host/container ports are accepted"
+
+      foreach ($case in @(
+        @{ Name = "missing Caddy port mapping"; Mode = "missing" },
+        @{ Name = "Caddy has only one port mapping"; Mode = "one-port" },
+        @{ Name = "Caddy HTTPS published port mismatch"; Mode = "wrong-published" },
+        @{ Name = "Caddy HTTPS wrong protocol"; Mode = "wrong-protocol" },
+        @{ Name = "Caddy has an extra published port"; Mode = "extra" }
+      )) {
+        $failure = Invoke-PublishedPortsVerifier "" "missing" "" "" $case.Mode
+        $expected = "Caddy must publish only TCP ports 80 and 443 with matching host and container port numbers."
+        if ($failure -cne $expected) {
+          throw "$($case.Name) was not rejected with the fixed message '$expected'; received '$failure'."
+        }
+        foreach ($sensitiveValue in @($envFile, $postgresPassword, $signalingPassword, $jwtSecret, $turnSecret)) {
+          if ($failure.Contains($sensitiveValue)) { throw "$($case.Name) rejection exposed an env path or secret." }
+        }
+        Write-Host "PASS $($case.Name) is rejected with the fixed Caddy ports error"
+      }
+      Write-Host "PASS Caddy published-ports synthetic fixture 6/6"
+    } finally {
+      if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
+      else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }
+      foreach ($name in @("REMOTEASSIST_PUBLISHED_PORT_CONFIG", "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS", "LASTEXITCODE")) {
+        $old = switch ($name) {
+          "REMOTEASSIST_PUBLISHED_PORT_CONFIG" { $oldConfigJson }
+          "REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS" { $oldDockerCalls }
+          "LASTEXITCODE" { $oldLastExitCode }
+        }
+        if ($old) { Set-Variable -Name $name -Scope Global -Value $old.Value }
+        else { Remove-Variable -Name $name -Scope Global -ErrorAction SilentlyContinue }
+      }
+    }
+    return
+  }
+  if ($ContainerNameOnly) {
+    if ($isWindowsPlatform) { Set-TestProtectedEnvFileAcl $envFile }
+    $oldDocker = Get-Item Function:\docker -ErrorAction SilentlyContinue
+    $oldConfigJson = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_CONFIG -Scope Global -ErrorAction SilentlyContinue
+    $oldDockerCalls = Get-Variable -Name REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS -Scope Global -ErrorAction SilentlyContinue
+    $oldLastExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+    try {
+      function global:docker {
+        $global:REMOTEASSIST_PUBLISHED_PORT_DOCKER_CALLS++
+        $global:LASTEXITCODE = 0
+        Write-Output $global:REMOTEASSIST_PUBLISHED_PORT_CONFIG
+      }
+
+      $baselineFailure = Invoke-PublishedPortsVerifier
+      if ($baselineFailure) { throw "The unconfigured Compose fixture was rejected: $baselineFailure" }
+      Write-Host "PASS services without fixed container names remain valid"
+
+      $emptyNameFailure = Invoke-PublishedPortsVerifier "postgres" "missing" "postgres" ""
+      if ($emptyNameFailure) { throw "An empty container_name was rejected: $emptyNameFailure" }
+      Write-Host "PASS an empty container_name remains valid"
+
+      foreach ($serviceName in @("postgres", "signaling")) {
+        $failure = Invoke-PublishedPortsVerifier "" "missing" $serviceName "remoteassist-fixed-name"
+        $expected = "Compose services must not set container_name; use the Compose project name to isolate deployments."
+        if ($failure -cne $expected) {
+          throw "$serviceName fixed container_name was not rejected with the fixed message '$expected'; received '$failure'."
+        }
+        foreach ($sensitiveValue in @($envFile, $postgresPassword, $signalingPassword, $jwtSecret, $turnSecret)) {
+          if ($failure.Contains($sensitiveValue)) { throw "$serviceName container_name rejection exposed a path or environment secret." }
+        }
+        Write-Host "PASS $serviceName fixed container_name is rejected with a safe fixed message"
+      }
+      Write-Host "PASS fixed container-name guard synthetic fixture 4/4"
     } finally {
       if ($oldDocker) { Set-Item Function:\docker -Value $oldDocker.ScriptBlock }
       else { Remove-Item Function:\docker -ErrorAction SilentlyContinue }
