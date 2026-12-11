@@ -6,61 +6,35 @@ The bundle workflow uploads the `RemoteAssist-SelfHosted-Windows-x64` GitHub Act
 
 For public HTTPS and TURN, prepare a DNS name and public TURN IPv4 address first. Network routing and firewall rules must be arranged by the server operator. The scripts do not make those changes. Follow `docs/public-server-deployment.md` for the full port, TLS, backup, recovery, and upgrade requirements.
 
-## Configure and validate
+## Configure, validate, and operate
 
-Extract the ZIP to a directory where you want the deployment files and database volumes to live. Open PowerShell in the extracted directory, enter your domain and public TURN IPv4 address, then initialize a new private `.env` file. The initializer validates their format, generates distinct secrets, and refuses to overwrite an existing `.env`:
-
-```powershell
-$publicDomain = Read-Host "Public DNS hostname"
-$turnExternalIp = Read-Host "Public TURN IPv4 address"
-.\scripts\new-self-hosted-env.ps1 -PublicDomain $publicDomain -TurnExternalIp $turnExternalIp
-```
-
-Edit `deploy\.env` and review the generated settings before continuing. If the file already exists, keep its current values and do not rerun the initializer. The initializer does not query DNS, open network ports, or prove that the host is reachable.
-
-Validate the effective configuration. On Windows, the verifier checks that the `.env` file is restricted to the current user before it calls Docker Compose:
+Extract the ZIP to a directory where you want the deployment files and database volumes to live. Open PowerShell in the extracted directory and start the menu:
 
 ```powershell
-$envFile = "deploy/.env"
-$composeFile = "deploy/docker-compose.yml"
-.\scripts\verify-deploy-config.ps1 -EnvFile $envFile -ComposeFile $composeFile
+.\scripts\manage-self-hosted.ps1
 ```
 
-## Start and check status
+Choose **Configure** to enter the public DNS hostname and TURN IPv4 address and create `deploy\.env`. The entry point will not read or overwrite an existing `.env`; review and edit the generated settings before continuing. The initializer validates address formats and creates distinct secrets, but it does not query DNS, open network ports, or prove that the host is reachable.
 
-Start the services after Docker Desktop reports that its Engine is running. The script revalidates the configuration, orders database initialization and migrations, starts the services, and waits for their container health checks:
+The menu offers **Configure**, **Validate**, **Start**, **Status**, **Logs**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
 
 ```powershell
-.\scripts\start-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
-.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json -RequireHealthy
+.\scripts\manage-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
 ```
 
-Once DNS points to this host and Caddy has obtained a valid certificate, the status check can also probe the public HTTPS endpoint with normal certificate validation:
+On Windows, **Validate** checks that `.env` is restricted to the current user before calling Docker Compose. **Start** revalidates configuration, orders database initialization and migrations, then waits for container health checks; use it after Docker Desktop reports a running Engine. A healthy container reports service health only. It does not prove that another computer can sign in, establish a P2P path, allocate a TURN relay, or send media.
+
+Choose **Logs** to inspect the deployment. The helper redacts common credential fields, but review output before sharing it. The menu's **Stop** action warns that active sessions will be interrupted and requires you to type `STOP`; cancelling makes no service changes. Stopping leaves the PostgreSQL data volume in place.
+
+The underlying wrappers remain available for automation:
 
 ```powershell
-$healthCheckUrl = "https://$publicDomain/healthz"
-.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -HealthCheckUrl $healthCheckUrl -Json -RequireHealthy
+.\scripts\status-self-hosted.ps1 -Json
+.\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Tail 200
+.\scripts\stop-self-hosted.ps1
 ```
 
-A healthy container or `/healthz` result confirms service health only. It does not prove that another computer can sign in, establish a P2P path, allocate a TURN relay, or send media.
-
-## Diagnose and stop
-
-If status is `DEGRADED` or `ERROR`, inspect the selected service logs. The helper redacts common credential fields, but review output before sharing it:
-
-```powershell
-.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json
-.\scripts\logs-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Service signaling -Since 30m -Tail 200
-```
-
-To stop the deployment deliberately, use the stop command and then confirm its state:
-
-```powershell
-.\scripts\stop-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
-.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json
-```
-
-Stopping signaling interrupts active RemoteAssist sessions. The stop command leaves the PostgreSQL data volume in place. An intentionally stopped deployment reports runtime state `STOPPED`; its health classification remains `DEGRADED` because the services are not running.
+An intentionally stopped deployment reports runtime state `STOPPED`; its health classification remains `DEGRADED` because the services are not running.
 
 ## Before using a client
 

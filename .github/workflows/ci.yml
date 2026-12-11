@@ -252,6 +252,9 @@ jobs:
         shell: pwsh
       - run: .\scripts\test-start-self-hosted.ps1
         shell: pwsh
+      - name: Test self-hosted workflow entry point
+        run: .\scripts\test-manage-self-hosted.ps1
+        shell: pwsh
       - name: Test self-hosted startup host-port preflight
         run: .\scripts\test-start-self-hosted.ps1 -HostPortOnly
         shell: pwsh

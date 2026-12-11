@@ -68,6 +68,7 @@ try {
     "scripts\self-hosted-health-endpoint.ps1",
     "scripts\self-hosted-health-endpoint-worker.ps1",
     "scripts\postgres-role-preflight.ps1",
+    "scripts\manage-self-hosted.ps1",
     "scripts\start-self-hosted.ps1",
     "scripts\status-self-hosted.ps1",
     "scripts\logs-self-hosted.ps1",

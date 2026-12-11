@@ -1,0 +1,120 @@
+[CmdletBinding()]
+param(
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Stop")]
+  [string]$Action = "Menu",
+  [string]$EnvFile = "",
+  [string]$ComposeFile = "",
+  [scriptblock]$CommandInvoker,
+  [scriptblock]$InputProvider
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+
+function Resolve-ManagePath([string]$Path, [string]$DefaultRelativePath) {
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    $Path = Join-Path $root $DefaultRelativePath
+  } elseif (![System.IO.Path]::IsPathRooted($Path)) {
+    $Path = Join-Path $root $Path
+  }
+  return [System.IO.Path]::GetFullPath($Path)
+}
+
+$EnvFile = Resolve-ManagePath $EnvFile "deploy\.env"
+$ComposeFile = Resolve-ManagePath $ComposeFile "deploy\docker-compose.yml"
+
+# Keep invocation replaceable for the packaged-bundle fixture without changing
+# the scripts this entry point delegates to.
+function Read-ManageInput([string]$Prompt) {
+  if ($null -ne $InputProvider) { return [string](& $InputProvider $Prompt) }
+  return Read-Host $Prompt
+}
+
+function Invoke-ManageSelfHostedScript([string]$ScriptName, [hashtable]$Arguments) {
+  if ($null -ne $CommandInvoker) {
+    & $CommandInvoker $ScriptName $Arguments
+    return
+  }
+
+  $scriptPath = Join-Path $PSScriptRoot "$ScriptName.ps1"
+  if (!(Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+    throw "Required self-hosted command was not found: $ScriptName.ps1"
+  }
+
+  $global:LASTEXITCODE = 0
+  & $scriptPath @Arguments
+  if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+    throw "$ScriptName failed (exit $LASTEXITCODE)."
+  }
+}
+
+function Invoke-ManageAction([string]$SelectedAction) {
+  switch -CaseSensitive ($SelectedAction) {
+    "Configure" {
+      if (Test-Path -LiteralPath $EnvFile) {
+        Write-Host "Environment file already exists; it was not read or changed: $EnvFile"
+        return
+      }
+
+      $publicDomain = Read-ManageInput "Public DNS hostname"
+      $turnExternalIp = Read-ManageInput "Public TURN IPv4 address"
+      Invoke-ManageSelfHostedScript "new-self-hosted-env" @{
+        OutputFile = $EnvFile
+        PublicDomain = $publicDomain
+        TurnExternalIp = $turnExternalIp
+      }
+    }
+    "Validate" {
+      Invoke-ManageSelfHostedScript "verify-deploy-config" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
+    "Start" {
+      Invoke-ManageSelfHostedScript "start-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
+    "Status" {
+      Invoke-ManageSelfHostedScript "status-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
+    "Logs" {
+      Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
+    "Stop" {
+      Write-Host "Stopping signaling interrupts active RemoteAssist sessions. PostgreSQL data volumes are preserved."
+      $confirmation = Read-ManageInput 'Type STOP to confirm'
+      if (![string]::Equals($confirmation, "STOP", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Host "Stop cancelled; no services were changed."
+        return
+      }
+      Invoke-ManageSelfHostedScript "stop-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
+    default { throw "Unsupported self-hosted action." }
+  }
+}
+
+if ($Action -ne "Menu") {
+  Invoke-ManageAction $Action
+  return
+}
+
+while ($true) {
+  Write-Host ""
+  Write-Host "RemoteAssist self-hosted deployment"
+  Write-Host "Environment: $EnvFile"
+  Write-Host "Compose:     $ComposeFile"
+  Write-Host "1. Configure"
+  Write-Host "2. Validate"
+  Write-Host "3. Start"
+  Write-Host "4. Status"
+  Write-Host "5. Logs"
+  Write-Host "6. Stop"
+  Write-Host "0. Exit"
+
+  switch ((Read-ManageInput "Select an action").Trim()) {
+    "1" { Invoke-ManageAction "Configure" }
+    "2" { Invoke-ManageAction "Validate" }
+    "3" { Invoke-ManageAction "Start" }
+    "4" { Invoke-ManageAction "Status" }
+    "5" { Invoke-ManageAction "Logs" }
+    "6" { Invoke-ManageAction "Stop" }
+    "0" { return }
+    default { Write-Host "Choose a number from 0 through 6." }
+  }
+}

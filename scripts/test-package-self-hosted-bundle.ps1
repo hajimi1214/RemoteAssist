@@ -74,6 +74,7 @@ try {
       "server/internal/database/migrations/005_access_token_version.sql",
       "server/third_party/libpq/go.mod",
       "server/third_party/libpq/LICENSE.md",
+      "scripts/manage-self-hosted.ps1",
       "scripts/new-self-hosted-env.ps1",
       "scripts/verify-deploy-config.ps1",
       "scripts/start-self-hosted.ps1",
@@ -94,8 +95,11 @@ try {
     } finally {
       $startHereStream.Dispose()
     }
-    foreach ($entryCommand in @("new-self-hosted-env.ps1", "verify-deploy-config.ps1", "start-self-hosted.ps1", "status-self-hosted.ps1", "logs-self-hosted.ps1", "stop-self-hosted.ps1")) {
+    foreach ($entryCommand in @("manage-self-hosted.ps1")) {
       Assert-True $startHere.Contains($entryCommand) "START-HERE lists $entryCommand"
+    }
+    foreach ($menuAction in @("Configure", "Validate", "Start", "Status", "Logs", "Stop")) {
+      Assert-True $startHere.Contains("**$menuAction**") "START-HERE explains the $menuAction menu action"
     }
 
     Assert-True (!$entries.Contains("deploy/.env")) "archive excludes deploy/.env"
