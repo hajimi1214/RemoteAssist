@@ -121,6 +121,15 @@ $inventory.entries | Where-Object decision -eq 'WOULD_DELETE'
 
 The document reports `healthy`, summary counts, and entries with `filename`, `sizeBytes`, `sha256Verified`, `decision`, and, when skipped, `reason`. Preview decisions are `KEEP` or `WOULD_DELETE`; with `-Apply -Json`, `DELETE` and `removed: true` are reported only after removal completes, while unsuccessful candidates remain `SKIP`. A missing or unsafe selected directory returns an `ERROR` JSON document and a nonzero process status. The `integrityNotice` field clarifies that matching the SHA-256 sidecar detects archive changes but does not authenticate the backup source. Without `-Json`, the existing text output is unchanged.
 
+To check whether a recent, valid backup exists for scheduled monitoring, use the read-only freshness checker:
+
+```powershell
+.\scripts\check-postgres-backup-freshness.ps1
+.\scripts\check-postgres-backup-freshness.ps1 -BackupDirectory D:\RemoteAssistBackups -MaxAgeHours 48
+```
+
+It defaults to the repository's `.local` directory and a 24-hour age limit. It selects the newest archive whose filename contains a valid UTC timestamp and whose custom-archive signature and `.sha256` sidecar verify; it uses that filename timestamp rather than filesystem modification time. A future filename timestamp cannot make a backup pass as fresh. The JSON reports `status` (`HEALTHY`, `STALE`, or `ERROR`), `healthy`, `lastBackupUtc`, `backupAgeHours`, `maxAgeHours`, `validBackupCount`, and a fixed `error` value. It does not print a backup directory, filename, archive contents, or raw exception. The check only reads the selected directory and archive files; it does not contact Docker or PostgreSQL and does not modify or remove backups. A fresh matching sidecar detects accidental changes only and does not authenticate the backup source or prove that a restore will succeed.
+
 To choose a fixed destination explicitly:
 
 ```powershell

@@ -181,6 +181,12 @@
 |---|---|---|
 | Machine-readable retention inventory | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-prune-postgres-backups.ps1` 8 focused groups PASS** | The optional `-Json` output reports valid archives, SHA-256 sidecar integrity, retention decisions and skipped entries with reasons. Synthetic fixtures confirm preview leaves directory contents unchanged and `-Apply -Json` marks only completed archive/sidecar deletion while retaining the newest `Keep` valid archives. The JSON explicitly says sidecar matching does not authenticate backup source. Docker/PostgreSQL and real operator backup directories were not used. |
 
+## 2026-12-11 PostgreSQL backup freshness check
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Report whether a valid PostgreSQL backup is within an age limit | **AUTOMATED — `scripts/test-check-postgres-backup-freshness.ps1` 5/5 PASS** | Synthetic cases cover a recent valid archive, stale archive, mismatch-only directory with no valid backups, exclusion of a newer mismatched archive, and rejection of a future timestamp. The fixture confirms input directories remain unchanged. The checker defaults to a 24-hour limit and the repository `.local` directory, with optional `-BackupDirectory` and `-MaxAgeHours`; it selects by filename UTC timestamp and verifies the custom-archive signature and SHA-256 sidecar. It emits fixed JSON fields without paths or archive contents and performs no writes. Real backup directories, Docker, and PostgreSQL were not verified. |
+
 ## 2026-12-09 client signaling reachability status
 
 | Area | Status | Evidence and limits |
