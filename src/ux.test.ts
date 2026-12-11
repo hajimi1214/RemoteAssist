@@ -59,6 +59,14 @@ test("service going away gives a safe recovery prompt for each controller flow",
   assert.equal(connectionCloseNotice(1001, true), "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。");
 });
 
+test("authentication-policy close gives fixed re-login or one-time-code guidance", () => {
+  const deviceNotice = connectionCloseNotice(1008, false);
+  const oneTimeNotice = connectionCloseNotice(1008, true);
+
+  assert.equal(deviceNotice, "设备连接授权已失效，远程输入已停止。请使用原账号重新登录后重新连接设备。");
+  assert.equal(oneTimeNotice, "本次远程协助授权已失效，远程输入已停止。请让主机重新生成操控码后再试。");
+});
+
 test("service disconnect banner explains bounded recovery and paused input without promising success", () => {
   assert.equal(SERVICE_DISCONNECTED_BANNER_MESSAGE, "暂时无法连接信令服务。已有会话会在短暂中断时尝试恢复，恢复期间远程输入会暂停；如果会话已结束，请重新连接。");
   assert.doesNotMatch(SERVICE_DISCONNECTED_BANNER_MESSAGE, /不会自动重连|一定恢复|保证恢复/);

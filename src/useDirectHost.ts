@@ -8,7 +8,7 @@ import { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import type { VideoTelemetry } from "./videoTelemetry";
 import { nativeDesktop } from "./platform";
-import { waitForDirectHostReady } from "./sessionLifecycle";
+import { DIRECT_HOST_AUTHENTICATION_REJECTED, waitForDirectHostReady } from "./sessionLifecycle";
 import { markDirectHostInactive, stopDirectHostSession } from "./directHostCleanup";
 import { directHostCleanupRetries } from "./directHostCleanupRetry";
 import { nextDirectHostPollDelay } from "./directHostPolling";
@@ -126,6 +126,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       };
       socket.onclose = event => {
         if (!isCurrentSocket()) return;
+        if (event.code === 1008) {
+          fail(session, "设备连接授权已失效，已停止远程访问。请重新进入设备。");
+          return;
+        }
         if (event.code === 1001) {
           fail(session, "信令服务正在关闭，已停止远程访问。");
           return;
@@ -177,8 +181,12 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         setState(previous => ({ ...previous, error: "" }));
       })();
       session.recoveryPromise = attempt;
-      void attempt.catch(() => {
-        if (live(session)) fail(session, "信令连接恢复失败，已停止远程访问。");
+      void attempt.catch(error => {
+        if (!live(session)) return;
+        const message = error instanceof Error && error.message === "direct_host_resume_rejected"
+          ? "设备连接授权已失效，已停止远程访问。请重新进入设备。"
+          : "信令连接恢复失败，已停止远程访问。";
+        fail(session, message);
       }).finally(() => {
         if (session.recoveryPromise === attempt) session.recoveryPromise = undefined;
         session.recoverySocketAttached = false;
@@ -195,6 +203,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       try {
         const handshake = waitForDirectHostReady(socket, pending.id, pending.hostToken, () => live(session), reason => {
           const peer = session.peer;
+          if (reason === "authentication_rejected") {
+            fail(session, "设备连接授权已失效，已停止远程访问。请重新进入设备。");
+            return;
+          }
           if (peer && session.gate) {
             void recoverSocket(session, peer);
             return;
@@ -253,8 +265,11 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         peer.setPeerSignalingAvailable(session.peerSignalingAvailable === true);
         bindSocket(session, peer, socket);
         await peer.start(source.stream, gate);
-      } catch {
-        fail(session, "设备连接准备失败。请确认电脑桌面已解锁且新版服务在线。");
+      } catch (error) {
+        const message = error instanceof Error && error.message === DIRECT_HOST_AUTHENTICATION_REJECTED
+          ? "设备连接授权已失效，已停止远程访问。请重新进入设备。"
+          : "设备连接准备失败。请确认电脑桌面已解锁且新版服务在线。";
+        fail(session, message);
       }
     };
     const poll = async () => {

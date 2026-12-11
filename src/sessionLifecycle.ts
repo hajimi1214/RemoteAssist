@@ -2,7 +2,8 @@ export type RetryableCleanup = {
   cleanupRetry?: Promise<void>;
 };
 
-export type DirectHostSignalFailure = "close" | "error" | "signal";
+export type DirectHostSignalFailure = "close" | "error" | "signal" | "authentication_rejected";
+export const DIRECT_HOST_AUTHENTICATION_REJECTED = "device_authentication_rejected";
 
 export interface DirectHostReadyWait {
   ready: Promise<{ peerConnected: boolean }>;
@@ -62,7 +63,14 @@ export function waitForDirectHostReady(
     }
   };
   socket.onerror = () => onSocketFailure("error");
-  socket.onclose = () => onSocketFailure("close");
+  socket.onclose = event => {
+    if (event.code !== 1008) {
+      onSocketFailure("close");
+      return;
+    }
+    if (state === "waiting") failBeforeReady(new Error(DIRECT_HOST_AUTHENTICATION_REJECTED));
+    else failAfterReady("authentication_rejected");
+  };
   socket.onmessage = event => {
     let message: { sessionId?: unknown; type?: unknown; peerConnected?: unknown };
     try {

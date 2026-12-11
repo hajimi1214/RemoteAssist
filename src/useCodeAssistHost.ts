@@ -131,12 +131,22 @@ export function useCodeAssistHost(
     return running.current === current && !current.stopped;
   }
 
+  function stopAfterAuthenticationRejection() {
+    void stop("Connection lost").then(() => {
+      if (mounted.current) setError("本次操控码授权已失效，屏幕共享已停止。请重新生成操控码。");
+    }).catch(() => undefined);
+  }
+
   function bindSocket(current: RunningAssist, socket: WebSocket, authenticate: boolean) {
     const generation = ++current.socketGeneration;
     current.socket = socket;
     const ownsSocket = () => isLive(current) && current.socket === socket && current.socketGeneration === generation;
     const signalingFailed = (closeCode?: number) => {
       if (!ownsSocket()) return;
+      if (closeCode === 1008) {
+        stopAfterAuthenticationRejection();
+        return;
+      }
       if (closeCode === 1001) {
         void stop("Signaling service unavailable").catch(() => undefined);
         return;
@@ -237,8 +247,13 @@ export function useCodeAssistHost(
       peer.resumeSignaling();
     })();
     current.recoveryPromise = recovery;
-    void recovery.catch(() => {
-      if (isLive(current)) void stop("Connection recovery failed").catch(() => undefined);
+    void recovery.catch(error => {
+      if (!isLive(current)) return;
+      if (error instanceof Error && error.message === "direct_host_resume_rejected") {
+        stopAfterAuthenticationRejection();
+        return;
+      }
+      void stop("Connection recovery failed").catch(() => undefined);
     }).finally(() => {
       if (current.recoveryPromise === recovery) current.recoveryPromise = undefined;
       current.recoverySocketAttached = false;

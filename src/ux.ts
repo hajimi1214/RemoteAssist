@@ -61,6 +61,11 @@ export function isRemoteFrameReady(status: string, sessionId: string | null | un
 }
 
 export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean): string {
+  if (code === 1008) {
+    return oneTimeCodeSession
+      ? "本次远程协助授权已失效，远程输入已停止。请让主机重新生成操控码后再试。"
+      : "设备连接授权已失效，远程输入已停止。请使用原账号重新登录后重新连接设备。";
+  }
   if (code === 1001) {
     return oneTimeCodeSession
       ? "信令服务已关闭或正在重启，协助已停止。请让主机重新生成操控码，再返回输入新码。"

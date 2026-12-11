@@ -840,6 +840,10 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       let socketGeneration = 0;
       let resumeAttempted = false;
       let resumeDeadline = 0;
+      const rejectAuthentication = () => {
+        setError(connectionCloseNotice(1008, Boolean(joinCode)));
+        disconnect("Connection lost", generation);
+      };
       const attachSocket = (socket: WebSocket, resuming: boolean) => {
         const owner = ++socketGeneration;
         let resumeHandshakePending = resuming;
@@ -873,7 +877,13 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
                 }
                 return true;
               });
-            }).catch(() => forCurrentGeneration(() => disconnect("Connection lost", generation)));
+            }).catch(error => forCurrentGeneration(() => {
+              if (error instanceof Error && error.message === "direct_host_resume_rejected") {
+                rejectAuthentication();
+                return;
+              }
+              disconnect("Connection lost", generation);
+            }));
           }), 100);
         };
         socket.onopen = () => forCurrentGeneration(() => {
@@ -905,6 +915,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         });
         socket.onclose = event => forCurrentGeneration(() => {
           if (!ownsSocket()) return;
+          if (event.code === 1008) { rejectAuthentication(); return; }
           if (resumeHandshakePending) { disconnect(event.code === 1001 ? "Service unavailable" : "Connection lost", generation); return; }
           if (event.code === 1001) { setError("Service unavailable"); disconnect("Service unavailable", generation); return; }
           setError(connectionCloseNotice(event.code, Boolean(joinCode)));
