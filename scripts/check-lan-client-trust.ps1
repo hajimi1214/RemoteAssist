@@ -105,9 +105,10 @@ try {
 } catch {
   Stop-TrustPreflight "Could not read the current user's trusted-root certificate store." "Could not read the current user's trusted-root certificate store."
 }
-$certificateThumbprint = [string]$certificate.Thumbprint
+$certificateDer = [System.Convert]::ToBase64String([byte[]]$certificate.RawData)
 $isInstalled = @($trustedRoots | Where-Object {
-  [string]::Equals([string]$_.Thumbprint, $certificateThumbprint, [System.StringComparison]::OrdinalIgnoreCase)
+  $null -ne $_.RawData -and
+    [string]::Equals([System.Convert]::ToBase64String([byte[]]$_.RawData), $certificateDer, [System.StringComparison]::Ordinal)
 }).Count -gt 0
 $trustResult.trustedInCurrentUserRoot = $isInstalled
 

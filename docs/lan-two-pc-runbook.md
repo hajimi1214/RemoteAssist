@@ -83,7 +83,7 @@ $ExpectedLanCaSha256 = Read-Host "Enter the 64-character LAN CA SHA-256 received
 $LanCaThumbprint = (Get-PfxCertificate -FilePath $ControllerCaFile).Thumbprint
 ```
 
-The preflight checks that the file hash matches the independently supplied fingerprint, that the certificate is a CA, that its validity window includes the current time, and whether that certificate is already in this Windows user's `CurrentUser\Root` store. It reports the valid certificate's `NotAfter` time and remaining days/hours; when 48 hours or less remain, it warns you to regenerate the certificate and redistribute the public CA to clients. An expired or not-yet-valid certificate fails before the trust store is read. A matching result describes only the PC where you ran it. Repeat the check on each client; it does not prove another PC trusts the CA or that the LAN is reachable.
+The preflight checks that the file hash matches the independently supplied fingerprint, that the certificate is a CA, that its validity window includes the current time, and whether the exact DER bytes of that certificate are already in this Windows user's `CurrentUser\Root` store; it does not rely on a Windows thumbprint match alone. It reports the valid certificate's `NotAfter` time and remaining days/hours; when 48 hours or less remain, it warns you to regenerate the certificate and redistribute the public CA to clients. An expired or not-yet-valid certificate fails before the trust store is read. A matching result describes only the PC where you ran it. Repeat the check on each client; it does not prove another PC trusts the CA or that the LAN is reachable.
 
 For automation, add `-Json` to receive one JSON result while retaining the same read-only checks:
 

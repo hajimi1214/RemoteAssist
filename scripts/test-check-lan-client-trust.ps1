@@ -56,20 +56,25 @@ function New-LanTrustMock {
   param(
     [bool]$IsCa = $true,
     [bool]$Installed = $true,
+    [switch]$SameThumbprintDifferentDer,
     [datetime]$NotBefore,
     [datetime]$NotAfter
   )
   if (!$PSBoundParameters.ContainsKey("NotBefore")) { $NotBefore = (Get-Date).AddDays(-1) }
   if (!$PSBoundParameters.ContainsKey("NotAfter")) { $NotAfter = (Get-Date).AddDays(1) }
   $thumbprint = "1234567890ABCDEF1234567890ABCDEF12345678"
+  $certificateRawData = [byte[]](0x30, 0x03, 0x02, 0x01, 0x01)
+  $trustedRootRawData = $certificateRawData
+  if ($SameThumbprintDifferentDer) { $trustedRootRawData = [byte[]](0x30, 0x03, 0x02, 0x01, 0x02) }
   $basicConstraints = [System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($IsCa, $false, 0, $true)
   $certificate = [pscustomobject]@{
     Thumbprint = $thumbprint
+    RawData = $certificateRawData
     Extensions = @($basicConstraints)
     NotBefore = $NotBefore
     NotAfter = $NotAfter
   }
-  $trustedRoots = if ($Installed) { @([pscustomobject]@{ Thumbprint = $thumbprint.ToLowerInvariant() }) } else { @() }
+  $trustedRoots = if ($Installed) { @([pscustomobject]@{ Thumbprint = $thumbprint.ToLowerInvariant(); RawData = $trustedRootRawData }) } else { @() }
   return @{
     Calls = [System.Collections.Generic.List[string]]::new()
     FileHash = ("AB" * 32)
@@ -259,6 +264,14 @@ try {
   Assert-Calls $jsonHealthy.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "healthy JSON CA"
   Assert-NoTrustWrites $jsonHealthy.Calls
   Write-Host "PASS -Json reports matching CA fingerprint, UTC validity, remaining time and trusted-root state"
+
+  $sameThumbprintDifferentDerMock = New-LanTrustMock -Installed $true -SameThumbprintDifferentDer
+  $sameThumbprintDifferentDer = Invoke-LanTrustCheck $sameThumbprintDifferentDerMock $temporaryCertificatePath $fingerprint -Json
+  Assert-LanTrustFixture ([string]::Equals($sameThumbprintDifferentDerMock.Certificate.Thumbprint, $sameThumbprintDifferentDerMock.TrustedRoots[0].Thumbprint, [System.StringComparison]::OrdinalIgnoreCase)) "The DER mismatch fixture must retain the same thumbprint on both certificates."
+  Assert-LanTrustFixture ($null -eq $sameThumbprintDifferentDer.Failure -and $null -ne $sameThumbprintDifferentDer.JsonDocument -and $sameThumbprintDifferentDer.JsonDocument.status -ceq "WARNING" -and $sameThumbprintDifferentDer.JsonDocument.trustedInCurrentUserRoot -eq $false) "A different DER certificate with the same thumbprint was incorrectly reported as trusted. Output=$($sameThumbprintDifferentDer.Output)"
+  Assert-Calls $sameThumbprintDifferentDer.Calls @("Get-FileHash", "Get-PfxCertificate", "Get-ChildItem") "same-thumbprint different DER JSON CA"
+  Assert-NoTrustWrites $sameThumbprintDifferentDer.Calls
+  Write-Host "PASS -Json rejects same-thumbprint certificate with different DER while remaining read-only"
 
   $jsonNearExpiryMock = New-LanTrustMock -Installed $true -NotAfter (Get-Date).AddHours(47)
   $jsonNearExpiry = Invoke-LanTrustCheck $jsonNearExpiryMock $temporaryCertificatePath $fingerprint -Json
