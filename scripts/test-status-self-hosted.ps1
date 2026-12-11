@@ -2,7 +2,8 @@ param(
   [switch]$SignalingReplicasOnly,
   [switch]$QueryTimeoutOnly,
   [switch]$OomKilledOnly,
-  [switch]$CertificateExpiryOnly
+  [switch]$CertificateExpiryOnly,
+  [switch]$CertificateWarningOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -571,6 +572,44 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  if ($CertificateWarningOnly) {
+    $healthProbeUrl = "https://health.example.test/healthz"
+    $warningMessage = "The HTTPS health endpoint certificate expires within 30 days. Renew it before expiry."
+    foreach ($case in @(
+      @{ Days = 29; ShouldWarn = $true },
+      @{ Days = 30; ShouldWarn = $true },
+      @{ Days = 31; ShouldWarn = $false }
+    )) {
+      $expiry = [DateTime]::UtcNow.AddDays($case.Days).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+      $result = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthCertificateExpiresUtc $expiry -Json -RequireHealthy
+      $document = Read-StatusFixtureJson $result "$($case.Days)-day certificate warning status"
+      $warnings = @($document.warnings | Where-Object code -CEQ "https_certificate_expiring")
+      Assert-StatusFixture ($result.ExitCode -eq 0 -and $document.status -ceq "HEALTHY" -and $document.healthy -eq $true -and $document.healthEndpoint.status -ceq "healthy") "$($case.Days)-day certificate metadata changed the healthy result or exit behavior. stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      if ($case.ShouldWarn) {
+        Assert-StatusFixture ($warnings.Count -eq 1 -and $warnings[0].message -ceq $warningMessage -and $warnings[0].daysRemaining -is [double] -and $warnings[0].daysRemaining -le 30) "$($case.Days)-day certificate expiry must add one safe warning with daysRemaining. stdout=$($result.Stdout)"
+      } else {
+        Assert-StatusFixture ($warnings.Count -eq 0) "$($case.Days)-day certificate expiry must not add an expiring warning. stdout=$($result.Stdout)"
+      }
+      Write-Host "PASS $($case.Days)-day certificate expiry warning boundary preserves healthy status and exit"
+    }
+
+    $textExpiry = [DateTime]::UtcNow.AddDays(30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $textResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthCertificateExpiresUtc $textExpiry -RequireHealthy
+    Assert-StatusFixture ($textResult.ExitCode -eq 0 -and $textResult.Stdout -match "WARNING: HTTPS health endpoint certificate expires within 30 days" -and $textResult.Stdout -match "Deployment runtime services: HEALTHY") "Text output must show the expiry warning without changing the healthy result or exit behavior. stdout=$($textResult.Stdout); stderr=$($textResult.Stderr)"
+    Write-Host "PASS text status displays the certificate warning while remaining healthy"
+
+    $unknownResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -Json -RequireHealthy
+    $unknownDocument = Read-StatusFixtureJson $unknownResult "unknown certificate warning status"
+    Assert-StatusFixture ($unknownResult.ExitCode -eq 0 -and $unknownDocument.status -ceq "HEALTHY" -and $unknownDocument.healthy -eq $true -and $null -eq $unknownDocument.healthEndpoint.certificateDaysRemaining -and @($unknownDocument.warnings | Where-Object code -CEQ "https_certificate_expiring").Count -eq 0) "Missing certificate metadata must not warn or change healthy status/exit. stdout=$($unknownResult.Stdout)"
+    Write-Host "PASS missing certificate metadata produces no expiry warning and remains healthy"
+
+    $tlsResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthFailure "tls" -HealthWorkerDiagnostic "tls_validation" -Json -RequireHealthy
+    $tlsDocument = Read-StatusFixtureJson $tlsResult "TLS certificate warning status"
+    Assert-StatusFixture ($tlsResult.ExitCode -ne 0 -and $tlsDocument.status -ceq "DEGRADED" -and $tlsDocument.healthy -eq $false -and $tlsDocument.healthEndpoint.status -ceq "unhealthy" -and $tlsDocument.healthEndpoint.diagnostic -ceq "tls_validation") "TLS validation failure must retain its unhealthy result and nonzero required-health exit. stdout=$($tlsResult.Stdout); stderr=$($tlsResult.Stderr)"
+    Assert-StatusFixture (@($tlsDocument.warnings | Where-Object code -CEQ "https_certificate_expiring").Count -eq 0 -and $null -eq $tlsDocument.healthEndpoint.certificateDaysRemaining) "TLS failure must not emit a certificate expiry warning or remaining-days metadata. stdout=$($tlsResult.Stdout)"
+    Write-Host "PASS TLS failure stays unhealthy without certificate expiry warning"
+    return
+  }
   if ($CertificateExpiryOnly) {
     $healthProbeUrl = "https://health.example.test/healthz"
     $certificateExpiry = "2035-06-01T12:34:56Z"

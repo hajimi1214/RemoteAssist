@@ -248,6 +248,7 @@ $expectedServices = @("postgres", "signaling", "coturn", "caddy")
 $healthy = $true
 $serviceResults = @()
 $warnings = @()
+$certificateExpiryWarningDays = 30
 if (!$Json) { Write-Output "RemoteAssist self-hosted service status (read-only):" }
 foreach ($service in $expectedServices) {
   $instances = @($containers | Where-Object { $_.Service -ceq $service })
@@ -325,6 +326,18 @@ if ($healthCheckUri) {
   if ($null -ne $certificateMetadata) {
     $healthEndpoint.certificateExpiresUtc = $certificateMetadata.CertificateExpiresUtc
     $healthEndpoint.certificateDaysRemaining = $certificateMetadata.CertificateDaysRemaining
+    $daysRemaining = [double]$certificateMetadata.CertificateDaysRemaining
+    if ($healthEndpointHealthy -and ![double]::IsNaN($daysRemaining) -and ![double]::IsInfinity($daysRemaining) -and
+        $daysRemaining -le $certificateExpiryWarningDays) {
+      $warnings += [pscustomobject][ordered]@{
+        code = "https_certificate_expiring"
+        message = "The HTTPS health endpoint certificate expires within 30 days. Renew it before expiry."
+        daysRemaining = $daysRemaining
+      }
+      if (!$Json) {
+        Write-Output ("WARNING: HTTPS health endpoint certificate expires within 30 days (daysRemaining={0:N2}). Renew it before expiry." -f $daysRemaining)
+      }
+    }
   }
   if (!$Json) {
     $certificateExpiresUtc = if ($null -ne $certificateMetadata) { $certificateMetadata.CertificateExpiresUtc } else { "unknown" }
