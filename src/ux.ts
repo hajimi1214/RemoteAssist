@@ -71,6 +71,7 @@ export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean)
 export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay" | "Unknown", relayProtocol?: "udp" | "tcp" | "tls"): string {
   if (route === "P2P") return "设备直连";
   if (route === "TURN Relay") return `中继连接 · TURN ${relayProtocol?.toUpperCase() ?? "传输未知"}`;
+  if (status === "recovering") return "正在恢复，路径待重新检测";
   if (status === "connected") return "路径信息待获取";
   if (["connecting", "new", "Waiting for device"].includes(status)) return "等待路径检测";
   if ([
