@@ -8,8 +8,14 @@ param(
   [string]$DatabaseName = "",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
-  [string]$ProjectName
+  [string]$ProjectName,
+  [string]$ExpectedSha256
 )
+
+$expectedSha256Specified = $PSBoundParameters.ContainsKey("ExpectedSha256")
+if ($expectedSha256Specified -and $ExpectedSha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+  throw "Expected SHA-256 fingerprint must contain exactly 64 hexadecimal characters."
+}
 
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
@@ -42,7 +48,8 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   return [System.IO.Path]::GetFullPath($Path)
 }
 
-function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
+function Assert-BackupInput([string]$Path, [switch]$RequireChecksum, [string]$ExpectedSha256) {
+  $expectedSha256Specified = $PSBoundParameters.ContainsKey("ExpectedSha256")
   if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Backup input must be a file: $Path" }
   if ((Get-Item -LiteralPath $Path).Length -eq 0) { throw "Backup input is empty: $Path" }
   if (-not (Test-PostgreSqlCustomArchive $Path)) {
@@ -60,6 +67,16 @@ function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
   }
   if ($null -eq $checksumAttributes) {
     if ($RequireChecksum) { throw "Backup input requires a SHA-256 sidecar: $checksumPath" }
+    if ($expectedSha256Specified) {
+      try {
+        $actualChecksum = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+      } catch {
+        throw "Backup input could not be hashed for SHA-256 validation."
+      }
+      if (![string]::Equals($actualChecksum, $ExpectedSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Backup archive does not match the supplied SHA-256 fingerprint."
+      }
+    }
     return
   }
   if (($checksumAttributes -band [System.IO.FileAttributes]::Directory) -ne 0 -or
@@ -101,6 +118,10 @@ function Assert-BackupInput([string]$Path, [switch]$RequireChecksum) {
   }
   if ($actualChecksum -ine $expectedChecksum) {
     throw "Backup archive SHA-256 does not match its sidecar."
+  }
+  if ($expectedSha256Specified -and
+      ![string]::Equals($actualChecksum, $ExpectedSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Backup archive does not match the supplied SHA-256 fingerprint."
   }
 }
 
@@ -192,9 +213,14 @@ $restoreInputLock = Get-RestoreInputLock $inputPath
 $containerArchivePath = $null
 try {
   try {
-    if ($Latest) { Assert-BackupInput $inputPath -RequireChecksum }
-    elseif ($RequireChecksum) { Assert-BackupInput $inputPath -RequireChecksum }
-    else { Assert-BackupInput $inputPath }
+    if ($Latest -or $RequireChecksum) {
+      if ($expectedSha256Specified) { Assert-BackupInput $inputPath -RequireChecksum -ExpectedSha256 $ExpectedSha256 }
+      else { Assert-BackupInput $inputPath -RequireChecksum }
+    } elseif ($expectedSha256Specified) {
+      Assert-BackupInput $inputPath -ExpectedSha256 $ExpectedSha256
+    } else {
+      Assert-BackupInput $inputPath
+    }
 
     $containerArchivePath = "/tmp/remoteassist-restore-$PID-$([Guid]::NewGuid().ToString('N')).dump"
     & $docker.Source cp $inputPath "${containerId}:$containerArchivePath"

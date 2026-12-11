@@ -1,6 +1,7 @@
 param(
   [switch]$DefaultBackupOutputOnly,
   [switch]$LatestBackupRestoreOnly,
+  [switch]$ExpectedSha256Only,
   [switch]$BackupPublicationRollbackOnly,
   [switch]$RoleUpgradeBackupOnly
 )
@@ -9,8 +10,8 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $sharedHelpers = Join-Path $PSScriptRoot "postgres-maintenance.ps1"
 . $sharedHelpers
-$fixtureDirectory = if ($LatestBackupRestoreOnly -or $BackupPublicationRollbackOnly -or $RoleUpgradeBackupOnly) {
-  $fixturePrefix = if ($LatestBackupRestoreOnly) { "remoteassist-postgres-maintenance-latest-restore-" } elseif ($BackupPublicationRollbackOnly) { "remoteassist-postgres-maintenance-backup-rollback-" } else { "remoteassist-postgres-role-upgrade-backup-" }
+$fixtureDirectory = if ($LatestBackupRestoreOnly -or $ExpectedSha256Only -or $BackupPublicationRollbackOnly -or $RoleUpgradeBackupOnly) {
+  $fixturePrefix = if ($LatestBackupRestoreOnly -or $ExpectedSha256Only) { "remoteassist-postgres-maintenance-latest-restore-" } elseif ($BackupPublicationRollbackOnly) { "remoteassist-postgres-maintenance-backup-rollback-" } else { "remoteassist-postgres-role-upgrade-backup-" }
   Join-Path ([System.IO.Path]::GetTempPath()) ($fixturePrefix + [Guid]::NewGuid().ToString('N'))
 } else {
   Join-Path $projectRoot ".local\postgres-maintenance-test"
@@ -28,7 +29,7 @@ $fixturePasswordSuffix = [Guid]::NewGuid().ToString("N")
 $postgresPassword = "synthetic-postgres-$fixturePasswordSuffix"
 $migrationPassword = "synthetic-migration-$fixturePasswordSuffix"
 $signalingPassword = "synthetic-signaling-$fixturePasswordSuffix"
-if (!$LatestBackupRestoreOnly -and !$RoleUpgradeBackupOnly -and (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf)) {
+if (!$LatestBackupRestoreOnly -and !$ExpectedSha256Only -and !$RoleUpgradeBackupOnly -and (Test-Path -LiteralPath $temporaryDeployEnv -PathType Leaf)) {
   throw "Refusing to modify an existing deployment env file: $temporaryDeployEnv"
 }
 if (Test-Path -LiteralPath $fixtureDirectory) {
@@ -1119,7 +1120,7 @@ if ($DefaultBackupOutputOnly) {
   return
 }
 
-if ($LatestBackupRestoreOnly) {
+if ($LatestBackupRestoreOnly -or $ExpectedSha256Only) {
   $ownsFixture = $true
   $latestProjectRoot = Join-Path $fixtureDirectory "latest-restore-project"
   $latestScripts = Join-Path $latestProjectRoot "scripts"
@@ -1268,6 +1269,96 @@ try {
     foreach ($archivePath in @($olderArchive, $newestArchive)) {
       $checksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
       [System.IO.File]::WriteAllText("$archivePath.sha256", "$checksum`n", [System.Text.UTF8Encoding]::new($false))
+    }
+
+    if ($ExpectedSha256Only) {
+      function Assert-ExpectedShaFailure([string]$CaseName, [string]$ExpectedFingerprint, [string]$ExpectedMessage) {
+        Clear-LatestRestoreDockerLogs
+        $failureTranscript = $null
+        try {
+          $null = & $latestRestoreScript -Input $newestArchive -DatabaseName "remoteassist_restore-v2" `
+            -ExpectedSha256 $ExpectedFingerprint -ValidateOnly *>&1
+        } catch {
+          $failureTranscript = $_.ToString()
+        }
+        if ($null -eq $failureTranscript -or $failureTranscript -notlike "*$ExpectedMessage*") {
+          throw "$CaseName did not return its fixed rejection message."
+        }
+        foreach ($sensitiveValue in @($ExpectedFingerprint, $newestArchive, $postgresPassword, $migrationPassword, $signalingPassword)) {
+          if ($failureTranscript.Contains($sensitiveValue)) { throw "$CaseName exposed a fingerprint, archive path, or deployment secret." }
+        }
+        $events = @(Read-DockerMockEvents $mockEventsPath)
+        $sideEffectEvents = @($events | Where-Object {
+          $arguments = @($_.args | ForEach-Object { [string]$_ })
+          $command = $arguments -join "`n"
+          ($arguments.Count -gt 0 -and $arguments[0] -ceq "cp") -or
+          $command.Contains("pg_restore") -or $command.Contains("exec psql") -or
+          $command.Contains("10-remoteassist-roles.sh") -or $command.Contains("RESTORE_EMPTY_QUERY=") -or
+          $command.Contains("--single-transaction")
+        })
+        if ($sideEffectEvents.Count -ne 0) { throw "$CaseName reached Docker archive copy, pg_restore, or database operations." }
+        if ($CaseName -ceq "malformed trusted fingerprint" -and $events.Count -ne 0) {
+          throw "$CaseName invoked Docker before rejecting the invalid fingerprint format."
+        }
+        Write-Host "PASS $CaseName rejects locally before archive copy/database operations without leaking diagnostics"
+      }
+
+      $trustedHash = (Get-FileHash -LiteralPath $newestArchive -Algorithm SHA256).Hash
+      if ($trustedHash -match '\A0{64}\z') { throw "Synthetic archive unexpectedly produced the fixed mismatch fingerprint." }
+
+      Clear-LatestRestoreDockerLogs
+      $restoreLockPath = Join-Path $latestBackupDirectory ".$(Split-Path -Leaf $newestArchive).lock"
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = $restoreLockPath
+      $global:LASTEXITCODE = 0
+      $matchingOutput = @(& $latestRestoreScript -Input $newestArchive -DatabaseName "remoteassist_restore-v2" `
+        -ExpectedSha256 $trustedHash.ToUpperInvariant() -ValidateOnly *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0 -or ($matchingOutput -join "`n") -notmatch '(?i)(readab|validat)') {
+        throw "Matching trusted fingerprint did not reach the existing read-only archive validation path."
+      }
+      $matchingEvents = @(Read-DockerMockEvents $mockEventsPath)
+      $matchingCopies = @($matchingEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      $matchingArchiveChecks = @($matchingEvents | Where-Object {
+        ($_.args -join "`n").Contains('pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"')
+      })
+      $matchingDatabaseWrites = @($matchingEvents | Where-Object {
+        $command = $_.args -join "`n"
+        $command.Contains("RESTORE_EMPTY_QUERY=") -or $command.Contains("exec psql") -or
+        $command.Contains("10-remoteassist-roles.sh") -or $command.Contains("pg_restore --no-") -or
+        $command.Contains("--single-transaction")
+      })
+      if ($matchingCopies.Count -ne 1 -or [string]$matchingCopies[0].args[1] -cne [System.IO.Path]::GetFullPath($newestArchive) -or
+          $matchingArchiveChecks.Count -ne 1 -or $matchingDatabaseWrites.Count -ne 0) {
+        throw "Matching trusted fingerprint did not perform exactly one archive copy and pg_restore list validation without database writes."
+      }
+      $matchingTranscript = $matchingOutput -join "`n"
+      if ($matchingTranscript.Contains($postgresPassword) -or $matchingTranscript.Contains($migrationPassword) -or
+          $matchingTranscript.Contains($signalingPassword) -or $matchingTranscript.Contains($trustedHash)) {
+        throw "Successful trusted fingerprint output exposed a fingerprint or deployment secret."
+      }
+      Write-Host "PASS matching trusted fingerprint reaches one read-only pg_restore archive validation"
+
+      Assert-ExpectedShaFailure "malformed trusted fingerprint" "not-a-sha256" "Expected SHA-256 fingerprint must contain exactly 64 hexadecimal characters."
+      Assert-ExpectedShaFailure "mismatching trusted fingerprint" ("0" * 64) "Backup archive does not match the supplied SHA-256 fingerprint."
+
+      $legacyExpectedInput = Join-Path $fixtureDirectory "legacy-no-sidecar.dump"
+      [System.IO.File]::WriteAllBytes($legacyExpectedInput, [System.IO.File]::ReadAllBytes($newestArchive))
+      Clear-LatestRestoreDockerLogs
+      $env:REMOTEASSIST_TEST_RESTORE_LOCK_PATH = Join-Path $fixtureDirectory ".legacy-no-sidecar.dump.lock"
+      $global:LASTEXITCODE = 0
+      $legacyOutput = @(& $latestRestoreScript -Input $legacyExpectedInput -DatabaseName "remoteassist_restore-v2" -ValidateOnly *>&1 | ForEach-Object { [string]$_ })
+      if ($LASTEXITCODE -ne 0 -or ($legacyOutput -join "`n") -notmatch '(?i)(readab|validat)') {
+        throw "Existing restore without -ExpectedSha256 no longer accepts a legacy archive without a sidecar."
+      }
+      $legacyEvents = @(Read-DockerMockEvents $mockEventsPath)
+      $legacyCopies = @($legacyEvents | Where-Object { $_.args.Count -gt 0 -and [string]$_.args[0] -ceq "cp" })
+      $legacyArchiveChecks = @($legacyEvents | Where-Object {
+        ($_.args -join "`n").Contains('pg_restore --exit-on-error --no-owner --no-acl --file=/dev/null "$RESTORE_FILE"')
+      })
+      if ($legacyCopies.Count -ne 1 -or $legacyArchiveChecks.Count -ne 1) {
+        throw "Legacy restore without an expected fingerprint did not preserve its existing ValidateOnly path."
+      }
+      Write-Host "PASS omitting -ExpectedSha256 retains legacy no-sidecar ValidateOnly compatibility"
+      return
     }
 
     $customBackupDirectory = Join-Path $latestProjectRoot "operator backup volume"
