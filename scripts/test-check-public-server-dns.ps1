@@ -1,4 +1,4 @@
-param([switch]$TtlOnly)
+param([switch]$TtlOnly, [switch]$DnsServerOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -56,6 +56,7 @@ function Invoke-PublicDnsFixture(
   [string]$CaseName,
   [string]$Domain = "assist.example.test",
   [string[]]$ExpectedAddress = @(),
+  [string]$DnsServer = "",
   [switch]$Json,
   [string]$Scenario = "records",
   [object[]]$Records = @()
@@ -70,6 +71,7 @@ function Invoke-PublicDnsFixture(
   $case = [ordered]@{
     domain = $Domain
     expectedAddress = @($ExpectedAddress)
+    dnsServer = $DnsServer
     json = [bool]$Json
   }
   $caseBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $case -Compress -Depth 4)))
@@ -83,6 +85,7 @@ $fixtureCaseBase64 = [Environment]::GetEnvironmentVariable("REMOTEASSIST_PUBLIC_
 $case = ConvertFrom-Json -InputObject ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($fixtureCaseBase64))) -ErrorAction Stop
 $Domain = [string]$case.domain
 $ExpectedAddress = @($case.expectedAddress | ForEach-Object { [string]$_ })
+$DnsServer = [string]$case.dnsServer
 $Json = [bool]$case.json
 if ([Environment]::GetEnvironmentVariable("REMOTEASSIST_PUBLIC_DNS_FIXTURE_HIDE_COMMAND", "Process") -ceq "true") {
   function global:Get-Command {
@@ -93,8 +96,10 @@ if ([Environment]::GetEnvironmentVariable("REMOTEASSIST_PUBLIC_DNS_FIXTURE_HIDE_
 }
 function global:Resolve-DnsName {
   [CmdletBinding()]
-  param([string]$Name, [string]$Type)
-  $query = [ordered]@{ name = $Name; type = $Type }
+  param([string]$Name, [string]$Type, [string]$Server)
+  $serverSpecified = $PSBoundParameters.ContainsKey("Server")
+  $serverValue = if ($serverSpecified) { $Server } else { $null }
+  $query = [ordered]@{ name = $Name; type = $Type; serverSpecified = $serverSpecified; server = $serverValue }
   [System.IO.File]::AppendAllText(
     $env:REMOTEASSIST_PUBLIC_DNS_FIXTURE_LOG,
     (ConvertTo-Json -InputObject $query -Compress -Depth 3) + [Environment]::NewLine,
@@ -115,7 +120,9 @@ function global:Resolve-DnsName {
   $shellPath = Join-Path $PSHOME $shellName
   $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
   $startInfo.FileName = $shellPath
-  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$workerPath`""
+  $workerArguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$workerPath`""
+  if (![string]::IsNullOrWhiteSpace($DnsServer)) { $workerArguments += " -DnsServer `"$DnsServer`"" }
+  $startInfo.Arguments = $workerArguments
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -142,9 +149,16 @@ function global:Resolve-DnsName {
   }
 }
 
-function Assert-PublicDnsQuery([object]$Result, [string]$CaseName) {
+function Assert-PublicDnsQuery([object]$Result, [string]$CaseName, [string]$ExpectedServer = $null) {
   Assert-PublicDnsFixture ($Result.Queries.Count -eq 1) "$CaseName must issue exactly one mocked DNS query."
   Assert-PublicDnsFixture ($Result.Queries[0].name -ceq "assist.example.test." -and $Result.Queries[0].type -ceq "A_AAAA") "$CaseName did not issue the normalized absolute A/AAAA query."
+  $serverExpected = ![string]::IsNullOrWhiteSpace($ExpectedServer)
+  Assert-PublicDnsFixture ([bool]$Result.Queries[0].serverSpecified -eq $serverExpected) "$CaseName used the wrong explicit-server setting."
+  if ($serverExpected) {
+    Assert-PublicDnsFixture ($Result.Queries[0].server -ceq $ExpectedServer) "$CaseName did not forward the normalized DNS server '$ExpectedServer'."
+  } elseif ($null -ne $Result.Queries[0].server) {
+    Assert-PublicDnsFixture ($false) "$CaseName unexpectedly forwarded a DNS server."
+  }
 }
 
 function Assert-PublicDnsPass([string]$Message) {
@@ -221,6 +235,55 @@ try {
     Assert-PublicDnsPass "negative, nonnumeric, and fractional TTL values are unknown without changing mismatch status"
 
     Write-Host "PASS total: $script:passCount public DNS TTL checks"
+    return
+  }
+
+  if ($DnsServerOnly) {
+    $expectedAddress = @("203.0.113.10", "2001:db8::1")
+    $dnsServerRecords = @(
+      [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.10"; TTL = 120 },
+      [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1"; TTL = 60 }
+    )
+
+    $defaultJson = Invoke-PublicDnsFixture -CaseName "default resolver" -ExpectedAddress $expectedAddress -Json -Records $dnsServerRecords
+    $defaultDocument = Assert-PublicDnsJson $defaultJson 0 "OK"
+    Assert-PublicDnsQuery $defaultJson "Default resolver"
+    Assert-PublicDnsFixture ($defaultDocument.dnsServer -ceq "system_default") "Default JSON did not identify the system resolver without reading local DNS configuration."
+    Assert-PublicDnsPass "default resolver remains unchanged and is identified as system_default"
+
+    $ipv4Json = Invoke-PublicDnsFixture -CaseName "explicit IPv4 resolver" -ExpectedAddress $expectedAddress -DnsServer "8.8.8.8" -Json -Records $dnsServerRecords
+    $ipv4Document = Assert-PublicDnsJson $ipv4Json 0 "OK"
+    Assert-PublicDnsQuery $ipv4Json "Explicit IPv4 resolver" "8.8.8.8"
+    Assert-PublicDnsFixture ($ipv4Document.dnsServer -ceq "8.8.8.8" -and $ipv4Document.matchesExpected -eq $true) "IPv4 resolver was not reported or matching address behavior changed."
+    Assert-PublicDnsPass "explicit IPv4 resolver reaches the existing single query and matches"
+
+    $ipv6Input = "2001:4860:4860:0000:0000:0000:0000:8888"
+    $ipv6Canonical = "2001:4860:4860::8888"
+    $ipv6Text = Invoke-PublicDnsFixture -CaseName "explicit IPv6 resolver text" -ExpectedAddress $expectedAddress -DnsServer $ipv6Input -Records $dnsServerRecords
+    Assert-PublicDnsFixture ($ipv6Text.ExitCode -eq 0 -and !$ipv6Text.TimedOut) "Explicit IPv6 text query failed. stdout=$($ipv6Text.Stdout); stderr=$($ipv6Text.Stderr)"
+    Assert-PublicDnsQuery $ipv6Text "Explicit IPv6 resolver" $ipv6Canonical
+    Assert-PublicDnsFixture ($ipv6Text.Stdout.Contains("DNS resolver: $ipv6Canonical") -and $ipv6Text.Stdout -notmatch '\{' -and $ipv6Text.Stdout -notmatch '(?i)resolver configuration') "Text did not report the normalized IPv6 resolver or exposed local configuration. stdout=$($ipv6Text.Stdout)"
+    Assert-PublicDnsPass "explicit IPv6 resolver is canonicalized in text and forwarded once"
+
+    $mismatch = Invoke-PublicDnsFixture -CaseName "selected resolver address mismatch" -ExpectedAddress @("203.0.113.99") -DnsServer "1.1.1.1" -Json -Records $dnsServerRecords
+    $mismatchDocument = Assert-PublicDnsJson $mismatch 1 "MISMATCH" "address_mismatch"
+    Assert-PublicDnsQuery $mismatch "Selected resolver mismatch" "1.1.1.1"
+    Assert-PublicDnsFixture ($mismatchDocument.dnsServer -ceq "1.1.1.1" -and $mismatchDocument.matchesExpected -eq $false) "Specifying a resolver changed the existing mismatch behavior."
+    Assert-PublicDnsPass "explicit resolver preserves address mismatch and nonzero exit behavior"
+
+    $lookupFailure = Invoke-PublicDnsFixture -CaseName "selected resolver failure" -DnsServer "9.9.9.9" -Json -Scenario "failure" -Records $dnsServerRecords
+    $failureDocument = Assert-PublicDnsJson $lookupFailure 1 "ERROR" "dns_lookup_failed"
+    Assert-PublicDnsQuery $lookupFailure "Selected resolver failure" "9.9.9.9"
+    Assert-PublicDnsFixture ($failureDocument.dnsServer -ceq "9.9.9.9") "Resolver failure omitted the normalized selected resolver."
+    Assert-PublicDnsFixture (!$lookupFailure.Stdout.Contains("synthetic-synthetic resolver exception") -and !$lookupFailure.Stderr.Contains("synthetic-synthetic resolver exception")) "Selected resolver failure leaked the raw exception."
+    Assert-PublicDnsPass "selected resolver failure keeps its fixed category and sanitized output"
+
+    $invalidServer = Invoke-PublicDnsFixture -CaseName "hostname rejected as resolver" -DnsServer "resolver.example.test" -Json -Records $dnsServerRecords
+    $invalidServerDocument = Assert-PublicDnsJson $invalidServer 1 "ERROR" "invalid_dns_server"
+    Assert-PublicDnsFixture ($invalidServer.Queries.Count -eq 0 -and $null -eq $invalidServerDocument.dnsServer) "A hostname resolver was queried or reported instead of rejecting the invalid server before lookup."
+    Assert-PublicDnsPass "invalid resolver hostnames are rejected before DNS query"
+
+    Write-Host "PASS total: $script:passCount public DNS server selection checks"
     return
   }
 

@@ -2,12 +2,15 @@
 param(
   [string]$Domain = "",
   [string[]]$ExpectedAddress = @(),
+  [string]$DnsServer = "",
   [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 $script:publicDnsFailureCode = "dns_lookup_failed"
 $script:publicDnsMinimumTtlSeconds = $null
+$dnsServerSpecified = $PSBoundParameters.ContainsKey("DnsServer")
+$script:publicDnsServer = if ($dnsServerSpecified) { $null } else { "system_default" }
 
 function Stop-PublicDnsCheck([string]$Code, [string]$Message) {
   $script:publicDnsFailureCode = $Code
@@ -58,6 +61,19 @@ function ConvertTo-PublicIpAddress([string]$Value) {
   return $address.ToString().ToLowerInvariant()
 }
 
+function ConvertTo-PublicDnsServer([string]$Value) {
+  $address = $null
+  if ([string]::IsNullOrWhiteSpace($Value) -or $Value -cne $Value.Trim() -or $Value.Contains("%") -or
+      ![System.Net.IPAddress]::TryParse($Value, [ref]$address) -or
+      $address.AddressFamily -notin @(
+        [System.Net.Sockets.AddressFamily]::InterNetwork,
+        [System.Net.Sockets.AddressFamily]::InterNetworkV6
+      )) {
+    Stop-PublicDnsCheck "invalid_dns_server" "DnsServer must be an unscoped IPv4 or IPv6 address."
+  }
+  return $address.ToString().ToLowerInvariant()
+}
+
 function Write-PublicDnsError([string]$Code, [string]$Message, [string]$NormalizedDomain, [string[]]$NormalizedExpected, [object]$MinimumTtlSeconds = $null) {
   if ($Json) {
     $domainValue = if ([string]::IsNullOrEmpty($NormalizedDomain)) { $null } else { $NormalizedDomain }
@@ -65,6 +81,7 @@ function Write-PublicDnsError([string]$Code, [string]$Message, [string]$Normaliz
       status = "ERROR"
       healthy = $false
       domain = $domainValue
+      dnsServer = $script:publicDnsServer
       addresses = @()
       minimumTtlSeconds = $MinimumTtlSeconds
       expectedAddresses = if ($NormalizedExpected.Count -gt 0) { @($NormalizedExpected) } else { $null }
@@ -75,7 +92,8 @@ function Write-PublicDnsError([string]$Code, [string]$Message, [string]$Normaliz
     } | ConvertTo-Json -Depth 4 -Compress | Write-Output
     exit 1
   }
-  throw "Public DNS preflight failed ($Code): $Message"
+  $resolverValue = if ([string]::IsNullOrWhiteSpace([string]$script:publicDnsServer)) { "invalid" } else { $script:publicDnsServer }
+  throw "Public DNS preflight failed ($Code): DNS resolver=$resolverValue; $Message"
 }
 
 $normalizedDomain = $null
@@ -90,6 +108,11 @@ try {
   }
   $normalizedExpected = @($normalizedExpected | Sort-Object -Unique)
 
+  if ($dnsServerSpecified) {
+    $script:publicDnsFailureCode = "invalid_dns_server"
+    $script:publicDnsServer = ConvertTo-PublicDnsServer $DnsServer
+  }
+
   $script:publicDnsFailureCode = "dns_command_not_found"
   if (!(Get-Command Resolve-DnsName -ErrorAction SilentlyContinue)) {
     Stop-PublicDnsCheck "dns_command_not_found" "Resolve-DnsName is unavailable on this system."
@@ -99,7 +122,9 @@ try {
   $dnsRecords = @()
   try {
     # A trailing dot prevents local DNS search suffixes from changing the queried name.
-    $dnsRecords = @(Resolve-DnsName -Name "$normalizedDomain." -Type A_AAAA -ErrorAction Stop)
+    $queryArguments = @{ Name = "$normalizedDomain."; Type = "A_AAAA"; ErrorAction = "Stop" }
+    if ($dnsServerSpecified) { $queryArguments.Server = $script:publicDnsServer }
+    $dnsRecords = @(Resolve-DnsName @queryArguments)
   } catch {
     Stop-PublicDnsCheck "dns_lookup_failed" "The DNS query for the requested domain failed."
   }
@@ -157,6 +182,7 @@ try {
       status = $status
       healthy = ($status -eq "OK")
       domain = $normalizedDomain
+      dnsServer = $script:publicDnsServer
       addresses = @($resolvedAddresses)
       minimumTtlSeconds = $script:publicDnsMinimumTtlSeconds
       expectedAddresses = if ($ExpectedAddress.Count -gt 0) { @($normalizedExpected) } else { $null }
@@ -168,6 +194,7 @@ try {
   } else {
     Write-Output "Public server DNS preflight (read-only snapshot)"
     Write-Output "Domain: $normalizedDomain"
+    Write-Output ("DNS resolver: {0}" -f $script:publicDnsServer)
     Write-Output ("A/AAAA addresses: {0}" -f ($resolvedAddresses -join ", "))
     $minimumTtlText = if ($null -ne $script:publicDnsMinimumTtlSeconds) { "$($script:publicDnsMinimumTtlSeconds) seconds" } else { "unknown" }
     Write-Output ("Minimum resolver TTL: {0}" -f $minimumTtlText)
@@ -188,12 +215,13 @@ try {
   }
 } catch {
   $failureCode = $script:publicDnsFailureCode
-  if ($_.Exception.Message -match '\((invalid_domain|invalid_expected_address|dns_command_not_found|dns_lookup_failed|no_a_aaaa_records|address_mismatch)\)') {
+  if ($_.Exception.Message -match '\((invalid_domain|invalid_expected_address|invalid_dns_server|dns_command_not_found|dns_lookup_failed|no_a_aaaa_records|address_mismatch)\)') {
     $failureCode = $Matches[1]
   }
   $failureMessage = switch ($failureCode) {
     "invalid_domain" { "Domain must be a fully qualified DNS name with valid labels." }
     "invalid_expected_address" { "ExpectedAddress entries must be IPv4 or IPv6 addresses." }
+    "invalid_dns_server" { "DnsServer must be an unscoped IPv4 or IPv6 address." }
     "dns_command_not_found" { "Resolve-DnsName is unavailable on this system." }
     "dns_lookup_failed" { "The DNS query for the requested domain failed." }
     "no_a_aaaa_records" { "The domain returned no A or AAAA addresses." }
