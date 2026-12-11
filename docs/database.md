@@ -127,7 +127,7 @@ $inventory.summary
 $inventory.entries | Where-Object decision -eq 'WOULD_DELETE'
 ```
 
-The document reports `healthy`, summary counts, and entries with `filename`, `sizeBytes`, `sha256Verified`, `decision`, and, when skipped, `reason`. Preview decisions are `KEEP` or `WOULD_DELETE`; with `-Apply -Json`, `DELETE` and `removed: true` are reported only after removal completes, while unsuccessful candidates remain `SKIP`. A missing or unsafe selected directory returns an `ERROR` JSON document and a nonzero process status. The `integrityNotice` field clarifies that matching the SHA-256 sidecar detects archive changes but does not authenticate the backup source. Without `-Json`, the existing text output is unchanged.
+The document reports `healthy`, summary counts, and entries with `filename`, `sizeBytes`, `sha256Verified`, `decision`, and, when skipped, `reason`. Preview decisions are `KEEP` or `WOULD_DELETE`; the summary's `candidateBytes` totals the archive files marked for deletion, and `estimatedReclaimBytes` reports the same total in preview mode. These byte totals exclude sidecars and filesystem overhead. With `-Apply -Json`, `estimatedReclaimBytes` is `null` because deletion can partially fail; `DELETE` and `removed: true` are reported only after removal completes, while unsuccessful candidates remain `SKIP`. The text preview also prints the estimated archive-only total. A total that exceeds the supported integer range returns an `ERROR` JSON document and a nonzero process status. A missing or unsafe selected directory likewise returns an `ERROR` JSON document and a nonzero process status. The `integrityNotice` field clarifies that matching the SHA-256 sidecar detects archive changes but does not authenticate the backup source.
 
 To check whether a recent, valid backup exists for scheduled monitoring, use the read-only freshness checker:
 
@@ -175,6 +175,15 @@ This performs the same archive checks and runs `pg_restore`'s archive validation
 ```powershell
 .\scripts\restore-postgres.ps1 -Input .\backups\remoteassist-backup.dump -RequireChecksum
 ```
+
+To compare a received archive with an independently trusted SHA-256, pass the 64-character fingerprint as `-ExpectedSha256`. Keep `-RequireChecksum` when you also require its adjacent sidecar:
+
+```powershell
+$trustedSha256 = "<64-hex SHA-256 from a separate trusted channel>"
+.\scripts\restore-postgres.ps1 -Input .\backups\remoteassist-backup.dump -RequireChecksum -ExpectedSha256 $trustedSha256
+```
+
+The script checks the fingerprint before copying the archive into the PostgreSQL container or restoring it. A sidecar received with the same untrusted archive is not independent authentication, and a matching checksum does not prove a complete restore will succeed.
 
 Restore uses or creates a sibling `.<archive filename>.lock` marker and leaves it in place (a newly created marker is empty), so a custom archive directory must be writable.
 

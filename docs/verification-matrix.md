@@ -9,6 +9,14 @@
 | Warn when a running core service has restarted repeatedly | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-status-self-hosted.ps1 -RestartWarningOnly` 7 scenarios PASS on PowerShell 7.7** | Covers restart-count threshold boundaries, missing counts, stopped services, multiple warnings and text/JSON output. The advisory `container_restart_count_high` does not change healthy status or exit behavior. Real Docker restart behavior remains **NOT VERIFIED**. |
 | Read a self-hosted container resource snapshot | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-report-self-hosted-resources.ps1` synthetic fixture 5/5 PASS on PowerShell 7.7.0** | Covers CPU/memory/PID parsing, no running containers, stats failure, invalid output and bounded timeout using fake Docker. The helper uses a selected-project Compose query and one read-only `docker stats --no-stream` query under a shared deadline, without printing IDs or raw diagnostics. `healthy: true` means the snapshot query succeeded, not that services are healthy. Exact custom path values were not asserted by this fixture; Windows PowerShell 5.1 and real Docker remain **NOT VERIFIED**. |
 
+## 2026-12-11 container uptime and colorless logs
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Report container start time and uptime in self-hosted status | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-status-self-hosted.ps1 -UptimeOnly` 3 focused scenarios PASS on PowerShell 7** | The fixture confirms that default output/schema and the single batched inspect remain unchanged, while `-IncludeUptime` reports valid running-container start times and seconds; invalid timestamps and stopped containers remain unknown without changing health semantics. Windows PowerShell 5.1 and real Docker remain **NOT VERIFIED**. |
+| Disable ANSI color in self-hosted Compose logs | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-logs-self-hosted.ps1 -NoColorOnly` 2 focused scenarios PASS on PowerShell 7** | The fixture confirms the default omits `--no-color` and the opt-in passes it once for followed JSON logs while preserving credential redaction. Windows PowerShell 5.1, real Docker Compose, and a live log stream remain **NOT VERIFIED**. |
+| Bound self-hosted Compose logs to a relative time window | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-logs-self-hosted.ps1 -UntilOnly` 4 focused scenarios PASS on PowerShell 7** | The fixture confirms default omission, forwarding `-Since 2h -Until 30m`, and rejection of invalid durations before Docker is called. Windows PowerShell 5.1 and real Docker Compose remain **NOT VERIFIED**. |
+
 ## 2026-12-11 writable PostgreSQL storage mount check
 
 | Area | Status | Evidence and limits |
@@ -215,7 +223,13 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Machine-readable retention inventory | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-prune-postgres-backups.ps1` 8 focused groups PASS** | The optional `-Json` output reports valid archives, SHA-256 sidecar integrity, retention decisions and skipped entries with reasons. Synthetic fixtures confirm preview leaves directory contents unchanged and `-Apply -Json` marks only completed archive/sidecar deletion while retaining the newest `Keep` valid archives. The JSON explicitly says sidecar matching does not authenticate backup source. Docker/PostgreSQL and real operator backup directories were not used. |
+| Machine-readable retention inventory and preview space estimate | **AUTOMATED — prior retention fixture 8 focused groups PASS; `-PreviewBytesOnly` 3 groups PASS on PowerShell 7** | The optional `-Json` output reports valid archives, SHA-256 sidecar integrity, retention decisions and skipped entries with reasons. The focused preview fixture confirms `candidateBytes` and `estimatedReclaimBytes` count only excess archive files, while Apply reports no estimate and retains actual deletion outcomes per entry. Preview leaves the synthetic directory unchanged; sidecars and filesystem overhead are excluded. The JSON explicitly says sidecar matching does not authenticate backup source. PowerShell 5.1, Docker/PostgreSQL, and real operator backup directories were not verified. |
+
+## 2026-12-11 trusted fingerprint before PostgreSQL restore
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Verify a separately trusted SHA-256 before copying a PostgreSQL restore archive | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-postgres-maintenance.ps1 -ExpectedSha256Only` PASS on PowerShell 7** | Synthetic cases cover a matching fingerprint reaching read-only `ValidateOnly`, malformed and mismatching fingerprints failing with fixed messages before archive copy or database operations, and legacy no-sidecar compatibility when the option is omitted. Output redaction is checked. Windows PowerShell 5.1, real Docker/PostgreSQL, and a full restore remain **NOT VERIFIED**. |
 
 ## 2026-12-11 PostgreSQL backup freshness check
 

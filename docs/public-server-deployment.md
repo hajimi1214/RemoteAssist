@@ -305,6 +305,14 @@ curl https://remoteassist.example.com/healthz
 
 The status command defaults to `deploy/.env` and `deploy/docker-compose.yml`; relative custom paths are resolved from the repository root. By default it prints human-readable status. Add `-Json` for machine-readable output with the overall result, per-service state and health, and optional endpoint-probe result; diagnostic errors are sanitized. The status output also includes each container's `restartCount` from a read-only Docker inspect query (`unknown` in text or `null` in JSON if unavailable); this diagnostic does not affect the health classification. It also reports `oomKilled` from the same inspect query as `true` or `false`, or `unknown` in text/`null` in JSON if Docker does not provide a valid field; this diagnostic does not affect health classification or exit status. When the selected Compose project has more than one running `signaling` container, the result is `DEGRADED` because active sessions are held in each process's memory; keep one signaling instance. Stopped signaling containers do not count toward this warning. JSON output includes a `warnings` entry with code `multiple_signaling_replicas`; human-readable output shows the same warning. With `-RequireHealthy -Json`, the script writes the JSON result before returning a nonzero exit status for a degraded deployment. Without `-HealthCheckUrl`, it makes no HTTP health request and reports only the selected Compose services' state. When supplied, the URL must be an HTTPS `/healthz` endpoint; the probe is an anonymous GET that uses normal TLS certificate validation, does not follow redirects, and accepts only HTTP 200 with JSON `{"status":"ok"}`. The probe has an eight-second total deadline covering DNS resolution, request/response handling, and response-body reading. If the probe fails, human-readable output and the JSON `healthEndpoint` object include a fixed, sanitized failure category to help distinguish common causes; they never include the URL, response body, certificate details, or raw exception. A timeout or other probe failure marks the deployment `DEGRADED`; by default this is informational, while `-RequireHealthy` makes either a Compose or endpoint failure exit nonzero. The check is read-only and does not start or stop services. The same bounded probe is used by optional `-HealthCheckUrl` checks in the start and upgrade wrappers; if it fails, those commands exit nonzero but do not automatically stop or roll back services. A healthy result does not prove end-to-end client connectivity.
 
+To include container start time and elapsed uptime in text or JSON status, add `-IncludeUptime`, for example:
+
+```powershell
+.\scripts\status-self-hosted.ps1 -IncludeUptime -Json
+```
+
+The optional `startedAtUtc` and `uptimeSeconds` fields come from the existing batched, read-only inspect query; they are `null` in JSON (or `unknown` in text) when the container is stopped or Docker returns an invalid start time. This is diagnostic information and does not change health classification or exit status. Omitting the switch preserves the existing output fields.
+
 If a required core service container is currently running and its reported `restartCount` is 3 or higher, the status output adds the advisory `container_restart_count_high` warning with the service name and count. It also prints a `WARNING` line in text mode. This lifecycle counter can reveal recent instability after a service recovers; it does not change the deployment health result or exit status. Missing restart counts and stopped containers do not trigger it.
 
 The Docker CLI preflight, Compose status query, and restart-count inspect share the `-QueryTimeoutSeconds` deadline (default 15 seconds). For example, add `-QueryTimeoutSeconds 15 -Json` for a machine-readable status check. If a Docker query exceeds the deadline, JSON mode returns the fixed `ERROR` result and a nonzero exit status; the checker omits raw Docker diagnostics and stops before later queries. These Docker calls are read-only; the timeout does not start, stop, or modify services.
@@ -350,6 +358,14 @@ Use `-Since` to limit logs to a recent relative duration. It accepts a positive 
 .\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Follow
 ```
 
+Use `-Until` to bound the other end of a relative time window. It accepts the same positive integer plus `s`, `m`, or `h` format as `-Since`; combine them to select an interval, such as logs from two hours ago through thirty minutes ago:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -Since 2h -Until 30m
+```
+
+Omitting `-Until` preserves the existing output.
+
 Add `-Json` for one compact JSON object per log line. Each object has a `line` field containing the same credential-redacted text as the normal output. JSON mode also works with `-Follow`, so records can be consumed as a JSON Lines stream:
 
 ```powershell
@@ -364,7 +380,15 @@ Use `-Timestamps` to include each entry's timestamp supplied by Docker Compose; 
 
 When omitted, the helper keeps Compose's default timestamp behavior.
 
-Without `-Json`, the helper keeps its existing plain-text output. Service selection, `-Tail`, and `-Since` apply the same way in either output mode.
+Use `-NoColor` to suppress Compose's ANSI color codes, which is useful when saving logs or consuming JSON Lines:
+
+```powershell
+.\scripts\logs-self-hosted.ps1 -Service signaling -Timestamps -NoColor -Json -Follow
+```
+
+`-NoColor` adds Compose's `--no-color` option and can be combined with `-Timestamps`. Omitting it preserves Compose's default color behavior.
+
+Without `-Json`, the helper keeps its existing plain-text output. Service selection, `-Tail`, `-Since`, and `-Until` apply the same way in either output mode.
 
 For a deployment with custom configuration files, pass both paths just as you do to the other self-hosted helpers. Relative paths are resolved from the repository root; absolute paths are also accepted:
 
@@ -465,6 +489,15 @@ For an explicitly selected `-Input` archive, the default remains compatible with
 ```
 
 `-Latest` already requires the matching sidecar, so `-RequireChecksum` is only needed for explicit input paths.
+
+For a received archive, compare it with a 64-character SHA-256 obtained independently through a trusted channel before restoring:
+
+```powershell
+$trustedSha256 = "<64-hex SHA-256 from a separate trusted channel>"
+.\scripts\restore-postgres.ps1 -Input .\.local\staging-backup.dump -RequireChecksum -ExpectedSha256 $trustedSha256
+```
+
+The supplied fingerprint must match the archive itself; the adjacent sidecar is still checked under the rules above. A sidecar from the same untrusted source is not independent trust. A mismatch fails before the archive is copied into PostgreSQL or restored; a match does not prove a complete restore will succeed.
 
 For an isolated recovery database, create an empty, dedicated database that will contain only RemoteAssist objects, and provide its name explicitly. Signaling can continue using its configured database during this restore:
 
