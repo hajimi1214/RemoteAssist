@@ -10,13 +10,14 @@ $composeFile = "deploy/docker-compose.yml"
 
 if (!(Test-Path -LiteralPath $envFile)) {
   .\scripts\new-self-hosted-env.ps1 -OutputFile $envFile
+  notepad $envFile
 }
 .\scripts\verify-deploy-config.ps1 -EnvFile $envFile -ComposeFile $composeFile
 .\scripts\start-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
 .\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json -RequireHealthy
 ```
 
-The initializer refuses to overwrite an existing environment file and does not print generated secrets. Before validation, edit `$envFile` with a secure text editor and fill in the public domain and TURN values. `start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
+The initializer refuses to overwrite an existing environment file and does not print generated secrets. On first setup, the command opens the new file in Notepad so you can fill in the public domain and TURN values; for an existing deployment, keep its current file and credentials. `start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
 
 When a health check fails or returns `DEGRADED`, inspect status and then the relevant service logs; resource data is a separate read-only snapshot:
 
