@@ -384,6 +384,14 @@ By default, a `tmpfs` mount is reported as the storage location. Add `-RequirePe
 
 In strict mode, `tmpfs` returns `ERROR` with `postgres_data_mount_ephemeral` and a nonzero exit; volume and bind mounts remain reportable. This option only rejects the known ephemeral mount type. It does not prove that a volume or bind mount is durable, protected from loss, or recoverable from backup.
 
+Use `-RequireWritableStorage` to fail when Docker reports the PostgreSQL data mount as read-only:
+
+```powershell
+.\scripts\check-self-hosted-storage.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml -ProjectName staging_one -RequireWritableStorage
+```
+
+This checks Docker's mount metadata and returns `postgres_data_mount_read_only` with a nonzero exit; it does not attempt a filesystem or database write. It is independent of `-RequirePersistentStorage`, which only rejects `tmpfs`; pass both switches when both conditions matter.
+
 Docker queries share a 15-second budget by default. Use `-QueryTimeoutSeconds 30` to choose another query budget from 1 to 300 seconds; after timeout, process cleanup may take up to 2 additional seconds. A timeout returns a fixed JSON error and nonzero exit without starting later queries.
 
 ```powershell
