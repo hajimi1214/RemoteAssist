@@ -1,8 +1,8 @@
 export function shouldShowServiceSetupPrompt(
-  deviceCount: number,
+  remoteDeviceCount: number,
   group: "all" | "favorites",
   query: string,
   filter: "all" | "online" | "offline" | "windows",
 ) {
-  return deviceCount === 0 && group === "all" && !query.trim() && filter === "all";
+  return remoteDeviceCount === 0 && group === "all" && !query.trim() && filter === "all";
 }
