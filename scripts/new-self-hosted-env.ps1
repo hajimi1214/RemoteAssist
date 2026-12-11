@@ -1,11 +1,47 @@
 [CmdletBinding()]
 param(
   [string]$TemplateFile = "",
-  [string]$OutputFile = ""
+  [string]$OutputFile = "",
+  [string]$PublicDomain,
+  [string]$TurnExternalIp
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+$publicDomainSpecified = $PSBoundParameters.ContainsKey("PublicDomain")
+$turnExternalIpSpecified = $PSBoundParameters.ContainsKey("TurnExternalIp")
+if ($publicDomainSpecified -ne $turnExternalIpSpecified) {
+  throw "PublicDomain and TurnExternalIp must be supplied together."
+}
+if ($publicDomainSpecified) {
+  if ([string]::IsNullOrWhiteSpace($PublicDomain) -or $PublicDomain -match '[\x00-\x1F\x7F]') {
+    throw "PublicDomain must be a DNS host name without a scheme, port, path, or credentials."
+  }
+  $PublicDomain = $PublicDomain.Trim().TrimEnd('.').ToLowerInvariant()
+  $domainAddress = $null
+  if ($PublicDomain -cnotmatch '\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z' -or
+      [Uri]::CheckHostName($PublicDomain) -ne [UriHostNameType]::Dns -or
+      [Net.IPAddress]::TryParse($PublicDomain, [ref]$domainAddress) -or
+      $PublicDomain -ceq "localhost" -or $PublicDomain.EndsWith(".localhost")) {
+    throw "PublicDomain must be a DNS host name without a scheme, port, path, or credentials."
+  }
+  $externalAddress = $null
+  if ($TurnExternalIp -cnotmatch '\A[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z' -or
+      ![Net.IPAddress]::TryParse($TurnExternalIp, [ref]$externalAddress) -or
+      $externalAddress.ToString() -cne $TurnExternalIp) {
+    throw "TurnExternalIp must be a canonical dotted public IPv4 address."
+  }
+  $externalBytes = $externalAddress.GetAddressBytes()
+  $externalNumber = [uint64]$externalBytes[0] * 16777216 + [uint64]$externalBytes[1] * 65536 + [uint64]$externalBytes[2] * 256 + $externalBytes[3]
+  # Match the deployment verifier's private and special-purpose address exclusions.
+  if (($externalNumber -ge 167772160 -and $externalNumber -le 184549375) -or
+      ($externalNumber -ge 2886729728 -and $externalNumber -le 2887778303) -or
+      ($externalNumber -ge 3232235520 -and $externalNumber -le 3232301055) -or
+      $TurnExternalIp -match '^(?:0\.|127\.|169\.254\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)' -or
+      ($externalNumber -ge 1681915904 -and $externalNumber -le 1686110207) -or $externalNumber -ge 3758096384) {
+    throw "TurnExternalIp must be a public IPv4 address, not a private or special-purpose address."
+  }
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) { $Path = Join-Path $root $DefaultRelativePath }
@@ -147,6 +183,19 @@ $requiredKeys = @(
 )
 $values = @{}
 foreach ($key in $requiredKeys) { $values[$key] = Get-EnvironmentKey $content $key }
+if ($publicDomainSpecified) {
+  $publicSettings = @{
+    PUBLIC_DOMAIN = $PublicDomain
+    PUBLIC_BASE_URL = "https://$PublicDomain"
+    TURN_REALM = $PublicDomain
+    TURN_EXTERNAL_IP = $TurnExternalIp
+    TURN_URLS = "turn:${PublicDomain}:3478?transport=udp,turn:${PublicDomain}:3478?transport=tcp"
+  }
+  foreach ($key in $publicSettings.Keys) {
+    $null = Get-EnvironmentKey $content $key
+    $content = Set-EnvironmentKey $content $key $publicSettings[$key]
+  }
+}
 
 $secrets = @{}
 $used = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)

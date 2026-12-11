@@ -9,15 +9,23 @@ $envFile = "deploy/.env"
 $composeFile = "deploy/docker-compose.yml"
 
 if (!(Test-Path -LiteralPath $envFile)) {
-  .\scripts\new-self-hosted-env.ps1 -OutputFile $envFile
-  notepad $envFile
+  $publicDomain = Read-Host "Enter the deployment's public DNS hostname"
+  $turnExternalIp = Read-Host "Enter the TURN server's public IPv4 address"
+  .\scripts\new-self-hosted-env.ps1 -OutputFile $envFile -PublicDomain $publicDomain -TurnExternalIp $turnExternalIp
 }
+```
+
+The initializer derives the HTTPS base URL, TURN realm and UDP/TCP TURN URLs from that hostname, and creates distinct random credentials without printing them. It refuses to overwrite an existing environment file. If this deployment needs other settings, edit `$envFile` before continuing; for an existing deployment, keep its current file and credentials.
+
+After configuration is ready:
+
+```powershell
 .\scripts\verify-deploy-config.ps1 -EnvFile $envFile -ComposeFile $composeFile
 .\scripts\start-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
 .\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json -RequireHealthy
 ```
 
-The initializer refuses to overwrite an existing environment file and does not print generated secrets. On first setup, the command opens the new file in Notepad so you can fill in the public domain and TURN values; for an existing deployment, keep its current file and credentials. `start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
+`start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
 
 When a health check fails or returns `DEGRADED`, inspect status and then the relevant service logs; resource data is a separate read-only snapshot:
 
@@ -48,7 +56,9 @@ For a first-time deployment, initialize the ignored `deploy/.env` file with dist
 .\scripts\new-self-hosted-env.ps1
 ```
 
-The initializer defaults to `deploy/.env.example` and `deploy/.env`, refuses to overwrite an existing output file, and does not print generated secrets. It leaves public values such as `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `TURN_REALM`, `TURN_EXTERNAL_IP`, and `TURN_URLS` for the operator to configure. Update `TURN_URLS` to use the public host in `TURN_REALM`. Edit those values in `deploy/.env`, then run the deployment verifier before starting services. On Unix, the file is created with mode `0600`. On Windows, the initializer creates an empty file, removes inherited access with `icacls`, grants the current user read/write access, and verifies that the current user owns the file and is its sole explicit access rule before writing any secrets; if that check fails, it deletes the new file. The empty file briefly exists with inherited permissions while its ACL is being restricted. The verifier also reads the selected `.env` DACL without changing it; inherited permissions or access granted to another principal stop validation before Docker or Compose is called. It never repairs an existing file's ACL or prints environment values. To repair an existing Windows file manually, open its **Properties → Security → Advanced**, set the owner to the deployment's current Windows user, disable inheritance, remove other access entries, and leave only that user's explicit read/write rule; then rerun the verifier. For an existing deployment, keep its current environment file and credentials; do not run a first-time initializer over it.
+To configure the public endpoints during initialization, pass `-PublicDomain` and `-TurnExternalIp` together. The first is a DNS hostname without a scheme, port or path; the second is a canonical dotted IPv4 address. The initializer keeps the domain, HTTPS base URL, TURN realm and TURN URLs consistent. The deployment verifier remains responsible for checking that the selected address and the complete effective configuration are suitable for public deployment; initialization does not query DNS or contact the supplied endpoints.
+
+The initializer defaults to `deploy/.env.example` and `deploy/.env`, refuses to overwrite an existing output file, and does not print generated secrets. Without the public-endpoint parameters, it leaves values such as `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `TURN_REALM`, `TURN_EXTERNAL_IP`, and `TURN_URLS` for the operator to configure. In that mode, update `TURN_URLS` to use the public host in `TURN_REALM` and edit the public values in `deploy/.env`. In either mode, run the deployment verifier before starting services. On Unix, the file is created with mode `0600`. On Windows, the initializer creates an empty file, removes inherited access with `icacls`, grants the current user read/write access, and verifies that the current user owns the file and is its sole explicit access rule before writing any secrets; if that check fails, it deletes the new file. The empty file briefly exists with inherited permissions while its ACL is being restricted. The verifier also reads the selected `.env` DACL without changing it; inherited permissions or access granted to another principal stop validation before Docker or Compose is called. It never repairs an existing file's ACL or prints environment values. To repair an existing Windows file manually, open its **Properties → Security → Advanced**, set the owner to the deployment's current Windows user, disable inheritance, remove other access entries, and leave only that user's explicit read/write rule; then rerun the verifier. For an existing deployment, keep its current environment file and credentials; do not run a first-time initializer over it.
 
 `POSTGRES_USER`/`POSTGRES_PASSWORD` are the bootstrap administrator created by the official PostgreSQL image. Keep this identity for backup, restore and role maintenance; do not put its connection URL in the signaling service. `MIGRATION_DB_USER` is a non-superuser schema migration role, and its `MIGRATION_DATABASE_URL` is supplied only to the one-shot `signaling-migrate` service. `SIGNALING_DB_USER` is a separate non-superuser runtime role in `DATABASE_URL`. It cannot create or alter schema objects and receives only the current API's required table and column privileges. These three role names must be different.
 

@@ -1,3 +1,5 @@
+param([switch]$ConfiguredOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -21,7 +23,8 @@ $missingOutputPath = Join-Path $fixtureRoot "env.missing-output"
 $initializerEnvironmentNames = @(
   "REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT",
   "REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE",
-  "REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT"
+  "REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT",
+  "REMOTEASSIST_TEST_ENV_INITIALIZER_CONFIGURATION"
 )
 $previousEnvironment = @{}
 foreach ($name in $initializerEnvironmentNames) {
@@ -51,10 +54,11 @@ function Get-UniqueEnvValue([hashtable]$Values, [string]$Name) {
   return [string]$Values[$Name]
 }
 
-function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script = $sourceScript) {
+function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script = $sourceScript, [hashtable]$Configuration = @{}) {
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT = $Script
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE = $Template
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT = $Output
+  $env:REMOTEASSIST_TEST_ENV_INITIALIZER_CONFIGURATION = ConvertTo-Json -InputObject $Configuration -Compress
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh" }
   $shell = Get-Command -Name $shellName -CommandType Application -ErrorAction Stop | Select-Object -First 1
@@ -86,7 +90,10 @@ try {
 $ErrorActionPreference = "Stop"
 $scriptPath = $env:REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT
 try {
-  & $scriptPath -TemplateFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE -OutputFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT
+  $configuration = @{}
+  $parsed = ConvertFrom-Json -InputObject $env:REMOTEASSIST_TEST_ENV_INITIALIZER_CONFIGURATION
+  foreach ($property in $parsed.PSObject.Properties) { $configuration[$property.Name] = [string]$property.Value }
+  & $scriptPath -TemplateFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE -OutputFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT @configuration
   exit 0
 } catch {
   [Console]::Error.WriteLine("Initializer invocation failed.")
@@ -94,6 +101,62 @@ try {
 }
 '@
   [System.IO.File]::WriteAllText($launcherPath, $launcher, [System.Text.UTF8Encoding]::new($false))
+
+  if ($ConfiguredOnly) {
+    $configuration = @{ PublicDomain = "ASSIST.EXAMPLE.NET."; TurnExternalIp = "8.8.4.4" }
+    $configured = Invoke-Initializer $templatePath $outputPath -Configuration $configuration
+    Assert-EnvFixture ($configured.ExitCode -eq 0 -and (Test-Path -LiteralPath $outputPath -PathType Leaf)) "Valid public configuration did not produce an environment file."
+    $configuredValues = Read-EnvValues $outputPath
+    $expectedConfiguration = @{
+      PUBLIC_DOMAIN = "assist.example.net"
+      PUBLIC_BASE_URL = "https://assist.example.net"
+      TURN_REALM = "assist.example.net"
+      TURN_EXTERNAL_IP = "8.8.4.4"
+      TURN_URLS = "turn:assist.example.net:3478?transport=udp,turn:assist.example.net:3478?transport=tcp"
+    }
+    foreach ($name in $expectedConfiguration.Keys) {
+      Assert-EnvFixture ([string]$configuredValues[$name] -ceq $expectedConfiguration[$name]) "Configured initialization did not synchronize $name."
+    }
+    Write-Host "PASS configured initialization normalizes DNS and synchronizes HTTPS and TURN settings"
+
+    $configuredSecrets = @()
+    foreach ($name in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")) {
+      $secretValue = Get-UniqueEnvValue $configuredValues $name
+      Assert-EnvFixture ($secretValue -cmatch '^[0-9a-f]{64}$') "Configured initialization did not generate a 32-byte secret for $name."
+      Assert-EnvFixture (!$configured.Stdout.Contains($secretValue) -and !$configured.Stderr.Contains($secretValue)) "Configured initialization exposed a generated secret."
+      $configuredSecrets += $secretValue
+    }
+    Assert-EnvFixture (@($configuredSecrets | Select-Object -Unique).Count -eq 6) "Configured initialization reused generated credentials."
+    Write-Host "PASS configured initialization preserves distinct random credentials without exposing them"
+
+    $sentinel = "preserve-configured-existing-output"
+    [System.IO.File]::WriteAllText($existingPath, $sentinel, [System.Text.UTF8Encoding]::new($false))
+    $existingAttempt = Invoke-Initializer $templatePath $existingPath -Configuration $configuration
+    Assert-EnvFixture ($existingAttempt.ExitCode -ne 0 -and [System.IO.File]::ReadAllText($existingPath) -ceq $sentinel) "Configured initialization changed an existing output file."
+    Write-Host "PASS configured initialization refuses and preserves existing output"
+
+    $invalidConfigurations = @(
+      @{ Name = "domain without address"; Values = @{ PublicDomain = "assist.example.net" } },
+      @{ Name = "address without domain"; Values = @{ TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "empty domain"; Values = @{ PublicDomain = ""; TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "empty address"; Values = @{ PublicDomain = "assist.example.net"; TurnExternalIp = "" } },
+      @{ Name = "domain URL"; Values = @{ PublicDomain = "https://assist.example.net"; TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "domain with port"; Values = @{ PublicDomain = "assist.example.net:443"; TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "domain newline injection"; Values = @{ PublicDomain = "assist.example.net`nTURN_SECRET=injected"; TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "IPv4 domain"; Values = @{ PublicDomain = "8.8.4.4"; TurnExternalIp = "8.8.4.4" } },
+      @{ Name = "non-IPv4 address"; Values = @{ PublicDomain = "assist.example.net"; TurnExternalIp = "not-an-ipv4" } },
+      @{ Name = "IPv6 address"; Values = @{ PublicDomain = "assist.example.net"; TurnExternalIp = "2001:db8::1" } },
+      @{ Name = "private IPv4 address"; Values = @{ PublicDomain = "assist.example.net"; TurnExternalIp = "192.168.1.20" } }
+    )
+    $invalidIndex = 0
+    foreach ($case in $invalidConfigurations) {
+      $invalidPath = Join-Path $fixtureRoot ("env.invalid-config-" + $invalidIndex++)
+      $attempt = Invoke-Initializer $templatePath $invalidPath -Configuration $case.Values
+      Assert-EnvFixture ($attempt.ExitCode -ne 0 -and !(Test-Path -LiteralPath $invalidPath)) "Invalid configuration '$($case.Name)' was accepted or left an output file."
+      Write-Host "PASS $($case.Name) is rejected without output"
+    }
+    return
+  }
 
   $templateValues = Read-EnvValues $templatePath
   $generated = Invoke-Initializer $templatePath $outputPath
