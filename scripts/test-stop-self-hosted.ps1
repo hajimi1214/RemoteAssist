@@ -155,17 +155,35 @@ function Assert-SessionInterruptionWarning([object[]]$Calls, [string]$CaseName) 
   $warningIndexes = @()
   $firstDockerIndex = -1
   for ($index = 0; $index -lt $Calls.Count; $index++) {
-    if ($Calls[$index].kind -ceq "warning") { $warningIndexes += $index }
+    if ($Calls[$index].kind -ceq "warning" -and $Calls[$index].message -match '(?i)interrupts active RemoteAssist sessions') { $warningIndexes += $index }
     if ($firstDockerIndex -lt 0 -and $Calls[$index].kind -ceq "docker") { $firstDockerIndex = $index }
   }
   Assert-StopFixture ($warningIndexes.Count -eq 1) "$CaseName did not emit exactly one session-interruption warning."
   Assert-StopFixture ($warningIndexes[0] -gt 0 -and $warningIndexes[0] -lt $firstDockerIndex) "$CaseName did not warn after config validation and before any Docker command."
-  $warning = @($Calls | Where-Object { $_.kind -ceq "warning" })[0]
+  $warning = @($Calls | Where-Object { $_.kind -ceq "warning" -and $_.message -match '(?i)interrupts active RemoteAssist sessions' })[0]
   Assert-StopFixture ($warning.message -match '(?i)interrupts active RemoteAssist sessions') "$CaseName warning did not explain that active sessions are interrupted."
   Assert-StopFixture ($warning.message -match '(?i)create or join a new session') "$CaseName warning did not explain that clients must create or join a new session."
 }
 
-function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @(), [object]$ExpectedProjectName = $null, [switch]$ExpectSessionWarning) {
+function Assert-PostgresStopWarning([object[]]$Calls, [string]$CaseName) {
+  $warningIndexes = @()
+  $verificationIndex = -1
+  $firstDockerIndex = -1
+  for ($index = 0; $index -lt $Calls.Count; $index++) {
+    if ($Calls[$index].kind -ceq "verify") { $verificationIndex = $index }
+    if ($Calls[$index].kind -ceq "docker" -and $firstDockerIndex -lt 0) { $firstDockerIndex = $index }
+    if ($Calls[$index].kind -ceq "warning" -and $Calls[$index].message -match '(?i)Stopping PostgreSQL may temporarily make database-dependent signaling requests and health checks unavailable') {
+      $warningIndexes += $index
+    }
+  }
+  Assert-StopFixture ($warningIndexes.Count -eq 1) "$CaseName did not emit exactly one PostgreSQL availability warning."
+  Assert-StopFixture ($verificationIndex -ge 0 -and $warningIndexes[0] -gt $verificationIndex -and $warningIndexes[0] -lt $firstDockerIndex) "$CaseName PostgreSQL warning was not after config validation and before Docker."
+  $warning = @($Calls | Where-Object { $_.kind -ceq "warning" -and $_.message -match '(?i)Stopping PostgreSQL may temporarily make database-dependent signaling requests and health checks unavailable' })[0]
+  Assert-StopFixture ($warning.message -match '(?i)temporarily' -and $warning.message -match '(?i)signaling requests' -and $warning.message -match '(?i)health checks') "$CaseName PostgreSQL warning omitted the temporary signaling/health impact."
+  Assert-StopFixture ($warning.message -notmatch '(?i)interrupts active RemoteAssist sessions|must create or join a new session|ends? active sessions') "$CaseName PostgreSQL warning incorrectly implied that stopping PostgreSQL necessarily ends active sessions."
+}
+
+function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, [string]$ExpectedComposeFile, [string]$CaseName, [string[]]$ExpectedServices = @(), [object]$ExpectedProjectName = $null, [switch]$ExpectSessionWarning, [switch]$ExpectPostgresWarning) {
   $verifyCalls = @($Calls | Where-Object { $_.kind -ceq "verify" })
   $dockerCalls = @($Calls | Where-Object { $_.kind -ceq "docker" })
   Assert-StopFixture ($verifyCalls.Count -eq 1) "$CaseName must validate deployment configuration exactly once."
@@ -176,7 +194,12 @@ function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, 
   if ($ExpectSessionWarning) {
     Assert-SessionInterruptionWarning $Calls $CaseName
   } else {
-    Assert-StopFixture (@($Calls | Where-Object { $_.kind -ceq "warning" }).Count -eq 0) "$CaseName emitted a session-interruption warning for a stop that does not interrupt signaling sessions."
+    Assert-StopFixture (@($Calls | Where-Object { $_.kind -ceq "warning" -and $_.message -match '(?i)interrupts active RemoteAssist sessions' }).Count -eq 0) "$CaseName emitted a session-interruption warning for a stop that does not interrupt signaling sessions."
+  }
+  if ($ExpectPostgresWarning) {
+    Assert-PostgresStopWarning $Calls $CaseName
+  } else {
+    Assert-StopFixture (@($Calls | Where-Object { $_.kind -ceq "warning" -and $_.message -match '(?i)Stopping PostgreSQL may temporarily make database-dependent signaling requests and health checks unavailable' }).Count -eq 0) "$CaseName emitted a PostgreSQL availability warning for a stop that excludes PostgreSQL."
   }
   Assert-EngineInfoCall @($dockerCalls[0].arguments) $CaseName
   Assert-StopCommand @($dockerCalls[1].arguments) $ExpectedEnvFile $ExpectedComposeFile $CaseName $ExpectedServices $ExpectedProjectName
@@ -184,8 +207,9 @@ function Assert-EngineThenStopCalls([object[]]$Calls, [string]$ExpectedEnvFile, 
 
 function Assert-SanitizedEngineFailure($Result, [string]$CaseName) {
   Assert-StopFixture ($null -ne $Result.Failure) "$CaseName accepted an unavailable Docker Engine."
-  Assert-StopFixture ($Result.Calls.Count -eq 3 -and $Result.Calls[0].kind -ceq "verify") "$CaseName did not verify config and warn before Docker Engine preflight failed."
+  Assert-StopFixture (@($Result.Calls | Where-Object { $_.kind -ceq "verify" }).Count -eq 1 -and $Result.Calls[0].kind -ceq "verify") "$CaseName did not verify config before Docker Engine preflight failed."
   Assert-SessionInterruptionWarning $Result.Calls $CaseName
+  Assert-PostgresStopWarning $Result.Calls $CaseName
   $dockerCalls = @($Result.Calls | Where-Object { $_.kind -ceq "docker" })
   Assert-EngineInfoCall @($dockerCalls[0].arguments) $CaseName
   $diagnostic = $Result.Failure.Exception.Message + "`n" + [string]::Join("`n", [string[]]$Result.Output)
@@ -214,6 +238,7 @@ function Assert-NoSyntheticComposeSecret($Result, [string]$CaseName) {
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "self-hosted-health.ps1") -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
   $verifierSource = @'
 param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName)
 $record = [ordered]@{ kind = "verify"; envFile = [System.IO.Path]::GetFullPath($EnvFile); composeFile = [System.IO.Path]::GetFullPath($ComposeFile); projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName"); projectName = $ProjectName }
@@ -346,7 +371,7 @@ try {
 
   $defaultResult = Invoke-StopFixture
   Assert-StopFixture ($null -eq $defaultResult.Failure) "Default self-hosted stop failed unexpectedly: $($defaultResult.Failure.Exception.Message)"
-  Assert-EngineThenStopCalls $defaultResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Default paths" @() $null -ExpectSessionWarning
+  Assert-EngineThenStopCalls $defaultResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Default paths" @() $null -ExpectSessionWarning -ExpectPostgresWarning
   Assert-StopFixture (([string]::Join("`n", [string[]]$defaultResult.Output)).Contains("PostgreSQL data volumes were preserved")) "Successful stop did not confirm that PostgreSQL data volumes were preserved."
   Write-Host "PASS default paths preflight Docker Engine then issue exactly one non-destructive Compose stop command"
 
@@ -359,7 +384,23 @@ try {
   $coturnResult = Invoke-StopFixture -Parameters @{ Service = @("coturn") }
   Assert-StopFixture ($null -eq $coturnResult.Failure) "Stopping only coturn failed unexpectedly: $($coturnResult.Failure.Exception.Message)"
   Assert-EngineThenStopCalls $coturnResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Single service coturn" @("coturn")
-  Write-Host "PASS -Service coturn stops without a signaling-session warning"
+  Write-Host "PASS -Service coturn stops without a signaling-session or PostgreSQL warning"
+
+  $caddyResult = Invoke-StopFixture -Parameters @{ Service = @("caddy") }
+  Assert-StopFixture ($null -eq $caddyResult.Failure) "Stopping only caddy failed unexpectedly: $($caddyResult.Failure.Exception.Message)"
+  Assert-EngineThenStopCalls $caddyResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Single service caddy" @("caddy") $null
+  Write-Host "PASS -Service caddy stops without a signaling-session or PostgreSQL warning"
+
+  $postgresResult = Invoke-StopFixture -Parameters @{ Service = @("postgres") }
+  Assert-StopFixture ($null -eq $postgresResult.Failure) "Stopping only postgres failed unexpectedly: $($postgresResult.Failure.Exception.Message)"
+  Assert-EngineThenStopCalls $postgresResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Single service postgres" @("postgres") $null -ExpectPostgresWarning
+  Write-Host "PASS -Service postgres warns about temporary database-dependent unavailability before Docker"
+
+  $postgresAndCoturn = @("postgres", "coturn")
+  $postgresAndCoturnResult = Invoke-StopFixture -Parameters @{ Service = $postgresAndCoturn }
+  Assert-StopFixture ($null -eq $postgresAndCoturnResult.Failure) "Stopping postgres and coturn failed unexpectedly: $($postgresAndCoturnResult.Failure.Exception.Message)"
+  Assert-EngineThenStopCalls $postgresAndCoturnResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Postgres with coturn" $postgresAndCoturn $null -ExpectPostgresWarning
+  Write-Host "PASS PostgreSQL warning appears when a multi-service selection includes postgres"
 
   $multipleServices = @("signaling", "coturn")
   $multipleServicesResult = Invoke-StopFixture -Parameters @{ Service = $multipleServices; ProjectName = "tenant_two" }
@@ -397,12 +438,12 @@ try {
 
   $relativeResult = Invoke-StopFixture -Parameters @{ EnvFile = "deploy\operator deployment\custom.env"; ComposeFile = "deploy\operator deployment\compose override.yml" }
   Assert-StopFixture ($null -eq $relativeResult.Failure) "Relative custom paths failed unexpectedly: $($relativeResult.Failure.Exception.Message)"
-  Assert-EngineThenStopCalls $relativeResult.Calls ([System.IO.Path]::GetFullPath($customEnv)) ([System.IO.Path]::GetFullPath($customCompose)) "Relative custom paths" @() $null -ExpectSessionWarning
+  Assert-EngineThenStopCalls $relativeResult.Calls ([System.IO.Path]::GetFullPath($customEnv)) ([System.IO.Path]::GetFullPath($customCompose)) "Relative custom paths" @() $null -ExpectSessionWarning -ExpectPostgresWarning
   Write-Host "PASS relative custom paths resolve from the repository root and survive spaces"
 
   $absoluteResult = Invoke-StopFixture -Parameters @{ EnvFile = $customEnv; ComposeFile = $customCompose }
   Assert-StopFixture ($null -eq $absoluteResult.Failure) "Absolute custom paths failed unexpectedly: $($absoluteResult.Failure.Exception.Message)"
-  Assert-EngineThenStopCalls $absoluteResult.Calls ([System.IO.Path]::GetFullPath($customEnv)) ([System.IO.Path]::GetFullPath($customCompose)) "Absolute custom paths" @() $null -ExpectSessionWarning
+  Assert-EngineThenStopCalls $absoluteResult.Calls ([System.IO.Path]::GetFullPath($customEnv)) ([System.IO.Path]::GetFullPath($customCompose)) "Absolute custom paths" @() $null -ExpectSessionWarning -ExpectPostgresWarning
   Write-Host "PASS absolute custom paths are passed unchanged as resolved paths"
 
   $missingEnv = Join-Path $fixtureDeploy "missing.env"
@@ -423,6 +464,7 @@ try {
   Assert-StopFixture ($null -ne $invalidConfigResult.Failure) "A failed deployment configuration validation was accepted."
   Assert-StopFixture ($invalidConfigResult.Calls.Count -eq 1 -and $invalidConfigResult.Calls[0].kind -ceq "verify") "Docker was invoked after deployment configuration validation failed."
   Assert-StopFixture ($invalidConfigResult.Failure.Exception.Message -match "configuration validation failed") "Configuration validation failure was not reported safely."
+  Assert-StopFixture (@($invalidConfigResult.Calls | Where-Object { $_.kind -ceq "warning" }).Count -eq 0) "A stop-impact warning was emitted after configuration validation failed."
   Write-Host "PASS failed deployment configuration validation stops before Docker info or Compose stop"
 
   $unavailableEngineResult = Invoke-StopFixture -InfoExit 19
@@ -436,14 +478,14 @@ try {
   $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "1"
   $throwingComposeResult = Invoke-StopFixture -ComposeThrows
   Assert-StopFixture ($null -ne $throwingComposeResult.Failure) "A throwing Compose stop was accepted."
-  Assert-EngineThenStopCalls $throwingComposeResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Throwing Compose stop" @() $null -ExpectSessionWarning
+  Assert-EngineThenStopCalls $throwingComposeResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Throwing Compose stop" @() $null -ExpectSessionWarning -ExpectPostgresWarning
   Assert-NoSyntheticComposeSecret $throwingComposeResult "Throwing Compose stop"
   Write-Host "PASS throwing Compose stop uses a fixed sanitized diagnostic"
   $env:REMOTEASSIST_STOP_SELF_HOSTED_COMPOSE_THROW = "0"
 
   $failureResult = Invoke-StopFixture -ComposeExit 37
   Assert-StopFixture ($null -ne $failureResult.Failure) "A failing Docker Compose stop was accepted."
-  Assert-EngineThenStopCalls $failureResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Failed stop" @() $null -ExpectSessionWarning
+  Assert-EngineThenStopCalls $failureResult.Calls ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Failed stop" @() $null -ExpectSessionWarning -ExpectPostgresWarning
   Assert-StopFixture ($failureResult.Failure.Exception.Message -match "37") "The stop failure diagnostic did not preserve Docker's exit code."
   Write-Host "PASS Compose failure is reported with its exit code and no follow-up destructive calls"
 } finally {

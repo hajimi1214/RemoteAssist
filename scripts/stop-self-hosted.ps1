@@ -71,6 +71,9 @@ if ($validationExitCode -ne 0) {
 if ($selectedServices.Count -eq 0 -or $selectedServices -contains "signaling") {
   Write-Warning "Stopping signaling interrupts active RemoteAssist sessions. Clients must create or join a new session after signaling is available again."
 }
+if ($selectedServices.Count -eq 0 -or $selectedServices -contains "postgres") {
+  Write-Warning "Stopping PostgreSQL may temporarily make database-dependent signaling requests and health checks unavailable."
+}
 
 $engineResult = $null
 try {
