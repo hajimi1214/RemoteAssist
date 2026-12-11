@@ -287,7 +287,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Optionally include PostgreSQL backup freshness in self-hosted status without changing service health | **AUTOMATED — `pwsh -NoProfile -File scripts/test-status-self-hosted.ps1 -BackupFreshnessOnly` PASS** | Synthetic archives cover fresh, stale, empty and missing backup directories; status preserves its default JSON shape, keeps backup results advisory, retains `-RequireHealthy` service behavior, emits a normalized UTC timestamp and redacts paths. The helper runs in a bounded PowerShell child process. Real Docker, PostgreSQL, backup storage and restore behavior remain NOT VERIFIED. |
+| Optionally include PostgreSQL backup freshness in self-hosted status without changing service health | **AUTOMATED — `-BackupFreshnessOnly` PASS on PowerShell 7 and Windows PowerShell 5.1** | Synthetic archives cover fresh, stale, empty and missing backup directories; status preserves its default JSON shape, keeps backup results advisory, retains `-RequireHealthy` service behavior, emits a normalized UTC timestamp and redacts paths. The helper runs in a bounded PowerShell child process. Real Docker, PostgreSQL, backup storage and restore behavior remain NOT VERIFIED. |
 
 ## 2026-12-12 pre-session service diagnostics
 
