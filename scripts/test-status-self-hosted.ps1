@@ -1,3 +1,5 @@
+param([switch]$SignalingReplicasOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -542,6 +544,60 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+
+  if ($SignalingReplicasOnly) {
+    $healthyReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy
+    $healthyReplicasDocument = Read-StatusFixtureJson $healthyReplicas "single signaling replica JSON status"
+    Assert-StatusFixture ($healthyReplicas.ExitCode -eq 0 -and $healthyReplicasDocument.status -ceq "HEALTHY" -and $healthyReplicasDocument.healthy -eq $true) "One running signaling instance with healthy required services must remain HEALTHY. stdout=$($healthyReplicas.Stdout)"
+    Assert-StatusFixture ($null -ne $healthyReplicasDocument.PSObject.Properties["warnings"] -and @($healthyReplicasDocument.warnings).Count -eq 0) "One signaling instance must emit an empty warnings array. stdout=$($healthyReplicas.Stdout)"
+    $healthyReplicaStatusCall = @($healthyReplicas.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "ps" })
+    Assert-StatusFixture ($healthyReplicaStatusCall.Count -eq 1) "Single-replica status must make one Compose status query."
+    Assert-StatusQuery @($healthyReplicaStatusCall[0].arguments) ([System.IO.Path]::GetFullPath($defaultEnv)) ([System.IO.Path]::GetFullPath($defaultCompose)) "Single-replica status query"
+    Write-Host "PASS one healthy running signaling instance has no replica warning and passes -RequireHealthy"
+
+    $multipleReplicasJson = @(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $multipleReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $multipleReplicasJson -Json
+    $multipleReplicasDocument = Read-StatusFixtureJson $multipleReplicas "multiple signaling replica JSON status"
+    $replicaWarnings = @($multipleReplicasDocument.warnings | Where-Object { $_.code -ceq "multiple_signaling_replicas" })
+    Assert-StatusFixture ($multipleReplicas.ExitCode -eq 0 -and $multipleReplicasDocument.status -ceq "DEGRADED" -and $multipleReplicasDocument.healthy -eq $false) "Multiple running signaling instances must be informational DEGRADED without -RequireHealthy. stdout=$($multipleReplicas.Stdout)"
+    Assert-StatusFixture ($replicaWarnings.Count -eq 1 -and $replicaWarnings[0].message -match "active sessions are held in process memory" -and $replicaWarnings[0].message -match "single signaling instance") "Multiple running signaling instances must return the fixed memory-session warning. stdout=$($multipleReplicas.Stdout)"
+    Write-Host "PASS multiple running signaling instances add a stable warning and mark JSON status DEGRADED"
+
+    $requiredMultipleReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $multipleReplicasJson -Json -RequireHealthy
+    $requiredMultipleReplicasDocument = Read-StatusFixtureJson $requiredMultipleReplicas "required multiple signaling replica JSON status"
+    $requiredReplicaWarnings = @($requiredMultipleReplicasDocument.warnings | Where-Object { $_.code -ceq "multiple_signaling_replicas" })
+    Assert-StatusFixture ($requiredMultipleReplicas.ExitCode -ne 0 -and $requiredMultipleReplicasDocument.status -ceq "DEGRADED" -and $requiredMultipleReplicasDocument.healthy -eq $false) "-Json -RequireHealthy must reject multiple running signaling instances. stdout=$($requiredMultipleReplicas.Stdout)"
+    Assert-StatusFixture ($requiredReplicaWarnings.Count -eq 1) "-Json -RequireHealthy must preserve the multiple-replica warning in its JSON result. stdout=$($requiredMultipleReplicas.Stdout)"
+    Write-Host "PASS -Json -RequireHealthy rejects multiple running signaling instances and retains the warning"
+
+    $humanMultipleReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $multipleReplicasJson
+    Assert-StatusFixture ($humanMultipleReplicas.ExitCode -eq 0 -and $humanMultipleReplicas.Transcript -match "Deployment runtime services: DEGRADED") "Human-readable multiple-replica status should remain informational and DEGRADED. output=$($humanMultipleReplicas.Transcript)"
+    Assert-StatusFixture ($humanMultipleReplicas.Transcript -match "WARNING: More than one signaling container is running; active sessions are held in process memory\. Use a single signaling instance\.") "Human-readable status omitted the fixed multiple-replica warning. output=$($humanMultipleReplicas.Transcript)"
+    Write-Host "PASS human-readable status shows the multiple-replica warning"
+
+    $stoppedExtraReplicasJson = @(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $stoppedExtraReplicas = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $stoppedExtraReplicasJson -Json
+    $stoppedExtraDocument = Read-StatusFixtureJson $stoppedExtraReplicas "stopped extra signaling replica JSON status"
+    $stoppedExtraWarnings = @($stoppedExtraDocument.warnings | Where-Object { $_.code -ceq "multiple_signaling_replicas" })
+    Assert-StatusFixture ($stoppedExtraReplicas.ExitCode -eq 0 -and $stoppedExtraDocument.status -ceq "DEGRADED" -and $stoppedExtraDocument.healthy -eq $false) "The stopped extra signaling instance should retain the existing informational DEGRADED result. stdout=$($stoppedExtraReplicas.Stdout)"
+    Assert-StatusFixture ($stoppedExtraWarnings.Count -eq 0) "A stopped extra signaling instance must not trigger the multiple-running-replicas warning. stdout=$($stoppedExtraReplicas.Stdout)"
+    Write-Host "PASS one running and one stopped signaling instance does not trigger a multiple-running-replica warning"
+
+    return
+  }
+
   $healthyGate = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy
   Assert-StatusFixture ($healthyGate.ExitCode -eq 0 -and $healthyGate.Transcript -match "Deployment runtime services: HEALTHY") "-RequireHealthy must succeed when every required service is healthy. Exit=$($healthyGate.ExitCode); output=$($healthyGate.Transcript)"
   Assert-StatusFixture ($healthyGate.Transcript -notmatch '(?i)\bexitCode\s*=') "Human-readable status invented an exitCode when Compose omitted it. Output=$($healthyGate.Transcript)"

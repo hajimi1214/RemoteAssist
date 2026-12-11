@@ -180,6 +180,7 @@ foreach ($container in $containers) {
 $expectedServices = @("postgres", "signaling", "coturn", "caddy")
 $healthy = $true
 $serviceResults = @()
+$warnings = @()
 if (!$Json) { Write-Output "RemoteAssist self-hosted service status (read-only):" }
 foreach ($service in $expectedServices) {
   $instances = @($containers | Where-Object { $_.Service -ceq $service })
@@ -205,6 +206,20 @@ foreach ($service in $expectedServices) {
       Write-Output ("  {0}: state={1}; health={2}; status={3}{4}; restartCount={5}" -f $service, $state, $displayHealth, $status, $exitCode, $restartCount)
     }
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
+  }
+}
+
+$runningSignalingInstances = @($containers | Where-Object {
+  $_.Service -ceq "signaling" -and ([string]$_.State).Trim() -ieq "running"
+})
+if ($runningSignalingInstances.Count -gt 1) {
+  $healthy = $false
+  $warnings += [pscustomobject][ordered]@{
+    code = "multiple_signaling_replicas"
+    message = "More than one signaling container is running; active sessions are held in process memory. Use a single signaling instance."
+  }
+  if (!$Json) {
+    Write-Output "WARNING: More than one signaling container is running; active sessions are held in process memory. Use a single signaling instance."
   }
 }
 
@@ -240,6 +255,7 @@ if ($Json) {
     healthy = $healthy
     services = @($serviceResults)
     healthEndpoint = $healthEndpoint
+    warnings = @($warnings)
     error = $null
   }
   Write-Output (ConvertTo-Json -InputObject $jsonResult -Depth 8 -Compress)
@@ -262,6 +278,7 @@ if (!$healthy -and $RequireHealthy) {
       healthy = $false
       services = @()
       healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked" }
+      warnings = @()
       error = $statusFailureCode
     }
     Write-Output (ConvertTo-Json -InputObject $jsonErrorResult -Depth 8 -Compress)
