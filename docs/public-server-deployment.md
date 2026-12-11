@@ -156,6 +156,14 @@ For another deployment, select its env file and compare it with the current temp
 .\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example -FailOnDrift
 ```
 
+Automation can request a single JSON result and combine it with `-FailOnDrift` to make differences fail the command:
+
+```powershell
+.\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example -Json -FailOnDrift
+```
+
+The JSON object reports `status` (`IN_SYNC`, `DRIFT`, or `ERROR`), sorted key-name arrays (`templateOnlyKeys`, `localOnlyKeys`, `duplicateLocalKeys`, and `duplicateTemplateKeys`), and a fixed `error` category. `env_key_drift` identifies differences; file/path failures use `env_path_invalid`, `env_file_not_found`, `env_file_unreadable`, `template_path_invalid`, `template_file_not_found`, or `template_file_unreadable`. Key values, file paths, file contents, and raw exceptions are not included. A drift result exits successfully unless `-FailOnDrift` is supplied; file or path errors return `ERROR` and a nonzero exit.
+
 To check whether running containers use the images selected by the current Compose files and local image tags, run the read-only image check before an upgrade:
 
 ```powershell
