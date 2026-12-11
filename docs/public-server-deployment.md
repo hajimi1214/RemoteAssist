@@ -58,7 +58,13 @@ If the service is expected to answer on both IPv4 and IPv6, provide the complete
 .\scripts\check-public-server-dns.ps1 -Domain assist.example.com -ExpectedAddress 203.0.113.10,2001:db8::10 -Json
 ```
 
-The query uses the DNS resolver configured on the machine where the command runs and reports that resolver's current snapshot. A matching result does not prove that the DNS change has propagated to every recursive resolver, that public TCP/TLS traffic can reach the server, or that Caddy can obtain a certificate. The script does not modify DNS or read `.env` files. Caddy listens on TCP `80` and `443` and obtains TLS certificates automatically when the public deployment and ACME prerequisites are met.
+By default, the query uses the system resolver and reports `dnsServer: system_default`; it does not read or display the machine's DNS configuration. To query a specific recursive resolver, pass an IPv4 or IPv6 address literal with `-DnsServer`:
+
+```powershell
+.\scripts\check-public-server-dns.ps1 -Domain assist.example.com -DnsServer 1.1.1.1 -ExpectedAddress 203.0.113.10 -Json
+```
+
+The option accepts IP addresses, not resolver hostnames or scoped IPv6 addresses. The checker normalizes an explicit address, passes it to the same single A/AAAA query, and reports it in the text output and JSON `dnsServer` field. The result is only the selected resolver's current snapshot; a match does not prove that DNS has propagated to every recursive resolver, that the records are authoritative, that public TCP/TLS traffic can reach the server, or that Caddy can obtain a certificate. The script does not modify DNS or read `.env` files. Caddy listens on TCP `80` and `443` and obtains TLS certificates automatically when the public deployment and ACME prerequisites are met.
 
 The same query reports `Minimum resolver TTL` in text and `minimumTtlSeconds` in JSON. It uses the smallest TTL across A/AAAA records; `0` is valid, and CNAME TTLs are ignored. If any A/AAAA record has a missing or invalid TTL, the result is `unknown` in text or `null` in JSON without changing address matching or the exit status. This is the current resolver response's TTL, not an authoritative TTL or proof of DNS propagation or public reachability.
 
