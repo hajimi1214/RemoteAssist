@@ -309,6 +309,8 @@ Before backup or restore, you can confirm which storage type backs the running P
 
 The command inspects only the selected Compose project's running `postgres` container and its `/var/lib/postgresql/data` mount. Its JSON reports `storageType` (`volume`, `bind`, or `tmpfs`), `volumeName` for a named volume, `mountReadOnly`, and a fixed `error` category; it never displays the host path or raw Docker inspection output. A stopped PostgreSQL container, missing or ambiguous data mount, or ambiguous container selection returns an error and a nonzero exit code. This is a read-only location check: it does not create, remove, start, stop, or modify containers or volumes, and it does not test backup contents or recoverability.
 
+Docker queries share a 15-second budget by default. Use `-QueryTimeoutSeconds 30` to choose another query budget from 1 to 300 seconds; after timeout, process cleanup may take up to 2 additional seconds. A timeout returns a fixed JSON error and nonzero exit without starting later queries.
+
 ```powershell
 .\scripts\backup-postgres.ps1 -Output remoteassist-backup.dump
 ```

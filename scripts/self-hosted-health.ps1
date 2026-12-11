@@ -2,8 +2,13 @@ function ConvertTo-WindowsCommandLine([string[]]$Arguments) {
   return [string]::Join(' ', [string[]]@($Arguments | ForEach-Object { '"' + [string]$_ + '"' }))
 }
 
-function Stop-DockerStatusProcess([System.Diagnostics.Process]$Process) {
+function Stop-DockerStatusProcess([System.Diagnostics.Process]$Process, [int]$TimeoutMilliseconds = 2000) {
   if ($Process.HasExited) { return $true }
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $getRemainingMilliseconds = {
+    return [Math]::Max(0, $TimeoutMilliseconds - [int]$clock.ElapsedMilliseconds)
+  }
+
   $killRequested = $false
   $killTree = [System.Diagnostics.Process].GetMethod('Kill', [type[]]@([bool]))
   if ($killTree) {
@@ -14,27 +19,54 @@ function Stop-DockerStatusProcess([System.Diagnostics.Process]$Process) {
   }
   if (!$killRequested) {
     $taskkill = if (![string]::IsNullOrWhiteSpace($env:SystemRoot)) { Join-Path $env:SystemRoot 'System32\taskkill.exe' } else { '' }
-    if ($taskkill -and (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
-      $null = & $taskkill /PID $Process.Id /T /F 2>$null
-      $killRequested = $true
+    $remainingMilliseconds = & $getRemainingMilliseconds
+    if ($taskkill -and (Test-Path -LiteralPath $taskkill -PathType Leaf) -and $remainingMilliseconds -gt 0) {
+      $taskkillProcess = $null
+      try {
+        $taskkillInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $taskkillInfo.FileName = $taskkill
+        $taskkillInfo.Arguments = "/PID $($Process.Id) /T /F"
+        $taskkillInfo.UseShellExecute = $false
+        $taskkillInfo.CreateNoWindow = $true
+        $taskkillProcess = [System.Diagnostics.Process]::new()
+        $taskkillProcess.StartInfo = $taskkillInfo
+        if ($taskkillProcess.Start()) {
+          $taskkillWaitMilliseconds = [Math]::Min(500, [Math]::Max(1, $remainingMilliseconds - 1000))
+          if (!$taskkillProcess.WaitForExit($taskkillWaitMilliseconds)) {
+            try { $taskkillProcess.Kill() } catch { }
+            $taskkillCleanupMilliseconds = [Math]::Min(100, (& $getRemainingMilliseconds))
+            if ($taskkillCleanupMilliseconds -gt 0) {
+              try { $null = $taskkillProcess.WaitForExit($taskkillCleanupMilliseconds) } catch { }
+            }
+          }
+        }
+      } catch { }
+      finally {
+        if ($taskkillProcess) { $taskkillProcess.Dispose() }
+      }
     }
     if (!$Process.HasExited) {
-      try {
-        $Process.Kill()
-        $killRequested = $true
-      } catch { }
+      try { $Process.Kill() } catch { }
     }
   }
-  try {
-    if ($Process.WaitForExit(5000)) { return $true }
-  } catch { }
+
+  $remainingMilliseconds = & $getRemainingMilliseconds
+  if ($remainingMilliseconds -gt 0) {
+    $firstWaitMilliseconds = [Math]::Min(1000, $remainingMilliseconds)
+    try {
+      if ($Process.WaitForExit($firstWaitMilliseconds)) { return $true }
+    } catch { }
+  }
   if (!$Process.HasExited) {
     try {
       $Process.Kill()
-      $killRequested = $true
     } catch { }
   }
-  try { return $Process.WaitForExit(1000) } catch { return $false }
+  $remainingMilliseconds = & $getRemainingMilliseconds
+  if ($remainingMilliseconds -gt 0) {
+    try { return $Process.WaitForExit($remainingMilliseconds) } catch { }
+  }
+  return $Process.HasExited
 }
 
 function Get-BoundedDockerStatusOutput([object]$OutputTask, [int]$TimeoutMilliseconds = 5000) {

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$QueryTimeoutOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -11,6 +11,7 @@ if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) {
 
 $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-storage-check-test-" + [Guid]::NewGuid().ToString("N"))
 $fixtureBin = Join-Path $fixtureRoot "bin"
+$fixtureExeBin = Join-Path $fixtureRoot "exe-bin"
 $fixtureDeploy = Join-Path $fixtureRoot "deploy"
 $fixtureEnv = Join-Path $fixtureDeploy ".env"
 $fixtureCompose = Join-Path $fixtureDeploy "docker-compose.yml"
@@ -35,7 +36,7 @@ function Get-StorageJson([string]$Text, [string]$CaseName) {
   return $document
 }
 
-function Invoke-StorageCase([string]$CaseName) {
+function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000) {
   if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
@@ -44,33 +45,57 @@ function Invoke-StorageCase([string]$CaseName) {
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $shellPath
   $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$sourceScript`" -EnvFile `"$fixtureEnv`" -ComposeFile `"$fixtureCompose`" -ProjectName remoteassist-test"
+  if ($TimeoutSeconds -gt 0) { $startInfo.Arguments += " -QueryTimeoutSeconds $TimeoutSeconds" }
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
   $startInfo.RedirectStandardError = $true
   $pathSeparator = [System.IO.Path]::PathSeparator
   # Keep the real Docker CLI off the child PATH so the .cmd shim wins even on developer machines with Docker installed.
-  $startInfo.EnvironmentVariables["PATH"] = $fixtureBin + $pathSeparator + (Join-Path $env:SystemRoot "System32")
+  $dockerPath = if ($UseExecutableDocker) { $fixtureExeBin } else { $fixtureBin }
+  $startInfo.EnvironmentVariables["PATH"] = $dockerPath + $pathSeparator + (Join-Path $env:SystemRoot "System32")
   $startInfo.EnvironmentVariables["REMOTEASSIST_STORAGE_CASE"] = $CaseName
+  $startInfo.EnvironmentVariables["REMOTEASSIST_STORAGE_TIMEOUT_CASE"] = $CaseName
   $startInfo.EnvironmentVariables["REMOTEASSIST_STORAGE_CALL_LOG"] = $callLog
 
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $startInfo
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
   try {
     if (!$process.Start()) { throw "Could not start the storage-check fixture." }
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
-    $finished = $process.WaitForExit(15000)
-    if (!$finished) { try { $process.Kill() } catch { } }
+    $finished = $process.WaitForExit($ProcessTimeoutMilliseconds)
+    if (!$finished) {
+      try { $process.Kill() } catch { }
+      $null = $process.WaitForExit(2000)
+    }
+    $clock.Stop()
     return @{
       ExitCode = if ($finished) { $process.ExitCode } else { $null }
       TimedOut = !$finished
+      ElapsedMilliseconds = $clock.ElapsedMilliseconds
       Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
       Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
     }
   } finally {
     $process.Dispose()
   }
+}
+
+function Assert-StorageQueryTimeout([string]$CaseName, [string]$ExpectedError, [string[]]$ExpectedCalls) {
+  $result = Invoke-StorageCase $CaseName 2 -UseExecutableDocker -ProcessTimeoutMilliseconds 20000
+  Assert-StorageFixture (!$result.TimedOut -and $result.ElapsedMilliseconds -lt 12000) "${CaseName}: storage checker exceeded its bounded process window. elapsed=$($result.ElapsedMilliseconds)ms"
+  Assert-StorageFixture ($null -ne $result.ExitCode -and $result.ExitCode -ne 0) "${CaseName}: timed-out Docker query did not return a nonzero exit code. stdout=$($result.Stdout)"
+  Assert-StorageFixture ([string]::IsNullOrEmpty($result.Stderr)) "${CaseName}: checker emitted stderr: $($result.Stderr)"
+  $document = Get-StorageJson $result.Stdout $CaseName
+  Assert-StorageFixture ($document.status -ceq "ERROR" -and $document.healthy -eq $false -and $document.error -ceq $ExpectedError) "${CaseName}: expected fixed error '$ExpectedError'; got $($result.Stdout)"
+  Assert-StorageFixture ($result.Stdout -notmatch "fake-docker-secret|private-host-path") "${CaseName}: Docker diagnostics or host details leaked into JSON output."
+  Assert-StorageFixture (Test-Path -LiteralPath $callLog -PathType Leaf) "${CaseName}: fake Docker CLI did not log its calls."
+  $calls = @([System.IO.File]::ReadAllLines($callLog) | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+  Assert-StorageFixture (($calls -join ",") -ceq ($ExpectedCalls -join ",")) "${CaseName}: timeout did not stop subsequent Docker queries. calls=$($calls -join ',')"
+  $script:passCount++
+  Write-Host ("PASS {0}: fixed timeout JSON, nonzero exit, bounded return, calls={1}" -f $CaseName, ($calls -join ","))
 }
 
 function Assert-StorageCalls([string]$CaseName) {
@@ -88,7 +113,7 @@ function Assert-StorageCalls([string]$CaseName) {
 }
 
 try {
-  New-Item -ItemType Directory -Path $fixtureBin, $fixtureDeploy -Force | Out-Null
+  New-Item -ItemType Directory -Path $fixtureBin, $fixtureExeBin, $fixtureDeploy -Force | Out-Null
   [System.IO.File]::WriteAllText($fixtureEnv, "# synthetic env; the checker must not read values`n", [System.Text.Encoding]::ASCII)
   [System.IO.File]::WriteAllText($fixtureCompose, "services: { postgres: {} }`n", [System.Text.Encoding]::ASCII)
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
@@ -121,6 +146,63 @@ if /I "%1"=="inspect" (
 exit /b 97
 '@
   [System.IO.File]::WriteAllText($dockerShim, $dockerBatch, [System.Text.Encoding]::ASCII)
+
+  $dockerExecutableSource = Join-Path $fixtureRoot "fake-docker.cs"
+  $dockerExecutable = Join-Path $fixtureExeBin "docker.exe"
+  $dockerExecutableCode = @'
+using System;
+using System.IO;
+using System.Threading;
+
+internal static class FakeStorageDocker {
+  private static bool Contains(string[] args, string value) {
+    foreach (string argument in args) if (String.Equals(argument, value, StringComparison.Ordinal)) return true;
+    return false;
+  }
+
+  private static int Main(string[] args) {
+    string callLog = Environment.GetEnvironmentVariable("REMOTEASSIST_STORAGE_CALL_LOG");
+    string timeoutCase = Environment.GetEnvironmentVariable("REMOTEASSIST_STORAGE_TIMEOUT_CASE");
+    if (Contains(args, "ps")) {
+      File.AppendAllText(callLog, "compose" + Environment.NewLine);
+      if (timeoutCase == "compose-timeout") {
+        Console.Error.WriteLine("fake-docker-secret private-host-path");
+        Thread.Sleep(TimeSpan.FromMinutes(1));
+        return 0;
+      }
+      Console.WriteLine("0123456789abcdef0123456789abcdef");
+      return 0;
+    }
+    if (args.Length > 0 && args[0] == "inspect") {
+      File.AppendAllText(callLog, "inspect" + Environment.NewLine);
+      if (timeoutCase == "inspect-timeout") {
+        Console.Error.WriteLine("fake-docker-secret private-host-path");
+        Thread.Sleep(TimeSpan.FromMinutes(1));
+        return 0;
+      }
+      Console.WriteLine("[]");
+      return 0;
+    }
+    return 97;
+  }
+}
+'@
+  [System.IO.File]::WriteAllText($dockerExecutableSource, $dockerExecutableCode, [System.Text.UTF8Encoding]::new($false))
+  $frameworkDirectory = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
+  if (!(Test-Path -LiteralPath (Join-Path $frameworkDirectory "csc.exe") -PathType Leaf)) {
+    $frameworkDirectory = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319"
+  }
+  $csharpCompiler = Join-Path $frameworkDirectory "csc.exe"
+  if (!(Test-Path -LiteralPath $csharpCompiler -PathType Leaf)) { throw "The local .NET Framework compiler needed for the fake Docker CLI is unavailable." }
+  & $csharpCompiler /nologo /target:exe ("/out:{0}" -f $dockerExecutable) $dockerExecutableSource
+  if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dockerExecutable -PathType Leaf)) { throw "Could not compile the synthetic Docker CLI executable." }
+
+  if ($QueryTimeoutOnly) {
+    Assert-StorageQueryTimeout "compose-timeout" "compose_status_query_timeout" @("compose")
+    Assert-StorageQueryTimeout "inspect-timeout" "container_inspect_timeout" @("compose", "inspect")
+    Write-Host ("PASS {0} storage-check timeout cases" -f $passCount)
+    return
+  }
 
   $cases = @(
     @{ Name = "volume"; Pass = $true; Status = "INSPECTED"; Healthy = $true; StorageType = "volume"; VolumeName = "remoteassist_postgres_data"; MountReadOnly = $false; Error = $null },

@@ -2,12 +2,15 @@
 param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
-  [string]$ProjectName
+  [string]$ProjectName,
+  [ValidateRange(1, 300)]
+  [int]$QueryTimeoutSeconds = 15
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 
 function Write-StorageResult(
@@ -62,20 +65,44 @@ if (!$docker) {
   Write-StorageResult "ERROR" $false $null $null $null "docker_cli_not_found" 1
 }
 
+$queryDeadline = [DateTime]::UtcNow.AddSeconds($QueryTimeoutSeconds)
+# The existing storage fixture uses a command shim. Keep that in-process path
+# for compatibility; real Docker applications use the bounded child process.
+$useBoundedDockerProcess = [System.IO.Path]::GetExtension([string]$docker.Source).ToLowerInvariant() -notin @(".cmd", ".bat")
+
+function Invoke-StorageDockerRead([string[]]$Arguments, [int]$TimeoutMilliseconds) {
+  if ($useBoundedDockerProcess) {
+    return Invoke-BoundedDockerStatus $docker.Source $Arguments $TimeoutMilliseconds
+  }
+  $output = @(& $docker.Source @Arguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+  return [pscustomobject]@{ TimedOut = $false; ExitCode = $LASTEXITCODE; Output = $output }
+}
+
+function Get-StorageQueryBudget {
+  return [int][Math]::Ceiling(($queryDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+}
+
 # Keep Compose and inspect output in memory: inspect data can contain host paths.
 $composeArguments = @("compose", "--project-directory", (Join-Path $root "deploy"))
 if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectName) }
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "ps", "-q", "postgres")
+$remainingMilliseconds = Get-StorageQueryBudget
+if ($remainingMilliseconds -le 0) {
+  Write-StorageResult "ERROR" $false $null $null $null "compose_status_query_timeout" 1
+}
 try {
-  $containerOutput = @(& $docker.Source @composeArguments 2>$null | ForEach-Object { [string]$_ })
-  $composeExitCode = $LASTEXITCODE
+  $composeResult = Invoke-StorageDockerRead $composeArguments $remainingMilliseconds
 } catch {
   Write-StorageResult "ERROR" $false $null $null $null "compose_status_query_failed" 1
 }
-if ($composeExitCode -ne 0) {
+if ($composeResult.TimedOut) {
+  Write-StorageResult "ERROR" $false $null $null $null "compose_status_query_timeout" 1
+}
+if ($composeResult.ExitCode -ne 0) {
   Write-StorageResult "ERROR" $false $null $null $null "compose_status_query_failed" 1
 }
-$containerIds = @($containerOutput | ForEach-Object { $_.Trim() } | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+$containerOutput = [string]$composeResult.Output
+$containerIds = @($containerOutput -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
 if ($containerIds.Count -eq 0) {
   Write-StorageResult "ERROR" $false $null $null $null "postgres_container_not_running" 1
 }
@@ -87,14 +114,22 @@ if ($containerIds[0] -cnotmatch '\A[0-9a-fA-F]{12,64}\z') {
 }
 
 try {
-  $inspectOutput = @(& $docker.Source inspect --format '{{json .Mounts}}' $containerIds[0] 2>$null | ForEach-Object { [string]$_ }) -join "`n"
-  $inspectExitCode = $LASTEXITCODE
+  $inspectArguments = @("inspect", "--format", "{{json .Mounts}}", $containerIds[0])
+  $remainingMilliseconds = Get-StorageQueryBudget
+  if ($remainingMilliseconds -le 0) {
+    Write-StorageResult "ERROR" $false $null $null $null "container_inspect_timeout" 1
+  }
+  $inspectResult = Invoke-StorageDockerRead $inspectArguments $remainingMilliseconds
 } catch {
   Write-StorageResult "ERROR" $false $null $null $null "container_inspect_failed" 1
 }
-if ($inspectExitCode -ne 0) {
+if ($inspectResult.TimedOut) {
+  Write-StorageResult "ERROR" $false $null $null $null "container_inspect_timeout" 1
+}
+if ($inspectResult.ExitCode -ne 0) {
   Write-StorageResult "ERROR" $false $null $null $null "container_inspect_failed" 1
 }
+$inspectOutput = [string]$inspectResult.Output
 
 $mounts = $null
 if ([string]::IsNullOrWhiteSpace($inspectOutput) -or $inspectOutput.TrimStart()[0] -cne '[') {
