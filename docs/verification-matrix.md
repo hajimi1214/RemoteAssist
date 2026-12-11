@@ -15,6 +15,13 @@
 |---|---|---|
 | Reject host-published ports for PostgreSQL and signaling in the effective Compose configuration | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1 -PublishedPortsOnly` 5/5 PASS on PowerShell 7** | A synthetic rendered Compose object confirms that PostgreSQL/signaling host port mappings are rejected, while missing, null, or empty mappings and signaling's internal `expose: 8080` remain valid. The verifier does not alter Caddy or the configured TURN port rules. Windows PowerShell 5.1 and real Docker Compose rendering remain **NOT VERIFIED**. |
 
+## 2026-12-11 Caddy ports and Compose project naming
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Restrict Caddy host-published ports to TCP 80:80 and 443:443 | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1 -CaddyPortsOnly` 6/6 PASS on PowerShell 7** | Synthetic Compose-render fixtures cover the expected mappings and reject missing, mismatched, extra, or non-TCP mappings. A selected host-address binding remains allowed. Windows PowerShell 5.1 and real Docker Compose rendering remain **NOT VERIFIED**. |
+| Reject fixed Compose `container_name` values in multi-deployment configuration | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-deploy-config.ps1 -ContainerNameOnly` 4/4 PASS on PowerShell 7** | Synthetic rendered configuration confirms non-empty PostgreSQL and signaling names are rejected, while omitted and empty names remain valid. Windows PowerShell 5.1 and real Docker Compose rendering remain **NOT VERIFIED**. |
+
 ## 2026-12-11 container uptime and colorless logs
 
 | Area | Status | Evidence and limits |
