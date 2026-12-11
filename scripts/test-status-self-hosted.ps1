@@ -5,6 +5,7 @@ param(
   [switch]$CertificateExpiryOnly,
   [switch]$CertificateWarningOnly,
   [switch]$RestartWarningOnly,
+  [switch]$RuntimeStateOnly,
   [switch]$UptimeOnly
 )
 
@@ -589,6 +590,53 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  if ($RuntimeStateOnly) {
+    $allStoppedRuntimeJson = @(
+      [ordered]@{ Service = "postgres"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "signaling"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "coturn"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "caddy"; State = "exited"; Health = "" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $stoppedJsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allStoppedRuntimeJson -Json -RequireHealthy
+    $stoppedJsonDocument = Read-StatusFixtureJson $stoppedJsonResult "all required services stopped JSON status"
+    Assert-StatusFixture ($stoppedJsonResult.ExitCode -ne 0 -and $stoppedJsonDocument.runtimeState -ceq "STOPPED" -and $stoppedJsonDocument.status -ceq "DEGRADED" -and $stoppedJsonDocument.healthy -eq $false) "All present, stopped runtime services must report runtimeState=STOPPED while retaining DEGRADED health and nonzero -RequireHealthy behavior. stdout=$($stoppedJsonResult.Stdout); stderr=$($stoppedJsonResult.Stderr)"
+    $stoppedTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allStoppedRuntimeJson -RequireHealthy
+    Assert-StatusFixture ($stoppedTextResult.ExitCode -ne 0 -and $stoppedTextResult.Transcript -match 'Runtime state: STOPPED' -and $stoppedTextResult.Transcript -match 'Deployment runtime services: DEGRADED') "Human-readable all-stopped status must show STOPPED independently of DEGRADED health and keep -RequireHealthy nonzero. output=$($stoppedTextResult.Transcript)"
+    Write-Host "PASS all present stopped services report STOPPED without changing degraded health or required-health failure"
+
+    $oneRunningRuntimeJson = @(
+      [ordered]@{ Service = "postgres"; State = "running"; Health = "healthy" },
+      [ordered]@{ Service = "signaling"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "coturn"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "caddy"; State = "exited"; Health = "" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $oneRunningResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $oneRunningRuntimeJson -Json
+    $oneRunningDocument = Read-StatusFixtureJson $oneRunningResult "one required service running JSON status"
+    Assert-StatusFixture ($oneRunningResult.ExitCode -eq 0 -and $oneRunningDocument.runtimeState -ceq "RUNNING" -and $oneRunningDocument.status -ceq "DEGRADED" -and $oneRunningDocument.healthy -eq $false) "A required service running must report runtimeState=RUNNING, not STOPPED, while preserving DEGRADED health. stdout=$($oneRunningResult.Stdout)"
+    Write-Host "PASS at least one running required service reports RUNNING, not STOPPED"
+
+    $missingRuntimeServiceJson = @(
+      [ordered]@{ Service = "postgres"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "signaling"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "coturn"; State = "exited"; Health = "" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $missingRuntimeServiceResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $missingRuntimeServiceJson -Json
+    $missingRuntimeServiceDocument = Read-StatusFixtureJson $missingRuntimeServiceResult "missing required service runtime state"
+    Assert-StatusFixture ($missingRuntimeServiceDocument.runtimeState -ceq "PARTIAL" -and $missingRuntimeServiceDocument.status -ceq "DEGRADED" -and $missingRuntimeServiceDocument.healthy -eq $false) "A missing required service must report PARTIAL rather than STOPPED. stdout=$($missingRuntimeServiceResult.Stdout)"
+    Write-Host "PASS missing required service reports PARTIAL rather than STOPPED"
+
+    $unknownRuntimeServiceJson = @(
+      [ordered]@{ Service = "postgres"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "signaling"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "coturn"; State = "exited"; Health = "" },
+      [ordered]@{ Service = "caddy"; State = "starting"; Health = "" }
+    ) | ConvertTo-Json -Compress -Depth 4
+    $unknownRuntimeServiceResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $unknownRuntimeServiceJson -Json
+    $unknownRuntimeServiceDocument = Read-StatusFixtureJson $unknownRuntimeServiceResult "unknown required service runtime state"
+    Assert-StatusFixture ($unknownRuntimeServiceDocument.runtimeState -ceq "PARTIAL" -and $unknownRuntimeServiceDocument.status -ceq "DEGRADED" -and $unknownRuntimeServiceDocument.healthy -eq $false) "An unconfirmed required service state must report PARTIAL rather than STOPPED. stdout=$($unknownRuntimeServiceResult.Stdout)"
+    Write-Host "PASS unconfirmed required service state reports PARTIAL rather than STOPPED"
+    return
+  }
   if ($RestartWarningOnly) {
     $restartIds = @("0123456789ab", "123456789abc", "23456789abcd", "3456789abcde")
     $restartServices = @("postgres", "signaling", "coturn", "caddy")

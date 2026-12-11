@@ -284,6 +284,9 @@ foreach ($container in $containers) {
 $expectedServices = @("postgres", "signaling", "coturn", "caddy")
 $containerRestartWarningCount = 3
 $healthy = $true
+$allRequiredServicesPresent = $true
+$allRequiredStatesStopped = $true
+$hasRunningRequiredService = $false
 $serviceResults = @()
 $warnings = @()
 $certificateExpiryWarningDays = 30
@@ -293,12 +296,18 @@ foreach ($service in $expectedServices) {
   if (!$instances.Count) {
     $serviceResults += [pscustomobject][ordered]@{ name = $service; state = "missing"; health = "unknown"; required = $true; present = $false }
     if (!$Json) { Write-Output ("  {0}: MISSING; health=unknown; status=no container is present" -f $service) }
+    $allRequiredServicesPresent = $false
     $healthy = $false
     continue
   }
 
   foreach ($instance in $instances) {
     $state = if ([string]::IsNullOrWhiteSpace($instance.State)) { "unknown" } else { $instance.State.ToLowerInvariant() }
+    if ($state -ceq "running") {
+      $hasRunningRequiredService = $true
+    } elseif ($state -cnotin @("created", "exited")) {
+      $allRequiredStatesStopped = $false
+    }
     $health = if ([string]::IsNullOrWhiteSpace($instance.Health)) { "not_reported" } else { $instance.Health.ToLowerInvariant() }
     $serviceResult = [ordered]@{ name = $service; state = $state; health = $health; required = $true; present = $true }
     if ($null -ne $instance.ExitCode) { $serviceResult.exitCode = [int]$instance.ExitCode }
@@ -347,6 +356,10 @@ foreach ($service in $expectedServices) {
     if ($state -cne "running" -or $health -cne "healthy") { $healthy = $false }
   }
 }
+$runtimeState = if (!$allRequiredServicesPresent) { "PARTIAL" }
+elseif ($hasRunningRequiredService) { "RUNNING" }
+elseif ($allRequiredStatesStopped) { "STOPPED" }
+else { "PARTIAL" }
 
 $runningSignalingInstances = @($containers | Where-Object {
   $_.Service -ceq "signaling" -and ([string]$_.State).Trim() -ieq "running"
@@ -429,6 +442,7 @@ if ($Json) {
   $jsonResult = [ordered]@{
     status = if ($healthy) { "HEALTHY" } else { "DEGRADED" }
     healthy = $healthy
+    runtimeState = $runtimeState
     services = @($serviceResults)
     healthEndpoint = $healthEndpoint
     warnings = @($warnings)
@@ -436,6 +450,7 @@ if ($Json) {
   }
   Write-Output (ConvertTo-Json -InputObject $jsonResult -Depth 8 -Compress)
 } else {
+  Write-Output ("Runtime state: {0}" -f $runtimeState)
   if ($healthy) {
     Write-Output "Deployment runtime services: HEALTHY"
   } else {
@@ -452,6 +467,7 @@ if (!$healthy -and $RequireHealthy) {
     $jsonErrorResult = [ordered]@{
       status = "ERROR"
       healthy = $false
+      runtimeState = "PARTIAL"
       services = @()
       healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked"; certificateExpiresUtc = $null; certificateDaysRemaining = $null }
       warnings = @()
