@@ -4,7 +4,8 @@ param(
   [string]$ComposeFile = "",
   [string]$ProjectName,
   [ValidateRange(1, 300)]
-  [int]$QueryTimeoutSeconds = 15
+  [int]$QueryTimeoutSeconds = 15,
+  [switch]$RequirePersistentStorage
 )
 
 $ErrorActionPreference = "Stop"
@@ -172,6 +173,10 @@ if ($storageType -ceq "volume") {
   if ($volumeName -notmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z') {
     Write-StorageResult "ERROR" $false "volume" $null ([bool]!$readWriteProperty.Value) "postgres_data_volume_name_invalid" 1
   }
+}
+
+if ($RequirePersistentStorage -and $storageType -ceq "tmpfs") {
+  Write-StorageResult "ERROR" $false $storageType $null ([bool]!$readWriteProperty.Value) "postgres_data_mount_ephemeral" 1
 }
 
 Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null
