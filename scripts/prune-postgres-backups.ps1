@@ -15,7 +15,7 @@ function Write-PruneJsonError([string]$Message, [string]$Directory) {
   $result = [ordered]@{
     status = "ERROR"
     healthy = $false
-    summary = [ordered]@{ directory = $Directory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; deleted = 0; skipped = 0 }
+    summary = [ordered]@{ directory = $Directory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; candidateBytes = 0; estimatedReclaimBytes = if ($Apply) { $null } else { [long]0 }; deleted = 0; skipped = 0 }
     entries = @()
     error = $Message
     integrityNotice = "SHA-256 sidecar matching checks archive integrity only; it does not authenticate the backup source."
@@ -191,7 +191,7 @@ if (!$backupDirectoryExists) {
       $emptyResult = [ordered]@{
         status = "HEALTHY"
         healthy = $true
-        summary = [ordered]@{ directory = $backupDirectory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; deleted = 0; skipped = 0 }
+        summary = [ordered]@{ directory = $backupDirectory; keep = $Keep; apply = [bool]$Apply; valid = 0; retained = 0; candidates = 0; candidateBytes = 0; estimatedReclaimBytes = if ($Apply) { $null } else { [long]0 }; deleted = 0; skipped = 0 }
         entries = @()
         integrityNotice = "SHA-256 sidecar matching checks archive integrity only; it does not authenticate the backup source."
       }
@@ -212,6 +212,15 @@ try {
   throw
 }
 $backups = @($inventory.Backups)
+$candidateBytes = [long]0
+for ($index = $Keep; $index -lt $backups.Count; $index++) {
+  $sizeBytes = [long]$backups[$index].SizeBytes
+  if ($sizeBytes -lt 0 -or $sizeBytes -gt ([long]::MaxValue - $candidateBytes)) {
+    if ($Json) { Write-PruneJsonError "Candidate archive size total exceeds the supported range." $backupDirectory; return }
+    throw "Candidate archive size total exceeds the supported range."
+  }
+  $candidateBytes += $sizeBytes
+}
 $pruneEntries = [System.Collections.Generic.List[object]]::new()
 $entryByName = @{}
 foreach ($skipped in $inventory.Skipped) {
@@ -253,6 +262,10 @@ for ($index = 0; $index -lt $backups.Count; $index++) {
       Write-Output ("WOULD DELETE {0}" -f $backup.Name)
     }
   }
+}
+
+if (!$Json -and !$Apply) {
+  Write-Output ("Estimated space that may be reclaimed: {0} bytes (archive files only; excludes sidecars and filesystem overhead)." -f $candidateBytes)
 }
 
 if ($Apply) {
@@ -361,6 +374,8 @@ if ($Json) {
       valid = $backups.Count
       retained = $retainedCount
       candidates = $deleteCandidates.Count
+      candidateBytes = $candidateBytes
+      estimatedReclaimBytes = if ($Apply) { $null } else { $candidateBytes }
       deleted = $deletedCount
       skipped = $skippedCount
     }

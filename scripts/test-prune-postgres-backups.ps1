@@ -1,3 +1,6 @@
+[CmdletBinding()]
+param([switch]$PreviewBytesOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -34,6 +37,15 @@ function Add-PruneFixtureArchive([string]$Directory, [int]$Index) {
   $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
   [System.IO.File]::WriteAllText("$path.sha256", "$hash`n", [System.Text.UTF8Encoding]::new($false))
   return $name
+}
+
+function Set-PruneFixtureArchiveSize([string]$Directory, [string]$Name, [int]$Length) {
+  $path = Join-Path $Directory $Name
+  $bytes = [byte[]]::new($Length)
+  for ($index = 0; $index -lt $bytes.Length; $index++) { $bytes[$index] = [byte](65 + ($index % 26)) }
+  [System.IO.File]::WriteAllBytes($path, $bytes)
+  $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+  [System.IO.File]::WriteAllText("$path.sha256", "$hash`n", [System.Text.UTF8Encoding]::new($false))
 }
 
 function Get-PruneFixtureSnapshot([string]$Directory) {
@@ -79,6 +91,62 @@ function Assert-PruneFixturePass([string]$Message) {
 }
 
 try {
+  if ($PreviewBytesOnly) {
+    $bytesFixture = New-PruneFixture
+    $archiveNames = @()
+    $archiveSizes = @(11, 23, 35, 47)
+    for ($index = 0; $index -lt $archiveSizes.Count; $index++) {
+      $name = Add-PruneFixtureArchive $bytesFixture.Local $index
+      Set-PruneFixtureArchiveSize $bytesFixture.Local $name $archiveSizes[$index]
+      $archiveNames += $name
+    }
+    $expectedCandidateBytes = [long]($archiveSizes[0] + $archiveSizes[1])
+    $beforePreview = @(Get-PruneFixtureSnapshot $bytesFixture.Local)
+
+    $jsonPreview = Invoke-PruneFixture $bytesFixture @{ Keep = 2; Json = $true }
+    Assert-PruneFixture ($null -eq $jsonPreview.Failure) "JSON byte preview failed: $($jsonPreview.Failure.Exception.Message)"
+    try { $jsonPreviewDocument = $jsonPreview.Transcript | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw "JSON byte preview did not emit one valid JSON document: $($jsonPreview.Transcript)" }
+    Assert-PruneFixture ($jsonPreviewDocument.summary.valid -eq 4 -and $jsonPreviewDocument.summary.retained -eq 2 -and
+      $jsonPreviewDocument.summary.candidates -eq 2 -and $jsonPreviewDocument.summary.candidateBytes -eq $expectedCandidateBytes -and
+      $jsonPreviewDocument.summary.estimatedReclaimBytes -eq $expectedCandidateBytes -and $jsonPreviewDocument.summary.apply -eq $false) "JSON byte preview did not total only excess archive bytes."
+    foreach ($index in 0..1) {
+      $entry = @($jsonPreviewDocument.entries | Where-Object { $_.filename -ceq $archiveNames[$index] })
+      Assert-PruneFixture ($entry.Count -eq 1 -and $entry[0].decision -ceq "WOULD_DELETE" -and $entry[0].sizeBytes -eq $archiveSizes[$index]) "JSON byte preview omitted the expected candidate archive metadata."
+    }
+    foreach ($index in 2..3) {
+      $entry = @($jsonPreviewDocument.entries | Where-Object { $_.filename -ceq $archiveNames[$index] })
+      Assert-PruneFixture ($entry.Count -eq 1 -and $entry[0].decision -ceq "KEEP") "JSON byte preview counted a retained archive as a deletion candidate."
+    }
+    $afterPreview = @(Get-PruneFixtureSnapshot $bytesFixture.Local)
+    Assert-PruneFixture (($beforePreview -join "`n") -ceq ($afterPreview -join "`n")) "JSON byte preview changed an archive, sidecar, or directory entry."
+    Assert-PruneFixturePass "JSON preview totals only the candidate archive bytes and remains read-only"
+
+    $textPreview = Invoke-PruneFixture $bytesFixture @{ Keep = 2 }
+    Assert-PruneFixture ($null -eq $textPreview.Failure -and
+      $textPreview.Transcript -match [regex]::Escape("Estimated space that may be reclaimed: $expectedCandidateBytes bytes")) "Text preview omitted the estimated reclaim summary."
+    $afterTextPreview = @(Get-PruneFixtureSnapshot $bytesFixture.Local)
+    Assert-PruneFixture (($beforePreview -join "`n") -ceq ($afterTextPreview -join "`n")) "Text byte preview changed an archive, sidecar, or directory entry."
+    Assert-PruneFixturePass "text preview shows the same archive-only reclaim estimate without modifying files"
+
+    $jsonApply = Invoke-PruneFixture $bytesFixture @{ Keep = 2; Apply = $true; Json = $true }
+    Assert-PruneFixture ($null -eq $jsonApply.Failure) "Applying JSON byte fixture failed: $($jsonApply.Failure.Exception.Message)"
+    try { $jsonApplyDocument = $jsonApply.Transcript | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw "JSON byte apply did not emit one valid JSON document: $($jsonApply.Transcript)" }
+    Assert-PruneFixture ($jsonApplyDocument.summary.apply -eq $true -and $jsonApplyDocument.summary.candidates -eq 2 -and
+      $jsonApplyDocument.summary.candidateBytes -eq $expectedCandidateBytes -and $null -eq $jsonApplyDocument.summary.estimatedReclaimBytes -and
+      $jsonApplyDocument.summary.deleted -eq 2 -and $jsonApplyDocument.summary.retained -eq 2) "JSON apply did not keep the estimate unknown while reporting actual deletions."
+    foreach ($index in 0..1) {
+      Assert-PruneFixture (!(Test-Path -LiteralPath (Join-Path $bytesFixture.Local $archiveNames[$index]))) "JSON apply did not delete candidate archive '$($archiveNames[$index])'."
+    }
+    foreach ($index in 2..3) {
+      Assert-PruneFixture ((Test-Path -LiteralPath (Join-Path $bytesFixture.Local $archiveNames[$index]) -PathType Leaf)) "JSON apply removed retained archive '$($archiveNames[$index])'."
+    }
+    Assert-PruneFixturePass "JSON apply leaves estimate null and reports completed deletion count"
+    Write-Host "PASS $passCount preview-byte assertion groups"
+    return
+  }
+
   # Default Keep=10: preview must preserve every byte and report the two oldest candidates.
   $defaultFixture = New-PruneFixture
   $defaultArchives = @()
