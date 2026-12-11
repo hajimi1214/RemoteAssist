@@ -33,8 +33,18 @@ test("current-device hint takes precedence through either current marker or matc
   }
 });
 
-test("non-Windows devices remain control-only regardless of presence or version", () => {
-  for (const osName of ["Android", "Linux", "Browser"]) {
+test("Android and Web Controller devices explain that they cannot be controlled remotely", () => {
+  for (const osName of ["Android", "Web Controller"]) {
+    const hint = deviceAvailabilityHint(device({ osName, appVersion: "0.9.9", online: false, presenceUnknown: true }), controller);
+    assert.match(hint, /只能发起连接/);
+    assert.match(hint, /不能作为被控电脑/);
+    assert.match(hint, /请选择在线 Windows 电脑/);
+    assert.doesNotMatch(hint, /升级|离线|状态未知/);
+  }
+});
+
+test("other non-Windows devices keep the existing connection guidance", () => {
+  for (const osName of ["Linux", "Browser"]) {
     const hint = deviceAvailabilityHint(device({ osName, appVersion: "0.9.9", online: false, presenceUnknown: true }), controller);
     assert.match(hint, /使用此设备连接同账号的在线电脑/);
     assert.doesNotMatch(hint, /升级|离线|状态未知/);

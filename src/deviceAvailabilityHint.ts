@@ -4,6 +4,9 @@ import type { Device } from "./signaling.ts";
 
 export function deviceAvailabilityHint(item: PresenceDevice, currentDevice: Device | null): string {
   if (item.current || item.id === currentDevice?.id) return "保持登录，即可从其他设备连接这台电脑。";
+  if (item.osName === "Android" || item.osName === "Web Controller") {
+    return "Android 和浏览器控制端只能发起连接，不能作为被控电脑；请选择在线 Windows 电脑。";
+  }
   if (item.osName !== "Windows") return "使用此设备连接同账号的在线电脑。";
 
   const compatibility = classifyDirectControlClient(item);
