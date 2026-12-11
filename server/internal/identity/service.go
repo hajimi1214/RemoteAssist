@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ServiceConfig struct {
@@ -202,7 +203,11 @@ func (s *Service) UpdateDevice(ctx context.Context, accessToken, deviceID, note 
 	if err != nil {
 		return Device{}, err
 	}
-	device, err := s.store.UpdateDeviceNote(ctx, user.ID, deviceID, strings.TrimSpace(note))
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > DeviceNoteMaxCodePoints {
+		return Device{}, ErrDeviceNoteTooLong
+	}
+	device, err := s.store.UpdateDeviceNote(ctx, user.ID, deviceID, note)
 	if err != nil {
 		return Device{}, err
 	}

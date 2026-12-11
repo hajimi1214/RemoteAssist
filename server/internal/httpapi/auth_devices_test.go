@@ -75,6 +75,64 @@ func TestAuthAndDeviceEndpoints(t *testing.T) {
 	}
 }
 
+func TestUpdateDeviceNoteLimitReturnsFixedErrorWithoutChangingStoredNote(t *testing.T) {
+	app := testServer()
+	auth := registerTestUser(t, app)
+	deviceID := registerTestDevice(t, app, auth.AccessToken, "Note PC", "note-limit-fingerprint")
+
+	update := func(note string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := jsonReq(http.MethodPatch, "/api/v1/devices/"+deviceID, map[string]string{"note": note})
+		req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+		resp := httptest.NewRecorder()
+		app.ServeHTTP(resp, req)
+		return resp
+	}
+
+	const originalNote = "desk"
+	if resp := update(originalNote); resp.Code != http.StatusOK {
+		t.Fatalf("initial device note update status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	sensitiveMarker := "private-note-marker"
+	tooLong := strings.Repeat("x", 121) + sensitiveMarker
+	resp := update(tooLong)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("overlong device note status=%d body=%s, want 400", resp.Code, resp.Body.String())
+	}
+	var errorBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &errorBody); err != nil {
+		t.Fatalf("decode fixed validation error: %v; body=%s", err, resp.Body.String())
+	}
+	if errorBody.Error != "device_note_too_long" {
+		t.Fatalf("overlong device note error=%q, want device_note_too_long", errorBody.Error)
+	}
+	if strings.Contains(resp.Body.String(), sensitiveMarker) {
+		t.Fatal("validation response exposed the submitted note")
+	}
+
+	list := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/v1/devices?currentDeviceId="+deviceID, nil)
+	listRequest.Header.Set("Authorization", "Bearer "+auth.AccessToken)
+	app.ServeHTTP(list, listRequest)
+	if list.Code != http.StatusOK {
+		t.Fatalf("list devices after rejected note status=%d body=%s", list.Code, list.Body.String())
+	}
+	var listed struct {
+		Devices []struct {
+			Note string `json:"note"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode devices after rejected note: %v; body=%s", err, list.Body.String())
+	}
+	if len(listed.Devices) != 1 || listed.Devices[0].Note != originalNote {
+		t.Fatalf("rejected note changed stored device value: %#v, want note %q", listed.Devices, originalNote)
+	}
+}
+
 func TestDeviceRevocationKeepsAnotherDevicesRefreshSession(t *testing.T) {
 	app := testServer()
 	deviceAAuth := registerTestUser(t, app)

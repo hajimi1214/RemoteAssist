@@ -8,6 +8,7 @@ import (
 
 var (
 	ErrInvalidInput       = errors.New("invalid input")
+	ErrDeviceNoteTooLong  = errors.New("device note too long")
 	ErrConflict           = errors.New("conflict")
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrUnauthorized       = errors.New("unauthorized")
@@ -15,6 +16,8 @@ var (
 	ErrRevoked            = errors.New("revoked")
 	ErrForbidden          = errors.New("forbidden")
 )
+
+const DeviceNoteMaxCodePoints = 120
 
 type User struct {
 	ID                 string     `json:"id"`

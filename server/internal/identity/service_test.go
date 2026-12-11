@@ -2,10 +2,55 @@ package identity
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestUpdateDeviceNoteUsesUnicodeCodePointLimit(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewService(NewMemoryStore(), ServiceConfig{
+		AccessSecret:       "01234567890123456789012345678901",
+		RefreshSecret:      "abcdefghijklmnopqrstuvwxyz123456",
+		AccessTTL:          time.Minute,
+		RefreshTTL:         time.Hour,
+		DeviceOfflineAfter: 2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := service.Register(ctx, "note-user", "note-user@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := service.RegisterDevice(ctx, auth.AccessToken, "Note PC", "note-fingerprint", "Windows 11", "0.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each emoji is one Unicode code point, even though it occupies two UTF-16 code units.
+	allowedNote := strings.Repeat("a", DeviceNoteMaxCodePoints-2) + "😀😀"
+	updated, err := service.UpdateDevice(ctx, auth.AccessToken, device.ID, allowedNote)
+	if err != nil {
+		t.Fatalf("note with exactly %d Unicode code points was rejected: %v", DeviceNoteMaxCodePoints, err)
+	}
+	if updated.Note != allowedNote {
+		t.Fatalf("boundary note changed: got %q, want exact input", updated.Note)
+	}
+
+	tooLongNote := strings.Repeat("a", DeviceNoteMaxCodePoints-1) + "😀😀"
+	if _, err := service.UpdateDevice(ctx, auth.AccessToken, device.ID, tooLongNote); err != ErrDeviceNoteTooLong {
+		t.Fatalf("note with %d Unicode code points returned %v, want ErrDeviceNoteTooLong", DeviceNoteMaxCodePoints+1, err)
+	}
+	devices, err := service.ListDevices(ctx, auth.AccessToken, device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1 || devices[0].Note != allowedNote {
+		t.Fatalf("rejected note changed the stored value: got %#v, want original %q", devices, allowedNote)
+	}
+}
 
 func TestRegisterLoginRefreshAndDeviceFlow(t *testing.T) {
 	now := time.Date(2026, 6, 7, 0, 0, 0, 0, time.UTC)

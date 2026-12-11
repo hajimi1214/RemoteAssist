@@ -923,6 +923,8 @@ func writeIdentityError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identity.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden")
+	case errors.Is(err, identity.ErrDeviceNoteTooLong):
+		writeError(w, http.StatusBadRequest, "device_note_too_long")
 	case errors.Is(err, identity.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, "invalid_input")
 	case errors.Is(err, identity.ErrConflict):

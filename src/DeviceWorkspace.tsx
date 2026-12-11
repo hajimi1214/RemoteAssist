@@ -9,6 +9,7 @@ import type { PresenceDevice } from "./devicePresence";
 
 type Layout = "focus" | "grid" | "list";
 type DeviceFilter = "all" | "online" | "offline" | "windows";
+const DEVICE_NOTE_MAX_CODE_POINTS = 120;
 function FavoriteIcon({ filled = false }: { filled?: boolean }) {
   return <svg className="ui-icon" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/></svg>;
 }
@@ -117,9 +118,14 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
   const saveNote = async (event: FormEvent<HTMLFormElement>, deviceId: string) => {
     event.preventDefault();
     if (!noteEditor || noteEditor.deviceId !== deviceId || noteSaving) return;
+    const note = noteEditor.draft.trim();
+    if (Array.from(note).length > DEVICE_NOTE_MAX_CODE_POINTS) {
+      setNoteEditor(current => current?.deviceId === deviceId ? { ...current,error:"备注不能超过 120 个 Unicode 字符。" } : current);
+      return;
+    }
     setNoteSaving(true);
     try {
-      await onUpdateNote(deviceId,noteEditor.draft.trim());
+      await onUpdateNote(deviceId,note);
       setNoteEditor(current => current?.deviceId === deviceId ? null : current);
       setMessage("设备备注已保存。");
     } catch {
@@ -131,7 +137,12 @@ export function DeviceWorkspace({ devices, currentDevice, onConnect, onRefresh, 
   const noteForm = (item: Device) => {
     if (noteEditor?.deviceId !== item.id) return null;
     const inputId = `device-note-input-${encodeURIComponent(item.id)}`;
-    return <form className="note-form" style={layout === "list" ? { gridColumn: "1 / -1" } : undefined} onSubmit={event=>saveNote(event,item.id)}><label htmlFor={inputId}>设备备注<input id={inputId} type="text" value={noteEditor.draft} disabled={noteSaving} autoFocus onChange={event=>setNoteEditor(current=>current?.deviceId===item.id?{...current,draft:event.target.value,error:""}:current)}/></label><div><button className="primary-action" type="submit" disabled={noteSaving}>{noteSaving?"保存中…":"保存备注"}</button><button className="secondary-action" type="button" disabled={noteSaving} onClick={()=>setNoteEditor(null)}>取消</button></div>{noteEditor.error&&<p className="field-error" role="alert">{noteEditor.error}</p>}</form>;
+    const countId = `${inputId}-count`;
+    const errorId = `${inputId}-error`;
+    const noteLength = Array.from(noteEditor.draft.trim()).length;
+    const noteTooLong = noteLength > DEVICE_NOTE_MAX_CODE_POINTS;
+    const noteError = noteTooLong ? "备注不能超过 120 个 Unicode 字符。" : noteEditor.error;
+    return <form className="note-form" style={layout === "list" ? { gridColumn: "1 / -1" } : undefined} onSubmit={event=>saveNote(event,item.id)}><label htmlFor={inputId}>设备备注<input id={inputId} type="text" value={noteEditor.draft} disabled={noteSaving} autoFocus aria-invalid={noteError?true:undefined} aria-describedby={`${countId}${noteError?` ${errorId}`:""}`} onChange={event=>setNoteEditor(current=>current?.deviceId===item.id?{...current,draft:event.target.value,error:""}:current)}/><small id={countId} aria-live="polite" aria-atomic="true">{noteLength}/{DEVICE_NOTE_MAX_CODE_POINTS} 个字符</small></label><div><button className="primary-action" type="submit" disabled={noteSaving||noteTooLong}>{noteSaving?"保存中…":"保存备注"}</button><button className="secondary-action" type="button" disabled={noteSaving} onClick={()=>setNoteEditor(null)}>取消</button></div>{noteError&&<p id={errorId} className="field-error" role="alert">{noteError}</p>}</form>;
   };
   const title = !target ? "" : target.current ? "这是当前设备" : target.presenceUnknown ? "设备状态未知" : target.osName !== "Windows" ? "移动与浏览器控制端" : clientCompatibility(target) === "outdated" ? "需要升级电脑端" : clientCompatibility(target) === "unknown" ? "版本待确认" : !target.online ? "设备已离线" : "进入桌面";
   const subtitle = !target ? "" : target.current ? "保持登录，即可从其他设备连接这台电脑" : target.presenceUnknown ? "当前无法确认设备状态，请恢复信令服务后刷新" : target.osName !== "Windows" ? "使用此设备连接同账号的在线电脑" : clientVersionHint(target) || (!target.online ? "请在电脑上打开 RemoteAssist 并登录" : "同账号直连，无需连接码");
