@@ -8,6 +8,7 @@ param(
   [int]$Tail = 200,
   [string]$Since,
   [switch]$Timestamps,
+  [switch]$NoColor,
   [switch]$Follow,
   [switch]$Json,
   [ValidateRange(1, 300)]
@@ -88,6 +89,7 @@ if ($projectNameSpecified) { $composeArguments += @("--project-name", $ProjectNa
 $composeArguments += @("--env-file", $EnvFile, "-f", $ComposeFile, "logs", "--tail", [string]$Tail)
 if ($sinceSpecified) { $composeArguments += @("--since", $Since) }
 if ($Timestamps) { $composeArguments += "--timestamps" }
+if ($NoColor) { $composeArguments += "--no-color" }
 if ($Follow) { $composeArguments += "--follow" }
 $composeArguments += $Service
 

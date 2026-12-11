@@ -1,4 +1,4 @@
-param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly, [switch]$TimestampsOnly)
+param([switch]$DockerTimeoutOnly, [switch]$NativeOutputOnly, [switch]$TimestampsOnly, [switch]$NoColorOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -162,7 +162,8 @@ function Assert-LogsCommand(
   [string]$CaseName,
   [object]$ExpectedSince = $null,
   [object]$ExpectedProjectName = $null,
-  [object]$ExpectedTimestamps = $null
+  [object]$ExpectedTimestamps = $null,
+  [object]$ExpectedNoColor = $null
 ) {
   Assert-LogsFixture ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "compose") "$CaseName did not invoke Docker Compose."
   Assert-LogsFixture ((Get-LogsOptionValue $Arguments "--env-file" $CaseName) -ceq $ExpectedEnvFile) "$CaseName did not use the expected env file."
@@ -207,6 +208,18 @@ function Assert-LogsCommand(
     }
   }
 
+  $noColorPositions = @()
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ([string]$Arguments[$i] -ceq "--no-color") { $noColorPositions += $i }
+  }
+  if ($null -ne $ExpectedNoColor) {
+    $expectedNoColorCount = if ([bool]$ExpectedNoColor) { 1 } else { 0 }
+    Assert-LogsFixture ($noColorPositions.Count -eq $expectedNoColorCount) "$CaseName used the wrong --no-color setting."
+    if ([bool]$ExpectedNoColor) {
+      Assert-LogsFixture ([int]$noColorPositions[0] -gt $logsIndex) "$CaseName placed --no-color before the Compose logs operation."
+    }
+  }
+
   $tailIndex = [Array]::IndexOf([object[]]$Arguments, "--tail")
   Assert-LogsFixture ($tailIndex -gt $logsIndex) "$CaseName placed the tail limit before the logs operation."
   $tailValueIndex = $tailIndex + 1
@@ -220,6 +233,7 @@ function Assert-LogsCommand(
         "--follow" { }
         "--since" { $i++ }
         "--timestamps" { }
+        "--no-color" { }
         default { $actualServices += $composeLogArguments[$i] }
       }
     }
@@ -287,6 +301,43 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
 
   $defaultEnvPath = [System.IO.Path]::GetFullPath($defaultEnv)
   $defaultComposePath = [System.IO.Path]::GetFullPath($defaultCompose)
+
+  if ($NoColorOnly) {
+    $defaultNoColorResult = Invoke-LogsFixture
+    Assert-LogsFixture ($null -eq $defaultNoColorResult.Failure) "Default logs failed unexpectedly during the no-color fixture."
+    $defaultNoColorCall = @($defaultNoColorResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($defaultNoColorCall.Count -eq 1) "Default no-color fixture did not issue exactly one logs operation."
+    Assert-LogsCommand @($defaultNoColorCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Default logs omit no-color" $null $null $null $false
+    Write-Host "PASS default logs omit --no-color"
+
+    $noColorResult = Invoke-LogsFixture -Parameters @{
+      NoColor = $true
+      Follow = $true
+      Json = $true
+      Service = @("signaling")
+      Tail = 17
+    }
+    Assert-LogsFixture ($null -eq $noColorResult.Failure) "No-color followed JSON logs failed unexpectedly."
+    $noColorCall = @($noColorResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+    Assert-LogsFixture ($noColorCall.Count -eq 1) "No-color logs did not issue exactly one logs operation."
+    $noColorArguments = @($noColorCall[0].arguments | ForEach-Object { [string]$_ })
+    Assert-LogsCommand $noColorArguments $defaultEnvPath $defaultComposePath "17" $true @("signaling") "No-color followed JSON logs" $null $null $null $true
+    $noColorPositions = @()
+    for ($index = 0; $index -lt $noColorArguments.Count; $index++) {
+      if ($noColorArguments[$index] -ceq "--no-color") { $noColorPositions += $index }
+    }
+    $logsIndex = [Array]::IndexOf([object[]]$noColorArguments, "logs")
+    $serviceIndex = [Array]::IndexOf([object[]]$noColorArguments, "signaling")
+    Assert-LogsFixture ($noColorPositions.Count -eq 1 -and [int]$noColorPositions[0] -gt $logsIndex -and [int]$noColorPositions[0] -lt $serviceIndex) "--no-color was not placed once between logs and service selection."
+    $noColorRecords = @(Assert-LogsJsonRecords @($noColorResult.Output) "No-color followed JSON logs")
+    $noColorText = [string]::Join("`n", [string[]]@($noColorRecords | ForEach-Object { $_.line }))
+    Assert-LogsFixture ($noColorText.Contains("event=started synthetic-log-line") -and
+      !$noColorText.Contains("mock_turn_secret_C4p9W2h6") -and
+      !$noColorText.Contains("mock_jwt_secret_X7n3K5r8") -and
+      !$noColorText.Contains("mock_refresh_token_M2v6J9q4")) "No-color JSON logs lost ordinary output or leaked a synthetic credential."
+    Write-Host "PASS -NoColor reaches followed JSON logs once before services, with JSON output and redaction intact"
+    return
+  }
 
   if ($TimestampsOnly) {
     $defaultTimestampResult = Invoke-LogsFixture
