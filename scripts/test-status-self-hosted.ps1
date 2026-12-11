@@ -815,6 +815,8 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
 
     $textResult = Invoke-StatusFixture -ComposeJson $oomKilledComposeJson -InspectOutput $inspectOutput -Parameters @{ RequireHealthy = $true }
     Assert-StatusFixture ($null -eq $textResult.Failure -and (Get-StatusFixtureTranscript $textResult) -match "Deployment runtime services: HEALTHY") "Text status with OOM metadata must preserve the existing healthy exit behavior. Output=$(Get-StatusFixtureTranscript $textResult)"
+    $textOomWarnings = @((Get-StatusFixtureTranscript $textResult) -split "`n" | Where-Object { $_ -match '^WARNING: .*out-of-memory killer' })
+    Assert-StatusFixture ($textOomWarnings.Count -eq 1 -and $textOomWarnings[0] -match '^WARNING: postgres container was previously killed by the out-of-memory killer') "Text status must warn once for the running OOM-killed postgres service, without warnings for false or unknown metadata. Output=$(Get-StatusFixtureTranscript $textResult)"
     foreach ($expected in @(
       "postgres: state=running; health=healthy; status=not reported; restartCount=0; oomKilled=True",
       "signaling: state=running; health=healthy; status=not reported; restartCount=3; oomKilled=False",
@@ -830,6 +832,8 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     $jsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $oomKilledComposeJson -InspectOutput $inspectOutput -Json -RequireHealthy
     $jsonDocument = Read-StatusFixtureJson $jsonResult "OOM-killed JSON status"
     Assert-StatusFixture ($jsonResult.ExitCode -eq 0 -and $jsonDocument.status -ceq "HEALTHY" -and $jsonDocument.healthy -eq $true) "Invalid or missing OOM metadata changed the healthy JSON gate. stdout=$($jsonResult.Stdout); stderr=$($jsonResult.Stderr)"
+    $jsonOomWarnings = @($jsonDocument.warnings | Where-Object { $_.code -ceq "container_oom_killed" })
+    Assert-StatusFixture ($jsonOomWarnings.Count -eq 1 -and $jsonOomWarnings[0].service -ceq "postgres") "JSON status must warn once for the running OOM-killed postgres service, without warnings for false or unknown metadata. stdout=$($jsonResult.Stdout)"
     foreach ($expected in @(
       @{ Name = "postgres"; Value = $true; IsNull = $false },
       @{ Name = "signaling"; Value = $false; IsNull = $false },

@@ -225,11 +225,13 @@ if ($inspectIds.Count -gt 0) {
     $inspectLines = @($inspectLines | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
     if ($inspectLines.Count -eq $inspectIds.Count) {
       for ($index = 0; $index -lt $inspectIds.Count; $index++) {
-        $inspectFields = if ($IncludeUptime) {
-          [string]$inspectLines[$index] -split '\|', 3
-        } else {
-          [string]$inspectLines[$index] -split '\|', 2
-        }
+        $inspectFields = @(
+          if ($IncludeUptime) {
+            [string]$inspectLines[$index] -split '\|', 3
+          } else {
+            [string]$inspectLines[$index] -split '\|', 2
+          }
+        )
         $restartCount = [long]0
         if ($inspectFields.Count -ge 1 -and [long]::TryParse([string]$inspectFields[0], [System.Globalization.NumberStyles]::Integer,
             [System.Globalization.CultureInfo]::InvariantCulture, [ref]$restartCount) -and $restartCount -ge 0) {
@@ -317,6 +319,16 @@ foreach ($service in $expectedServices) {
       }
       if (!$Json) {
         Write-Output ("WARNING: {0} container has restarted {1} times since creation; investigate recent instability." -f $service, [long]$instance.RestartCount)
+      }
+    }
+    if ($state -ceq "running" -and $instance.OomKilled -ceq $true) {
+      $warnings += [pscustomobject][ordered]@{
+        code = "container_oom_killed"
+        service = $service
+        message = "Core service container was previously killed by the out-of-memory killer; inspect memory use and limits."
+      }
+      if (!$Json) {
+        Write-Output ("WARNING: {0} container was previously killed by the out-of-memory killer; inspect memory use and limits." -f $service)
       }
     }
     if (!$Json) {
