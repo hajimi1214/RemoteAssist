@@ -5,6 +5,19 @@
 | Area | Status | Evidence and limits |
 |---|---|---|
 | Show device preparation and recovery actions after sign-in | **AUTOMATED — `node --experimental-transform-types --test src/devicePreparation.test.ts` 4/4 PASS; TypeScript `--noEmit` PASS** | Pure state checks cover preparing, failure, ready devices and guests. My Devices and Remote Assist show preparation or retry/service-settings actions while no device is registered; existing specific errors remain visible, and the direct-host indicator waits for a device. Actual rendering, button interaction and packaged WebView device registration remain **NOT VERIFIED**. |
+| Retry device preparation after temporary HTTP rate limiting | **AUTOMATED — `node --experimental-transform-types --test src/bootstrapRetry.test.ts` 8/8 PASS** | HTTP 429 uses the existing exponential retry delay, capped at 30 seconds. Authentication and other deterministic 4xx responses remain non-retryable; the existing retry timer and sign-in behavior are unchanged. Live signaling rate limiting and packaged WebView recovery remain **NOT VERIFIED**. |
+
+## 2026-12-12 registration conflict recovery
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Explain duplicate username or email during registration | **AUTOMATED — `node --experimental-transform-types --test src/authErrorMessage.test.ts` 5/5 PASS** | Registration HTTP 409 produces the fixed guidance “用户名或邮箱已被使用，请修改后重试，或返回登录。” without exposing the server response body. Sign-in 401 and other tested sign-in/registration error paths retain their existing messages. Browser dialog interaction and a live signaling response remain **NOT VERIFIED**. |
+
+## 2026-12-12 TURN relay test cancellation
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Cancel an in-progress TURN relay connectivity test | **AUTOMATED — `node --experimental-transform-types --test src/turnRelayCheck.test.ts` 8/8 PASS** | The Settings action aborts the current test; the existing cleanup closes both temporary PeerConnections and DataChannels, and cancellation does not start a replacement probe. Actual Settings button interaction and a live TURN service remain **NOT VERIFIED**. |
 
 ## 2026-12-11 HTTPS certificate expiry and resource snapshots
 
@@ -299,13 +312,31 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Explain unavailable device actions across focus, grid and list layouts | **AUTOMATED — `node --experimental-transform-types --test src/deviceAvailabilityHint.test.ts` 6/6 PASS; TypeScript check PASS** | Shared guidance distinguishes the current device, controller-only platforms, old/unknown Windows client versions, unknown presence and offline devices. Disabled connection buttons refer to visible descriptions. The existing connection eligibility and click behavior are unchanged. Browser layouts, assistive-technology interaction and physical-device recovery remain NOT VERIFIED. |
+| Explain unavailable device actions across focus, grid and list layouts | **AUTOMATED — `node --experimental-transform-types --test src/deviceAvailabilityHint.test.ts` 7/7 PASS; TypeScript check PASS** | Android and Web Controller devices are explicitly described as control-only, cannot be used as the remote desktop target, and direct users to choose an online Windows computer. Linux/Browser guidance and the existing Windows version, presence, and connection eligibility behavior are unchanged. Browser layouts, assistive-technology interaction and physical-device recovery remain NOT VERIFIED. |
+
+## 2026-12-12 recovery route status guidance
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Explain that the connection route will be re-detected during recovery | **AUTOMATED — `node --experimental-transform-types --test src/ux.test.ts` 12/12 PASS** | When the session status is `recovering` and the route is `Unknown`, the label says “正在恢复，路径待重新检测”. Known P2P/TURN paths and other status labels keep their existing text. Real network recovery and rendered UI remain NOT VERIFIED. |
+
+## 2026-12-12 assistance interruption classification
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Record one-time assistance interrupted by signaling shutdown accurately | **AUTOMATED — `node --experimental-transform-types --test src/sessionJournal.test.ts` 10/10 PASS; source commit `6b3371d7510c9a2e9d22df541505ec6b87736474`** | A connected session ending with `Signaling service unavailable` is classified as `interrupted`; a normal connected-session end by the controller remains `completed`. A real signaling-service restart and session UI behavior remain NOT VERIFIED. |
+
+## 2026-12-12 first-device setup guidance
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Explain same-service setup when only the current device is registered | **AUTOMATED — `node --experimental-transform-types --test src/deviceEmptyState.test.ts` 9/9 PASS; `npx tsc --noEmit` PASS** | The prompt appears when no other device is registered and the user is viewing the unfiltered all-devices list; it leaves the current-device card visible and offers the existing connection-service settings entry. Search/filter/favorites and lists with a remote device keep their existing states. Button appearance is SSR-tested; actual click behavior and browser UI remain NOT VERIFIED. |
 
 ## 2026-12-12 current G1 Windows client package build
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Build a portable client and Windows installer with current G1 changes | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/package-windows.ps1` PASS** | Source HEAD `712689a297c3dc2755d57a3671ac578e4c2eb7e3` built the portable EXE (10,639,360 bytes, SHA-256 `205a1eccf99c846aeae723996401f694465410108c95167312e51a7d456a5bc3`) and NSIS installer (2,462,406 bytes, SHA-256 `5773d265ee15df3733e1c2b81856b0c63ade31b700b4318839ef2395c492b189`). SHA-256 sidecars match. The build used no preset service address and `VITE_LAN_TEST=false`. Both artifacts are unsigned. They were not installed or launched; packaged WebView, authentication, two-PC LAN and public P2P/TURN remain NOT VERIFIED. |
+| Build a portable client and Windows installer with current G1 changes | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/package-windows.ps1` PASS** | Source HEAD `81dbe76bf57540c67d36750b77c2f5936ddb359f` built the portable EXE (10,639,360 bytes, SHA-256 `30e6f0833e308abeb2118ca65a717d3e68a287a4659ce2e63ae4d06273911077`) and NSIS installer (2,463,865 bytes, SHA-256 `d412d0ef6ecb2230ac2f0b853b1169dcd1a9fd8c444ab3bd29ea3e9ec278db5f`). Both SHA-256 sidecars match. The build used no preset service address and `VITE_LAN_TEST=false`. This package includes the device-platform guidance (`063bc67`), signaling-interruption classification (`6b3371d`), and recovery route guidance (`81dbe76`). Both artifacts are unsigned and were not installed or launched; packaged WebView authentication, two-PC LAN, Docker and public P2P/TURN remain NOT VERIFIED. |
 
 ## 2026-12-09 same-service address no-op
 
