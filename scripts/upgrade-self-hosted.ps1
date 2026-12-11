@@ -8,6 +8,8 @@ param(
   [string]$HealthCheckUrl = "",
   [ValidateRange(1, 300)]
   [int]$HealthTimeoutSeconds = 60,
+  [ValidateRange(1, 300)]
+  [int]$DockerTimeoutSeconds = 300,
   [switch]$Plan
 )
 
@@ -74,10 +76,34 @@ if ($Plan) {
   return
 }
 
+$healthHelperPath = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+if (!(Test-Path -LiteralPath $healthHelperPath -PathType Leaf)) {
+  throw "Required bounded Docker health helper not found: $healthHelperPath"
+}
+. $healthHelperPath
+
 $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$docker) { $docker = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (!$docker) { $docker = Get-Command docker -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if (!$docker) { throw "Docker CLI (docker.exe or docker) was not found." }
-$dockerPath = $docker.Source
+$dockerPath = if ($docker.CommandType -eq [System.Management.Automation.CommandTypes]::Application) {
+  if (![string]::IsNullOrWhiteSpace([string]$docker.Source)) { [string]$docker.Source } else { [string]$docker.Name }
+} else {
+  [string]$docker.Name
+}
+$useBoundedDockerProcess = $docker.CommandType -eq [System.Management.Automation.CommandTypes]::Application -and
+  [System.IO.Path]::GetExtension($dockerPath).ToLowerInvariant() -notin @(".cmd", ".bat")
+
+function Invoke-UpgradeDockerCommand([string[]]$Arguments) {
+  if ($useBoundedDockerProcess) {
+    return Invoke-BoundedDockerStatus $dockerPath $Arguments ($DockerTimeoutSeconds * 1000)
+  }
+
+  # Keep function and command-shim mocks on the existing in-process path.
+  $output = @(& $dockerPath @Arguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+  $exitCode = $LASTEXITCODE
+  return [pscustomobject]@{ TimedOut = $false; ExitCode = $exitCode; Output = $output }
+}
 
 Write-Host "Validating deployment configuration..."
 try {
@@ -86,6 +112,18 @@ try {
   & $verifier @verifierArguments *> $null
 } catch {
   throw "Deployment configuration validation failed. No backup or service changes were attempted; fix the selected deployment configuration and retry."
+}
+
+try {
+  $engineResult = Invoke-UpgradeDockerCommand @("info")
+} catch {
+  throw "Docker Engine preflight could not be started. No backup or service changes were attempted; start Docker Desktop or check the active Docker context, then retry."
+}
+if ($engineResult.TimedOut) {
+  throw "Docker Engine preflight timed out (docker_engine_query_timeout). No backup or service changes were attempted; start Docker Desktop or check the active Docker context, then retry."
+}
+if ($engineResult.ExitCode -ne 0) {
+  throw "Docker Engine is unavailable. No backup or service changes were attempted; start Docker Desktop or check the active Docker context, then retry."
 }
 
 Write-Host "Creating and verifying PostgreSQL backup..."
@@ -110,11 +148,21 @@ $roleComposePrefix = @(
 if ($projectNameSpecified) { $roleComposePrefix += @("--project-name", $ProjectName) }
 $roleArguments = $roleComposePrefix + @("exec", "-T", "postgres", "sh", "-c", $rolePreflight)
 try {
-  $roleCheckOutput = @(& $dockerPath @roleArguments 2>$null)
+  $roleCheckResult = Invoke-UpgradeDockerCommand $roleArguments
 } catch {
   throw "PostgreSQL role preflight could not complete; no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
 }
-$roleCheckExitCode = $LASTEXITCODE
+$roleCheckExitCode = $roleCheckResult.ExitCode
+if ($roleCheckResult.TimedOut) {
+  throw "PostgreSQL role preflight timed out (postgres_role_preflight_timeout); no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
+}
+$roleCheckText = [string]$roleCheckResult.Output
+if ($roleCheckText.EndsWith("`r`n", [System.StringComparison]::Ordinal)) {
+  $roleCheckText = $roleCheckText.Substring(0, $roleCheckText.Length - 2)
+} elseif ($roleCheckText.EndsWith("`n", [System.StringComparison]::Ordinal)) {
+  $roleCheckText = $roleCheckText.Substring(0, $roleCheckText.Length - 1)
+}
+$roleCheckOutput = @($roleCheckText -split "`r?`n")
 if ($roleCheckExitCode -ne 0 -or $roleCheckOutput.Count -ne 1) {
   throw "PostgreSQL role preflight could not complete; no build or service changes were attempted. Check database readiness and bootstrap credentials, then retry."
 }
@@ -147,11 +195,21 @@ function Invoke-ComposeStage([string]$Name, [string[]]$Arguments, [string]$Failu
   Write-Host "$Name..."
   $stageArguments = $composePrefix + $Arguments
   try {
-    & $dockerPath @stageArguments *> $null
+    $stageResult = Invoke-UpgradeDockerCommand $stageArguments
   } catch {
     throw "$Name could not be invoked. $FailureHint"
   }
-  $exitCode = $LASTEXITCODE
+  $timeoutCode = switch -Exact ($Name) {
+    "Building the signaling image" { "signaling_image_build_timeout" }
+    "Stopping signaling" { "signaling_stop_timeout" }
+    "Applying database migrations" { "database_migration_timeout" }
+    "Starting services and waiting for health checks" { "service_start_timeout" }
+    default { "compose_stage_timeout" }
+  }
+  if ($stageResult.TimedOut) {
+    throw "$Name timed out ($timeoutCode). $FailureHint"
+  }
+  $exitCode = $stageResult.ExitCode
   if ($exitCode -ne 0) { throw "$Name failed (exit $exitCode). $FailureHint" }
 }
 

@@ -1,4 +1,4 @@
-param([switch]$PlanOnly)
+param([switch]$PlanOnly, [switch]$DockerTimeoutOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -25,7 +25,7 @@ $secretBytes = New-Object byte[] 32
 $randomGenerator = [Security.Cryptography.RandomNumberGenerator]::Create()
 try { $randomGenerator.GetBytes($secretBytes) } finally { $randomGenerator.Dispose() }
 $syntheticSecret = ([BitConverter]::ToString($secretBytes)).Replace("-", "").ToLowerInvariant()
-$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE", "REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS", "REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE", "PATH")
+$environmentNames = @("REMOTEASSIST_UPGRADE_TEST_LOG", "REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT", "REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_SECRET", "REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE", "REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS", "REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY", "REMOTEASSIST_UPGRADE_TEST_HANG_PHASE", "REMOTEASSIST_UPGRADE_TEST_TIMEOUT_MODE", "REMOTEASSIST_UPGRADE_TEST_TIMEOUT_SECRET", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH", "REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE", "PATH")
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 $oldDockerFunction = Get-Item Function:\docker -ErrorAction SilentlyContinue
@@ -72,7 +72,7 @@ function Assert-UpgradeSessionWarning([object[]]$Events, [bool]$Expected, [strin
   Assert-UpgradeFixture ($warnings[0].message -match '(?i)interrupts active RemoteAssist sessions' -and $warnings[0].message -match '(?i)create or join a new session') "$CaseName warning omitted the session interruption or client recovery guidance."
 }
 
-function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}', [switch]$Plan) {
+function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult = "remoteassist_roles_ready", [int]$HealthTimeoutSeconds = 60, [int]$DockerTimeoutSeconds = 300, [string]$HealthCheckUrl = "", [string]$HealthFailure = "", [string]$HealthStatus = "200", [string]$HealthBody = '{"status":"ok"}', [string]$HangPhase = "", [string]$ProjectName = "", [switch]$Plan) {
   [System.IO.File]::WriteAllText($fixtureLog, "", [System.Text.UTF8Encoding]::new($false))
   $env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE = $FailPhase
   $env:REMOTEASSIST_UPGRADE_TEST_PREFLIGHT_RESULT = $PreflightResult
@@ -80,14 +80,19 @@ function Invoke-UpgradeFixture([string]$FailPhase = "", [string]$PreflightResult
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_FAILURE = $HealthFailure
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_STATUS = $HealthStatus
   $env:REMOTEASSIST_UPGRADE_TEST_HEALTH_BODY = $HealthBody
+  $env:REMOTEASSIST_UPGRADE_TEST_HANG_PHASE = $HangPhase
+  $env:REMOTEASSIST_UPGRADE_TEST_TIMEOUT_MODE = if ([string]::IsNullOrWhiteSpace($HangPhase)) { "0" } else { "1" }
+  $env:REMOTEASSIST_UPGRADE_TEST_TIMEOUT_SECRET = "SYNTHETIC_UPGRADE_TIMEOUT_SECRET_5f27"
   $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_WORKER_PATH = $healthWorkerFixture
   $env:REMOTEASSIST_HEALTH_ENDPOINT_TEST_HANDLER_SOURCE = $healthHandlerFixture
   $global:LASTEXITCODE = 0
   $failure = $null
   $output = @()
   try {
-    $arguments = @{ EnvFile = $relativeEnvFile; ComposeFile = $relativeComposeFile; BackupPath = $fixtureBackupFile; HealthTimeoutSeconds = $HealthTimeoutSeconds }
+    $arguments = @{ EnvFile = $relativeEnvFile; ComposeFile = $relativeComposeFile; BackupPath = $fixtureBackupFile; HealthTimeoutSeconds = $HealthTimeoutSeconds; DockerTimeoutSeconds = $DockerTimeoutSeconds }
+    if (![string]::IsNullOrWhiteSpace($HangPhase)) { $arguments.DockerTimeoutSeconds = 1 }
     if (![string]::IsNullOrEmpty($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
+    if (![string]::IsNullOrWhiteSpace($ProjectName)) { $arguments.ProjectName = $ProjectName }
     if ($Plan) { $arguments.Plan = $true }
     $output = @(& $fixtureUpgrade @arguments *>&1)
   } catch { $failure = $_ }
@@ -153,6 +158,9 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureBin, $fixtureDeployment, (Split-Path -Parent $fixtureBackupFile) -Force | Out-Null
   Copy-Item -LiteralPath $upgradeSource -Destination $fixtureUpgrade
   Copy-Item -LiteralPath $rolePreflightSource -Destination (Join-Path $fixtureScripts "postgres-role-preflight.ps1")
+  $dockerHelperSource = Join-Path $PSScriptRoot "self-hosted-health.ps1"
+  if (!(Test-Path -LiteralPath $dockerHelperSource -PathType Leaf)) { throw "The bounded Docker process helper is missing." }
+  Copy-Item -LiteralPath $dockerHelperSource -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
   $healthHelperSource = Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1"
   if (!(Test-Path -LiteralPath $healthHelperSource -PathType Leaf)) { throw "The self-hosted HTTPS health helper is missing." }
   $healthHelperFixture = Join-Path $fixtureScripts "self-hosted-health-endpoint.ps1"
@@ -168,14 +176,14 @@ try {
   $env:REMOTEASSIST_UPGRADE_TEST_LOG = $fixtureLog
 
   $mockVerifier = @'
-param([string]$EnvFile = "", [string]$ComposeFile = "")
-$line = ConvertTo-Json -InputObject ([ordered]@{ phase = "verify"; envFile = $EnvFile; composeFile = $ComposeFile }) -Compress -Depth 4
+param([string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName = "")
+$line = ConvertTo-Json -InputObject ([ordered]@{ phase = "verify"; envFile = $EnvFile; composeFile = $ComposeFile; projectName = $ProjectName }) -Compress -Depth 4
 [System.IO.File]::AppendAllText($env:REMOTEASSIST_UPGRADE_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 if ($env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE -ceq "verify") { throw "synthetic verifier failure" }
 '@
   $mockBackup = @'
-param([string]$Output = "", [string]$EnvFile = "", [string]$ComposeFile = "")
-$line = ConvertTo-Json -InputObject ([ordered]@{ phase = "backup"; output = $Output; envFile = $EnvFile; composeFile = $ComposeFile }) -Compress -Depth 4
+param([string]$Output = "", [string]$EnvFile = "", [string]$ComposeFile = "", [string]$ProjectName = "")
+$line = ConvertTo-Json -InputObject ([ordered]@{ phase = "backup"; output = $Output; envFile = $EnvFile; composeFile = $ComposeFile; projectName = $ProjectName }) -Compress -Depth 4
 [System.IO.File]::AppendAllText($env:REMOTEASSIST_UPGRADE_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 if ($env:REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE -ceq "backup") { throw "synthetic backup failure" }
 [System.IO.File]::WriteAllBytes($Output, [byte[]]@(0x50, 0x47, 0x44, 0x4d, 0x50, 0x01))
@@ -192,11 +200,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 type event struct {
 	Phase     string   `json:"phase"`
 	Arguments []string `json:"arguments"`
+	PID       int      `json:"pid"`
 }
 
 func main() {
@@ -204,6 +214,8 @@ func main() {
 	joined := "\n" + strings.Join(args, "\n") + "\n"
 	phase := "unknown"
 	switch {
+	case strings.Contains(joined, "\ninfo\n"):
+		phase = "engine"
 	case strings.Contains(joined, "\nexec\n") && strings.Contains(joined, "\n-T\n") && strings.Contains(joined, "\npostgres\n"):
 		phase = "preflight"
 	case strings.Contains(joined, "\nbuild\n") && strings.Contains(joined, "\nsignaling\n"):
@@ -219,8 +231,16 @@ func main() {
 	path := os.Getenv("REMOTEASSIST_UPGRADE_TEST_LOG")
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil { fmt.Fprintln(os.Stderr, "mock event log unavailable"); os.Exit(74) }
-	if err := json.NewEncoder(file).Encode(event{Phase: phase, Arguments: args}); err != nil { file.Close(); os.Exit(74) }
+	if err := json.NewEncoder(file).Encode(event{Phase: phase, Arguments: args, PID: os.Getpid()}); err != nil { file.Close(); os.Exit(74) }
 	if err := file.Close(); err != nil { os.Exit(74) }
+
+	if os.Getenv("REMOTEASSIST_UPGRADE_TEST_HANG_PHASE") == phase && os.Getenv("REMOTEASSIST_UPGRADE_TEST_TIMEOUT_MODE") == "1" {
+		secret := os.Getenv("REMOTEASSIST_UPGRADE_TEST_TIMEOUT_SECRET")
+		fmt.Println(secret, "stdout diagnostic")
+		fmt.Fprintln(os.Stderr, secret, "stderr diagnostic")
+		time.Sleep(time.Minute)
+		return
+	}
 
 	if phase == "preflight" {
 		if os.Getenv("REMOTEASSIST_UPGRADE_TEST_FAIL_PHASE") == phase {
@@ -244,6 +264,58 @@ func main() {
   $expectedComposeFile = [System.IO.Path]::GetFullPath($fixtureComposeFile)
   $expectedProjectDirectory = [System.IO.Path]::GetFullPath((Join-Path $fixtureRoot "deploy"))
   if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+  if ($DockerTimeoutOnly) {
+    $timeoutCases = @(
+      @{ Phase = "engine"; Through = "verify,engine"; Code = "docker_engine_query_timeout"; Backup = $false; BackupHint = $false },
+      @{ Phase = "preflight"; Through = "verify,engine,backup,preflight"; Code = "postgres_role_preflight_timeout"; Backup = $true; BackupHint = $false },
+      @{ Phase = "build"; Through = "verify,engine,backup,preflight,build"; Code = "signaling_image_build_timeout"; Backup = $true; BackupHint = $true }
+    )
+    foreach ($case in $timeoutCases) {
+      if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
+      $clock = [System.Diagnostics.Stopwatch]::StartNew()
+      $result = Invoke-UpgradeFixture -DockerTimeoutSeconds 1 -HangPhase $case.Phase -ProjectName "timeout-fixture"
+      $clock.Stop()
+      Assert-UpgradeFixture ($null -ne $result.Failure) "The '$($case.Phase)' Docker command did not fail on timeout."
+      Assert-UpgradeFixture ($clock.Elapsed.TotalSeconds -lt 8) "The '$($case.Phase)' Docker command exceeded its one-second timeout and cleanup margin ($([math]::Round($clock.Elapsed.TotalSeconds, 2))s)."
+      $actualPhases = Get-UpgradeFixturePhases $result.Events
+      Assert-UpgradeFixture (($actualPhases -join ",") -ceq $case.Through) "The '$($case.Phase)' timeout did not stop before later upgrade operations. Expected '$($case.Through)'; got '$($actualPhases -join ',')'."
+      $failureText = [string]::Join("`n", [string[]]$result.Output) + [string]$result.Failure.Exception.Message
+      Assert-UpgradeFixture ($failureText.Contains($case.Code)) "The '$($case.Phase)' timeout omitted its fixed classification '$($case.Code)'."
+      Assert-UpgradeFixture (!$failureText.Contains($env:REMOTEASSIST_UPGRADE_TEST_TIMEOUT_SECRET) -and !$failureText.Contains("stdout diagnostic") -and !$failureText.Contains("stderr diagnostic")) "The '$($case.Phase)' timeout exposed Docker stdout or stderr diagnostics."
+      Assert-UpgradeFixture ($failureText -notmatch '(?i)automatic rollback|\brollback\b|\bcompose down\b') "The '$($case.Phase)' timeout suggested or performed an automatic rollback."
+      Assert-UpgradeFixture ($case.Backup -eq (Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf)) "The '$($case.Phase)' timeout did not preserve the expected backup state."
+      if ($case.Backup) {
+        Assert-UpgradeFixture ((Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "The '$($case.Phase)' timeout left an invalid backup archive."
+        if ($case.BackupHint) { Assert-UpgradeFixture ($failureText.Contains($fixtureBackupFile)) "The '$($case.Phase)' timeout omitted the retained backup path." }
+      }
+      $hungEvent = @($result.Events | Where-Object phase -CEQ $case.Phase)
+      Assert-UpgradeFixture ($hungEvent.Count -eq 1 -and $hungEvent[0].pid -gt 0) "The '$($case.Phase)' mock did not record its real child process."
+      $hungProcess = Get-Process -Id ([int]$hungEvent[0].pid) -ErrorAction SilentlyContinue
+      Assert-UpgradeFixture ($null -eq $hungProcess) "The timed-out '$($case.Phase)' Docker child process $($hungEvent[0].pid) is still running."
+      $dockerEvents = @($result.Events | Where-Object { $_.phase -in @("engine", "preflight", "build", "stop", "migrate", "start") })
+      foreach ($event in $dockerEvents) {
+        $arguments = @($event.arguments | ForEach-Object { [string]$_ })
+        Assert-UpgradeFixture ($arguments -notcontains "down" -and $arguments -notcontains "rm") "The '$($case.Phase)' timeout attempted a Compose rollback."
+        if ($event.phase -ceq "engine") {
+          Assert-UpgradeFixture (($arguments.Count -eq 1) -and $arguments[0] -ceq "info") "The Engine preflight did not query the expected Docker command."
+        } elseif ($event.phase -in @("preflight", "build")) {
+          $projectIndex = [Array]::IndexOf($arguments, "--project-directory")
+          $envIndex = [Array]::IndexOf($arguments, "--env-file")
+          $composeIndex = [Array]::IndexOf($arguments, "-f")
+          $nameIndex = [Array]::IndexOf($arguments, "--project-name")
+          Assert-UpgradeFixture ($projectIndex -ge 0 -and $projectIndex + 1 -lt $arguments.Count -and $arguments[$projectIndex + 1] -ceq $expectedProjectDirectory) "$($event.phase) lost its Compose project directory."
+          Assert-UpgradeFixture ($envIndex -ge 0 -and $envIndex + 1 -lt $arguments.Count -and $arguments[$envIndex + 1] -ceq $expectedEnvFile) "$($event.phase) lost its selected EnvFile."
+          Assert-UpgradeFixture ($composeIndex -ge 0 -and $composeIndex + 1 -lt $arguments.Count -and $arguments[$composeIndex + 1] -ceq $expectedComposeFile) "$($event.phase) lost its selected ComposeFile."
+          Assert-UpgradeFixture ($nameIndex -ge 0 -and $nameIndex + 1 -lt $arguments.Count -and $arguments[$nameIndex + 1] -ceq "timeout-fixture") "$($event.phase) lost its selected Compose project name."
+        }
+      }
+      foreach ($scriptEvent in @($result.Events | Where-Object phase -in @("verify", "backup"))) {
+        Assert-UpgradeFixture ($scriptEvent.envFile -ceq $expectedEnvFile -and $scriptEvent.composeFile -ceq $expectedComposeFile -and $scriptEvent.projectName -ceq "timeout-fixture") "$($scriptEvent.phase) lost a selected deployment path or Compose project name."
+      }
+      Write-Host ("PASS {0} Docker command is bounded, redacted and fail-fast ({1:N2}s)" -f $case.Phase, $clock.Elapsed.TotalSeconds)
+    }
+    return
+  }
   $planUrl = "https://health.synthetic.invalid/healthz"
   $plan = Invoke-UpgradeFixture -HealthTimeoutSeconds 47 -HealthCheckUrl $planUrl -Plan
   Assert-UpgradeFixture ($null -eq $plan.Failure) "Read-only upgrade plan failed unexpectedly: $($plan.Failure.Exception.Message)"

@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-11 bounded Docker operations during self-hosted upgrade
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Per-command Docker timeout and fail-fast behavior in `upgrade-self-hosted.ps1` | **AUTOMATED — synthetic `DockerTimeoutOnly` fixture 3/3 PASS on Windows PowerShell 5.1 and PowerShell 7** | The focused fixture covers Engine `info`, PostgreSQL role preflight, and signaling image build timeouts. It confirms each stage returns its fixed timeout category and prevents later upgrade stages; the verified synthetic backup is retained after backup creation. The fixture is synthetic and did not connect to Docker; live Compose behavior, PostgreSQL migration, service health, and production deployment remain **NOT VERIFIED**. |
+
 ## 2026-12-11 self-hosted environment-file ACL and LAN host JSON
 
 | Area | Status | Evidence and limits |

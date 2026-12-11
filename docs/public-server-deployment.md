@@ -185,6 +185,14 @@ Use `-Plan` to preview the upgrade order and resolved backup target before start
 
 Plan mode lists configuration validation, backup and verification, the read-only PostgreSQL role preflight, image build, signaling stop, migrations, service startup and health wait, plus the optional HTTPS `/healthz` check when a URL is supplied. It resolves and displays the selected file paths and backup destination, but does not read environment-file contents or validate the effective Compose configuration; that validation runs only during a normal upgrade. It creates no backup, does not query Docker, changes no service or database, and sends no health request. The selected env and Compose files must exist, and an optional health-check URL must have valid syntax, for the plan to be displayed. The plan is informational and does not guarantee that the later upgrade will succeed.
 
+Each Docker command in a normal upgrade has its own timeout. The default is 300 seconds; use `-DockerTimeoutSeconds` to select a value from 1 through 300 seconds. For example, preview an upgrade configured with 180-second Docker command limits and a 90-second health wait:
+
+```powershell
+.\scripts\upgrade-self-hosted.ps1 -DockerTimeoutSeconds 180 -HealthTimeoutSeconds 90 -Plan
+```
+
+The limit applies separately to the Docker Engine `info` check, PostgreSQL role preflight, signaling image build, signaling stop, database migration, and service start. A timeout stops the remaining upgrade stages and reports a fixed stage category: `docker_engine_query_timeout`, `postgres_role_preflight_timeout`, `signaling_image_build_timeout`, `signaling_stop_timeout`, `database_migration_timeout`, or `service_start_timeout`. The deployment-config verifier runs before these stages and has a separate 15-second Compose-render timeout. `-HealthTimeoutSeconds` controls only the final Compose health wait (60 seconds by default; range 1–300), independently of Docker command timeouts. Once the wrapper has created and verified a backup, later Docker timeouts retain that backup. The wrapper does not issue a compensating stop or automatically roll back migrations; depending on the timed-out stage, signaling may be partially stopped or services may be partially upgraded or running. The Engine `info` timeout occurs before the backup is created; role-preflight timeout occurs after backup verification but before build or service changes.
+
 ```powershell
 .\scripts\upgrade-self-hosted.ps1
 ```
