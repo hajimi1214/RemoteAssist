@@ -146,6 +146,14 @@ For another deployment, select its env file and compare it with the current temp
 .\scripts\compare-deploy-env.ps1 -EnvFile .\tenants\legacy\.env -TemplateFile .\deploy\.env.example -FailOnDrift
 ```
 
+To check whether running containers use the image references selected by the current Compose files, run the read-only image check before an upgrade:
+
+```powershell
+.\scripts\check-self-hosted-image-drift.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -ProjectName legacy -Json
+```
+
+It compares Compose's configured image references with `.Config.Image` on running project containers. `MATCH` means the references match; `DRIFT` means they differ; `UNKNOWN` means the check could not complete or there are no running containers. JSON reports counts and a fixed error code without printing image references or raw Docker diagnostics. Docker queries share a 15-second budget by default; set `-QueryTimeoutSeconds` from 1 to 300 seconds to change it. This does not verify image contents, registry freshness, or provenance.
+
 Before changing the deployed version, retain the current `.env`/Compose files and tag the current signaling image if you may need an image rollback. Keep a single signaling replica because active sessions are held in memory. Stopping signaling during an upgrade ends active sessions. Update both clients when the signaling or input protocol changes.
 
 ```powershell
