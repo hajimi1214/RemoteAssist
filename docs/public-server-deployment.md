@@ -360,7 +360,7 @@ Use `-Since` to limit logs to a recent relative duration. It accepts a positive 
 .\scripts\logs-self-hosted.ps1 -Service signaling -Since 30m -Follow
 ```
 
-Use `-Until` to bound the other end of a relative time window. It accepts the same positive integer plus `s`, `m`, or `h` format as `-Since`; combine them to select an interval, such as logs from two hours ago through thirty minutes ago:
+Use `-Until` to bound the other end of a relative time window. It accepts the same positive integer plus `s`, `m`, or `h` format as `-Since`; when both are supplied, each duration is interpreted relative to the current time and `-Since` must be strictly greater than `-Until`. A reversed or equal range is rejected before any Docker command runs; for example, `-Since 30m -Until 2h` is rejected, while `-Since 2h -Until 30m` selects logs from two hours ago through thirty minutes ago:
 
 ```powershell
 .\scripts\logs-self-hosted.ps1 -Service signaling -Since 2h -Until 30m

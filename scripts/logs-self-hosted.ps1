@@ -32,6 +32,15 @@ $untilSpecified = $PSBoundParameters.ContainsKey("Until")
 if ($untilSpecified -and $Until -notmatch '^0*[1-9][0-9]*[smh]$') {
   throw "Invalid log time range. Use a positive integer followed by s, m, or h (for example, 30m)."
 }
+if ($sinceSpecified -and $untilSpecified) {
+  Add-Type -AssemblyName System.Numerics
+  $secondsPerUnit = @{ s = 1; m = 60; h = 3600 }
+  $sinceSeconds = [System.Numerics.BigInteger]::Parse($Since.Substring(0, $Since.Length - 1)) * $secondsPerUnit[$Since.Substring($Since.Length - 1)]
+  $untilSeconds = [System.Numerics.BigInteger]::Parse($Until.Substring(0, $Until.Length - 1)) * $secondsPerUnit[$Until.Substring($Until.Length - 1)]
+  if ($sinceSeconds -le $untilSeconds) {
+    throw "Invalid log time range. Since must be greater than Until so the start precedes the end."
+  }
+}
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {

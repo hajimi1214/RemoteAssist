@@ -421,6 +421,31 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_LOGS_SELF_HOSTED_VERIFY_EXIT
       !$untilText.Contains("mock_refresh_token_M2v6J9q4")) "Upper-filtered JSON logs lost ordinary output or leaked a synthetic credential."
     Write-Host "PASS -Until 30m combines with -Since 2h for followed JSON logs and preserves redaction"
 
+    foreach ($rangeCase in @(
+      @{ Name = "reversed"; Since = "30m"; Until = "2h"; Json = $false },
+      @{ Name = "equal across units"; Since = "60m"; Until = "1h"; Json = $true }
+    )) {
+      $invalidRangeResult = Invoke-LogsFixture -Parameters @{ Since = $rangeCase.Since; Until = $rangeCase.Until; Json = $rangeCase.Json }
+      Assert-LogsFixture ($null -ne $invalidRangeResult.Failure) "The $($rangeCase.Name) log time range was accepted."
+      Assert-LogsFixture ($invalidRangeResult.Failure.Exception.Message -ceq "Invalid log time range. Since must be greater than Until so the start precedes the end.") "The $($rangeCase.Name) log time range did not return the fixed validation error."
+      Assert-LogsFixture ($invalidRangeResult.Calls.Count -eq 0) "The $($rangeCase.Name) log time range reached configuration validation or Docker."
+      Assert-LogsFixture ($invalidRangeResult.Output.Count -eq 0) "The $($rangeCase.Name) log time range emitted log records before rejecting the input."
+      Write-Host "PASS $($rangeCase.Name) log time range fails before validation or Docker"
+    }
+
+    foreach ($singleFilter in @("Since", "Until")) {
+      $singleParameters = @{}
+      $singleParameters[$singleFilter] = "30m"
+      $singleResult = Invoke-LogsFixture -Parameters $singleParameters
+      Assert-LogsFixture ($null -eq $singleResult.Failure) "A single -$singleFilter time filter failed unexpectedly."
+      $singleCall = @($singleResult.Calls | Where-Object { $_.kind -ceq "docker" -and $_.arguments -contains "logs" })
+      Assert-LogsFixture ($singleCall.Count -eq 1) "A single -$singleFilter filter did not issue exactly one Compose logs operation."
+      $expectedSince = if ($singleFilter -ceq "Since") { "30m" } else { $null }
+      $expectedUntil = if ($singleFilter -ceq "Until") { "30m" } else { $null }
+      Assert-LogsCommand @($singleCall[0].arguments) $defaultEnvPath $defaultComposePath "200" $false @() "Single -$singleFilter filter" $expectedSince $null $null $null $expectedUntil
+      Write-Host "PASS single -$singleFilter filter remains compatible"
+    }
+
     foreach ($invalidUntil in @("0m", "30d")) {
       $invalidResult = Invoke-LogsFixture -Parameters @{ Until = $invalidUntil }
       Assert-LogsFixture ($null -ne $invalidResult.Failure) "Invalid -Until '$invalidUntil' was accepted."
