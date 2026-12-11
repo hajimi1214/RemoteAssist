@@ -129,6 +129,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
         $selectedHealthCheckUrl = Read-ManageInput "Optional HTTPS /healthz URL (press Enter to skip)"
       }
       $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if ($Action -eq "Menu") { $arguments.IncludeBackupFreshness = $true }
       if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $arguments.HealthCheckUrl = $selectedHealthCheckUrl }
       Invoke-ManageSelfHostedScript "status-self-hosted" $arguments
     }

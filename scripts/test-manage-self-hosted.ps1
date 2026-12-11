@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -92,6 +92,26 @@ try {
       Write-Host "PASS $($case.Name) is rejected before command invocation"
     }
     Write-Host "PASS selected-service menu fixture"
+    return
+  }
+
+  if ($BackupFreshnessOnly) {
+    $healthCheckUrl = "https://ra.example.test/healthz"
+    $menuStatus = Invoke-ManageFixture @("4", $healthCheckUrl, "0")
+    Assert-ManageFixture ($null -eq $menuStatus.Failure) "The menu status action with backup freshness failed unexpectedly: $($menuStatus.Failure.Exception.Message)"
+    Assert-ManageFixture ($menuStatus.Calls.Count -eq 1 -and $menuStatus.Calls[0].script -ceq "status-self-hosted") "The menu status action did not delegate exactly once to the existing status command."
+    Assert-ManageFixture ($menuStatus.Calls[0].arguments.IncludeBackupFreshness -eq $true) "The menu status action did not enable the read-only backup freshness report."
+    Assert-ManageFixture ($menuStatus.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Enabling backup freshness stopped the menu from forwarding the optional HTTPS health endpoint."
+    Assert-ManageFixture ($menuStatus.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $menuStatus.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The menu status action changed the selected deployment paths."
+    Assert-ManageFixture ($menuStatus.RemainingResponses -eq 0) "The menu status action did not consume its menu selection, health endpoint, and exit inputs."
+    Write-Host "PASS menu status enables backup freshness and preserves the optional health endpoint exactly once"
+
+    $directStatus = Invoke-ManageFixture @() "Status"
+    Assert-ManageFixture ($null -eq $directStatus.Failure) "Direct -Action Status failed unexpectedly: $($directStatus.Failure.Exception.Message)"
+    Assert-ManageFixture ($directStatus.Calls.Count -eq 1 -and $directStatus.Calls[0].script -ceq "status-self-hosted") "Direct -Action Status did not delegate exactly once."
+    Assert-ManageFixture ($directStatus.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "IncludeBackupFreshness") "Direct -Action Status changed its default by enabling the menu-only backup freshness report."
+    Assert-ManageFixture ($directStatus.RemainingResponses -eq 0) "Direct -Action Status unexpectedly prompted for input."
+    Write-Host "PASS direct -Action Status retains the existing backup freshness default"
     return
   }
 
