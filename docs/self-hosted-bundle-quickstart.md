@@ -16,6 +16,8 @@ Extract the ZIP to a directory where you want the deployment files and database 
 
 Choose **Configure** to enter the public DNS hostname and TURN IPv4 address and create `deploy\.env`. The entry point will not read or overwrite an existing `.env`; review and edit the generated settings before continuing. The initializer validates address formats and creates distinct secrets, but it does not query DNS, open network ports, or prove that the host is reachable.
 
+Before starting a public deployment, choose **Check public DNS** and enter the hostname plus an optional comma-separated set of expected IPv4/IPv6 addresses. This is a read-only snapshot from the system DNS resolver: it does not call Docker or change DNS, and a match does not prove public reachability, open ports, working TLS, or certificate readiness. See the [source-tree DNS guide](../docs/public-server-deployment.md#domain-and-tls), or in the ZIP open [Domain and TLS](docs/public-server-deployment.md#domain-and-tls).
+
 The menu offers **Configure**, **Validate**, **Start**, **Start selected services**, **Status**, **Logs**, **Backup**, **Restore**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
 
 ```powershell

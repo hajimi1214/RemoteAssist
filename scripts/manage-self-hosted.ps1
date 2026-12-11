@@ -168,6 +168,16 @@ function Invoke-ManageAction([string]$SelectedAction) {
       else { $arguments.InputFile = $inputFile }
       Invoke-ManageSelfHostedScript "restore-postgres" $arguments
     }
+    "CheckDns" {
+      $domain = Read-ManageInput "Public DNS hostname"
+      $expectedAddressInput = Read-ManageInput "Optional expected A/AAAA addresses (comma-separated; press Enter to skip)"
+      Write-Host "This read-only check shows a snapshot from the system DNS resolver. It does not verify public reachability, TCP, TLS, or certificate readiness."
+      $arguments = @{ Domain = $domain }
+      if (![string]::IsNullOrWhiteSpace($expectedAddressInput)) {
+        $arguments.ExpectedAddress = [string[]]@($expectedAddressInput -split ',' | ForEach-Object { $_.Trim() })
+      }
+      Invoke-ManageSelfHostedScript "check-public-server-dns" $arguments
+    }
     "Restart" {
       Write-Host "Restarting signaling interrupts active RemoteAssist sessions. No image rebuild or database migration will run."
       $confirmation = Read-ManageInput 'Type RESTART to confirm'
@@ -210,6 +220,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
   } catch {
     if ($SelectedAction -ceq "Restore") {
       Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
+    } elseif ($SelectedAction -ceq "CheckDns") {
+      Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } else {
       Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
     }
@@ -239,6 +251,7 @@ while ($true) {
   Write-Host "9. Start selected services"
   Write-Host "10. Back up the database"
   Write-Host "11. Restore a database backup"
+  Write-Host "12. Check public DNS (read-only)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -253,7 +266,8 @@ while ($true) {
     "9" { Invoke-ManageMenuAction "StartSelected" }
     "10" { Invoke-ManageMenuAction "Backup" }
     "11" { Invoke-ManageMenuAction "Restore" }
+    "12" { Invoke-ManageMenuAction "CheckDns" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 11." }
+    default { Write-Host "Choose a number from 0 through 12." }
   }
 }

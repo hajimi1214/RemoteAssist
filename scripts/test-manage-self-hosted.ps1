@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -198,6 +198,41 @@ try {
     Assert-ManageFixture (!$failedRestoreText.Contains($secretMarker) -and !$failedRestoreText.Contains("Synthetic delegated failure")) "Restore failure exposed the delegated error or synthetic secret marker."
     Write-Host "PASS restore failure warns to inspect before retrying, hides delegated output, and returns to the menu"
     Write-Host "PASS interactive restore fixture"
+    return
+  }
+
+  if ($DnsPreflightOnly) {
+    $domain = "assist.example.test"
+    $expectedAddresses = "203.0.113.8, 2001:db8::8"
+    $dnsPreflight = Invoke-ManageFixture @("12", $domain, $expectedAddresses, "0")
+    Assert-ManageFixture ($null -eq $dnsPreflight.Failure) "The DNS preflight menu action failed unexpectedly: $($dnsPreflight.Failure.Exception.Message)"
+    Assert-ManageFixture ($dnsPreflight.Calls.Count -eq 1 -and $dnsPreflight.Calls[0].script -ceq "check-public-server-dns") "The DNS preflight did not delegate exactly once to the read-only DNS checker."
+    Assert-ManageFixture ($dnsPreflight.Calls[0].arguments.Domain -ceq $domain) "The DNS preflight did not forward the requested domain unchanged."
+    Assert-ManageFixture ((@($dnsPreflight.Calls[0].arguments.ExpectedAddress) -join ",") -ceq "203.0.113.8,2001:db8::8") "The DNS preflight did not split and trim both IPv4 and IPv6 expected addresses."
+    Assert-ManageFixture ($dnsPreflight.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "EnvFile" -and $dnsPreflight.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "ComposeFile") "The read-only DNS preflight unexpectedly received deployment or Docker configuration paths."
+    Assert-ManageFixture ($dnsPreflight.RemainingResponses -eq 0) "The DNS preflight did not consume its menu selection, domain, expected addresses, and exit selection."
+    Write-Host "PASS menu DNS preflight forwards an FQDN and IPv4/IPv6 expected address set exactly once"
+
+    $dnsWithoutExpectedAddresses = Invoke-ManageFixture @("12", $domain, "", "0")
+    Assert-ManageFixture ($null -eq $dnsWithoutExpectedAddresses.Failure) "DNS preflight without expected addresses failed unexpectedly: $($dnsWithoutExpectedAddresses.Failure.Exception.Message)"
+    Assert-ManageFixture ($dnsWithoutExpectedAddresses.Calls.Count -eq 1 -and $dnsWithoutExpectedAddresses.Calls[0].script -ceq "check-public-server-dns") "DNS preflight without an expected set did not delegate exactly once."
+    Assert-ManageFixture ($dnsWithoutExpectedAddresses.Calls[0].arguments.Domain -ceq $domain) "DNS preflight without an expected set changed the domain."
+    Assert-ManageFixture ($dnsWithoutExpectedAddresses.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "ExpectedAddress") "DNS preflight with an empty expected-address response still forwarded ExpectedAddress."
+    Assert-ManageFixture ($dnsWithoutExpectedAddresses.RemainingResponses -eq 0) "DNS preflight without expected addresses did not consume its menu inputs."
+    Write-Host "PASS empty expected-address input does not override the DNS checker's default behavior"
+
+    $failedDnsPreflight = Invoke-ManageFixture @("12", $domain, $expectedAddresses, "0") "Menu" "" "check-public-server-dns"
+    Assert-ManageFixture ($null -eq $failedDnsPreflight.Failure) "A failed DNS preflight should return to the menu and allow exit: $($failedDnsPreflight.Failure.Exception.Message)"
+    Assert-ManageFixture ($failedDnsPreflight.Calls.Count -eq 1 -and $failedDnsPreflight.Calls[0].script -ceq "check-public-server-dns") "A failed DNS preflight was retried or invoked a non-DNS command."
+    Assert-ManageFixture ($failedDnsPreflight.RemainingResponses -eq 0) "A failed DNS preflight did not return to the menu for the exit selection."
+    $failedMenuHeaderCount = [regex]::Matches([string]::Join("`n", [string[]]@($failedDnsPreflight.Output | ForEach-Object { [string]$_ })), [regex]::Escape("RemoteAssist self-hosted deployment")).Count
+    Assert-ManageFixture ($failedMenuHeaderCount -eq 2) "A failed DNS preflight did not redisplay the menu before exit."
+    $failedDnsText = [string]::Join("`n", [string[]]@($failedDnsPreflight.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedDnsText -match "(?i)(DNS|domain|address|resolver)" -and $failedDnsText -match "(?i)(check|verify|preflight)") "A failed DNS preflight did not show its fixed safe recovery guidance."
+    Assert-ManageFixture (!$failedDnsText.Contains($secretMarker) -and !$failedDnsText.Contains("Synthetic delegated failure")) "A failed DNS preflight exposed the delegated error or synthetic secret marker."
+    Assert-ManageFixture (($failedDnsPreflight.Calls.script | Where-Object { $_ -cne "check-public-server-dns" }).Count -eq 0) "The DNS preflight fixture invoked an unexpected command that could change Docker or service state."
+    Write-Host "PASS failed DNS preflight shows safe guidance, hides delegated output, does not retry, and returns to the menu"
+    Write-Host "PASS public DNS preflight fixture"
     return
   }
 
