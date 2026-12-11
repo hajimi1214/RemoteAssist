@@ -27,8 +27,9 @@ function Write-ResourceResult([string]$Status, [object[]]$Containers, [object]$E
     Write-Output ("Self-hosted resource snapshot: HEALTHY ({0} running containers)" -f @($Containers).Count)
     foreach ($container in $Containers) {
       $name = if ([string]::IsNullOrEmpty([string]$container.name)) { "unknown" } else { [string]$container.name }
-      Write-Output ("  {0}: CPU={1:N2}%; memory={2}/{3} bytes; PIDs={4}" -f
-        $name, $container.cpuPercent, $container.memoryUsageBytes, $container.memoryLimitBytes, $container.pids)
+      $memoryPercent = if ($null -eq $container.memoryUsagePercent) { "unknown" } else { "{0:N2}%" -f [double]$container.memoryUsagePercent }
+      Write-Output ("  {0}: CPU={1:N2}%; memory={2}/{3} bytes ({4}); PIDs={5}" -f
+        $name, $container.cpuPercent, $container.memoryUsageBytes, $container.memoryLimitBytes, $memoryPercent, $container.pids)
     }
     Write-Output "This is a point-in-time Docker snapshot; it does not predict capacity or service health."
   } else {
@@ -199,6 +200,7 @@ foreach ($line in $statsLines) {
     cpuPercent = $cpuPercent
     memoryUsageBytes = $memoryUsageBytes
     memoryLimitBytes = $memoryLimitBytes
+    memoryUsagePercent = if ($memoryLimitBytes -gt 0) { [Math]::Round(([double]$memoryUsageBytes / [double]$memoryLimitBytes) * 100.0, 2) } else { $null }
     pids = $pids
   }
 }

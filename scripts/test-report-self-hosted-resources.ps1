@@ -183,10 +183,12 @@ func main() {
   Assert-ResourceReadOnlyCalls $healthyResult "healthy resource snapshot" 2 $true
   $postgres = @($healthy.containers | Where-Object { $_.name -ceq "remoteassist_postgres-1" })
   Assert-ResourceFixture ($postgres.Count -eq 1 -and $postgres[0].cpuPercent -eq 12.5 -and
-    $postgres[0].memoryUsageBytes -eq 134742016 -and $postgres[0].memoryLimitBytes -eq 1073741824 -and $postgres[0].pids -eq 7) "Resource units were parsed incorrectly: $($healthyResult.Stdout)"
+    $postgres[0].memoryUsageBytes -eq 134742016 -and $postgres[0].memoryLimitBytes -eq 1073741824 -and
+    $postgres[0].memoryUsagePercent -eq 12.55 -and $postgres[0].pids -eq 7) "Resource units or memory percentage were parsed incorrectly: $($healthyResult.Stdout)"
   $unnamed = @($healthy.containers | Where-Object { $null -eq $_.name })
   Assert-ResourceFixture ($unnamed.Count -eq 1 -and $unnamed[0].cpuPercent -eq 0 -and
-    $unnamed[0].memoryUsageBytes -eq 100000 -and $unnamed[0].memoryLimitBytes -eq 2000000 -and $unnamed[0].pids -eq 0) "Boundary metrics or unsafe-name handling were incorrect: $($healthyResult.Stdout)"
+    $unnamed[0].memoryUsageBytes -eq 100000 -and $unnamed[0].memoryLimitBytes -eq 2000000 -and
+    $unnamed[0].memoryUsagePercent -eq 5 -and $unnamed[0].pids -eq 0) "Boundary metrics, memory percentage or unsafe-name handling were incorrect: $($healthyResult.Stdout)"
   Assert-ResourceFixture ($healthyResult.Stdout -notmatch 'synthetic-docker-secret|private-host-path|synthetic-private-path|0123456789ab|123456789abc|unreadable-host-path') "Healthy JSON leaked raw diagnostics, host paths or container IDs."
   $passCount++
   Write-Host "PASS healthy snapshot reports selected containers, parses metrics to bytes, and omits unsafe identifiers"
