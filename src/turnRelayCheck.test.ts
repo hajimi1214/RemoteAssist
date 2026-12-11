@@ -281,6 +281,7 @@ test("cancels an in-flight test and closes both peers and channels", async () =>
   const result = await pending;
 
   assert.deepEqual(result, { status: "cancelled" });
+  assert.equal(factory.peers.length, 2, "cancelling must not start a replacement peer check");
   assertResourcesClosed(factory.peers);
   assertDoesNotExposeSecrets(result);
 });

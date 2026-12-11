@@ -325,6 +325,10 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     void task;
   }, [auth, serviceHealthCheckAvailable, signaling, turnRelayIdentity, user]);
 
+  const cancelTurnRelayCheck = useCallback(() => {
+    turnRelayCheckController.current?.abort();
+  }, []);
+
   const turnRelayResultMessage = turnRelayCheckResult?.status === "passed"
     ? `本机 TURN 中继连通性测试通过${turnRelayCheckResult.relayProtocol ? `（${turnRelayCheckResult.relayProtocol.toUpperCase()}）` : ""}。`
     : turnRelayCheckResult?.status === "turn_not_configured" ? "当前服务未配置 TURN 中继。"
@@ -406,7 +410,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
             {serviceHealthCheckPending && <p className="field-hint" role="status" aria-live="polite">正在匿名检查当前服务健康状态…</p>}
             {serviceHealthStatus.healthResult && <p className="field-hint" role={serviceHealthStatus.healthResult.ok ? "status" : "alert"} aria-live={serviceHealthStatus.healthResult.ok ? "polite" : "assertive"}>{serviceHealthStatus.healthResult.message}</p>}
             {user && auth?.user.id === user.id && <>
-              <div className="settings-action-row"><button id={`${id}-check-turn`} type="button" className="secondary-action" onClick={() => checkTurnRelay()} disabled={!serviceHealthCheckAvailable}>{turnRelayCheckPending ? "重新测试 TURN 中继" : "测试 TURN 中继"}</button></div>
+              <div className="settings-action-row"><button id={`${id}-check-turn`} type="button" className="secondary-action" onClick={() => checkTurnRelay()} disabled={!serviceHealthCheckAvailable}>{turnRelayCheckPending ? "重新测试 TURN 中继" : "测试 TURN 中继"}</button>{turnRelayCheckPending && <button id={`${id}-cancel-turn`} type="button" className="secondary-action" onClick={cancelTurnRelayCheck}>取消测试</button>}</div>
               {turnRelayCheckPending && <p className="field-hint" role="status" aria-live="polite">正在测试本机 TURN 中继连通性…</p>}
               {turnRelayResultMessage && <p className="field-hint" role={turnRelayCheckResult?.status === "passed" ? "status" : "alert"} aria-live={turnRelayCheckResult?.status === "passed" ? "polite" : "assertive"}>{turnRelayResultMessage}</p>}
               <p className="field-hint">测试只在你点击后创建短时本机中继连接，会产生少量 TURN 流量。结果仅验证本机本次中继路径，不代表第二台设备或公网已验证。</p>
