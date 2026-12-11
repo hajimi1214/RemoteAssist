@@ -16,13 +16,15 @@ Extract the ZIP to a directory where you want the deployment files and database 
 
 Choose **Configure** to enter the public DNS hostname and TURN IPv4 address and create `deploy\.env`. The entry point will not read or overwrite an existing `.env`; review and edit the generated settings before continuing. The initializer validates address formats and creates distinct secrets, but it does not query DNS, open network ports, or prove that the host is reachable.
 
-The menu offers **Configure**, **Validate**, **Start**, **Status**, **Logs**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
+The menu offers **Configure**, **Validate**, **Start**, **Start selected services**, **Status**, **Logs**, **Restart signaling**, **Upgrade signaling**, and **Stop**. It defaults to `deploy\.env` and `deploy\docker-compose.yml`. To use another deployment, pass both paths; every menu action will use them:
 
 ```powershell
 .\scripts\manage-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
 ```
 
 On Windows, **Validate** checks that `.env` is restricted to the current user before calling Docker Compose. **Start** revalidates configuration, orders database initialization and migrations, then waits for container health checks; use it after Docker Desktop reports a running Engine. A healthy container reports service health only. It does not prove that another computer can sign in, establish a P2P path, allocate a TURN relay, or send media.
+
+Choose **Start selected services** when you only need to start part of an existing deployment. Enter one or more comma-separated names: `postgres`, `signaling`, `coturn`, or `caddy` (for example, `signaling, caddy`). The helper starts only existing containers; stopped containers count as existing. It checks that every selected service has a container before starting anything. If one is missing or its status cannot be checked, it reports the problem and starts none; use **Start** to create and initialize a first deployment. Selected-service start does not create containers, build images, or run migrations.
 
 **Status** also offers an optional HTTPS health URL, such as `https://assist.example.com/healthz`. Leave it empty to inspect containers only. Once DNS and the certificate are ready, enter the URL to include a request with normal TLS certificate validation. For repeated use, pass `-HealthCheckUrl` when opening the menu or running `-Action Status`.
 

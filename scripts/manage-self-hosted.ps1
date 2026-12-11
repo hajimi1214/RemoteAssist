@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "Status", "Logs", "Restart", "Upgrade", "Stop")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Logs", "Restart", "Upgrade", "Stop")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -71,6 +71,28 @@ function Invoke-ManageAction([string]$SelectedAction) {
     "Start" {
       Invoke-ManageSelfHostedScript "start-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
+    "StartSelected" {
+      $serviceInput = Read-ManageInput "Services to start (comma-separated: postgres, signaling, coturn, caddy)"
+      $services = @($serviceInput -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() })
+      $allowedServices = @("postgres", "signaling", "coturn", "caddy")
+      $seenServices = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+      $validServiceList = $services.Count -gt 0
+      foreach ($serviceName in $services) {
+        if ([string]::IsNullOrWhiteSpace($serviceName) -or $serviceName -notin $allowedServices -or !$seenServices.Add($serviceName)) {
+          $validServiceList = $false
+          break
+        }
+      }
+      if (!$validServiceList) {
+        Write-Host "Invalid service list. Enter one or more supported service names once; no services were started."
+        return
+      }
+      Invoke-ManageSelfHostedScript "start-selected-self-hosted" @{
+        EnvFile = $EnvFile
+        ComposeFile = $ComposeFile
+        Service = $services
+      }
+    }
     "Status" {
       $selectedHealthCheckUrl = $HealthCheckUrl
       if ($Action -eq "Menu" -and [string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) {
@@ -136,6 +158,7 @@ while ($true) {
   Write-Host "6. Stop"
   Write-Host "7. Restart signaling"
   Write-Host "8. Upgrade signaling"
+  Write-Host "9. Start selected services"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -147,7 +170,8 @@ while ($true) {
     "6" { Invoke-ManageAction "Stop" }
     "7" { Invoke-ManageAction "Restart" }
     "8" { Invoke-ManageAction "Upgrade" }
+    "9" { Invoke-ManageAction "StartSelected" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 8." }
+    default { Write-Host "Choose a number from 0 through 9." }
   }
 }

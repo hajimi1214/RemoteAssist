@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -64,6 +64,32 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
+
+  if ($StartSelectedOnly) {
+    $selected = Invoke-ManageFixture @("9", " Signaling, caddy ", "0")
+    Assert-ManageFixture ($null -eq $selected.Failure) "Selected-service start failed unexpectedly: $($selected.Failure.Exception.Message)"
+    Assert-ManageFixture ($selected.Calls.Count -eq 1 -and $selected.Calls[0].script -ceq "start-selected-self-hosted") "Selected-service menu action did not delegate exactly once to the existing start command."
+    Assert-ManageFixture ($selected.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $selected.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Selected-service start did not preserve the selected deployment paths."
+    Assert-ManageFixture ((@($selected.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy") "Selected-service start did not trim and normalize the requested services."
+    Assert-ManageFixture ($selected.RemainingResponses -eq 0) "Selected-service start did not consume the menu selection, service list, and exit selection."
+    Write-Host "PASS menu selection delegates one normalized service list with the selected deployment paths"
+
+    foreach ($case in @(
+      @{ Name = "empty service list"; Input = "" },
+      @{ Name = "duplicate service"; Input = "signaling, SIGNALING" },
+      @{ Name = "unsupported service"; Input = "postgres, unknown" }
+    )) {
+      $invalid = Invoke-ManageFixture @("9", $case.Input, "0")
+      Assert-ManageFixture ($null -eq $invalid.Failure) "$($case.Name) should be rejected without invoking a command."
+      Assert-ManageFixture ($invalid.Calls.Count -eq 0) "$($case.Name) invoked a service-start command."
+      Assert-ManageFixture ($invalid.RemainingResponses -eq 0) "$($case.Name) unexpectedly prompted for more input."
+      $invalidText = [string]::Join("`n", [string[]]@($invalid.Output | ForEach-Object { [string]$_ }))
+      Assert-ManageFixture ($invalidText -match "(?i)invalid service list" -and $invalidText -match "(?i)no services were started") "$($case.Name) did not explain the rejection safely."
+      Write-Host "PASS $($case.Name) is rejected before command invocation"
+    }
+    Write-Host "PASS selected-service menu fixture"
+    return
+  }
 
   if (!$HttpsStatusOnly -and !$RestartOnly -and !$UpgradeOnly) {
   # Configure is delegated with the entered inputs and the same deployment paths.
