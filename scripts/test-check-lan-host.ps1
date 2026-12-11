@@ -229,6 +229,7 @@ try {
   $jsonSuccess = Invoke-LanDiagnostic $jsonSuccessMock @{ HttpsPort = 8443; DownloadPort = 8090; Json = $true }
   $jsonSuccessDocument = Convert-LanJsonResult $jsonSuccess "Successful JSON diagnostic"
   Assert-LanFixture ($null -eq $jsonSuccess.Failure -and $jsonSuccessDocument.status -ceq "OK" -and $jsonSuccessDocument.healthy -eq $true) "A healthy local observation did not return status OK JSON. Output=$($jsonSuccess.Output); failure=$($jsonSuccess.Failure)"
+  Assert-LanFixture ($jsonSuccessDocument.nextStep -ceq "Run check-lan-peer.ps1 from a second device; this local report does not prove LAN reachability.") "Healthy JSON did not direct the user to verify reachability from a second device."
   Assert-LanFixture ($jsonSuccessDocument.httpsPort -eq 8443 -and $jsonSuccessDocument.downloadPort -eq 8090 -and $jsonSuccessDocument.remoteReachabilityVerified -eq $false) "JSON omitted selected ports or implied remote reachability was verified. Output=$($jsonSuccess.Output)"
   Assert-LanFixture ($jsonSuccessDocument.networkProfiles.Count -eq 1 -and $jsonSuccessDocument.networkProfiles[0].interfaceAlias -ceq "Wi-Fi" -and $jsonSuccessDocument.firewallProfiles.Count -eq 1 -and $jsonSuccessDocument.firewallProfiles[0].defaultInboundAction -ceq "Block") "JSON omitted the active network or firewall profile observations. Output=$($jsonSuccess.Output)"
   Assert-LanFixture ($jsonSuccessDocument.listeners.Count -eq 2 -and $jsonSuccessDocument.listeners[0].endpoints[0].localAddress -ceq "192.168.50.10" -and $jsonSuccessDocument.listeners[1].endpoints[0].processName -ceq "python") "JSON omitted listener endpoints or owning processes. Output=$($jsonSuccess.Output)"
@@ -292,6 +293,7 @@ try {
   $jsonLoopback = Invoke-LanDiagnostic $jsonLoopbackMock @{ HttpsPort = 8443; Json = $true }
   $jsonLoopbackDocument = Convert-LanJsonResult $jsonLoopback "Loopback-only JSON diagnostic"
   Assert-LanFixture ($jsonLoopbackDocument.status -ceq "WARNING" -and $jsonLoopbackDocument.listeners[0].loopbackOnly -eq $true -and @($jsonLoopbackDocument.warnings | Where-Object { $_ -match "only on loopback" }).Count -eq 1 -and $jsonLoopbackDocument.remoteReachabilityVerified -eq $false) "JSON did not report the HTTPS loopback-only warning while keeping remote reachability unverified. Output=$($jsonLoopback.Output)"
+  Assert-LanFixture ($jsonLoopbackDocument.nextStep -ceq "Bind HTTPS signaling to the selected LAN interface or 0.0.0.0.") "Loopback-only JSON did not advise binding HTTPS signaling to a LAN interface."
   Assert-NoLanWrites $jsonLoopback.Calls
   Write-Host "PASS -Json warns when HTTPS signaling listens only on loopback"
 
@@ -307,6 +309,7 @@ try {
   $jsonMissing = Invoke-LanDiagnostic $jsonMissingMock @{ HttpsPort = 8443; DownloadPort = 8090; Json = $true }
   $jsonMissingDocument = Convert-LanJsonResult $jsonMissing "Missing-listener JSON diagnostic"
   Assert-LanFixture ($jsonMissingDocument.status -ceq "WARNING" -and $jsonMissingDocument.listeners.Count -eq 2 -and !$jsonMissingDocument.listeners[0].listening -and !$jsonMissingDocument.listeners[1].listening -and $jsonMissingDocument.warnings.Count -ge 2) "JSON did not mark missing listeners as warnings. Output=$($jsonMissing.Output)"
+  Assert-LanFixture ($jsonMissingDocument.nextStep -ceq "Start the service and confirm it listens on the selected TCP port.") "Missing-listener JSON did not advise checking the service and selected port."
   Assert-NoLanWrites $jsonMissing.Calls
   Write-Host "PASS -Json warns when selected TCP listeners are missing"
 
@@ -332,6 +335,7 @@ try {
   $jsonFailure = Invoke-LanDiagnostic $jsonFailureMock @{ HttpsPort = 8443; Json = $true }
   $jsonFailureDocument = Convert-LanJsonResult $jsonFailure "Failed JSON diagnostic"
   Assert-LanFixture ($null -ne $jsonFailure.Failure -and $jsonFailureDocument.status -ceq "ERROR" -and $jsonFailureDocument.healthy -eq $false -and $jsonFailureDocument.remoteReachabilityVerified -eq $false) "A failed query did not return an ERROR JSON result and nonzero invocation. Output=$($jsonFailure.Output); failure=$($jsonFailure.Failure)"
+  Assert-LanFixture ($jsonFailureDocument.nextStep -ceq "Check that local network and firewall diagnostics are available, then retry; no system changes are made.") "JSON query failure did not return its fixed read-only hint."
   Assert-LanFixture ($jsonFailureDocument.error -match "active network profiles" -and $jsonFailure.Output -notmatch "synthetic network profile query failure" -and $jsonFailure.Failure -notmatch "synthetic network profile query failure") "JSON query failure leaked a raw exception or omitted the stable failure category. Output=$($jsonFailure.Output); failure=$($jsonFailure.Failure)"
   Assert-NoLanWrites $jsonFailure.Calls
   Write-Host "PASS -Json query failure returns ERROR/nonzero without raw exception details"

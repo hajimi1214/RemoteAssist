@@ -46,6 +46,19 @@ function Get-TcpProtocolNote {
   return "TCP applicability unconfirmed"
 }
 
+function Get-LanHostNextStep([string[]]$Warnings) {
+  if (@($Warnings | Where-Object { $_ -like "No TCP listener was found for *" }).Count) {
+    return "Start the service and confirm it listens on the selected TCP port."
+  }
+  if ($Warnings -contains "HTTPS signaling listens only on loopback; another LAN device cannot reach this listener.") {
+    return "Bind HTTPS signaling to the selected LAN interface or 0.0.0.0."
+  }
+  if (!$Warnings.Count) {
+    return "Run check-lan-peer.ps1 from a second device; this local report does not prove LAN reachability."
+  }
+  return "Review the local network and firewall findings, then verify reachability from a second device; this report makes no changes."
+}
+
 function Get-FirewallRuleProfileMatch {
   param(
     [object]$RuleProfile,
@@ -217,6 +230,7 @@ if ($Json) {
     listeners = @($listenerRows)
     firewallRules = @($ruleRows)
     warnings = @($warnings)
+    nextStep = Get-LanHostNextStep -Warnings $warnings
     remoteReachabilityVerified = $false
   }
   $diagnosticStage = "result serialization"
@@ -304,6 +318,7 @@ Write-Output "This report reflects this computer only; verify actual LAN reachab
     remoteReachabilityVerified = $false
     warnings = @()
     error = "Could not read $diagnosticStage."
+    nextStep = "Check that local network and firewall diagnostics are available, then retry; no system changes are made."
   }
   Write-Output (ConvertTo-Json -InputObject $errorResult -Depth 4 -Compress)
   throw "LAN host JSON diagnostics failed during $diagnosticStage."

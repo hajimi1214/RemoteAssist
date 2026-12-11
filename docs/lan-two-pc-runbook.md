@@ -238,7 +238,7 @@ pwsh -NoProfile -File scripts/check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $
   ConvertFrom-Json | Format-List
 ```
 
-The JSON includes the selected ports, active network/firewall profiles, listener endpoints and matching enabled inbound-rule summaries. `status` is `OK` or `WARNING` when queries complete; no listener or loopback-only HTTPS adds a warning. A query failure emits an `ERROR` JSON object and exits nonzero. `remoteReachabilityVerified` is always `false`: this script only observes the local computer and never changes firewall rules or services. Test actual access from the second PC separately. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
+The JSON includes the selected ports, active network/firewall profiles, listener endpoints and matching enabled inbound-rule summaries. `status` is `OK` or `WARNING` when queries complete; no listener or loopback-only HTTPS adds a warning. The fixed `nextStep` hint advises starting the service and checking the selected port when no listener is found, binding HTTPS signaling to the selected LAN interface or `0.0.0.0` when it is loopback-only, and running `check-lan-peer.ps1` from a second device when local checks pass. Query failures emit an `ERROR` JSON object, exit nonzero, and include a fixed read-only retry hint. `remoteReachabilityVerified` is always `false`: this script only observes the local computer and never changes firewall rules or services. Test actual access from the second PC separately. The commands below remain available for inspecting the disposable HTTP test port 8080 or drilling into the returned Windows state:
 
 ```powershell
 # 8080 is only for the disposable insecure-HTTP test route below.
