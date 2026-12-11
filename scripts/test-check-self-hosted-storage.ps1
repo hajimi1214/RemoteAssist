@@ -25,23 +25,22 @@ function Assert-StorageFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
 }
 
-function Get-StorageJson([string]$Text, [string]$CaseName, [switch]$ExpectSpaceFields) {
+function Get-StorageJson([string]$Text, [string]$CaseName, [switch]$ExpectSpaceFields, [switch]$ExpectPercentFields) {
   try {
     $document = ConvertFrom-Json -InputObject $Text -ErrorAction Stop
   } catch {
     throw "${CaseName}: checker did not emit one valid JSON document: $Text"
   }
   $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
-  $expectedProperties = if ($ExpectSpaceFields) {
-    "availableSpaceBytes,error,healthy,minimumAvailableSpaceBytes,mountReadOnly,status,storageType,volumeName"
-  } else {
-    "error,healthy,mountReadOnly,status,storageType,volumeName"
-  }
-  Assert-StorageFixture (($properties -join ",") -ceq $expectedProperties) "${CaseName}: unexpected JSON fields."
+  $expected = @("error", "healthy", "mountReadOnly", "status", "storageType", "volumeName")
+  if ($ExpectSpaceFields) { $expected += @("availableSpaceBytes", "minimumAvailableSpaceBytes") }
+  if ($ExpectPercentFields) { $expected += @("availableSpacePercent", "minimumAvailableSpacePercent") }
+  $expectedProperties = @($expected | Sort-Object)
+  Assert-StorageFixture (($properties -join ",") -ceq ($expectedProperties -join ",")) "${CaseName}: unexpected JSON fields."
   return $document
 }
 
-function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage, [switch]$RequireWritableStorage, [long]$MinimumAvailableSpaceBytes = 0) {
+function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch]$UseExecutableDocker, [int]$ProcessTimeoutMilliseconds = 15000, [switch]$RequirePersistentStorage, [switch]$RequireWritableStorage, [long]$MinimumAvailableSpaceBytes = 0, [int]$MinimumAvailableSpacePercent = 0) {
   if (Test-Path -LiteralPath $callLog) { Remove-Item -LiteralPath $callLog -Force }
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
@@ -54,6 +53,7 @@ function Invoke-StorageCase([string]$CaseName, [int]$TimeoutSeconds = 0, [switch
   if ($RequirePersistentStorage) { $startInfo.Arguments += " -RequirePersistentStorage" }
   if ($RequireWritableStorage) { $startInfo.Arguments += " -RequireWritableStorage" }
   if ($MinimumAvailableSpaceBytes -ne 0) { $startInfo.Arguments += " -MinimumAvailableSpaceBytes $MinimumAvailableSpaceBytes" }
+  if ($PSBoundParameters.ContainsKey("MinimumAvailableSpacePercent")) { $startInfo.Arguments += " -MinimumAvailableSpacePercent $MinimumAvailableSpacePercent" }
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -254,26 +254,54 @@ internal static class FakeStorageDocker {
     $script:passCount++
     Write-Host "PASS space-negative: invalid threshold fails before Docker and preserves default JSON schema"
 
+    foreach ($invalidPercent in @(-1, 101)) {
+      $invalidPercentResult = Invoke-StorageCase "space-percent-invalid-$invalidPercent" -MinimumAvailableSpacePercent $invalidPercent
+      Assert-StorageFixture (!$invalidPercentResult.TimedOut) "Invalid percentage ${invalidPercent}: checker exceeded its 15-second bound."
+      Assert-StorageFixture ([string]::IsNullOrEmpty($invalidPercentResult.Stderr)) "Invalid percentage ${invalidPercent}: unexpected stderr: $($invalidPercentResult.Stderr)"
+      Assert-StorageFixture ($invalidPercentResult.ExitCode -eq 1) "Invalid percentage ${invalidPercent}: expected nonzero exit, got $($invalidPercentResult.ExitCode); $($invalidPercentResult.Stdout)"
+      $invalidPercentDocument = Get-StorageJson $invalidPercentResult.Stdout "invalid percentage $invalidPercent"
+      Assert-StorageFixture ($invalidPercentDocument.status -ceq "ERROR" -and $invalidPercentDocument.healthy -eq $false -and
+        $invalidPercentDocument.error -ceq "invalid_minimum_available_space_percent") "Invalid percentage ${invalidPercent}: did not use the fixed error."
+      Assert-StorageFixture (!(Test-Path -LiteralPath $callLog)) "Invalid percentage ${invalidPercent}: invoked Docker before rejection."
+      $script:passCount++
+      Write-Host "PASS invalid percentage ${invalidPercent}: fixed error before Docker and default JSON schema"
+    }
+
     $spaceCases = @(
-      @{ Name = "space-default"; Minimum = [long]0; ExpectQuery = $false; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
-      @{ Name = "space-enough"; Minimum = [long]51200000; ExpectQuery = $true; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
-      @{ Name = "space-low"; Minimum = [long]51200001; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_below_minimum" },
-      @{ Name = "space-malformed"; Minimum = [long]1; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_output_invalid" }
+      @{ Name = "space-default"; Minimum = [long]0; ExpectBytes = $false; ExpectPercent = $false; ExpectQuery = $false; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-enough"; Minimum = [long]51200000; ExpectBytes = $true; ExpectPercent = $false; ExpectQuery = $true; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-low"; Minimum = [long]51200001; ExpectBytes = $true; ExpectPercent = $false; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_below_minimum" },
+      @{ Name = "space-malformed"; Minimum = [long]1; ExpectBytes = $true; ExpectPercent = $false; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_output_invalid" },
+      @{ Name = "space-percent-disabled"; Minimum = [long]0; MinimumPercent = 0; ExpectBytes = $false; ExpectPercent = $false; ExpectQuery = $false; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-percent-equal"; Minimum = [long]0; MinimumPercent = 50; ExpectBytes = $false; ExpectPercent = $true; ExpectQuery = $true; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-percent-low"; Minimum = [long]0; MinimumPercent = 51; ExpectBytes = $false; ExpectPercent = $true; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_below_minimum" },
+      @{ Name = "space-both-equal"; Minimum = [long]51200000; MinimumPercent = 50; ExpectBytes = $true; ExpectPercent = $true; ExpectQuery = $true; ExitCode = 0; Status = "INSPECTED"; Healthy = $true; Error = $null },
+      @{ Name = "space-both-percent-low"; Minimum = [long]51200000; MinimumPercent = 51; ExpectBytes = $true; ExpectPercent = $true; ExpectQuery = $true; ExitCode = 1; Status = "ERROR"; Healthy = $false; Error = "postgres_data_space_below_minimum" }
     )
     foreach ($case in $spaceCases) {
-      $result = Invoke-StorageCase $case.Name -MinimumAvailableSpaceBytes $case.Minimum
+      $caseParameters = @{ MinimumAvailableSpaceBytes = $case.Minimum }
+      if ($case.ContainsKey("MinimumPercent")) { $caseParameters.MinimumAvailableSpacePercent = $case.MinimumPercent }
+      $result = Invoke-StorageCase $case.Name @caseParameters
       Assert-StorageFixture (!$result.TimedOut) "$($case.Name): checker exceeded its 15-second bound."
       Assert-StorageFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($case.Name): unexpected stderr: $($result.Stderr)"
       Assert-StorageFixture ($result.ExitCode -eq $case.ExitCode) "$($case.Name): expected exit $($case.ExitCode), got $($result.ExitCode); $($result.Stdout)"
-      $document = Get-StorageJson $result.Stdout $case.Name -ExpectSpaceFields:([bool]$case.ExpectQuery)
+      $document = Get-StorageJson $result.Stdout $case.Name -ExpectSpaceFields:([bool]$case.ExpectBytes) -ExpectPercentFields:([bool]$case.ExpectPercent)
       Assert-StorageFixture ($document.status -ceq $case.Status -and $document.healthy -eq $case.Healthy -and $document.error -ceq $case.Error) "$($case.Name): unexpected status fields: $($result.Stdout)"
       if ($case.ExpectQuery) {
-        Assert-StorageFixture ($document.availableSpaceBytes -eq $(if ($case.Name -eq "space-malformed") { $null } else { 51200000 }) -and
-          $document.minimumAvailableSpaceBytes -eq $case.Minimum) "$($case.Name): available-space fields mismatch: $($result.Stdout)"
+        if ($case.ExpectBytes) {
+          Assert-StorageFixture ($document.availableSpaceBytes -eq $(if ($case.Name -eq "space-malformed") { $null } else { 51200000 }) -and
+            $document.minimumAvailableSpaceBytes -eq $case.Minimum) "$($case.Name): available-space fields mismatch: $($result.Stdout)"
+        }
+        if ($case.ExpectPercent) {
+          Assert-StorageFixture ($document.availableSpacePercent -eq 50 -and
+            $document.minimumAvailableSpacePercent -eq $case.MinimumPercent) "$($case.Name): available-space percentage fields mismatch: $($result.Stdout)"
+        }
         Assert-StorageFixture ($result.Stdout -notmatch "PRIVATE-DISK-PATH|/var/lib/postgresql/data|/dev/fake") "$($case.Name): raw Docker output or path leaked into JSON."
       } else {
         Assert-StorageFixture ($null -eq $document.PSObject.Properties["availableSpaceBytes"] -and
-          $null -eq $document.PSObject.Properties["minimumAvailableSpaceBytes"]) "Default mode unexpectedly added space fields."
+          $null -eq $document.PSObject.Properties["minimumAvailableSpaceBytes"] -and
+          $null -eq $document.PSObject.Properties["availableSpacePercent"] -and
+          $null -eq $document.PSObject.Properties["minimumAvailableSpacePercent"]) "Default mode unexpectedly added space fields."
       }
       Assert-StorageSpaceCalls $case.Name ([bool]$case.ExpectQuery)
       $script:passCount++

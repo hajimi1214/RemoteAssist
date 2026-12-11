@@ -7,7 +7,8 @@ param(
   [int]$QueryTimeoutSeconds = 15,
   [switch]$RequirePersistentStorage,
   [switch]$RequireWritableStorage,
-  [long]$MinimumAvailableSpaceBytes = 0
+  [long]$MinimumAvailableSpaceBytes = 0,
+  [int]$MinimumAvailableSpacePercent = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +25,8 @@ function Write-StorageResult(
   [object]$MountReadOnly,
   [object]$ErrorCode,
   [int]$ExitCode = 0,
-  [object]$AvailableSpaceBytes = $null
+  [object]$AvailableSpaceBytes = $null,
+  [object]$AvailableSpacePercent = $null
 ) {
   $result = [ordered]@{
     status = $Status
@@ -34,18 +36,30 @@ function Write-StorageResult(
     mountReadOnly = $MountReadOnly
     error = $ErrorCode
   }
-  if ($minimumSpaceCheckEnabled) {
+  if ($minimumSpaceBytesCheckEnabled) {
     $result.availableSpaceBytes = $AvailableSpaceBytes
     $result.minimumAvailableSpaceBytes = $MinimumAvailableSpaceBytes
+  }
+  if ($minimumSpacePercentCheckEnabled) {
+    $result.availableSpacePercent = $AvailableSpacePercent
+    $result.minimumAvailableSpacePercent = $MinimumAvailableSpacePercent
   }
   $result | ConvertTo-Json -Depth 3 -Compress | Write-Output
   if ($ExitCode -ne 0) { exit $ExitCode }
 }
 
-$minimumSpaceCheckEnabled = $MinimumAvailableSpaceBytes -gt 0
+$minimumSpaceBytesCheckEnabled = $false
+$minimumSpacePercentCheckEnabled = $false
+$spaceQueryEnabled = $false
+if ($MinimumAvailableSpacePercent -lt 0 -or $MinimumAvailableSpacePercent -gt 100) {
+  Write-StorageResult "ERROR" $false $null $null $null "invalid_minimum_available_space_percent" 1
+}
 if ($MinimumAvailableSpaceBytes -lt 0) {
   Write-StorageResult "ERROR" $false $null $null $null "invalid_minimum_available_space" 1
 }
+$minimumSpacePercentCheckEnabled = $MinimumAvailableSpacePercent -gt 0
+$minimumSpaceBytesCheckEnabled = $MinimumAvailableSpaceBytes -gt 0
+$spaceQueryEnabled = $minimumSpaceBytesCheckEnabled -or $minimumSpacePercentCheckEnabled
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -150,14 +164,14 @@ if ([string]::IsNullOrWhiteSpace($inspectOutput) -or $inspectOutput.TrimStart()[
   Write-StorageResult "ERROR" $false $null $null $null "container_inspect_invalid_json" 1
 }
 try {
-  $mounts = @(ConvertFrom-Json -InputObject $inspectOutput -ErrorAction Stop)
+  $mounts = ConvertFrom-Json -InputObject $inspectOutput -ErrorAction Stop
 } catch {
   Write-StorageResult "ERROR" $false $null $null $null "container_inspect_invalid_json" 1
 }
 
 $dataMounts = @($mounts | Where-Object {
   $destinationProperty = $_.PSObject.Properties["Destination"]
-  $destinationProperty -and [string]$destinationProperty.Value -ceq "/var/lib/postgresql/data"
+  $destinationProperty -and ([string]$destinationProperty.Value) -ceq "/var/lib/postgresql/data"
 })
 if ($dataMounts.Count -eq 0) {
   Write-StorageResult "ERROR" $false $null $null $null "postgres_data_mount_missing" 1
@@ -196,7 +210,8 @@ if ($RequireWritableStorage -and !$readWriteProperty.Value) {
 }
 
 $availableSpaceBytes = $null
-if ($minimumSpaceCheckEnabled) {
+$availableSpacePercent = $null
+if ($spaceQueryEnabled) {
   $remainingMilliseconds = Get-StorageQueryBudget
   if ($remainingMilliseconds -le 0) {
     Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_query_timeout" 1
@@ -218,17 +233,29 @@ if ($minimumSpaceCheckEnabled) {
     Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_output_invalid" 1
   }
   $spaceFields = @($spaceLines[1].Trim() -split '\s+')
+  $totalBlocks = [long]0
   $availableBlocks = [long]0
+  $totalBlocksValid = $false
+  $availableBlocksValid = $false
+  if ($spaceFields.Count -ge 6) {
+    $totalBlocksValid = [long]::TryParse([string]$spaceFields[1], [System.Globalization.NumberStyles]::None,
+      [System.Globalization.CultureInfo]::InvariantCulture, [ref]$totalBlocks)
+    $availableBlocksValid = [long]::TryParse([string]$spaceFields[3], [System.Globalization.NumberStyles]::None,
+      [System.Globalization.CultureInfo]::InvariantCulture, [ref]$availableBlocks)
+  }
   if ($spaceFields.Count -lt 6 -or $spaceFields[-1] -cne "/var/lib/postgresql/data" -or
-      ![long]::TryParse([string]$spaceFields[3], [System.Globalization.NumberStyles]::None,
-        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$availableBlocks) -or
-      $availableBlocks -lt 0 -or $availableBlocks -gt ([long]::MaxValue / 1024)) {
+      !$totalBlocksValid -or $totalBlocks -le 0 -or $totalBlocks -gt ([long]::MaxValue / 1024) -or
+      !$availableBlocksValid -or $availableBlocks -lt 0 -or $availableBlocks -gt $totalBlocks -or
+      $availableBlocks -gt ([long]::MaxValue / 1024)) {
     Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_output_invalid" 1
   }
   $availableSpaceBytes = $availableBlocks * 1024
-  if ($availableSpaceBytes -lt $MinimumAvailableSpaceBytes) {
-    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_below_minimum" 1 $availableSpaceBytes
+  $availableSpacePercentUnrounded = ([double]$availableBlocks / [double]$totalBlocks) * 100.0
+  $availableSpacePercent = [Math]::Round($availableSpacePercentUnrounded, 2)
+  if (($MinimumAvailableSpaceBytes -gt 0 -and $availableSpaceBytes -lt $MinimumAvailableSpaceBytes) -or
+      ($minimumSpacePercentCheckEnabled -and $availableSpacePercentUnrounded -lt $MinimumAvailableSpacePercent)) {
+    Write-StorageResult "ERROR" $false $storageType $volumeName ([bool]!$readWriteProperty.Value) "postgres_data_space_below_minimum" 1 $availableSpaceBytes $availableSpacePercent
   }
 }
 
-Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null 0 $availableSpaceBytes
+Write-StorageResult "INSPECTED" $true $storageType $volumeName ([bool]!$readWriteProperty.Value) $null 0 $availableSpaceBytes $availableSpacePercent

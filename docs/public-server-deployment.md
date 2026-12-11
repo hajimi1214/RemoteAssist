@@ -438,13 +438,14 @@ Use `-RequireWritableStorage` to fail when Docker reports the PostgreSQL data mo
 
 This checks Docker's mount metadata and returns `postgres_data_mount_read_only` with a nonzero exit; it does not attempt a filesystem or database write. It is independent of `-RequirePersistentStorage`, which only rejects `tmpfs`; pass both switches when both conditions matter.
 
-For monitoring, set `-MinimumAvailableSpaceBytes` to require a minimum amount of free space on the PostgreSQL data filesystem:
+For monitoring, set `-MinimumAvailableSpaceBytes` and/or `-MinimumAvailableSpacePercent` to require free space on the PostgreSQL data filesystem. The percentage threshold accepts an integer from 0 to 100; `0` disables that threshold:
 
 ```powershell
 .\scripts\check-self-hosted-storage.ps1 -MinimumAvailableSpaceBytes 10737418240
+.\scripts\check-self-hosted-storage.ps1 -MinimumAvailableSpacePercent 15
 ```
 
-When the threshold is positive, the read-only check runs `df -Pk /var/lib/postgresql/data` inside the already-running PostgreSQL container and reports `availableSpaceBytes` and `minimumAvailableSpaceBytes` in JSON. Less available space returns `ERROR` with `postgres_data_space_below_minimum` and a nonzero exit; query timeout, failure, or unrecognized output also fails with a fixed error. The Docker query shares the existing `-QueryTimeoutSeconds` budget. With the default threshold of `0`, no space query runs and the existing JSON fields and behavior are unchanged. This is a point-in-time filesystem reading and does not reserve space or predict future growth.
+When either threshold is positive, the read-only check runs `df -Pk /var/lib/postgresql/data` inside the already-running PostgreSQL container. It computes available-space percentage from the available and total 1024-byte block counts and rounds the reported percentage to two decimal places. JSON includes `availableSpaceBytes` and `minimumAvailableSpaceBytes` only when the byte threshold is enabled, and `availableSpacePercent` and `minimumAvailableSpacePercent` only when the percentage threshold is enabled; when both are enabled, both pairs are included. Each configured threshold must be met or the check returns `ERROR` with `postgres_data_space_below_minimum` and a nonzero exit. A query timeout, failure, or unrecognized output also fails with a fixed error. The Docker query shares the existing `-QueryTimeoutSeconds` budget. With both thresholds at `0`, no space query runs and the existing JSON fields and behavior are unchanged. This point-in-time filesystem reading does not reserve space or predict future growth.
 
 Docker queries share a 15-second budget by default. Use `-QueryTimeoutSeconds 30` to choose another query budget from 1 to 300 seconds; after timeout, process cleanup may take up to 2 additional seconds. A timeout returns a fixed JSON error and nonzero exit without starting later queries.
 
