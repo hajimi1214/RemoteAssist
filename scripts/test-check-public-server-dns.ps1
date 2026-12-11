@@ -1,3 +1,5 @@
+param([switch]$TtlOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -158,6 +160,69 @@ try {
     [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1" },
     [pscustomobject]@{ Type = "CNAME"; IPAddress = $null }
   )
+
+  if ($TtlOnly) {
+    $ttlRecords = @(
+      [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.10"; TTL = 120 },
+      [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.11"; TTL = 30 },
+      [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1"; TTL = 60 },
+      [pscustomobject]@{ Type = "CNAME"; IPAddress = $null; TTL = 1 }
+    )
+    $expectedTtlAddresses = @("203.0.113.10", "203.0.113.11", "2001:db8::1")
+
+    $minimumJson = Invoke-PublicDnsFixture -CaseName "minimum A/AAAA TTL" -ExpectedAddress $expectedTtlAddresses -Json -Records $ttlRecords
+    $minimumDocument = Assert-PublicDnsJson $minimumJson 0 "OK"
+    Assert-PublicDnsQuery $minimumJson "Minimum A/AAAA TTL"
+    $minimumTtlProperty = $minimumDocument.PSObject.Properties["minimumTtlSeconds"]
+    Assert-PublicDnsFixture ($null -ne $minimumTtlProperty -and $minimumTtlProperty.Value -eq 30) "JSON did not report the minimum valid A/AAAA TTL in seconds."
+    Assert-PublicDnsFixture ($minimumDocument.matchesExpected -eq $true) "Adding TTL reporting changed the canonical A/AAAA address match."
+    Assert-PublicDnsPass "JSON reports the minimum valid TTL across A and AAAA records from one query"
+
+    $minimumText = Invoke-PublicDnsFixture -CaseName "human-readable minimum TTL" -ExpectedAddress $expectedTtlAddresses -Records $ttlRecords
+    Assert-PublicDnsFixture ($minimumText.ExitCode -eq 0 -and !$minimumText.TimedOut) "Human-readable TTL output failed. stdout=$($minimumText.Stdout); stderr=$($minimumText.Stderr)"
+    Assert-PublicDnsQuery $minimumText "Human-readable minimum TTL"
+    Assert-PublicDnsFixture ($minimumText.Stdout -match '(?im)^.*ttl.*30.*$') "Human-readable output omitted the minimum 30-second TTL. stdout=$($minimumText.Stdout)"
+    Assert-PublicDnsFixture ($minimumText.Stdout -notmatch '\{' -and $minimumText.Stdout -notmatch '(?i)remoteReachabilityVerified') "Human-readable TTL output unexpectedly emitted JSON."
+    Assert-PublicDnsPass "text output includes the same minimum TTL without changing the match"
+
+    $zeroTtlRecords = @(
+      [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.10"; TTL = 0 },
+      [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1"; TTL = 45 }
+    )
+    $zeroTtl = Invoke-PublicDnsFixture -CaseName "zero TTL" -ExpectedAddress @("203.0.113.10", "2001:db8::1") -Json -Records $zeroTtlRecords
+    $zeroTtlDocument = Assert-PublicDnsJson $zeroTtl 0 "OK"
+    Assert-PublicDnsQuery $zeroTtl "Zero TTL"
+    $zeroTtlProperty = $zeroTtlDocument.PSObject.Properties["minimumTtlSeconds"]
+    Assert-PublicDnsFixture ($null -ne $zeroTtlProperty -and $zeroTtlProperty.Value -eq 0) "A valid zero-second TTL was not preserved."
+    Assert-PublicDnsPass "a valid zero-second TTL is reported rather than treated as missing"
+
+    $missingTtlRecords = @(
+      [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.10"; TTL = 300 },
+      [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1" }
+    )
+    $missingTtlJson = Invoke-PublicDnsFixture -CaseName "missing TTL" -ExpectedAddress @("203.0.113.10", "2001:db8::1") -Json -Records $missingTtlRecords
+    $missingTtlDocument = Assert-PublicDnsJson $missingTtlJson 0 "OK"
+    Assert-PublicDnsQuery $missingTtlJson "Missing TTL"
+    $missingTtlProperty = $missingTtlDocument.PSObject.Properties["minimumTtlSeconds"]
+    Assert-PublicDnsFixture ($null -ne $missingTtlProperty -and $null -eq $missingTtlProperty.Value -and $missingTtlDocument.matchesExpected -eq $true) "A missing TTL did not become unknown while preserving address status."
+    Assert-PublicDnsPass "a missing record TTL is unknown without changing successful address verification"
+
+    foreach ($invalidTtl in @(-1, "not-a-ttl", 1.5)) {
+      $invalidTtlRecords = @(
+        [pscustomobject]@{ Type = "A"; IPAddress = "203.0.113.10"; TTL = 90 },
+        [pscustomobject]@{ Type = "AAAA"; IPAddress = "2001:db8::1"; TTL = $invalidTtl }
+      )
+      $invalidTtlJson = Invoke-PublicDnsFixture -CaseName "invalid TTL $invalidTtl" -ExpectedAddress @("203.0.113.11") -Json -Records $invalidTtlRecords
+      $invalidTtlDocument = Assert-PublicDnsJson $invalidTtlJson 1 "MISMATCH" "address_mismatch"
+      Assert-PublicDnsQuery $invalidTtlJson "Invalid TTL $invalidTtl"
+      $invalidTtlProperty = $invalidTtlDocument.PSObject.Properties["minimumTtlSeconds"]
+      Assert-PublicDnsFixture ($null -ne $invalidTtlProperty -and $null -eq $invalidTtlProperty.Value -and $invalidTtlDocument.matchesExpected -eq $false) "Invalid TTL '$invalidTtl' changed address status or was not reported as unknown."
+    }
+    Assert-PublicDnsPass "negative, nonnumeric, and fractional TTL values are unknown without changing mismatch status"
+
+    Write-Host "PASS total: $script:passCount public DNS TTL checks"
+    return
+  }
 
   $matching = Invoke-PublicDnsFixture -CaseName "canonical A/AAAA match" -Domain "ASSIST.Example.test." -ExpectedAddress @("203.0.113.10", "2001:db8::1", "2001:0db8:0:0:0:0:0:1") -Json -Records $records
   $matchingDocument = Assert-PublicDnsJson $matching 0 "OK"

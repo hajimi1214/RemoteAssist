@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $script:publicDnsFailureCode = "dns_lookup_failed"
+$script:publicDnsMinimumTtlSeconds = $null
 
 function Stop-PublicDnsCheck([string]$Code, [string]$Message) {
   $script:publicDnsFailureCode = $Code
@@ -57,7 +58,7 @@ function ConvertTo-PublicIpAddress([string]$Value) {
   return $address.ToString().ToLowerInvariant()
 }
 
-function Write-PublicDnsError([string]$Code, [string]$Message, [string]$NormalizedDomain, [string[]]$NormalizedExpected) {
+function Write-PublicDnsError([string]$Code, [string]$Message, [string]$NormalizedDomain, [string[]]$NormalizedExpected, [object]$MinimumTtlSeconds = $null) {
   if ($Json) {
     $domainValue = if ([string]::IsNullOrEmpty($NormalizedDomain)) { $null } else { $NormalizedDomain }
     [ordered]@{
@@ -65,6 +66,7 @@ function Write-PublicDnsError([string]$Code, [string]$Message, [string]$Normaliz
       healthy = $false
       domain = $domainValue
       addresses = @()
+      minimumTtlSeconds = $MinimumTtlSeconds
       expectedAddresses = if ($NormalizedExpected.Count -gt 0) { @($NormalizedExpected) } else { $null }
       matchesExpected = $null
       dnsSnapshotOnly = $true
@@ -103,9 +105,21 @@ try {
   }
 
   $resolvedAddresses = @()
+  $dnsTtlValues = @()
+  $dnsTtlMetadataComplete = $true
   foreach ($record in $dnsRecords) {
     $recordType = [string]$record.Type
     if ($recordType -cnotin @("A", "AAAA")) { continue }
+    $ttlProperty = $record.PSObject.Properties["TTL"]
+    $recordTtl = [long]0
+    if (!$ttlProperty -or $null -eq $ttlProperty.Value -or
+        ![long]::TryParse([string]$ttlProperty.Value, [System.Globalization.NumberStyles]::Integer,
+          [System.Globalization.CultureInfo]::InvariantCulture, [ref]$recordTtl) -or
+        $recordTtl -lt 0 -or $recordTtl -gt [uint32]::MaxValue) {
+      $dnsTtlMetadataComplete = $false
+    } else {
+      $dnsTtlValues += $recordTtl
+    }
     $ipProperty = $record.PSObject.Properties["IPAddress"]
     if (!$ipProperty) { continue }
     $address = $null
@@ -117,6 +131,9 @@ try {
     $resolvedAddresses += $address.ToString().ToLowerInvariant()
   }
   $resolvedAddresses = @($resolvedAddresses | Sort-Object -Unique)
+  if ($dnsTtlMetadataComplete -and $dnsTtlValues.Count -gt 0) {
+    $script:publicDnsMinimumTtlSeconds = [long](($dnsTtlValues | Measure-Object -Minimum).Minimum)
+  }
   if (!$resolvedAddresses.Count) {
     Stop-PublicDnsCheck "no_a_aaaa_records" "The domain returned no A or AAAA addresses."
   }
@@ -141,6 +158,7 @@ try {
       healthy = ($status -eq "OK")
       domain = $normalizedDomain
       addresses = @($resolvedAddresses)
+      minimumTtlSeconds = $script:publicDnsMinimumTtlSeconds
       expectedAddresses = if ($ExpectedAddress.Count -gt 0) { @($normalizedExpected) } else { $null }
       matchesExpected = $matchesExpected
       dnsSnapshotOnly = $true
@@ -151,6 +169,8 @@ try {
     Write-Output "Public server DNS preflight (read-only snapshot)"
     Write-Output "Domain: $normalizedDomain"
     Write-Output ("A/AAAA addresses: {0}" -f ($resolvedAddresses -join ", "))
+    $minimumTtlText = if ($null -ne $script:publicDnsMinimumTtlSeconds) { "$($script:publicDnsMinimumTtlSeconds) seconds" } else { "unknown" }
+    Write-Output ("Minimum resolver TTL: {0}" -f $minimumTtlText)
     if ($ExpectedAddress.Count -gt 0) {
       Write-Output ("Expected addresses: {0}" -f ($normalizedExpected -join ", "))
       if ($matchesExpected) {
@@ -180,5 +200,5 @@ try {
     "address_mismatch" { "Resolved addresses do not match the expected set." }
     default { "The DNS preflight could not be completed." }
   }
-  Write-PublicDnsError $failureCode $failureMessage $normalizedDomain $normalizedExpected
+  Write-PublicDnsError $failureCode $failureMessage $normalizedDomain $normalizedExpected $script:publicDnsMinimumTtlSeconds
 }
