@@ -1,5 +1,40 @@
 # Public Server Deployment
 
+## End-to-end deployment workflow
+
+Run these commands from the repository root in PowerShell. This is the recommended path for a first deployment; for an existing deployment, keep its current `.env` and skip initialization. Complete the [Domain and TLS](#domain-and-tls) and [Ports](#ports) prerequisites before expecting public HTTPS or TURN access.
+
+```powershell
+$envFile = "deploy/.env"
+$composeFile = "deploy/docker-compose.yml"
+
+if (!(Test-Path -LiteralPath $envFile)) {
+  .\scripts\new-self-hosted-env.ps1 -OutputFile $envFile
+}
+.\scripts\verify-deploy-config.ps1 -EnvFile $envFile -ComposeFile $composeFile
+.\scripts\start-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
+.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json -RequireHealthy
+```
+
+The initializer refuses to overwrite an existing environment file and does not print generated secrets. Before validation, edit `$envFile` with a secure text editor and fill in the public domain and TURN values. `start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
+
+When a health check fails or returns `DEGRADED`, inspect status and then the relevant service logs; resource data is a separate read-only snapshot:
+
+```powershell
+.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json
+.\scripts\logs-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Service signaling -Since 30m -Tail 200
+.\scripts\report-self-hosted-resources.ps1 -EnvFile $envFile -ComposeFile $composeFile
+```
+
+After correcting the reported issue, rerun the healthy status check. To stop the deployment for maintenance, run this explicitly; stopping signaling interrupts active sessions, while PostgreSQL data volumes are preserved:
+
+```powershell
+.\scripts\stop-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile
+.\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json
+```
+
+Use the same `-EnvFile`, `-ComposeFile`, and, when applicable, `-ProjectName` values for every command when managing a non-default deployment. Do not use the first-start command as an upgrade procedure: when signaling is already running it stops before changing services; follow [Upgrade](#upgrade) instead.
+
 ## Environment Variables
 
 Use `deploy/.env.example` as the template. Replace the PostgreSQL bootstrap, migration and signaling role passwords and URLs, plus `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`, `JWT_SECRET`, `REFRESH_TOKEN_SECRET`, `TURN_REALM`, `TURN_EXTERNAL_IP`, `TURN_URLS`, and `TURN_SECRET` before deployment. Use distinct random passwords for the three PostgreSQL roles and distinct values of at least 32 characters for the token-signing and TURN secrets. Keep every `TRUSTED_PROXY_CIDRS` entry fully inside an RFC1918 IPv4 range or the IPv6 unique-local range (`fc00::/7`) actually used by your reverse proxy. The verifier and signaling startup reject public, link-local, broad, or mixed trusted-proxy ranges because those ranges control whether `X-Forwarded-For` can affect IP-based rate limits. Keep `APP_ORIGINS` limited to the installed desktop app origins.
@@ -82,7 +117,16 @@ The ICE configuration endpoint requires a valid access token. `STUN_URLS` is opt
 ## Start
 
 ```powershell
-.\scripts\new-self-hosted-env.ps1
+.\scripts\start-self-hosted.ps1
+```
+
+This is the normal startup entry point. It validates configuration, starts PostgreSQL, checks the database roles, builds signaling, runs migrations, then starts and waits for the services. Add `-HealthCheckUrl https://assist.example.com/healthz` after replacing the example host to also verify the public HTTPS endpoint.
+
+For the complete first-deployment command sequence and failure-diagnosis path, use the [end-to-end workflow](#end-to-end-deployment-workflow) above.
+
+For an intentional manual phase-by-phase startup only, the equivalent low-level Compose operations are:
+
+```powershell
 notepad deploy/.env
 .\scripts\verify-deploy-config.ps1
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --wait --wait-timeout 60 postgres
