@@ -2,12 +2,22 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$Archive,
-  [switch]$ThrowOnFailure
+  [switch]$ThrowOnFailure,
+  [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
 
 function Stop-BackupVerification([string]$Category, [string]$Message) {
+  if ($Json) {
+    [ordered]@{
+      status = "ERROR"
+      valid = $false
+      sha256 = $null
+      error = $Category
+    } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+    exit 1
+  }
   if ($ThrowOnFailure) {
     $failure = [System.InvalidOperationException]::new("$Category`: $Message")
     $failure.Data["BackupVerificationFailure"] = $true
@@ -126,6 +136,16 @@ if (!$checksumMatch.Success) {
 
 if (![string]::Equals($actualChecksum, $checksumMatch.Groups[1].Value, [System.StringComparison]::OrdinalIgnoreCase)) {
   Stop-BackupVerification "checksum_mismatch" "PostgreSQL backup archive does not match its SHA-256 sidecar."
+}
+
+if ($Json) {
+  [ordered]@{
+    status = "VERIFIED"
+    valid = $true
+    sha256 = $actualChecksum
+    error = $null
+  } | ConvertTo-Json -Depth 3 -Compress | Write-Output
+  return
 }
 
 Write-Output "PASS: PostgreSQL custom-archive signature and SHA-256 sidecar match. This checks file integrity only; it does not authenticate the backup source or prove that a full restore will succeed."

@@ -55,14 +55,15 @@ function Get-BackupVerifierFileState([string]$Path) {
   return ("file:{0}:{1}:{2}:{3}" -f $item.Name, $item.Length, $hash, $attributes)
 }
 
-function Invoke-BackupVerifierCase([string]$ArchivePath) {
+function Invoke-BackupVerifierCase([string]$ArchivePath, [switch]$Json) {
   $shellName = if ($PSVersionTable.PSEdition -eq "Desktop") { "powershell.exe" } else { "pwsh.exe" }
   $shellPath = Join-Path $PSHOME $shellName
   if (!(Test-Path -LiteralPath $shellPath -PathType Leaf)) { throw "Could not locate the current PowerShell executable." }
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
   $startInfo.FileName = $shellPath
-  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$fixtureScript`" -Archive `"$ArchivePath`""
+  $jsonArgument = if ($Json) { " -Json" } else { "" }
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$fixtureScript`" -Archive `"$ArchivePath`"$jsonArgument"
   $startInfo.UseShellExecute = $false
   $startInfo.CreateNoWindow = $true
   $startInfo.RedirectStandardOutput = $true
@@ -113,6 +114,38 @@ function Assert-BackupVerifierResult($Case, [string]$ExpectedCategory, [bool]$Ex
   Write-Host "PASS $($Case.Name): exit, fixed result, no Docker/.env access, and input bytes preserved"
 }
 
+function Assert-BackupVerifierJsonResult($Case, [string]$ExpectedCategory, [bool]$ExpectedPass, [string]$ExpectedHash = $null) {
+  $archiveBefore = Get-BackupVerifierFileState $Case.Archive
+  $sidecarBefore = Get-BackupVerifierFileState $Case.Sidecar
+  $result = Invoke-BackupVerifierCase $Case.Archive -Json
+  Assert-BackupVerifierFixture (!$result.TimedOut) "$($Case.Name) JSON: verifier exceeded its 15-second local bound."
+  Assert-BackupVerifierFixture ([string]::IsNullOrEmpty($result.Stderr)) "$($Case.Name) JSON: verifier wrote unexpected stderr: $($result.Stderr)"
+  Assert-BackupVerifierFixture ($null -ne $result.ExitCode -and (($result.ExitCode -eq 0) -eq $ExpectedPass)) "$($Case.Name) JSON: expected success=$ExpectedPass, exit=$($result.ExitCode), output=$($result.Stdout)"
+  Assert-BackupVerifierFixture (!(Test-Path -LiteralPath $dockerSentinel -PathType Leaf)) "$($Case.Name) JSON: verifier called the Docker sentinel."
+  Assert-BackupVerifierFixture ((Get-BackupVerifierFileState $Case.Archive) -ceq $archiveBefore) "$($Case.Name) JSON: verifier changed the archive."
+  Assert-BackupVerifierFixture ((Get-BackupVerifierFileState $Case.Sidecar) -ceq $sidecarBefore) "$($Case.Name) JSON: verifier changed or created the sidecar."
+
+  $document = $null
+  try { $document = ConvertFrom-Json -InputObject $result.Stdout -ErrorAction Stop }
+  catch { throw "$($Case.Name) JSON: output was not a single valid JSON document: $($result.Stdout)" }
+  $properties = @($document.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+  Assert-BackupVerifierFixture (($properties -join ",") -ceq "error,sha256,status,valid") "$($Case.Name) JSON: unexpected fields: $($properties -join ', ')."
+  Assert-BackupVerifierFixture (!$result.Stdout.Contains($environmentSentinel) -and
+    !$result.Stdout.Contains([System.IO.Path]::GetFileName($Case.Archive)) -and
+    !$result.Stdout.Contains("synthetic custom archive payload") -and
+    !$result.Stdout.Contains("Exception")) "$($Case.Name) JSON: output exposed a path, synthetic file content, environment marker, or raw exception."
+
+  if ($ExpectedPass) {
+    Assert-BackupVerifierFixture ($document.status -ceq "VERIFIED" -and $document.valid -eq $true -and
+      $document.sha256 -ceq $ExpectedHash -and $null -eq $document.error) "$($Case.Name) JSON: success fields did not match the verified archive hash."
+  } else {
+    Assert-BackupVerifierFixture ($document.status -ceq "ERROR" -and $document.valid -eq $false -and
+      $null -eq $document.sha256 -and $document.error -ceq $ExpectedCategory) "$($Case.Name) JSON: failure fields did not match fixed category '$ExpectedCategory'."
+  }
+  $script:passCount++
+  Write-Host "PASS $($Case.Name) JSON: schema, exit, fixed error, no sensitive output, and input bytes preserved"
+}
+
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureData, $fixtureDeploy, $fixtureBin -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
@@ -142,12 +175,15 @@ try {
   $validHash = (Get-FileHash -LiteralPath $validPath -Algorithm SHA256).Hash.ToLowerInvariant()
   $valid = New-BackupVerifierCase "valid" $validArchive ("  {0}`r`n" -f $validHash.ToUpperInvariant())
   Assert-BackupVerifierResult $valid "" $true
+  Assert-BackupVerifierJsonResult $valid "" $true $validHash
 
   $mismatch = New-BackupVerifierCase "mismatch" $validArchive (("0" * 64) + "`n")
   Assert-BackupVerifierResult $mismatch "checksum_mismatch" $false
+  Assert-BackupVerifierJsonResult $mismatch "checksum_mismatch" $false
 
   $missingSidecar = New-BackupVerifierCase "missing-sidecar" $validArchive "" -IncludeSidecar:$false
   Assert-BackupVerifierResult $missingSidecar "sidecar_missing" $false
+  Assert-BackupVerifierJsonResult $missingSidecar "sidecar_missing" $false
 
   $malformedSidecar = New-BackupVerifierCase "malformed-sidecar" $validArchive ("sha256: {0}`n" -f $validHash)
   Assert-BackupVerifierResult $malformedSidecar "sidecar_invalid_format" $false
