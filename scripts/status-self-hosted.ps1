@@ -8,6 +8,10 @@ param(
   [int]$QueryTimeoutSeconds = 15,
   [switch]$RequireHealthy,
   [switch]$IncludeUptime,
+  [switch]$IncludeBackupFreshness,
+  [string]$BackupDirectory = "",
+  [ValidateRange(1, 8760)]
+  [int]$BackupMaxAgeHours = 24,
   [switch]$Json
 )
 
@@ -17,6 +21,7 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 . (Join-Path $PSScriptRoot "self-hosted-health-endpoint.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
+$backupDirectorySpecified = $PSBoundParameters.ContainsKey("BackupDirectory")
 
 function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -438,6 +443,90 @@ if ($healthCheckUri) {
   if (!$healthEndpointHealthy) { $healthy = $false }
 }
 
+$backupFreshness = $null
+if ($IncludeBackupFreshness) {
+  $backupFreshness = [ordered]@{
+    status = "ERROR"
+    healthy = $false
+    lastBackupUtc = $null
+    backupAgeHours = $null
+    maxAgeHours = $BackupMaxAgeHours
+    validBackupCount = 0
+    rejectedBackupCount = $null
+    warning = $null
+    error = "backup_freshness_check_failed"
+  }
+  $previousBackupExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+  try {
+    $freshnessHelper = Join-Path $PSScriptRoot "check-postgres-backup-freshness.ps1"
+    $powerShellExecutable = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq "Core") { "pwsh.exe" } else { "powershell.exe" })
+    if (!(Test-Path -LiteralPath $powerShellExecutable -PathType Leaf)) { throw "PowerShell executable not found." }
+    $freshnessArguments = @("-NoLogo", "-NoProfile", "-NonInteractive", "-File", $freshnessHelper)
+    if ($backupDirectorySpecified) { $freshnessArguments += @("-BackupDirectory", $BackupDirectory) }
+    $freshnessArguments += @("-MaxAgeHours", [string]$BackupMaxAgeHours)
+    $freshnessProcess = Invoke-BoundedDockerStatus $powerShellExecutable $freshnessArguments ([int]$QueryTimeoutSeconds * 1000)
+    if ($freshnessProcess.TimedOut -or [int]$freshnessProcess.ExitCode -notin @(0, 1)) { throw "Backup freshness check failed." }
+    $freshnessOutput = [string]$freshnessProcess.Output
+    if ([string]::IsNullOrWhiteSpace($freshnessOutput)) { throw "Invalid backup freshness response." }
+    $freshness = ConvertFrom-Json -InputObject $freshnessOutput -ErrorAction Stop
+    if ($null -eq $freshness -or $freshness -isnot [System.Management.Automation.PSCustomObject]) { throw "Invalid backup freshness response." }
+    foreach ($field in @("status", "healthy", "lastBackupUtc", "backupAgeHours", "maxAgeHours", "validBackupCount", "rejectedBackupCount", "warning", "error")) {
+      if (!$freshness.PSObject.Properties[$field]) { throw "Invalid backup freshness response." }
+    }
+    $knownBackupErrors = @(
+      "invalid_max_age_hours", "invalid_backup_directory", "backup_directory_not_found", "backup_directory_unsafe",
+      "backup_directory_unreadable", "no_valid_backups", "future_backup_timestamp", "latest_backup_stale"
+    )
+    if ($freshness.status -cnotin @("HEALTHY", "STALE", "ERROR") -or $freshness.healthy -isnot [bool] -or
+        $freshness.healthy -ne ($freshness.status -ceq "HEALTHY") -or
+        ($null -ne $freshness.error -and $freshness.error -cnotin $knownBackupErrors) -or
+        ($null -ne $freshness.warning -and $freshness.warning -cne "backup_candidates_rejected")) {
+      throw "Invalid backup freshness response."
+    }
+    $lastBackupUtc = $null
+    if ($null -ne $freshness.lastBackupUtc) {
+      if ($freshness.lastBackupUtc -is [DateTime]) {
+        $timestamp = $freshness.lastBackupUtc.ToUniversalTime()
+      } else {
+        $timestamp = [DateTime]::MinValue
+        if (![DateTime]::TryParseExact([string]$freshness.lastBackupUtc, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture,
+            ([Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal), [ref]$timestamp)) {
+          throw "Invalid backup freshness response."
+        }
+      }
+      $lastBackupUtc = $timestamp.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $backupAgeHours = if ($null -ne $freshness.backupAgeHours) { [double]$freshness.backupAgeHours } else { $null }
+    $validBackupCount = [int]$freshness.validBackupCount
+    $rejectedBackupCount = if ($null -ne $freshness.rejectedBackupCount) { [int]$freshness.rejectedBackupCount } else { $null }
+    if (($null -ne $backupAgeHours -and ([double]::IsNaN($backupAgeHours) -or [double]::IsInfinity($backupAgeHours) -or $backupAgeHours -lt 0)) -or
+        $validBackupCount -lt 0 -or ($null -ne $rejectedBackupCount -and $rejectedBackupCount -lt 0) -or [int]$freshness.maxAgeHours -ne $BackupMaxAgeHours) {
+      throw "Invalid backup freshness response."
+    }
+    $backupFreshness = [ordered]@{
+      status = [string]$freshness.status
+      healthy = [bool]$freshness.healthy
+      lastBackupUtc = $lastBackupUtc
+      backupAgeHours = $backupAgeHours
+      maxAgeHours = $BackupMaxAgeHours
+      validBackupCount = $validBackupCount
+      rejectedBackupCount = $rejectedBackupCount
+      warning = $freshness.warning
+      error = $freshness.error
+    }
+  } catch {
+    # Backup diagnostics are advisory; raw paths and helper errors must not enter service status.
+  } finally {
+    if ($null -ne $previousBackupExitCode) { $global:LASTEXITCODE = $previousBackupExitCode.Value }
+    else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
+  }
+  if (!$Json) {
+    $backupAge = if ($null -ne $backupFreshness.backupAgeHours) { [string]$backupFreshness.backupAgeHours } else { "unknown" }
+    $backupError = if ($null -ne $backupFreshness.error) { [string]$backupFreshness.error } else { "none" }
+    Write-Output ("PostgreSQL backup freshness (advisory): {0}; ageHours={1}; maxAgeHours={2}; diagnostic={3}" -f $backupFreshness.status, $backupAge, $BackupMaxAgeHours, $backupError)
+  }
+}
+
 if ($Json) {
   $jsonResult = [ordered]@{
     status = if ($healthy) { "HEALTHY" } else { "DEGRADED" }
@@ -448,6 +537,7 @@ if ($Json) {
     warnings = @($warnings)
     error = $null
   }
+  if ($IncludeBackupFreshness) { $jsonResult.backupFreshness = $backupFreshness }
   Write-Output (ConvertTo-Json -InputObject $jsonResult -Depth 8 -Compress)
 } else {
   Write-Output ("Runtime state: {0}" -f $runtimeState)

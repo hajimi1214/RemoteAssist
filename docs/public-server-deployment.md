@@ -372,6 +372,15 @@ To include container start time and elapsed uptime in text or JSON status, add `
 
 The optional `startedAtUtc` and `uptimeSeconds` fields come from the existing batched, read-only inspect query; they are `null` in JSON (or `unknown` in text) when the container is stopped or Docker returns an invalid start time. This is diagnostic information and does not change health classification or exit status. Omitting the switch preserves the existing output fields.
 
+To include a read-only PostgreSQL backup freshness summary, opt in with `-IncludeBackupFreshness`:
+
+```powershell
+.\scripts\status-self-hosted.ps1 -IncludeBackupFreshness -BackupMaxAgeHours 24 -Json
+.\scripts\status-self-hosted.ps1 -IncludeBackupFreshness -BackupDirectory D:\EncryptedBackups -BackupMaxAgeHours 48
+```
+
+Without `-IncludeBackupFreshness`, status does not inspect backups. When enabled without `-BackupDirectory`, it checks the deployment root's `.local` directory, which is also the default output directory for `backup-postgres.ps1`. The existing freshness checker accepts only its timestamped custom-format archives with a `PGDMP` signature and matching `.sha256` sidecar. JSON adds a fixed `backupFreshness` object; text adds a short status line. This is a recovery-material advisory: missing, stale, or unreadable backups do not change the service health result or `-RequireHealthy` exit behavior. The SHA-256 sidecar detects accidental changes, but does not authenticate the backup source or prove that a complete restore will succeed.
+
 If a required core service container is currently running and its reported `restartCount` is 3 or higher, the status output adds the advisory `container_restart_count_high` warning with the service name and count. It also prints a `WARNING` line in text mode. This lifecycle counter can reveal recent instability after a service recovers; it does not change the deployment health result or exit status. Missing restart counts and stopped containers do not trigger it.
 
 The Docker CLI preflight, Compose status query, and restart-count inspect share the `-QueryTimeoutSeconds` deadline (default 15 seconds). For example, add `-QueryTimeoutSeconds 15 -Json` for a machine-readable status check. If a Docker query exceeds the deadline, JSON mode returns the fixed `ERROR` result and a nonzero exit status; the checker omits raw Docker diagnostics and stops before later queries. These Docker calls are read-only; the timeout does not start, stop, or modify services.

@@ -6,7 +6,8 @@ param(
   [switch]$CertificateWarningOnly,
   [switch]$RestartWarningOnly,
   [switch]$RuntimeStateOnly,
-  [switch]$UptimeOnly
+  [switch]$UptimeOnly,
+  [switch]$BackupFreshnessOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,6 +38,9 @@ $environmentNames = @(
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT",
   "REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_BACKUP_FRESHNESS",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_DIRECTORY",
+  "REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_MAX_AGE_HOURS",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY",
   "REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE",
@@ -179,6 +183,9 @@ function Invoke-StatusFixtureProcess(
   [switch]$Json,
   [switch]$RequireHealthy,
   [switch]$IncludeUptime,
+  [switch]$IncludeBackupFreshness,
+  [string]$BackupDirectory = "",
+  [int]$BackupMaxAgeHours = 24,
   [int]$ProcessTimeoutMilliseconds = 12000
 ) {
   [System.IO.File]::WriteAllText($logPath, "", [System.Text.UTF8Encoding]::new($false))
@@ -223,6 +230,9 @@ exit 1
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_SCRIPT = $fixtureScript
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT = if ($RequireHealthy) { "-RequireHealthy" } else { "" }
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME = if ($IncludeUptime) { "true" } else { "false" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_BACKUP_FRESHNESS = if ($IncludeBackupFreshness) { "true" } else { "false" }
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_DIRECTORY = $BackupDirectory
+  $env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_MAX_AGE_HOURS = [string]$BackupMaxAgeHours
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_STATUS = [string]$HealthStatus
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_BODY = $HealthBody
   $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_FAILURE = $HealthFailure
@@ -367,6 +377,9 @@ function Assert-UptimeInspect([object[]]$Calls, [string[]]$ExpectedIds, [string]
 try {
   New-Item -ItemType Directory -Path $fixtureScripts, $fixtureDeploy, $emptyDockerPath -Force | Out-Null
   Copy-Item -LiteralPath $sourceScript -Destination $fixtureScript
+  $backupFreshnessSource = Join-Path $PSScriptRoot "check-postgres-backup-freshness.ps1"
+  if (!(Test-Path -LiteralPath $backupFreshnessSource -PathType Leaf)) { throw "Backup freshness checker is missing: $backupFreshnessSource" }
+  Copy-Item -LiteralPath $backupFreshnessSource -Destination (Join-Path $fixtureScripts "check-postgres-backup-freshness.ps1")
   $boundedDockerHelper = Join-Path $PSScriptRoot "self-hosted-health.ps1"
   if (!(Test-Path -LiteralPath $boundedDockerHelper -PathType Leaf)) { throw "Shared bounded Docker helper is missing." }
   Copy-Item -LiteralPath $boundedDockerHelper -Destination (Join-Path $fixtureScripts "self-hosted-health.ps1")
@@ -534,6 +547,9 @@ if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_HIDE_DOCKER -ceq "true") {
 $scriptArguments = @{}
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_PROCESS_ARGUMENT -ceq "-RequireHealthy") { $scriptArguments.RequireHealthy = $true }
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_UPTIME -ceq "true") { $scriptArguments.IncludeUptime = $true }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_INCLUDE_BACKUP_FRESHNESS -ceq "true") { $scriptArguments.IncludeBackupFreshness = $true }
+if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_DIRECTORY)) { $scriptArguments.BackupDirectory = $env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_DIRECTORY }
+if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_MAX_AGE_HOURS -match '\A[1-9][0-9]*\z') { $scriptArguments.BackupMaxAgeHours = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_BACKUP_MAX_AGE_HOURS }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL)) { $scriptArguments.HealthCheckUrl = $env:REMOTEASSIST_STATUS_SELF_HOSTED_HEALTH_URL }
 if ($env:REMOTEASSIST_STATUS_SELF_HOSTED_JSON -ceq "true") { $scriptArguments.Json = $true }
 if (![string]::IsNullOrWhiteSpace($env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE)) { $scriptArguments.EnvFile = $env:REMOTEASSIST_STATUS_SELF_HOSTED_ENV_FILE }
@@ -590,6 +606,78 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     [ordered]@{ Service = "coturn"; State = "running"; Health = "healthy" },
     [ordered]@{ Service = "caddy"; State = "running"; Health = "healthy" }
   ) | ConvertTo-Json -Compress -Depth 4
+  if ($BackupFreshnessOnly) {
+    function New-StatusBackupFixture([string]$Directory, [DateTime]$TimestampUtc) {
+      New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+      $name = "remoteassist-backup-{0}-{1}.dump" -f $TimestampUtc.ToUniversalTime().ToString("yyyyMMdd'T'HHmmssfff'Z'", [Globalization.CultureInfo]::InvariantCulture), [Guid]::NewGuid().ToString("N")
+      $path = Join-Path $Directory $name
+      [System.IO.File]::WriteAllBytes($path, [System.Text.Encoding]::ASCII.GetBytes("PGDMP synthetic fixture archive"))
+      $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+      [System.IO.File]::WriteAllText("$path.sha256", $hash + "`n", [System.Text.UTF8Encoding]::new($false))
+      return @{ Directory = $Directory; Archive = $path; Name = $name }
+    }
+
+    $backupRoot = Join-Path $fixtureRoot "synthetic-backups"
+    $freshDirectory = Join-Path $backupRoot "fresh private directory"
+    $freshBackup = New-StatusBackupFixture $freshDirectory ([DateTime]::UtcNow.AddMinutes(-15))
+    $staleDirectory = Join-Path $backupRoot "stale private directory"
+    $staleBackup = New-StatusBackupFixture $staleDirectory ([DateTime]::UtcNow.AddHours(-48))
+    $emptyDirectory = Join-Path $backupRoot "empty private directory"
+    New-Item -ItemType Directory -Path $emptyDirectory -Force | Out-Null
+    $missingDirectory = Join-Path $backupRoot "missing private directory"
+
+    $defaultResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy
+    $defaultDocument = Read-StatusFixtureJson $defaultResult "default backup freshness compatibility"
+    Assert-StatusFixture ($defaultResult.ExitCode -eq 0 -and $defaultDocument.status -ceq "HEALTHY" -and $null -eq $defaultDocument.PSObject.Properties["backupFreshness"] -and $defaultResult.Transcript -notmatch '(?i)backup freshness') "Default status unexpectedly added backup freshness checks or fields. stdout=$($defaultResult.Stdout); stderr=$($defaultResult.Stderr)"
+    Assert-StatusFixture (@($defaultResult.Calls | Where-Object kind -CEQ "docker").Count -eq 2) "Default status changed the existing Docker operation count for service rows without container IDs."
+    Write-Host "PASS default status omits backup freshness work and keeps its existing JSON schema"
+
+    $freshJsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy -IncludeBackupFreshness -BackupDirectory $freshBackup.Directory
+    $freshJson = Read-StatusFixtureJson $freshJsonResult "fresh backup status"
+    Assert-StatusFixture ($freshJsonResult.ExitCode -eq 0 -and $freshJson.status -ceq "HEALTHY" -and $freshJson.healthy -eq $true) "A fresh backup changed healthy status or -RequireHealthy exit. stdout=$($freshJsonResult.Stdout); stderr=$($freshJsonResult.Stderr)"
+    Assert-StatusFixture ($freshJson.backupFreshness.status -ceq "HEALTHY" -and $freshJson.backupFreshness.healthy -eq $true) "Fresh backup was not reflected in JSON. stdout=$($freshJsonResult.Stdout)"
+    Assert-StatusFixture ($freshJsonResult.Stdout -match '"lastBackupUtc":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"') "Fresh JSON did not preserve canonical UTC backup time. stdout=$($freshJsonResult.Stdout)"
+    Assert-StatusFixture (!$freshJsonResult.Transcript.Contains($freshBackup.Directory) -and !$freshJsonResult.Transcript.Contains($freshBackup.Name)) "Fresh JSON status exposed a backup path or filename."
+    Write-Host "PASS JSON status reports a valid recent synthetic backup without changing service health"
+
+    $freshTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy -IncludeBackupFreshness -BackupDirectory $freshBackup.Directory
+    Assert-StatusFixture ($freshTextResult.ExitCode -eq 0 -and $freshTextResult.Transcript -match '(?i)backup freshness' -and $freshTextResult.Transcript -match '(?i)HEALTHY') "Text status did not show fresh backup state while remaining healthy. output=$($freshTextResult.Transcript)"
+    Assert-StatusFixture (!$freshTextResult.Transcript.Contains($freshBackup.Directory) -and !$freshTextResult.Transcript.Contains($freshBackup.Name)) "Fresh text status exposed a backup path or filename."
+    Write-Host "PASS text status displays the healthy backup freshness summary without path leakage"
+
+    $staleJsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy -IncludeBackupFreshness -BackupDirectory $staleBackup.Directory
+    $staleJson = Read-StatusFixtureJson $staleJsonResult "stale backup status"
+    Assert-StatusFixture ($staleJsonResult.ExitCode -eq 0 -and $staleJson.status -ceq "HEALTHY" -and $staleJson.healthy -eq $true -and $staleJson.backupFreshness.status -ceq "STALE") "A stale backup changed service HEALTHY/exit semantics or was not reported as STALE. stdout=$($staleJsonResult.Stdout); stderr=$($staleJsonResult.Stderr)"
+    Assert-StatusFixture (!$staleJsonResult.Transcript.Contains($staleBackup.Directory) -and !$staleJsonResult.Transcript.Contains($staleBackup.Name)) "Stale JSON status exposed a backup path or filename."
+    Write-Host "PASS stale backup remains advisory and does not fail healthy required-service status"
+
+    $staleTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy -IncludeBackupFreshness -BackupDirectory $staleBackup.Directory
+    Assert-StatusFixture ($staleTextResult.ExitCode -eq 0 -and $staleTextResult.Stdout -match '(?i)backup freshness.*STALE' -and $staleTextResult.Stdout -match 'Deployment runtime services: HEALTHY') "Text status did not report stale backup as advisory while keeping services healthy. output=$($staleTextResult.Transcript)"
+    Assert-StatusFixture (!$staleTextResult.Transcript.Contains($staleBackup.Directory) -and !$staleTextResult.Transcript.Contains($staleBackup.Name)) "Stale text status exposed a backup path or filename."
+    Write-Host "PASS text status displays stale backup advisory without changing healthy exit behavior"
+
+    foreach ($case in @(
+      @{ Name = "empty backup directory"; Directory = $emptyDirectory; ExpectedStatus = "ERROR" },
+      @{ Name = "missing backup directory"; Directory = $missingDirectory; ExpectedStatus = "ERROR" }
+    )) {
+      $result = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json -RequireHealthy -IncludeBackupFreshness -BackupDirectory $case.Directory
+      $document = Read-StatusFixtureJson $result $case.Name
+      Assert-StatusFixture ($result.ExitCode -eq 0 -and $document.status -ceq "HEALTHY" -and $document.healthy -eq $true -and $document.backupFreshness.status -ceq $case.ExpectedStatus) "$($case.Name) changed service HEALTHY/exit semantics or was not reported as an advisory ERROR. stdout=$($result.Stdout); stderr=$($result.Stderr)"
+      Assert-StatusFixture (!$result.Transcript.Contains($case.Directory) -and !$result.Transcript.Contains($backupRoot)) "$($case.Name) exposed a backup path."
+      Write-Host "PASS $($case.Name) is reported as backup ERROR without changing service health or exit code"
+    }
+
+    $emptyTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -RequireHealthy -IncludeBackupFreshness -BackupDirectory $emptyDirectory
+    Assert-StatusFixture ($emptyTextResult.ExitCode -eq 0 -and $emptyTextResult.Stdout -match '(?i)backup freshness.*ERROR' -and $emptyTextResult.Stdout -match 'Deployment runtime services: HEALTHY') "Text status did not report an empty backup directory as advisory while keeping services healthy. output=$($emptyTextResult.Transcript)"
+    Assert-StatusFixture (!$emptyTextResult.Transcript.Contains($emptyDirectory) -and !$emptyTextResult.Transcript.Contains($backupRoot)) "Empty-directory text status exposed a backup path."
+    Write-Host "PASS text status displays empty-backup advisory without changing healthy exit behavior"
+
+    $degradedResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $statusJson -Json -RequireHealthy -IncludeBackupFreshness -BackupDirectory $freshBackup.Directory
+    $degradedJson = Read-StatusFixtureJson $degradedResult "degraded service with fresh backup"
+    Assert-StatusFixture ($degradedResult.ExitCode -ne 0 -and $degradedJson.status -ceq "DEGRADED" -and $degradedJson.healthy -eq $false -and $degradedJson.backupFreshness.status -ceq "HEALTHY") "Backup freshness hid an existing degraded-service failure. stdout=$($degradedResult.Stdout); stderr=$($degradedResult.Stderr)"
+    Write-Host "PASS healthy backup does not mask a degraded required service"
+    return
+  }
   if ($RuntimeStateOnly) {
     $allStoppedRuntimeJson = @(
       [ordered]@{ Service = "postgres"; State = "exited"; Health = "" },

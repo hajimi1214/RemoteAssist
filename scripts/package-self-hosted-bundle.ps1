@@ -79,6 +79,7 @@ try {
     "scripts\compare-deploy-env.ps1",
     "scripts\check-self-hosted-image-drift.ps1",
     "scripts\check-self-hosted-storage.ps1",
+    "scripts\check-postgres-backup-freshness.ps1",
     "scripts\logs-self-hosted.ps1",
     "scripts\stop-self-hosted.ps1",
     "scripts\backup-postgres.ps1",

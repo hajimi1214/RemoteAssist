@@ -283,6 +283,12 @@
 |---|---|---|
 | Detect host-port conflicts before the first mutating self-hosted startup phase | **AUTOMATED — `pwsh -NoProfile -File scripts/test-start-self-hosted.ps1 -HostPortOnly` 10/10 PASS on PowerShell 7** | Synthetic listeners cover TCP 80/443/3478, UDP 3478, and the configured UDP TURN relay range. Conflict diagnostics include protocol, port and available process name/PID; listener-query failures fail closed; conflict cases issue no Docker mutation, while the free-port case preserves the startup phase order. Real host listeners, Docker, TURN relay allocation and second-device connectivity remain NOT VERIFIED. |
 
+## 2026-12-12 self-hosted backup freshness status
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Optionally include PostgreSQL backup freshness in self-hosted status without changing service health | **AUTOMATED — `pwsh -NoProfile -File scripts/test-status-self-hosted.ps1 -BackupFreshnessOnly` PASS** | Synthetic archives cover fresh, stale, empty and missing backup directories; status preserves its default JSON shape, keeps backup results advisory, retains `-RequireHealthy` service behavior, emits a normalized UTC timestamp and redacts paths. The helper runs in a bounded PowerShell child process. Real Docker, PostgreSQL, backup storage and restore behavior remain NOT VERIFIED. |
+
 ## 2026-12-09 same-service address no-op
 
 | Area | Status | Evidence and limits |
