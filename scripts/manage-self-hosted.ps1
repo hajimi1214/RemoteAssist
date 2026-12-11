@@ -11,6 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+$script:ManageMenuMode = $false
 
 function Resolve-ManagePath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -31,9 +32,33 @@ function Read-ManageInput([string]$Prompt) {
   return Read-Host $Prompt
 }
 
+function Write-ManageCapturedOutput([object[]]$CapturedOutput) {
+  foreach ($item in $CapturedOutput) {
+    if ($item -is [System.Management.Automation.ErrorRecord]) {
+      throw "Managed command reported an error."
+    }
+    if ($item -is [System.Management.Automation.InformationRecord]) {
+      Write-Host $item.MessageData
+    } elseif ($item -is [System.Management.Automation.WarningRecord]) {
+      Write-Warning $item.Message
+    } elseif ($item -is [System.Management.Automation.VerboseRecord]) {
+      Write-Verbose $item.Message
+    } elseif ($item -is [System.Management.Automation.DebugRecord]) {
+      Write-Debug $item.Message
+    } else {
+      Write-Output $item
+    }
+  }
+}
+
 function Invoke-ManageSelfHostedScript([string]$ScriptName, [hashtable]$Arguments) {
   if ($null -ne $CommandInvoker) {
-    & $CommandInvoker $ScriptName $Arguments
+    if ($script:ManageMenuMode) {
+      $commandOutput = @(& $CommandInvoker $ScriptName $Arguments *>&1)
+      Write-ManageCapturedOutput $commandOutput
+    } else {
+      & $CommandInvoker $ScriptName $Arguments
+    }
     return
   }
 
@@ -43,10 +68,15 @@ function Invoke-ManageSelfHostedScript([string]$ScriptName, [hashtable]$Argument
   }
 
   $global:LASTEXITCODE = 0
-  & $scriptPath @Arguments
+  if ($script:ManageMenuMode) {
+    $commandOutput = @(& $scriptPath @Arguments *>&1)
+  } else {
+    & $scriptPath @Arguments
+  }
   if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
     throw "$ScriptName failed (exit $LASTEXITCODE)."
   }
+  if ($script:ManageMenuMode) { Write-ManageCapturedOutput $commandOutput }
 }
 
 function Invoke-ManageAction([string]$SelectedAction) {
@@ -140,6 +170,17 @@ function Invoke-ManageAction([string]$SelectedAction) {
   }
 }
 
+function Invoke-ManageMenuAction([string]$SelectedAction) {
+  $script:ManageMenuMode = $true
+  try {
+    Invoke-ManageAction $SelectedAction
+  } catch {
+    Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
+  } finally {
+    $script:ManageMenuMode = $false
+  }
+}
+
 if ($Action -ne "Menu") {
   Invoke-ManageAction $Action
   return
@@ -162,15 +203,15 @@ while ($true) {
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
-    "1" { Invoke-ManageAction "Configure" }
-    "2" { Invoke-ManageAction "Validate" }
-    "3" { Invoke-ManageAction "Start" }
-    "4" { Invoke-ManageAction "Status" }
-    "5" { Invoke-ManageAction "Logs" }
-    "6" { Invoke-ManageAction "Stop" }
-    "7" { Invoke-ManageAction "Restart" }
-    "8" { Invoke-ManageAction "Upgrade" }
-    "9" { Invoke-ManageAction "StartSelected" }
+    "1" { Invoke-ManageMenuAction "Configure" }
+    "2" { Invoke-ManageMenuAction "Validate" }
+    "3" { Invoke-ManageMenuAction "Start" }
+    "4" { Invoke-ManageMenuAction "Status" }
+    "5" { Invoke-ManageMenuAction "Logs" }
+    "6" { Invoke-ManageMenuAction "Stop" }
+    "7" { Invoke-ManageMenuAction "Restart" }
+    "8" { Invoke-ManageMenuAction "Upgrade" }
+    "9" { Invoke-ManageMenuAction "StartSelected" }
     "0" { return }
     default { Write-Host "Choose a number from 0 through 9." }
   }

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "") {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "") {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   foreach ($response in $Responses) { $responseQueue.Enqueue([string]$response) }
@@ -42,6 +42,10 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     $record = [ordered]@{ script = $ScriptName; arguments = $Arguments }
     $line = ConvertTo-Json -InputObject $record -Compress -Depth 5
     [System.IO.File]::AppendAllText($env:REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+    if ($ScriptName -ceq $FailScriptName) {
+      Write-Output $secretMarker
+      throw "Synthetic delegated failure: $secretMarker"
+    }
   }.GetNewClosure()
   $failure = $null
   $output = @()
@@ -88,6 +92,25 @@ try {
       Write-Host "PASS $($case.Name) is rejected before command invocation"
     }
     Write-Host "PASS selected-service menu fixture"
+    return
+  }
+
+  if ($MenuFailureOnly) {
+    $failedStatus = Invoke-ManageFixture @("4", "", "5", "0") "Menu" "" "status-self-hosted"
+    Assert-ManageFixture ($null -eq $failedStatus.Failure) "A failed menu status action should return to the menu: $($failedStatus.Failure.Exception.Message)"
+    Assert-ManageFixture (($failedStatus.Calls.script -join ",") -ceq "status-self-hosted,logs-self-hosted") "The menu retried a failed status action or did not allow the following Logs selection."
+    Assert-ManageFixture ($failedStatus.RemainingResponses -eq 0) "The menu did not consume the failure, Logs, and exit selections."
+    $failedStatusText = [string]::Join("`n", [string[]]@($failedStatus.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedStatusText -match [regex]::Escape("The selected action failed. No automatic retry was performed; choose another menu action.")) "The failed menu action did not show its fixed recovery prompt."
+    Assert-ManageFixture (!$failedStatusText.Contains($secretMarker)) "A failed menu action exposed delegated secret output."
+    Assert-ManageFixture ([regex]::Matches($failedStatusText, [regex]::Escape("The selected action failed. No automatic retry was performed; choose another menu action.")).Count -eq 1) "The fixed recovery prompt was not shown exactly once."
+    Write-Host "PASS failed menu status hides delegated output, does not retry, and returns for Logs"
+
+    $directStatusFailure = Invoke-ManageFixture @() "Status" "" "status-self-hosted"
+    Assert-ManageFixture ($null -ne $directStatusFailure.Failure) "A failed direct -Action Status call did not propagate its failure."
+    Assert-ManageFixture ($directStatusFailure.Calls.Count -eq 1 -and $directStatusFailure.Calls[0].script -ceq "status-self-hosted") "Direct -Action Status did not invoke exactly once."
+    Write-Host "PASS direct -Action Status still propagates delegated failure"
+    Write-Host "PASS menu failure recovery fixture"
     return
   }
 
