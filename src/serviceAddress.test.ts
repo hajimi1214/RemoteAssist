@@ -44,6 +44,10 @@ test("service address views follow the current signaling instance without consul
         assert.ok(html.includes("https://192.168.0.20:8443"));
         assert.ok(html.includes("局域网服务"));
         assert.ok(!html.includes(storedAddress));
+        if (view.name === "mobile home") {
+          assert.ok(!html.includes("还没有设置服务地址"));
+          assert.ok(!html.includes("当前服务地址无效"));
+        }
         assert.equal(reads, 0);
         assert.equal(writes, 0);
       });
@@ -53,6 +57,10 @@ test("service address views follow the current signaling instance without consul
         const missing = renderToStaticMarkup(createElement(view.component, { ...view.props, ...callbacks, signaling: new SignalingClient("") }));
         assert.ok(missing.includes("尚未配置"));
         assert.ok(!missing.includes(storedAddress));
+        if (view.name === "mobile home") {
+          assert.ok(missing.includes("还没有设置服务地址"));
+          assert.ok(missing.includes("设置服务地址"));
+        }
 
         for (const address of [
           "not a URL",
@@ -63,6 +71,10 @@ test("service address views follow the current signaling instance without consul
           reads = 0; writes = 0;
           const invalid = renderToStaticMarkup(createElement(view.component, { ...view.props, ...callbacks, signaling: new SignalingClient(address) }));
           assert.ok(invalid.includes("地址无效或不安全"));
+          if (view.name === "mobile home") {
+            assert.ok(invalid.includes("当前服务地址无效"));
+            assert.ok(invalid.includes("设置服务地址"));
+          }
           assert.ok(!invalid.includes(storedAddress));
           assert.ok(!invalid.includes("url-user-sentinel"));
           assert.ok(!invalid.includes("url-password-sentinel"));
