@@ -7,6 +7,7 @@ type ElementNode = { type: unknown; props: Record<string, any> };
 const bridgeKey = Symbol.for("remoteassist.deviceRecoverySelection.test");
 const bridge: { current?: ReturnType<typeof createHarness> } = {};
 (globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
+const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 const server = await createServer({
   configFile: false,
   plugins: [{
@@ -39,6 +40,8 @@ const server = await createServer({
 after(async () => {
   await server.close();
   delete (globalThis as Record<symbol, unknown>)[bridgeKey];
+  if (originalLocalStorage) Object.defineProperty(globalThis, "localStorage", originalLocalStorage);
+  else delete (globalThis as Record<string, unknown>).localStorage;
 });
 const { DeviceWorkspace } = await server.ssrLoadModule("/src/DeviceWorkspace.tsx");
 
@@ -62,7 +65,11 @@ function candidates(tree: ElementNode) {
   assert.ok(list);
   return elements(list).filter(node => node.type === "button" && node.props["aria-label"]?.startsWith("值班控制机，"));
 }
-function createHarness(initialSearchQuery?: string) {
+function createHarness(initialSearchQuery?: string, layout: "focus" | "grid" | "list" = "focus") {
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => key.includes("deviceLayout") ? layout : null,
+    setItem() {},
+  } });
   const slots: { value?: unknown; current?: unknown }[] = [];
   const connected: Device[] = [];
   let cursor = 0;
@@ -122,3 +129,20 @@ test("ordinary device navigation retains its explicit single-click connection", 
   candidate.props.onClick();
   assert.deepEqual(harness.connected, [targets[0]]);
 });
+
+for (const layout of ["grid", "list"] as const) {
+  test(`recovery selection shows details and an explicit connect action in ${layout} layout`, () => {
+    const harness = createHarness("值班控制机", layout);
+    candidates(harness.render())[0]!.props.onClick();
+    assert.equal(harness.connected.length, 0);
+    const tree = harness.render();
+    assert.ok(elements(tree).some(node => node.props.className?.includes("device-overview-selected")));
+    const selectedName = elements(tree).find(node => node.type === "button" && node.props.className === "device-overview-name");
+    assert.equal(selectedName?.props["aria-pressed"], true);
+    assert.ok(elements(tree).some(node => node.props.className === "device-details"));
+    const connect = elements(tree).find(node => node.type === "button" && node.props.className === "device-connect-button");
+    assert.ok(connect);
+    connect.props.onClick();
+    assert.deepEqual(harness.connected, [targets[0]]);
+  });
+}

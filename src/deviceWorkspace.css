@@ -132,6 +132,7 @@
 .device-list-empty p { font-size: .8125rem; margin: 0; max-inline-size: 24rem; }
 .device-card-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,240px),1fr)); gap: 16px; align-items: start; }
 .device-overview-item { min-inline-size: 0; padding: 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); box-shadow: 0 3px 12px #12243e04; }
+.device-overview-item.device-overview-selected { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
 .device-card-grid .device-overview-item { padding: 0; overflow: hidden; }
 .device-grid-preview { position: relative; display: block; inline-size: 100%; aspect-ratio: 16/7; min-block-size: 100px; overflow: hidden; padding: 0; background: #18394e; color: white; }
 .compact-scenery .device-preview-monitor { inline-size: 42%; transform: translate(12px,3px) rotate(-6deg); }
