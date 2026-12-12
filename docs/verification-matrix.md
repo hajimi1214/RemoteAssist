@@ -14,6 +14,7 @@
 | Area | Status | Evidence and limits |
 |---|---|---|
 | Guide guests to configure an unconfigured or invalid signaling service | **AUTOMATED — `src/serviceAddress.test.ts`; 520 frontend tests PASS; production build PASS** | React SSR assertions verify the setup prompt appears for missing and invalid selected addresses, an HTTPS LAN address does not show it, and unsafe raw URL contents are not rendered. The prompt opens the existing service settings. This does not verify the packaged WebView or a physical client. See the [G1 progress report](g1-mobile-service-setup-progress-2026-12-12.md). |
+| Continue Remote Assist after service or code connection failures | **AUTOMATED — `node --experimental-transform-types --test src/assistCodeHostStatus.test.ts src/remoteAssistServiceSummary.test.ts` 6/6 PASS; TypeScript and diff-check PASS** | Signed-in users can open service settings beside the Remote Assist health check. After a one-time code is used, the host is told to end the unsuccessful attempt and generate a new code; the consumed code cannot be reused. Browser UI, live service behavior, and two-computer connection remain **NOT VERIFIED**. |
 ## 2026-12-12 WebSocket authentication rejection and self-hosted menu recovery
 
 | Area | Status | Evidence and limits |
