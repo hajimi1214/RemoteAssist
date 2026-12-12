@@ -4,7 +4,7 @@ import type { View } from "./ux.ts";
 
 export function authSuccessNotice(destination: View | null): string {
   if (destination === "Remote Assist") {
-    return "登录成功。你可以生成操控码帮助他人，也可以输入对方提供的操控码。";
+    return "登录成功。需要别人协助时生成操控码；协助别人时输入对方提供的操控码。";
   }
   if (destination === "My Devices") {
     return "登录成功，选择在线电脑即可直接进入桌面。";

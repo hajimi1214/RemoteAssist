@@ -79,9 +79,9 @@ test("generic errors do not suggest changing the service address", () => {
 
 test("successful Remote Assist sign-in guides both sides to generate or enter a code", () => {
   const notice = authSuccessNotice("Remote Assist");
-  assert.match(notice, /生成/);
-  assert.match(notice, /输入/);
-  assert.match(notice, /操控码/);
+  assert.match(notice, /需要别人协助时生成操控码/);
+  assert.match(notice, /协助别人时输入对方提供的操控码/);
+  assert.doesNotMatch(notice, /需要别人协助时输入|协助别人时生成/);
 });
 
 test("successful Remote Assist sign-in does not claim an online device is available", () => {
