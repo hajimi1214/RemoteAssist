@@ -10,6 +10,7 @@ import { nativeDesktop } from "./platform";
 import { GuestServiceHealthCheck } from "./MobileHome";
 import { readServiceAddress, serviceProfileLabel } from "./serviceProfile";
 import { copyServiceAddress } from "./serviceAddressClipboard";
+import { codeAssistHostRecoveryNotice } from "./assistCodeHostStatus";
 
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
@@ -176,7 +177,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
 
   return <section className="remote-assist-page">
     <div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div>
-    <RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} showProfileSummary={false} showSettingsAction={false}/>
+    <RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} showProfileSummary={false}/>
     <div className="assist-flow-grid">
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
@@ -184,7 +185,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
         {host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {codeConsumed
-            ? <p>{host.controllerName}</p>
+            ? <><p>{host.controllerName}</p><p role="status">{codeAssistHostRecoveryNotice(host.controllerName)}</p></>
             : codeExpired
               ? <p role="status">操控码已过期，不能再使用。结束本次远程协助后可重新生成。</p>
               : expiryUnavailable

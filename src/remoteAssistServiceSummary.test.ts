@@ -94,6 +94,7 @@ test("signed-in Remote Assist checks the current service before code entry and k
   const html = renderWorkspace(signedInAuth, validAddress);
 
   assertServiceOriginAppearsOnlyInCopySummary(html);
+  assert.match(html, /检查或修改服务地址/, "signed-in users can open service settings without leaving Remote Assist");
   assert.match(html, /aria-label="当前服务地址"/);
   assert.match(html, /value="https:\/\/assist\.example\.test:8443"/);
   assert.match(html, /复制服务地址/);
