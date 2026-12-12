@@ -15,6 +15,8 @@ const hooks = `const current = () => globalThis[Symbol.for("remoteassist.deviceS
 const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, key });
   export const Fragment = Symbol.for("device-service-recovery.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
+const testSessionId = "test-session";
+const testSessionToken = "invalid-test-session-token";
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
@@ -22,15 +24,40 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
+  const canOfferDeviceReauthentication = () => false;
+  const reauthenticateAfterDeviceRejection = async () => false;
   const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
   const signaling = { connectDevice: () => current().connect(), wsURL: () => "wss://unused.invalid",
-    disconnect: async () => { current().calls.push("disconnect"); } };
+    disconnect: async (sessionId, sessionToken) => {
+      current().calls.push("disconnect");
+      current().events.push({ action: "http.disconnect", sessionId, sessionToken });
+      if (current().httpDisconnectFails) throw new Error("synthetic_http_disconnect_failure");
+    } };
   class WebSocket {
+    static OPEN = 1;
+    readyState = 0;
+    onopen = null;
+    onmessage = null;
+    onclose = null;
+    onerror = null;
     constructor() { current().socket = this; }
-    close() { current().calls.push("socket.close"); }
+    send(data) { current().events.push({ action: "socket.send", message: JSON.parse(data) }); }
+    open() { this.readyState = WebSocket.OPEN; this.onopen?.(); }
+    message(data) { this.onmessage?.({ data }); }
+    close() { this.readyState = 3; current().calls.push("socket.close"); current().events.push({ action: "socket.close" }); }
   }
   class ControllerPeer {
-    close() { current().calls.push("peer.close"); }
+    constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; }
+    setPeerSignalingAvailable(available) { current().events.push({ action: "peer.setPeerSignalingAvailable", available }); }
+    sendInput(input) {
+      current().events.push({ action: "peer.sendInput", input });
+      if (input.type === "release_all" && current().failOnRelease && !current().releaseFailureTriggered) {
+        current().releaseFailureTriggered = true;
+        this.onState?.("failed");
+      }
+      return true;
+    }
+    close() { current().calls.push("peer.close"); current().events.push({ action: "peer.close" }); }
   }
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
@@ -84,21 +111,26 @@ function createHarness() {
   const effects: (() => unknown)[] = [];
   let cursor = 0;
   const props = {
-    auth: { accessToken: "invalid-test-access-token" },
+    auth: { accessToken: "invalid-test-access" },
     controller: { id: "test-controller" },
     target: { id: "test-target", note: "", deviceName: "Test device" },
     serviceProfile: "self-hosted",
     serviceVersion: null,
-    onBack() {}, onActivity() {}, onRecord() {},
-    onExitFullscreen() { harness.calls.push("exit-fullscreen"); },
+    onBack() { harness.events.push({ action: "navigation.onBack" }); }, onActivity() {}, onRecord() {},
+    onExitFullscreen() { harness.calls.push("exit-fullscreen"); harness.events.push({ action: "exit-fullscreen" }); },
     onOpenServiceSettings() { harness.calls.push("settings"); },
   };
   const harness = {
     calls: [] as string[],
-    socket: null as { onclose: ((event: { code: number }) => void) | null } | null,
+    events: [] as Record<string, any>[],
+    httpDisconnectFails: false,
+    failOnRelease: false,
+    releaseFailureTriggered: false,
+    socket: null as { readyState: number; open(): void; message(data: string): void; onopen: (() => void) | null; onmessage: ((event: { data: string }) => void) | null; onclose: ((event: { code: number }) => void) | null } | null,
+    peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void } | null,
     async connect() {
       this.calls.push("connect");
-      return { id: "test-session", controllerToken: "invalid-test-controller-token" };
+      return { id: testSessionId, controllerToken: testSessionToken };
     },
     useRef(value: unknown) { const index = cursor++; slots[index] ??= { current: value }; return slots[index]; },
     useState(value: unknown) {
@@ -110,6 +142,15 @@ function createHarness() {
     },
     useEffect(effect: () => unknown) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(effect); } },
     render() { cursor = 0; bridge.current = harness; return ControlComputer(props); },
+    async connectAndReady() {
+      this.render();
+      effects[0]!();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      assert.ok(this.socket, "the real connect flow creates a signaling socket");
+      this.socket!.open();
+      this.socket!.message(JSON.stringify({ type: "ready", sessionId: testSessionId, peerConnected: true }));
+      return this.render();
+    },
     async close(code: number) {
       this.render();
       effects[0]!();
@@ -156,6 +197,69 @@ test("authentication rejection keeps manual reconnect without offering service s
   const tree = await harness.close(1008);
   assert.equal(button(tree, "检查服务地址"), undefined);
   assert.ok(button(tree, "重新连接"));
+});
+
+for (const httpDisconnectFails of [false, true]) {
+  test(`controller exit releases inputs and terminates signaling before cleanup${httpDisconnectFails ? " when HTTP fallback fails" : ""}`, async () => {
+    const harness = createHarness();
+    harness.httpDisconnectFails = httpDisconnectFails;
+    const tree = await harness.connectAndReady();
+    const exit = button(tree, "返回我的设备");
+    assert.ok(exit, "the mounted controller view exposes its normal exit button");
+    exit.props.onClick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const inputEvents = harness.events.filter(event => event.action === "peer.sendInput");
+    assert.equal(inputEvents.length, 1, "exit releases held remote input exactly once");
+    assert.equal(inputEvents[0]!.input.type, "release_all");
+    assert.equal(inputEvents[0]!.input.sessionToken, testSessionToken);
+    assert.equal(typeof inputEvents[0]!.input.ts, "number");
+
+    const socketMessages = harness.events.filter(event => event.action === "socket.send").map(event => event.message);
+    assert.deepEqual(socketMessages.map(message => message.type), ["authenticate", "ping", "disconnect"]);
+    assert.equal(socketMessages[0]!.token, testSessionToken);
+    assert.equal(socketMessages[1]!.sessionId, testSessionId);
+    assert.equal(socketMessages[1]!.sessionToken, testSessionToken);
+    assert.equal(socketMessages[2]!.sessionId, testSessionId);
+    assert.equal(socketMessages[2]!.sessionToken, testSessionToken);
+
+    const actionIndex = (action: string) => harness.events.findIndex(event => event.action === action);
+    const disconnectMessageIndex = harness.events.findIndex(event => event.action === "socket.send" && event.message.type === "disconnect");
+    const httpDisconnectIndex = actionIndex("http.disconnect");
+    const peerCloseIndex = actionIndex("peer.close");
+    const socketCloseIndex = actionIndex("socket.close");
+    const backIndex = actionIndex("navigation.onBack");
+    assert.ok(actionIndex("peer.sendInput") < disconnectMessageIndex, "held input is released before signaling termination");
+    assert.ok(disconnectMessageIndex < httpDisconnectIndex, "WebSocket termination is sent before the HTTP fallback");
+    assert.deepEqual(harness.events[httpDisconnectIndex], { action: "http.disconnect", sessionId: testSessionId, sessionToken: testSessionToken });
+    assert.ok(httpDisconnectIndex < peerCloseIndex, "HTTP fallback runs before local peer cleanup");
+    assert.ok(peerCloseIndex < socketCloseIndex, "the peer closes before its signaling socket");
+    assert.ok(socketCloseIndex < backIndex, "navigation happens after local cleanup");
+  });
+}
+
+test("synchronous peer failure during input release cannot reenter controller teardown", async () => {
+  const harness = createHarness();
+  harness.failOnRelease = true;
+  const tree = await harness.connectAndReady();
+  const exit = button(tree, "返回我的设备");
+  assert.ok(exit, "the mounted controller view exposes its normal exit button");
+  exit.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  const count = (action: string) => harness.events.filter(event => event.action === action).length;
+  assert.equal(count("peer.sendInput"), 1, "the reentrant failure cannot duplicate release_all");
+  assert.equal(count("http.disconnect"), 1, "the HTTP fallback is invoked exactly once");
+  assert.equal(count("peer.close"), 1, "the peer closes exactly once");
+  assert.equal(count("socket.close"), 1, "the signaling socket closes exactly once");
+  assert.equal(count("navigation.onBack"), 1, "the exit navigates exactly once");
+  const disconnectMessageIndex = harness.events.findIndex(event => event.action === "socket.send" && event.message.type === "disconnect");
+  const httpDisconnectIndex = harness.events.findIndex(event => event.action === "http.disconnect");
+  assert.ok(disconnectMessageIndex >= 0, "the WebSocket terminal message is sent despite the peer callback");
+  assert.ok(disconnectMessageIndex < httpDisconnectIndex);
+  assert.ok(httpDisconnectIndex < harness.events.findIndex(event => event.action === "peer.close"));
+  assert.ok(harness.events.findIndex(event => event.action === "peer.close") < harness.events.findIndex(event => event.action === "socket.close"));
+  assert.ok(harness.events.findIndex(event => event.action === "socket.close") < harness.events.findIndex(event => event.action === "navigation.onBack"));
 });
 
 test("both App connection modes supply a working service-settings callback", () => {

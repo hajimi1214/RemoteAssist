@@ -1103,19 +1103,27 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
     peerRef.current?.sendInput(wheelInput(sessionRef.current.controllerToken, ev));
   }
 
-  function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current) {
+  function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false) {
     if (generationRef.current !== expectedGeneration) return;
+    generationRef.current++;
+    connectingRef.current = false;
+    const current = sessionRef.current;
+    if (current && !inputAlreadyReleased) {
+      try { releaseInputs(); } catch { /* Continue teardown if the peer can no longer send input. */ }
+    }
+    const ws = wsRef.current;
+    if (current && ws?.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "disconnect", sessionId: current.id, sessionToken: current.controllerToken, ts: Date.now() })); } catch { /* The HTTP disconnect remains the fallback. */ }
+    }
+    if (current) {
+      try { void signaling.disconnect(current.id, current.controllerToken).catch(() => undefined); } catch { /* Local teardown must still complete. */ }
+    }
     setFrameReadySessionId(null);
     recorder.current?.finish(reason);recorder.current=null;
-    connectingRef.current = false;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
-    generationRef.current++;
     clearFirstFrameCallback();
-    const current = sessionRef.current;
     sessionRef.current = null;
     videoStreamSessionIdRef.current = null;
-    if (current) void signaling.disconnect(current.id, current.controllerToken).catch(() => undefined);
-    const ws = wsRef.current;
     wsRef.current = null;
     if (ws) { ws.onclose = null; ws.onmessage = null; ws.onerror = null; }
     peerRef.current?.close();
@@ -1210,7 +1218,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
           ? <div className="hero-actions"><button className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {busy&&<p role="status">正在连接设备…</p>}
-      <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller");onBack();}} />
+      <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack();}} />
       <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       <ConnectionDiagnostics sample={telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={serviceVersion} />
     </section>
