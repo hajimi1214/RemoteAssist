@@ -1010,7 +1010,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       }),55_000);
     } catch (err) {
       forCurrentGeneration(() => {
-        setJoinServiceSettingsAvailable(!!joinCode && !sessionRef.current && authErrorSuggestsServiceSettings("signin", err));
+        setJoinServiceSettingsAvailable(!sessionRef.current && authErrorSuggestsServiceSettings("signin", err));
         setError(joinCode&&err instanceof SignalingHttpError&&err.status===404?"操控码无效、已过期或已经使用，请让对方重新生成。":friendlyError(err));
         disconnect("failed", generation);
       });

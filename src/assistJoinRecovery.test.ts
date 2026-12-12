@@ -70,7 +70,7 @@ function createHarness(failure: Error, joinCode: string | null = "00000000") {
   let requests = 0;
   let settings = 0;
   const props = {
-auth: { accessToken: "synthetic-invalid-access-token" },
+    auth: { accessToken: "synthetic-invalid-access-token" },
     controller: { id: "invalid-controller" },
     joinCode: joinCode ?? undefined,
     target: joinCode ? undefined : { id: "invalid-device", note: "", deviceName: "Test device" },
@@ -148,8 +148,20 @@ for (const [label, failure] of [
   });
 }
 
-test("same-account device connection failure retains its existing recovery actions", async () => {
+test("same-account device network failure offers settings without retrying the connection", async () => {
   const harness = createHarness(new TypeError("synthetic network failure"), null);
+  const tree = await harness.mount();
+  const action = settingsAction(tree);
+  assert.ok(action, "service settings should be available after a device network failure");
+  assert.equal(action.props.type, "button");
+  assert.ok(elements(tree).some(element => element.type === "button" && text(element.props.children) === "重新连接"));
+  action.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual({ settings: harness.settings, requests: harness.requests }, { settings: 1, requests: 1 });
+});
+
+test("an invalid same-account device does not offer changing the service address", async () => {
+  const harness = createHarness(new SignalingHttpError(404, "synthetic invalid device"), null);
   const tree = await harness.mount();
   assert.equal(settingsAction(tree), undefined);
   assert.ok(elements(tree).some(element => element.type === "button" && text(element.props.children) === "重新连接"));
