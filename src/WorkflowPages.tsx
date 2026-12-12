@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ClipboardEvent } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
 import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
 import { copyAssistCode } from "./assistCodeClipboard";
+import { normalizeAssistCodePaste } from "./assistCodeInput";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 
@@ -58,6 +59,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
   const [enteredCode, setEnteredCode] = useState("");
+  const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const host = useCodeAssistHost(
@@ -92,6 +94,16 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
     ? ""
     : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
   const validCode = /^\d{8}$/.test(enteredCode);
+  const handleCodePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    event.preventDefault();
+    const pastedCode = normalizeAssistCodePaste(event.clipboardData.getData("text"));
+    if (!pastedCode) {
+      setPasteError("粘贴内容必须是 8 位数字，可用空格或短横线分隔。");
+      return;
+    }
+    setEnteredCode(pastedCode);
+    setPasteError("");
+  };
   const copyCode = async () => {
     if (!host?.code) return;
     setCopied(false);
@@ -132,7 +144,8 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(validCode)onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
-          <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} onChange={event=>setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8))} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode}>连接电脑<Icon name="arrow"/></button></div>
+          <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode}>连接电脑<Icon name="arrow"/></button></div>
+          {pasteError && <small className="field-hint" role="alert">{pasteError}</small>}
           <small>操控码只对本次连接有效，过期或使用后需要对方重新生成。</small>
         </form>
       </article>
