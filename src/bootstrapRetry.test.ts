@@ -39,6 +39,10 @@ test("bootstrap retry policy retries network TypeErrors and server errors", () =
   assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(500, "server error")), true);
 });
 
+test("bootstrap retry policy retries request timeouts", () => {
+  assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(408, "request timeout")), true);
+});
+
 test("bootstrap retry policy retries temporary rate limits but rejects deterministic client failures", () => {
   assert.equal(isRetryableBootstrapFailure(new SignalingHttpError(429, "rate limited")), true);
   for (const status of [400, 401, 403, 404, 409]) {
