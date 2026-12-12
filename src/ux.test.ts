@@ -16,6 +16,10 @@ test("error text never reflects server payloads or credentials", () => {
   assert.equal(friendlyError(new Error("private-diagnostic")), "操作未完成，请检查连接后重试。");
 });
 
+test("unconfigured signaling service directs users to trusted service settings", () => {
+  assert.equal(friendlyError(new Error("signaling_service_not_configured")), "尚未配置服务地址，请前往连接服务设置配置可信地址。");
+});
+
 test("403 shows fixed permission guidance without reflecting the server response body", () => {
   const error = Object.assign(new Error("internal policy detail and secret-value"), { status: 403 });
   const message = friendlyError(error);
@@ -75,6 +79,21 @@ test("service disconnect banner explains bounded recovery and paused input witho
 test("remote connection status distinguishes transport connection from the current frame readiness", () => {
   assert.equal(remoteConnectionLabel("connected", false), "已连接，等待首帧");
   assert.equal(remoteConnectionLabel("connected", true), "画面已就绪");
+});
+
+test("terminal connection statuses remain terminal regardless of frame readiness or unknown route", () => {
+  const terminalStatuses = [
+    ["Rejected", "连接已被拒绝"],
+    ["Invalid signaling message", "信令消息无效，连接已停止"],
+    ["Service unavailable", "信令服务已关闭"],
+  ] as const;
+
+  for (const [status, label] of terminalStatuses) {
+    for (const frameReady of [false, true]) {
+      assert.equal(remoteConnectionLabel(status, frameReady), label, `${status}, frameReady=${frameReady}`);
+    }
+    assert.equal(connectionRouteLabel(status, "Unknown"), "无活动路径", status);
+  }
 });
 
 test("only readiness reported for the current connected session is accepted", () => {

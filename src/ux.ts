@@ -31,7 +31,7 @@ export function friendlyError(error: unknown): string {
   if (status === 400) return "请检查填写内容后再试。";
   if (name === "TimeoutError" || name === "AbortError") return "连接超时，请检查网络后重试。";
   if (name === "NotAllowedError") return "你取消了屏幕共享，尚未向对方共享画面。";
-  if (message.includes("signaling_service_not_configured")) return "尚未配置服务地址，请使用已配置服务器域名的客户端。";
+  if (message.includes("signaling_service_not_configured")) return "尚未配置服务地址，请前往连接服务设置配置可信地址。";
   if (message.includes("signaling_service") || message.includes("requires_tls")) return "服务地址无效，请使用 HTTPS 服务地址。";
   if (message.includes("primary full display")) return "请选择主显示器的整个屏幕。当前暂不支持窗口、标签页或副屏控制。";
   if (name === "TypeError") return "无法连接服务器，请检查网络与服务地址。";
@@ -43,6 +43,7 @@ export function connectionLabel(status: string): string {
     "Waiting for device":"等待设备就绪", Idle: "尚未连接", Closed: "会话已关闭", connected: "已连接", connecting: "正在建立连接",
     new: "等待连接", failed: "连接失败", disconnected: "连接已中断", recovering: "网络暂时中断，正在恢复…", closed: "会话已关闭",
     Disconnected: "已断开", "Connection failed": "连接失败", "Connection lost": "连接已中断",
+    Rejected: "连接已被拒绝", "Invalid signaling message": "信令消息无效，连接已停止",
     "Service unavailable": "信令服务已关闭",
     "Session ended": "会话已结束", "Session expired": "会话已到期",
     "Capture stopped": "屏幕共享已停止", "Stopped by host": "已停止共享", "Stopped by controller": "已断开连接",
@@ -88,6 +89,7 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
   if (["connecting", "new", "Waiting for device"].includes(status)) return "等待路径检测";
   if ([
     "Idle", "failed", "disconnected", "closed", "Closed", "Disconnected", "Connection failed", "Connection lost",
+    "Rejected", "Invalid signaling message", "Service unavailable",
     "Session ended", "Session expired", "Capture stopped", "Stopped by host", "Stopped by controller", "signaling error",
   ].includes(status)) {
     return "无活动路径";

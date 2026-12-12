@@ -9,7 +9,7 @@ A valid local, LAN HTTPS, or self-hosted HTTPS address does not show the prompt.
 ## Evidence
 
 - The implementation agent reported TypeScript and diff-check PASS for commit `5a44989`.
-- New service-address regression assertions were committed, but their execution result is unconfirmed.
+- `node --experimental-transform-types --test src/serviceAddress.test.ts` — PASS, 10/10 (confirmed by test-engineer; run once).
 - Browser, packaged-client, and physical-device behavior are **NOT VERIFIED**. No full test-suite or production-build result is claimed here.
 
 ## G1 status
