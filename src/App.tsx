@@ -43,6 +43,7 @@ import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
 import { DeviceListRefreshNotice } from "./DeviceListRefreshNotice";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
+import { DeviceRefreshGate } from "./deviceRefreshGate";
 import { devicePreparationMessage, selectDevicePreparationState, updateDevicePreparationError } from "./devicePreparation";
 import {
   BOOTSTRAP_DEVICE_IDENTITY_ERROR,
@@ -101,6 +102,7 @@ export function App() {
   const [serviceStatus, setServiceStatus] = useState("Disconnected");
   const [error, setError] = useState("");
   const [deviceRefreshError, setDeviceRefreshError] = useState("");
+  const [manualDeviceRefresh, setManualDeviceRefresh] = useState<{ owner: string; request: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
   const [assistHostActivity, setAssistHostActivity] = useState<OwnedActivity>({ owner: null, active: false });
@@ -119,9 +121,16 @@ export function App() {
   const deviceRef = useRef(device);
   deviceRef.current = device;
   const deviceRefreshEpochs = useRef(new DeviceRefreshEpochs());
+  const manualDeviceRefreshGate = useRef(new DeviceRefreshGate()).current;
   const unauthorizedAccessRecoveryRef = useRef<UnauthorizedAccessRecovery>(async () => null);
   unauthorizedAccessRecoveryRef.current = recoverUnauthorizedAccess;
   const currentServiceVersion = selectBoundServiceVersion(serviceVersionResult, currentServiceAddress, auth?.user.id);
+  const deviceRefreshOwner = auth && device
+    ? JSON.stringify([auth.user.id, device.id, signaling.serviceURL()])
+    : null;
+  const manualDeviceRefreshPending = deviceRefreshOwner !== null &&
+    manualDeviceRefresh?.owner === deviceRefreshOwner &&
+    manualDeviceRefreshGate.isRefreshing(deviceRefreshOwner);
 
   useEffect(() => {
     const continuation = consumeLoginContinuation(currentServiceAddress);
@@ -321,6 +330,23 @@ export function App() {
         setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
       }
     });
+  }
+  async function refreshDeviceListManually(): Promise<void> {
+    if (!auth || !device || !deviceRefreshOwner) return;
+    const expectedAuth = auth;
+    const expectedDeviceId = device.id;
+    const owner = deviceRefreshOwner;
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId || readServiceAddress(signaling).address !== currentServiceAddress) return;
+    const request = manualDeviceRefreshGate.begin(owner);
+    if (request === null) return;
+    setManualDeviceRefresh({ owner, request });
+    try {
+      await refreshDevices();
+    } finally {
+      if (manualDeviceRefreshGate.finish(owner, request)) {
+        setManualDeviceRefresh(current => current?.owner === owner && current.request === request ? null : current);
+      }
+    }
   }
   async function updateDeviceNote(deviceId: string, note: string): Promise<Device> {
     if (!auth || authRef.current !== auth) throw new Error("not_authenticated");
@@ -714,7 +740,7 @@ export function App() {
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
-        {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} onRefresh={refreshDevices}/>}
+        {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
@@ -723,7 +749,7 @@ export function App() {
           {devicePreparationState === "failed" && <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>setRetry(value=>value+1)}>重试准备设备</button><button type="button" className="secondary-action" onClick={()=>setServerOpen(true)}>检查服务设置</button></div>}
         </section>}
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
-        {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDevices} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
+        {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
         {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}

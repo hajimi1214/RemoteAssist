@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 
 let server: ViteDevServer;
-let DeviceListRefreshNotice: (props: { error: string; onRefresh: () => Promise<void> }) => ReactNode;
+let DeviceListRefreshNotice: (props: { error: string; refreshing: boolean; onRefresh: () => Promise<void> }) => ReactNode;
 
 before(async () => {
   server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } });
@@ -24,6 +24,7 @@ function elements(node: unknown): { type: unknown; props: Record<string, any> }[
 test("a device-list refresh error displays its message and refresh action", () => {
   const html = renderToStaticMarkup(createElement(DeviceListRefreshNotice, {
     error: "合成错误：设备列表暂时无法更新",
+    refreshing: false,
     onRefresh: async () => {},
   }));
 
@@ -33,9 +34,20 @@ test("a device-list refresh error displays its message and refresh action", () =
   assert.match(html, /<button type="button" class="secondary-action">刷新设备<\/button>/);
 });
 
+test("an in-flight device refresh disables the button and shows its busy label", () => {
+  const html = renderToStaticMarkup(createElement(DeviceListRefreshNotice, {
+    error: "合成错误：设备列表暂时无法更新",
+    refreshing: true,
+    onRefresh: async () => {},
+  }));
+
+  assert.match(html, /<button type="button" class="secondary-action" disabled="">正在刷新设备…<\/button>/);
+});
+
 test("an empty device-list refresh error hides the notice and refresh action", () => {
   const html = renderToStaticMarkup(createElement(DeviceListRefreshNotice, {
     error: "",
+    refreshing: false,
     onRefresh: async () => {},
   }));
 
@@ -44,7 +56,7 @@ test("an empty device-list refresh error hides the notice and refresh action", (
 
 test("the refresh action calls the existing device refresh callback", async () => {
   let calls = 0;
-  const tree = DeviceListRefreshNotice({ error: "设备列表暂时无法更新", onRefresh: async () => { calls++; } });
+  const tree = DeviceListRefreshNotice({ error: "设备列表暂时无法更新", refreshing: false, onRefresh: async () => { calls++; } });
   const button = elements(tree).find(element => element.type === "button");
 
   assert.ok(button);
