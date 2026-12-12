@@ -41,6 +41,7 @@ import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
+import { DeviceListRefreshNotice } from "./DeviceListRefreshNotice";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { devicePreparationMessage, selectDevicePreparationState, updateDevicePreparationError } from "./devicePreparation";
 import {
@@ -713,7 +714,7 @@ export function App() {
         {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
-        {view === "My Devices" && deviceRefreshError && <StatusMessage error>{deviceRefreshError}</StatusMessage>}
+        {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} onRefresh={refreshDevices}/>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
