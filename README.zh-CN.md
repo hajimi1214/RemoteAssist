@@ -72,7 +72,17 @@ npm ci
 .\scripts\package-windows.ps1 -SignalingUrl "https://your-signaling.example.com"
 ```
 
-安装包位于 `src-tauri\target\release\bundle\nsis\`。当前安装包未签名，请在分发前核对 SHA-256，并保留所用第三方依赖的许可声明。
+安装包位于 `src-tauri\target\release\bundle\nsis\`。打包成功后，脚本会为便携程序和对应版本安装包刷新相邻的 `.sha256` 文件。当前安装包未签名，请在分发前核对 SHA-256，并保留所用第三方依赖的许可声明。
+
+已有客户端构建后，可复用这些产物生成同时包含客户端和自托管服务的首次使用包：
+
+```powershell
+.\scripts\package-self-hosted-bundle.ps1 -IncludeWindowsClient
+```
+
+输出为 `src-tauri\target\release\RemoteAssist-Start-Windows-x64.zip`。完整解压后双击 `Start-RemoteAssist.cmd`，在同一入口选择包校验、服务管理或打开客户端，按 `START-HERE.txt` 继续配置、登录和发起协助。构建器会核对两个客户端的校验文件；不会重新编译、运行客户端或部署服务。CI 的 `windows-installer` 作业也会上传同名 `RemoteAssist-Start-Windows-x64` artifact，客户端与服务源自该次工作流的同一源码。首次操作说明及失败后的继续步骤见 [Windows 首次使用指南](docs/windows-first-run.zh-CN.txt)。
+
+从 GitHub 获取时，打开研发分支一次成功的 [CI 运行](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml)，在 Artifacts 中下载 **RemoteAssist-Start-Windows-x64**。本次工作流修改前的运行不含此包；产物保留 14 天。先解压下载的 artifact，再解压里面的首次使用 ZIP。服务菜单的 **15** 显示应填入两端客户端的 HTTPS 地址，**0** 返回首次使用菜单。这是未签名的开发产物，不是正式 Release。
 
 服务端可按仓库的 [自建部署指南](docs/public-server-deployment.md) 和 `deploy/` Compose 配置部署。默认不配置公共 STUN 服务。同一局域网连接不要求 TURN，公网或受限网络中继需要管理员自行部署 Coturn 并配置 `TURN_URLS`。
 

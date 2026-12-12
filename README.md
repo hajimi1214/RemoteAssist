@@ -103,7 +103,17 @@ There is no published installer yet. A Windows x64 development build requires No
 .\scripts\package-windows.ps1 -SignalingUrl https://remoteassist.example.com
 ```
 
-The unsigned NSIS installer is written under `src-tauri\target\release\bundle\nsis\`. Verify its SHA-256 before sharing it. Windows may show an unknown-publisher warning because the project does not have a code-signing certificate.
+The unsigned NSIS installer is written under `src-tauri\target\release\bundle\nsis\`. Successful packaging refreshes adjacent `.sha256` files for both the portable executable and the matching installer. Verify the SHA-256 before sharing them. Windows may show an unknown-publisher warning because the project does not have a code-signing certificate.
+
+To combine existing client builds with the self-hosted service into one first-use kit:
+
+```powershell
+.\scripts\package-self-hosted-bundle.ps1 -IncludeWindowsClient
+```
+
+This writes `src-tauri\target\release\RemoteAssist-Start-Windows-x64.zip`. Extract the full ZIP and open `Start-RemoteAssist.cmd` for package verification, service management, or an explicit client launch. `START-HERE.txt` covers configuration, sign-in, assistance, and recovery in Chinese. The packager checks both client checksum files; it does not rebuild or run the client or deploy services. The CI `windows-installer` job also uploads the `RemoteAssist-Start-Windows-x64` artifact, pairing the client and service from that workflow's checkout. Docker deployment, trusted HTTPS, and two-computer media/input checks still require an operator's real environment.
+
+For a CI download, open a successful run of [CI](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml) on the development branch and look for **RemoteAssist-Start-Windows-x64** under Artifacts. Runs before this workflow change will not have it; artifacts expire after 14 days. Extract the downloaded artifact and then the kit ZIP inside it. Service menu option **15** shows the configured HTTPS address to enter on both clients; option **0** returns to the first-use menu. These are unsigned development artifacts, not a formal release.
 
 ## Public Server Deployment
 

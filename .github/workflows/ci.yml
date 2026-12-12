@@ -159,10 +159,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Assemble the Windows first-use kit
+        shell: pwsh
+        run: .\scripts\package-self-hosted-bundle.ps1 -IncludeWindowsClient
+      - name: Upload the Windows first-use kit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-Start-Windows-x64
+          path: |
+            src-tauri/target/release/RemoteAssist-Start-Windows-x64.zip
+            src-tauri/target/release/RemoteAssist-Start-Windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   self-hosted-bundle:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check client checksum generation and first-use kit without running applications
+        shell: pwsh
+        run: |
+          .\scripts\test-package-windows-checksums.ps1
+          .\scripts\test-windows-starter-kit.ps1
+          .\scripts\test-windows-starter-kit.ps1 -MenuRoutingOnly
+          .\scripts\test-manage-client-address.ps1
+      - name: Verify nested starter menus in Windows PowerShell 5.1
+        shell: powershell
+        run: .\scripts\test-windows-starter-flow.ps1
       - name: Package the self-hosted deployment kit
         shell: pwsh
         run: .\scripts\package-self-hosted-bundle.ps1 -OutputPath "$env:RUNNER_TEMP\RemoteAssist-SelfHosted-Windows-x64.zip"
