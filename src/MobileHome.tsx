@@ -23,6 +23,24 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
   </section>;
 }
 
+export type GuestServiceHealthDisplayResult = {
+  address: string | null;
+  value: Exclude<GuestServiceHealthResult, { kind: "stale" }> | { kind: "checking" };
+  checkedAt: number | null;
+} | null;
+
+export function GuestServiceHealthResultStatus({ result, address, now = Date.now() }: { result: GuestServiceHealthDisplayResult; address: string | null; now?: number }) {
+  if (!result || result.address !== address) return null;
+  const { value, checkedAt } = result;
+  if (value.kind === "checking") return <p className="field-hint" role="status" aria-live="polite">正在匿名检查服务健康状态…</p>;
+  if (checkedAt === null || !isServiceHealthCheckFresh({ address: result.address ?? "", checkedAt }, address ?? "", now)) {
+    return <p className="field-hint" role="status" aria-live="polite">上次检查已过期，请重新检查当前服务。</p>;
+  }
+  return value.kind === "healthy"
+    ? <p className="field-hint" role="status" aria-live="polite">{serviceHealthCheckSuccessMessage(value.elapsedMs)}</p>
+    : <p className="field-hint" role="alert" aria-live="assertive">{value.message}</p>;
+}
+
 export function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
   const targetProfile = address ? classifyServiceAddress(address) : "unconfigured";
   let targetOrigin: string | null = null;
@@ -33,7 +51,8 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
       // Classification and parsing should agree; keep the target hidden if they do not.
     }
   }
-  const [result, setResult] = useState<{ address: string | null; value: GuestServiceHealthResult | { kind: "checking" } } | null>(null);
+  const [result, setResult] = useState<GuestServiceHealthDisplayResult>(null);
+  const [, refreshFreshness] = useState(0);
   const controllerRef = useRef<AbortController | null>(null);
   const visibleResult = result?.address === address ? result.value : null;
 
@@ -46,11 +65,18 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
     };
   }, [address, signaling]);
 
+  useEffect(() => {
+    if (!result || result.address !== address || result.checkedAt === null) return;
+    // Only refresh the label; an old timer must never replace a retry's result.
+    const timeout = window.setTimeout(() => refreshFreshness(current => current + 1), Math.max(0, result.checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1 - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [result, address]);
+
   async function checkCurrentService() {
     if (controllerRef.current) return;
     const controller = new AbortController();
     controllerRef.current = controller;
-    setResult({ address, value: { kind: "checking" } });
+    setResult({ address, value: { kind: "checking" }, checkedAt: null });
     const outcome = await checkGuestServiceHealth(
       address,
       () => readServiceAddress(signaling).address || null,
@@ -59,7 +85,7 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
     );
     if (controllerRef.current !== controller) return;
     controllerRef.current = null;
-    setResult(outcome.kind === "stale" ? null : { address, value: outcome });
+    setResult(outcome.kind === "stale" ? null : { address, value: outcome, checkedAt: Date.now() });
   }
 
   return <div className="mobile-guest-health">
@@ -70,9 +96,7 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
     <button type="button" className="secondary-action" onClick={() => void checkCurrentService()} disabled={visibleResult?.kind === "checking"}>
       {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
     </button>
-    {visibleResult?.kind === "checking" && <p className="field-hint" role="status" aria-live="polite">正在匿名检查服务健康状态…</p>}
-    {visibleResult?.kind === "healthy" && <p className="field-hint" role="status" aria-live="polite">{serviceHealthCheckSuccessMessage(visibleResult.elapsedMs)}</p>}
-    {visibleResult?.kind === "error" && <p className="field-hint" role="alert" aria-live="assertive">{visibleResult.message}</p>}
+    <GuestServiceHealthResultStatus result={result} address={address}/>
   </div>;
 }
 
