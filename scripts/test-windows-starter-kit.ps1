@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$MenuRoutingOnly)
 
 $ErrorActionPreference = "Stop"
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -99,6 +99,90 @@ function Invoke-ChildPowerShell([string]$ScriptPath, [string]$Arguments) {
 }
 
 try {
+  if ($MenuRoutingOnly) {
+    New-Item -ItemType Directory -Path (Join-Path $repoRoot "scripts") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $repoRoot "client") -Force | Out-Null
+    Copy-Item -LiteralPath $sourceEntry -Destination (Join-Path $repoRoot "scripts\start-windows-kit.ps1") -Force
+    [void](Write-SyntheticFile "scripts\manage-self-hosted.ps1" "synthetic menu target; never executed`n")
+    $portableClient = Write-SyntheticFile "client\remoteassist.exe" "synthetic non-executable client payload`n"
+    Write-ClientSidecar $portableClient
+
+    $entryScript = Join-Path $repoRoot "scripts\start-windows-kit.ps1"
+    $expectedManagePath = Join-Path $repoRoot "scripts\manage-self-hosted.ps1"
+    $expectedClientPath = Join-Path $repoRoot "client\remoteassist.exe"
+
+    $routeState = @{
+      Selections = @("1", "2", "0")
+      SelectionIndex = 0
+      ManageCalls = 0
+      ManagePath = ""
+      ManageAction = ""
+      ClientLaunchCalls = 0
+      ClientPath = ""
+    }
+    $routeInput = {
+      $selection = $routeState.Selections[$routeState.SelectionIndex]
+      $routeState.SelectionIndex++
+      return $selection
+    }.GetNewClosure()
+    $manageInvoker = {
+      param($path, $action)
+      $routeState.ManageCalls++
+      $routeState.ManagePath = [string]$path
+      $routeState.ManageAction = [string]$action
+      Write-Output "synthetic manage menu result"
+    }.GetNewClosure()
+    $clientLauncher = {
+      param($path)
+      $routeState.ClientLaunchCalls++
+      $routeState.ClientPath = [string]$path
+    }.GetNewClosure()
+    & $entryScript -Action Menu -InputProvider $routeInput -ManageInvoker $manageInvoker -ClientLauncher $clientLauncher *> $null
+    Assert-True ($routeState.ManageCalls -eq 1) "menu selection 1 invokes the management menu once"
+    Assert-True ([string]::Equals($routeState.ManagePath, $expectedManagePath, [StringComparison]::OrdinalIgnoreCase)) "management mock receives the actual packaged script path"
+    Assert-True ($routeState.ManageAction -ceq "Menu") "management mock receives the Menu action"
+    Assert-True ($routeState.ClientLaunchCalls -eq 1) "menu selection 2 launches a valid portable client exactly once"
+    Assert-True ([string]::Equals($routeState.ClientPath, $expectedClientPath, [StringComparison]::OrdinalIgnoreCase)) "client launcher mock receives the packaged portable client path"
+    Assert-True ($routeState.SelectionIndex -eq 3) "menu sequence 1 then 2 then 0 reads the exit choice and terminates"
+
+    $noLaunchState = @{
+      Selections = @("1", "0")
+      SelectionIndex = 0
+      ManageCalls = 0
+      ManagePath = ""
+      ManageAction = ""
+      ClientLaunchCalls = 0
+      ClientPath = ""
+    }
+    $noLaunchInput = {
+      $selection = $noLaunchState.Selections[$noLaunchState.SelectionIndex]
+      $noLaunchState.SelectionIndex++
+      return $selection
+    }.GetNewClosure()
+    $noLaunchManageInvoker = {
+      param($path, $action)
+      $noLaunchState.ManageCalls++
+      $noLaunchState.ManagePath = [string]$path
+      $noLaunchState.ManageAction = [string]$action
+      Write-Output "synthetic manage menu result"
+    }.GetNewClosure()
+    $noLaunchClientLauncher = {
+      param($path)
+      $noLaunchState.ClientLaunchCalls++
+      $noLaunchState.ClientPath = [string]$path
+    }.GetNewClosure()
+    & $entryScript -Action Menu -InputProvider $noLaunchInput -ManageInvoker $noLaunchManageInvoker -ClientLauncher $noLaunchClientLauncher *> $null
+    Assert-True ($noLaunchState.ManageCalls -eq 1) "menu selection 1 still invokes management when the next choice is exit"
+    Assert-True ($noLaunchState.SelectionIndex -eq 2) "menu sequence 1 then 0 reads the exit choice and terminates"
+    Assert-True ($noLaunchState.ClientLaunchCalls -eq 0) "menu selection 1 followed by exit never starts the client automatically"
+
+    Write-Host "Windows starter menu routing assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
+    if ($failedAssertions.Count -gt 0) {
+      throw ("Windows starter menu routing fixture found {0} failed assertion(s): {1}" -f $failedAssertions.Count, ($failedAssertions -join "; "))
+    }
+    return
+  }
+
   New-Item -ItemType Directory -Path $tempRoot -ErrorAction Stop | Out-Null
   New-Item -ItemType Directory -Path (Join-Path $repoRoot "scripts") -Force | Out-Null
   Copy-Item -LiteralPath $sourcePackager -Destination (Join-Path $repoRoot "scripts\package-self-hosted-bundle.ps1") -Force

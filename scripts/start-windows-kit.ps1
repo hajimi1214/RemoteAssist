@@ -153,7 +153,7 @@ function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
       Write-Host "Self-hosted setup and operations: configure, start, check status, diagnose, or stop."
-      Invoke-KitManageMenu
+      Invoke-KitManageMenu | Out-Host
     }
     "2" {
       Start-KitPortableClient
