@@ -4,7 +4,8 @@ param(
   [string]$Action = "Menu",
   [scriptblock]$InputProvider,
   [scriptblock]$ManageInvoker,
-  [scriptblock]$ClientLauncher
+  [scriptblock]$ClientLauncher,
+  [scriptblock]$InstallerLauncher
 )
 
 $ErrorActionPreference = "Stop"
@@ -166,6 +167,24 @@ function Start-KitPortableClient {
   }
 }
 
+function Start-KitInstaller {
+  $installerPath = Get-KitInstallerPath
+  if ([string]::IsNullOrWhiteSpace($installerPath)) {
+    throw "Exactly one versioned Windows installer is required; the installer was not started."
+  }
+
+  $validation = Get-KitArtifactValidation $installerPath
+  if (!$validation.Valid) {
+    throw "Windows installer integrity check failed ($($validation.Reason)); the installer was not started."
+  }
+
+  if ($null -ne $InstallerLauncher) {
+    & $InstallerLauncher $installerPath
+  } else {
+    Start-Process -FilePath $installerPath
+  }
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -179,8 +198,12 @@ function Invoke-KitMenuChoice([string]$Selection) {
     "3" { Show-KitGuide }
     "4" { [void](Test-KitPackage) }
     "5" { Show-KitClientAddress }
+    "6" {
+      Start-KitInstaller
+      Write-Host "The selected Windows installer was started."
+    }
     "0" { return $false }
-    default { Write-Host "Choose 0, 1, 2, 3, 4, or 5." }
+    default { Write-Host "Choose 0, 1, 2, 3, 4, 5, or 6." }
   }
   return $true
 }
@@ -203,6 +226,7 @@ switch ($Action) {
       Write-Host "3. Read the first-run guide"
       Write-Host "4. Check package files and client hashes (read-only)"
       Write-Host "5. Show the configured client HTTPS address (read-only)"
+      Write-Host "6. Install the Windows client (interactive; select this option to open the installer)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

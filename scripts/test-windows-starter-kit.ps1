@@ -106,19 +106,25 @@ try {
     [void](Write-SyntheticFile "scripts\manage-self-hosted.ps1" "synthetic menu target; never executed`n")
     $portableClient = Write-SyntheticFile "client\remoteassist.exe" "synthetic non-executable client payload`n"
     Write-ClientSidecar $portableClient
+    $installerName = "RemoteAssist_0.15.1-alpha_x64-setup.exe"
+    $installerPath = Write-SyntheticFile "client\$installerName" "synthetic non-installer payload`n"
+    Write-ClientSidecar $installerPath
 
     $entryScript = Join-Path $repoRoot "scripts\start-windows-kit.ps1"
     $expectedManagePath = Join-Path $repoRoot "scripts\manage-self-hosted.ps1"
     $expectedClientPath = Join-Path $repoRoot "client\remoteassist.exe"
+    $expectedInstallerPath = Join-Path $repoRoot "client\$installerName"
 
     $routeState = @{
-      Selections = @("1", "2", "0")
+      Selections = @("1", "2", "6", "0")
       SelectionIndex = 0
       ManageCalls = 0
       ManagePath = ""
       ManageAction = ""
       ClientLaunchCalls = 0
       ClientPath = ""
+      InstallerLaunchCalls = 0
+      InstallerPath = ""
     }
     $routeInput = {
       $selection = $routeState.Selections[$routeState.SelectionIndex]
@@ -137,13 +143,20 @@ try {
       $routeState.ClientLaunchCalls++
       $routeState.ClientPath = [string]$path
     }.GetNewClosure()
-    & $entryScript -Action Menu -InputProvider $routeInput -ManageInvoker $manageInvoker -ClientLauncher $clientLauncher *> $null
+    $installerLauncher = {
+      param($path)
+      $routeState.InstallerLaunchCalls++
+      $routeState.InstallerPath = [string]$path
+    }.GetNewClosure()
+    & $entryScript -Action Menu -InputProvider $routeInput -ManageInvoker $manageInvoker -ClientLauncher $clientLauncher -InstallerLauncher $installerLauncher *> $null
     Assert-True ($routeState.ManageCalls -eq 1) "menu selection 1 invokes the management menu once"
     Assert-True ([string]::Equals($routeState.ManagePath, $expectedManagePath, [StringComparison]::OrdinalIgnoreCase)) "management mock receives the actual packaged script path"
     Assert-True ($routeState.ManageAction -ceq "Menu") "management mock receives the Menu action"
     Assert-True ($routeState.ClientLaunchCalls -eq 1) "menu selection 2 launches a valid portable client exactly once"
     Assert-True ([string]::Equals($routeState.ClientPath, $expectedClientPath, [StringComparison]::OrdinalIgnoreCase)) "client launcher mock receives the packaged portable client path"
-    Assert-True ($routeState.SelectionIndex -eq 3) "menu sequence 1 then 2 then 0 reads the exit choice and terminates"
+    Assert-True ($routeState.InstallerLaunchCalls -eq 1) "explicit menu selection 6 launches a valid installer exactly once"
+    Assert-True ([string]::Equals($routeState.InstallerPath, $expectedInstallerPath, [StringComparison]::OrdinalIgnoreCase)) "installer launcher mock receives the actual packaged installer path"
+    Assert-True ($routeState.SelectionIndex -eq 4) "menu sequence 1, 2, 6 then 0 reads the exit choice and terminates"
 
     $noLaunchState = @{
       Selections = @("1", "0")
@@ -153,6 +166,7 @@ try {
       ManageAction = ""
       ClientLaunchCalls = 0
       ClientPath = ""
+      InstallerLaunchCalls = 0
     }
     $noLaunchInput = {
       $selection = $noLaunchState.Selections[$noLaunchState.SelectionIndex]
@@ -171,10 +185,39 @@ try {
       $noLaunchState.ClientLaunchCalls++
       $noLaunchState.ClientPath = [string]$path
     }.GetNewClosure()
-    & $entryScript -Action Menu -InputProvider $noLaunchInput -ManageInvoker $noLaunchManageInvoker -ClientLauncher $noLaunchClientLauncher *> $null
+    $noLaunchInstallerLauncher = {
+      param($path)
+      $noLaunchState.InstallerLaunchCalls++
+    }.GetNewClosure()
+    & $entryScript -Action Menu -InputProvider $noLaunchInput -ManageInvoker $noLaunchManageInvoker -ClientLauncher $noLaunchClientLauncher -InstallerLauncher $noLaunchInstallerLauncher *> $null
     Assert-True ($noLaunchState.ManageCalls -eq 1) "menu selection 1 still invokes management when the next choice is exit"
     Assert-True ($noLaunchState.SelectionIndex -eq 2) "menu sequence 1 then 0 reads the exit choice and terminates"
     Assert-True ($noLaunchState.ClientLaunchCalls -eq 0) "menu selection 1 followed by exit never starts the client automatically"
+    Assert-True ($noLaunchState.InstallerLaunchCalls -eq 0) "menu selection 1 followed by exit never starts the installer automatically"
+
+    $installerSidecarPath = "$installerPath.sha256"
+    Remove-Item -LiteralPath $installerSidecarPath -Force
+    $invalidInstallState = @{ Selections = @("6", "0"); SelectionIndex = 0; InstallerLaunchCalls = 0 }
+    $invalidInstallInput = {
+      $selection = $invalidInstallState.Selections[$invalidInstallState.SelectionIndex]
+      $invalidInstallState.SelectionIndex++
+      return $selection
+    }.GetNewClosure()
+    $invalidInstallLauncher = {
+      param($path)
+      $invalidInstallState.InstallerLaunchCalls++
+    }.GetNewClosure()
+    $missingSidecarOutput = @(& $entryScript -Action Menu -InputProvider $invalidInstallInput -InstallerLauncher $invalidInstallLauncher *>&1 | ForEach-Object { [string]$_ }) -join "`n"
+    Assert-True ($missingSidecarOutput -match 'Windows installer integrity check failed \(sidecar_missing\)') "installer with a missing SHA-256 sidecar is rejected"
+    Assert-True ($invalidInstallState.InstallerLaunchCalls -eq 0) "missing installer sidecar never invokes the launcher mock"
+    Assert-True ($invalidInstallState.SelectionIndex -eq 2) "menu remains available after missing installer sidecar and accepts exit"
+
+    [System.IO.File]::WriteAllText($installerSidecarPath, ("0" * 64) + "  $installerName`n", [System.Text.UTF8Encoding]::new($false))
+    $invalidInstallState.SelectionIndex = 0
+    $mismatchedSidecarOutput = @(& $entryScript -Action Menu -InputProvider $invalidInstallInput -InstallerLauncher $invalidInstallLauncher *>&1 | ForEach-Object { [string]$_ }) -join "`n"
+    Assert-True ($mismatchedSidecarOutput -match 'Windows installer integrity check failed \(hash_mismatch\)') "installer with an incorrect SHA-256 sidecar is rejected"
+    Assert-True ($invalidInstallState.InstallerLaunchCalls -eq 0) "incorrect installer hash never invokes the launcher mock"
+    Assert-True ($invalidInstallState.SelectionIndex -eq 2) "menu remains available after installer hash mismatch and accepts exit"
 
     Write-Host "Windows starter menu routing assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
     if ($failedAssertions.Count -gt 0) {
