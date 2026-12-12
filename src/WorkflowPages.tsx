@@ -11,6 +11,7 @@ import { GuestServiceHealthCheck } from "./MobileHome";
 import { readServiceAddress, serviceProfileLabel } from "./serviceProfile";
 import { copyServiceAddress } from "./serviceAddressClipboard";
 import { codeAssistHostRecoveryNotice } from "./assistCodeHostStatus";
+import { renewExpiredAssistCode } from "./expiredAssistCodeRenewal.ts";
 
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
@@ -112,7 +113,9 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
   const { address: currentServiceAddress } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
   const joinStarted = useRef(false);
+  const expiredCodeRenewalInFlight = useRef(false);
   const [joinPending, setJoinPending] = useState(false);
+  const [renewingExpiredCode, setRenewingExpiredCode] = useState(false);
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -176,6 +179,20 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   };
+  const renewExpiredCode = () => {
+    if (!codeExpired || codeConsumed || expiredCodeRenewalInFlight.current) return;
+    expiredCodeRenewalInFlight.current = true;
+    setRenewingExpiredCode(true);
+    void renewExpiredAssistCode({
+      codeExpired,
+      codeConsumed,
+      stop: host.stop,
+      start: host.start,
+    }).catch(() => undefined).finally(() => {
+      expiredCodeRenewalInFlight.current = false;
+      setRenewingExpiredCode(false);
+    });
+  };
 
   return <section className="remote-assist-page">
     <div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div>
@@ -189,11 +206,12 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
           {codeConsumed
             ? <><p>{host.controllerName}</p><p role="status">{codeAssistHostRecoveryNotice(host.controllerName)}</p></>
             : codeExpired
-              ? <p role="status">操控码已过期，不能再使用。结束本次远程协助后可重新生成。</p>
+              ? <p role="status">操控码已过期，不能再使用。可以直接重新生成新码。</p>
               : expiryUnavailable
                 ? <p role="status">无法读取操控码有效期，已禁用复制。结束本次远程协助后可重新生成。</p>
                 : <p>剩余有效时间：<time dateTime={host.code.expiresAt}>{remainingLabel}</time>。输入即表示允许本次控制。</p>}
-          <button className="danger-quiet" onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
+          {codeExpired&&!codeConsumed&&<button type="button" className="primary-action" disabled={renewingExpiredCode||host.busy} onClick={renewExpiredCode}>{renewingExpiredCode?"正在重新生成…":"重新生成操控码"}<Icon name="arrow"/></button>}
+          <button className="danger-quiet" disabled={renewingExpiredCode} onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>

@@ -297,7 +297,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Reveal a one-time assist code only while it is valid and unused | **AUTOMATED — expiry/visibility unit tests 8/8 PASS; production build PASS** | `node --test src/assistCodeExpiry.test.ts` covers remaining-time handling and code visibility for valid, consumed, expired, and unreadable expiry states. `WorkflowPages` only renders the digits and accessible label while visibility is allowed; copy is disabled in all hidden states. The existing end-session cleanup and code-generation gate are unchanged. Component/browser DOM behavior, live session consumption and regeneration were NOT VERIFIED. |
+| Reveal and renew one-time assist codes within their safe lifecycle | **AUTOMATED — expiry/visibility unit tests 8/8 PASS; `node --experimental-transform-types --test src/expiredAssistCodeRenewal.test.ts` 4/4 PASS; TypeScript check PASS** | `WorkflowPages` only reveals a code while valid and unused. An expired, unused code can be renewed directly; the old session must stop and release resources successfully before a new code is requested, and cleanup failure never starts a replacement. Consumed or unreadable-expiry codes have no renewal action. Browser UI behavior, live session consumption and regeneration against a real signaling service remain **NOT VERIFIED**. |
 
 ## 2026-12-09 copy configured service address
 
