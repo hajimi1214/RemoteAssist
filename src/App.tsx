@@ -36,6 +36,7 @@ import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
+import { shouldSuggestJoinServiceSettings } from "./joinServiceRecovery.ts";
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
@@ -909,7 +910,14 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         disconnect("Connection lost", generation);
       };
       const serviceClosed = () => {
-        setError(connectionCloseNotice(1001, Boolean(joinCode)));
+        const closeCode = 1001;
+        const hasSession = sessionRef.current !== null;
+        setError(connectionCloseNotice(closeCode, Boolean(joinCode)));
+        setJoinServiceSettingsAvailable(shouldSuggestJoinServiceSettings({
+          joinCode,
+          hasSession,
+          closeCode,
+        }));
         disconnect("Service unavailable", generation);
       };
       const attachSocket = (socket: WebSocket, resuming: boolean) => {
