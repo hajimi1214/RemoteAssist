@@ -244,6 +244,7 @@ try {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $archive = [System.IO.Compression.ZipFile]::OpenRead($outputZip)
   try {
+    $starterGuide = Get-ZipEntryText $archive "START-HERE.txt"
     $entries = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $archive.Entries) { [void]$entries.Add($entry.FullName.Replace('\', '/')) }
     foreach ($requiredEntry in @(
@@ -254,6 +255,8 @@ try {
     )) {
       Assert-True $entries.Contains($requiredEntry) "combined archive contains $requiredEntry"
     }
+    Assert-True ($starterGuide.Contains("已过期但尚未使用的码，可直接在本页选择") -and $starterGuide.Contains("重新生成操控码")) "START-HERE guides direct renewal of an expired unused code"
+    Assert-True ($starterGuide.Contains("已使用的码不可复用，结束当前协助后再生成新码。")) "START-HERE requires ending used-code assistance before creating a new code"
     Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
     Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
     Assert-True (!$entries.Contains("server/internal/database/migrations/local.dump")) "combined archive excludes synthetic local dump"
