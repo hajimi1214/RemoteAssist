@@ -231,8 +231,7 @@ abstract class SessionPeer {
     if(!this.recoverySignalingReady()||!this.isRecoveryPending(generation))return;
     void this.waitForRecoverySuspension(generation).then(async ready=>{
       if(!ready||!this.isRecoveryPending(generation)||!this.recoverySignalingReady())return;
-      if(this.pc?.connectionState==="connected"){
-        this.connectedDuringRecovery=true;
+      if(this.connectedDuringRecovery&&this.pc?.connectionState==="connected"){
         if(!this.shouldDeferRecoveryCompletion())this.markTransportConnected();
         return;
       }
