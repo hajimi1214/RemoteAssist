@@ -232,6 +232,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
     } elseif ($SelectedAction -ceq "CheckDns") {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
+    } elseif ($SelectedAction -ceq "Start") {
+      Write-Host "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
     } else {
       Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
     }

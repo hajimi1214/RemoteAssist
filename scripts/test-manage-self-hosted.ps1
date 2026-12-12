@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -302,6 +302,27 @@ try {
     Assert-ManageFixture (($failedDnsPreflight.Calls.script | Where-Object { $_ -cne "check-public-server-dns" }).Count -eq 0) "The DNS preflight fixture invoked an unexpected command that could change Docker or service state."
     Write-Host "PASS failed DNS preflight shows safe guidance, hides delegated output, does not retry, and returns to the menu"
     Write-Host "PASS public DNS preflight fixture"
+    return
+  }
+
+  if ($StartFailureOnly) {
+    $failedStart = Invoke-ManageFixture @("3", "", "4", "", "5", "0") "Menu" "" "start-self-hosted"
+    Assert-ManageFixture ($null -eq $failedStart.Failure) "A failed menu startup should return to the menu and allow status/log inspection: $($failedStart.Failure.Exception.Message)"
+    Assert-ManageFixture (($failedStart.Calls.script -join ",") -ceq "start-self-hosted,status-self-hosted,logs-self-hosted") "A failed startup was retried automatically or the menu did not allow Status and Logs afterward. Calls=$($failedStart.Calls.script -join ',')"
+    Assert-ManageFixture ($failedStart.RemainingResponses -eq 0) "The failed startup flow did not consume the optional health URL and later menu selections."
+    $failedStartText = [string]::Join("`n", [string[]]@($failedStart.Output | ForEach-Object { [string]$_ }))
+    $startupGuidance = "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
+    Assert-ManageFixture ($failedStartText.Contains($startupGuidance)) "The failed startup did not show the fixed partial-startup guidance to inspect Status and Logs before retrying."
+    Assert-ManageFixture ([regex]::Matches($failedStartText, [regex]::Escape($startupGuidance)).Count -eq 1) "The startup recovery guidance was not shown exactly once."
+    Assert-ManageFixture (!$failedStartText.Contains($secretMarker) -and !$failedStartText.Contains("Synthetic delegated failure")) "The failed startup exposed the delegated error or synthetic secret marker."
+    Write-Host "PASS failed startup shows fixed partial-startup guidance, hides raw errors, does not retry, and returns for Status and Logs"
+
+    $directStartFailure = Invoke-ManageFixture @() "Start" "" "start-self-hosted"
+    Assert-ManageFixture ($null -ne $directStartFailure.Failure) "A failed direct -Action Start call did not propagate its failure."
+    Assert-ManageFixture ($directStartFailure.Calls.Count -eq 1 -and $directStartFailure.Calls[0].script -ceq "start-self-hosted") "Direct -Action Start did not invoke exactly once before propagating its failure."
+    Assert-ManageFixture ($directStartFailure.RemainingResponses -eq 0) "Direct -Action Start unexpectedly prompted for input."
+    Write-Host "PASS direct -Action Start still propagates delegated failure without prompting"
+    Write-Host "PASS startup failure recovery fixture"
     return
   }
 
