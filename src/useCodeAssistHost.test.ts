@@ -47,7 +47,7 @@ try { ({ useCodeAssistHost } = await import(hookURL)); }
 finally { registration.deregister(); }
 
 function createHarness(cleanupFails = false, nextStartFails = false) {
-  const slots: { value: unknown }[] = [];
+  const slots: { value?: unknown; current?: unknown }[] = [];
   let cursor = 0;
   let clearCalls = 0;
   let createCalls = 0;
