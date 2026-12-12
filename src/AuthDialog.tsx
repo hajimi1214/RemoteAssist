@@ -8,11 +8,14 @@ import { FloatingField, PasswordStrength, PasswordVisibility } from "./forms";
 import { validateAuth, validateAuthField } from "./formRules";
 import type { AuthErrors, AuthField } from "./formRules";
 import { getAuthServiceTarget } from "./authServiceTarget";
+import { createAuthDialogDraft, restoreAuthDialogDraft } from "./authDialogDraft";
+import type { AuthDialogDraft } from "./authDialogDraft";
 
-export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, onClose, onOpenServiceSettings, purpose }: {
+export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, onClose, onOpenServiceSettings, initialDraft, purpose }: {
   onClose: () => void; purpose: string; mode: "signin" | "register"; error: string; onError: (message: string) => void;
   onMode: (mode: "signin" | "register") => void;
-  onOpenServiceSettings: () => void;
+  onOpenServiceSettings: (draft: AuthDialogDraft) => void;
+  initialDraft?: AuthDialogDraft | null;
   onAuth: (result: AuthResult, remember: boolean) => Promise<void>; signaling: SignalingClient;
 }) {
   const [busy, setBusy] = useState(false);
@@ -23,12 +26,16 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   function dismiss() { active.current = false; request.current?.abort(); onClose(); }
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(secureCredentialStorage);
-  const [registerStep, setRegisterStep] = useState<0 | 1>(0);
+  const restoredDraft = restoreAuthDialogDraft(initialDraft);
+  const [registerStep, setRegisterStep] = useState<0 | 1>(restoredDraft.registerStep);
   const [focusField, setFocusField] = useState<AuthField | null>(null);
-  const [form, setForm] = useState({ login:"", username:"", email:"", password:"", confirm:"" });
+  const [form, setForm] = useState(restoredDraft.form);
   const [fieldErrors, setFieldErrors] = useState<AuthErrors>({});
   const formRef = useRef<HTMLFormElement>(null);
   const serviceTarget = getAuthServiceTarget(signaling);
+  function openServiceSettings() {
+    onOpenServiceSettings(createAuthDialogDraft(form, registerStep));
+  }
   useEffect(() => {
     if (focusField) { formRef.current?.querySelector<HTMLInputElement>(`[name="${focusField}"]`)?.focus(); setFocusField(null); }
   }, [focusField, registerStep]);
@@ -79,7 +86,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
             <p>登录或注册信息将发送到</p>
             <strong>{serviceTarget.origin ?? serviceTarget.label}</strong>
             {serviceTarget.origin && <span>{serviceTarget.label}</span>}
-            <button type="button" className="secondary-action wide-action" disabled={busy} onClick={onOpenServiceSettings}>修改服务地址</button>
+            <button type="button" className="secondary-action wide-action" disabled={busy} onClick={openServiceSettings}>修改服务地址</button>
           </div>
           {mode === "signin" ? <FloatingField label="用户名或邮箱" help="使用注册时的用户名或邮箱登录。" name="login" data-initial-focus required autoComplete="username" autoCapitalize="none" spellCheck={false} value={form.login} onChange={ev => changeField("login", ev.target.value)} onBlur={() => blurField("login")} error={fieldErrors.login} disabled={busy} /> : registerStep === 0 && <>
             <FloatingField label="用户名" help="3–40 位英文字母、数字、下划线、点或短横线。" name="username" data-initial-focus required minLength={3} maxLength={40} autoComplete="username" autoCapitalize="none" spellCheck={false} value={form.username} onChange={ev => changeField("username", ev.target.value)} onBlur={() => blurField("username")} error={fieldErrors.username} disabled={busy} />
@@ -92,7 +99,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
           {mode === "register" && <FloatingField label="确认密码" help="再次输入相同密码，避免输入错误。" name="confirm" required type={showPassword ? "text" : "password"} autoComplete="new-password" value={form.confirm} onChange={ev => changeField("confirm", ev.target.value)} onBlur={() => blurField("confirm")} error={fieldErrors.confirm} disabled={busy} />}
           {secureCredentialStorage ? <label className="check-row"><input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} disabled={busy} />在这台电脑上记住登录</label> : <p className="field-hint">登录仅保留在本次运行，关闭后需重新登录。</p>}
           </>}
-          {error && <StatusMessage error>{error}{showServiceSettings && onOpenServiceSettings && <button type="button" className="secondary-action wide-action" disabled={busy} onClick={onOpenServiceSettings}>检查或修改服务地址</button>}</StatusMessage>}
+          {error && <StatusMessage error>{error}{showServiceSettings && <button type="button" className="secondary-action wide-action" disabled={busy} onClick={openServiceSettings}>检查或修改服务地址</button>}</StatusMessage>}
           <button className="primary-action wide-action" type="submit" disabled={busy} onPointerDown={ev=>{if(ev.button===0)ev.preventDefault();}}>{busy ? "正在连接…" : mode === "signin" ? "登录" : registerStep === 0 ? "下一步：设置密码" : "创建账号"}{busy ? <ButtonSpinner/> : <Icon name="arrow"/>}</button>
           <p className="auth-switch">{mode === "register" && registerStep === 1 && <button type="button" className="link-button" disabled={busy} onClick={() => { setRegisterStep(0); setFieldErrors({}); setFocusField("username"); }}>上一步</button>}{mode === "signin" ? "还没有账号？" : "已经有账号？"}<button type="button" className="link-button" disabled={busy} onClick={changeMode}>{mode === "signin" ? "创建账号" : "返回登录"}</button></p>
         </form>

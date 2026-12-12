@@ -61,6 +61,7 @@ import type { CredentialPersistenceAction } from "./authPersistence";
 import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
+import type { AuthDialogDraft } from "./authDialogDraft";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
@@ -77,6 +78,8 @@ export function App() {
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
   const [pendingLoginContinuation, setPendingLoginContinuation] = useState<LoginContinuation | null>(null);
+  const [pendingAuthDialogDraft, setPendingAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
+  const [restoredAuthDialogDraft, setRestoredAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [resumedLoginContinuation, setResumedLoginContinuation] = useState<LoginContinuation | null>(null);
   const [restoreLoginAfterServerClose, setRestoreLoginAfterServerClose] = useState(false);
   const [loginError, setLoginError] = useState("");
@@ -226,8 +229,9 @@ export function App() {
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
   function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginContinuation({ view: next, mode: "signin" });setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
-  function openServiceSettingsFromLoginError() {
+  function openServiceSettingsFromLoginError(draft: AuthDialogDraft) {
     if (!loginTarget) return;
+    setPendingAuthDialogDraft(draft);
     setPendingLoginContinuation({ view: loginTarget.view, mode: authMode });
     setRestoreLoginAfterServerClose(true);
     setLoginTarget(null);
@@ -236,12 +240,15 @@ export function App() {
   }
   function closeServerSettings() {
     const returnToLogin = restoreLoginAfterServerClose ? pendingLoginContinuation : null;
+    const returnDraft = returnToLogin ? pendingAuthDialogDraft : null;
     clearLoginContinuation();
     clearGuestServiceContinuation();
     setPendingLoginContinuation(null);
+    setPendingAuthDialogDraft(null);
     setRestoreLoginAfterServerClose(false);
     setServerOpen(false);
     if (returnToLogin) {
+      setRestoredAuthDialogDraft(returnDraft);
       setAuthMode(returnToLogin.mode);
       setLoginError("");
       setLoginTarget({ view: returnToLogin.view });
@@ -576,6 +583,8 @@ export function App() {
 
   async function handleAuth(result: AuthResult, remember: boolean) {
     const destination = loginTarget;setTargetDevice(null);setAssistCode(null);
+    setPendingAuthDialogDraft(null);
+    setRestoredAuthDialogDraft(null);
     setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
     setNotice("登录成功，选择在线电脑即可直接进入桌面。");
@@ -719,7 +728,7 @@ export function App() {
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
       {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer}/>}
-      {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
+      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
   );
