@@ -36,7 +36,7 @@ import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
-import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
+import { shouldSuggestServiceSettingsAfterClose, shouldSuggestServiceSettingsAfterResumeFailure } from "./joinServiceRecovery.ts";
 import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
@@ -996,6 +996,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
                 serviceClosed();
                 return;
               }
+              setJoinServiceSettingsAvailable(shouldSuggestServiceSettingsAfterResumeFailure(error));
               setError(connectionResumeFailureNotice(Boolean(joinCode)));
               disconnect("Connection lost", generation);
             }));
