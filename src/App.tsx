@@ -283,33 +283,32 @@ export function App() {
       openingDevice.current=false;
     })();
   }
-  function refreshDevices() {
+  async function refreshDevices(): Promise<void> {
     if (!auth || !device) return;
     const expectedAuth = auth;
     const expectedDeviceId = device.id;
     const requestEpoch = deviceRefreshEpochs.current.beginRequest();
-    void Promise.allSettled([
+    const results = await Promise.allSettled([
       signaling.heartbeat(auth.accessToken, device.id),
       signaling.devices(auth.accessToken, device.id)
-    ]).then(results => {
-      if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
-      const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
-      deviceRefreshEpochs.current.applyResult(requestEpoch, () => {
-        setServiceStatus(serviceReachableAfterDeviceRefresh(
-          results[0].status === "fulfilled",
-          results[1].status === "fulfilled"
-        ) ? "Connected" : "Disconnected");
-        if (heartbeatDevice) {
-          setDevice(heartbeatDevice);
-        }
-        if (results[1].status === "fulfilled") {
-          setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
-          setDeviceRefreshError(deviceRefreshErrorAfterListResult(true));
-        } else {
-          setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
-          setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
-        }
-      });
+    ]);
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
+    const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
+    deviceRefreshEpochs.current.applyResult(requestEpoch, () => {
+      setServiceStatus(serviceReachableAfterDeviceRefresh(
+        results[0].status === "fulfilled",
+        results[1].status === "fulfilled"
+      ) ? "Connected" : "Disconnected");
+      if (heartbeatDevice) {
+        setDevice(heartbeatDevice);
+      }
+      if (results[1].status === "fulfilled") {
+        setDevices(devicesAfterListRefreshSuccess(results[1].value ?? [], heartbeatDevice));
+        setDeviceRefreshError(deviceRefreshErrorAfterListResult(true));
+      } else {
+        setDevices(previous => devicesAfterListRefreshFailure(previous, heartbeatDevice));
+        setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
+      }
     });
   }
   async function updateDeviceNote(deviceId: string, note: string): Promise<Device> {
