@@ -979,8 +979,8 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         socket.onclose = event => forCurrentGeneration(() => {
           if (!ownsSocket()) return;
           if (event.code === 1008) { rejectAuthentication(); return; }
-          if (resumeHandshakePending) { disconnect(event.code === 1001 ? "Service unavailable" : "Connection lost", generation); return; }
-          if (event.code === 1001) { setError("Service unavailable"); disconnect("Service unavailable", generation); return; }
+          if (event.code === 1001) { setError(connectionCloseNotice(event.code, Boolean(joinCode))); disconnect("Service unavailable", generation); return; }
+          if (resumeHandshakePending) { disconnect("Connection lost", generation); return; }
           setError(connectionCloseNotice(event.code, Boolean(joinCode)));
           startResume();
         });
