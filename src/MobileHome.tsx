@@ -25,7 +25,7 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
 
 export type GuestServiceHealthDisplayResult = {
   address: string | null;
-  value: Exclude<GuestServiceHealthResult, { kind: "stale" }> | { kind: "checking" };
+  value: Exclude<GuestServiceHealthResult, { kind: "stale" }> | { kind: "checking" } | { kind: "cancelled" };
   checkedAt: number | null;
 } | null;
 
@@ -33,6 +33,7 @@ export function GuestServiceHealthResultStatus({ result, address, now = Date.now
   if (!result || result.address !== address) return null;
   const { value, checkedAt } = result;
   if (value.kind === "checking") return <p className="field-hint" role="status" aria-live="polite">正在匿名检查服务健康状态…</p>;
+  if (value.kind === "cancelled") return <p className="field-hint" role="status" aria-live="polite">检查已取消，可以重新检查当前服务。</p>;
   if (checkedAt === null || !isServiceHealthCheckFresh({ address: result.address ?? "", checkedAt }, address ?? "", now)) {
     return <p className="field-hint" role="status" aria-live="polite">上次检查已过期，请重新检查当前服务。</p>;
   }
@@ -88,6 +89,14 @@ export function GuestServiceHealthCheck({ address, signaling, showTarget = true 
     setResult(outcome.kind === "stale" ? null : { address, value: outcome, checkedAt: Date.now() });
   }
 
+  function cancelCurrentServiceCheck() {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    controllerRef.current = null;
+    setResult({ address, value: { kind: "cancelled" }, checkedAt: null });
+    controller.abort();
+  }
+
   return <div className="mobile-guest-health">
     {showTarget && <p className="field-hint" role="note">
       检查目标： <strong>{targetOrigin ?? serviceProfileLabel(targetProfile)}</strong>
@@ -96,6 +105,7 @@ export function GuestServiceHealthCheck({ address, signaling, showTarget = true 
     <button type="button" className="secondary-action" onClick={() => void checkCurrentService()} disabled={visibleResult?.kind === "checking"}>
       {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
     </button>
+    {visibleResult?.kind === "checking" && <button type="button" className="secondary-action" onClick={cancelCurrentServiceCheck}>取消检查</button>}
     <GuestServiceHealthResultStatus result={result} address={address}/>
   </div>;
 }

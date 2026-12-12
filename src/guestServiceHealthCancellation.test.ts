@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { createServer } from "vite";
+
+type ElementNode = { type: unknown; props: Record<string, any> };
+type Request = { signal: AbortSignal; resolve: (value: number) => void; reject: (error: Error) => void };
+const bridgeKey = Symbol.for("remoteassist.guestHealthCancellation.test");
+const bridge: { current?: ReturnType<typeof createHarness> } = {};
+(globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
+const server = await createServer({
+  configFile: false,
+  plugins: [{
+    name: "guest-health-cancellation-hooks",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source === "react") return "\0guest-health-hooks";
+      if (source === "react/jsx-runtime" || source === "react/jsx-dev-runtime") return "\0guest-health-jsx";
+      if (["./ui", "./forms", "./workspaceChrome"].includes(source) && importer?.endsWith("/src/MobileHome.tsx")) return "\0guest-health-ui";
+      return null;
+    },
+    load(id) {
+      if (id === "\0guest-health-hooks") return `
+        const current = () => globalThis[Symbol.for("remoteassist.guestHealthCancellation.test")].current;
+        export const useState = value => current().useState(value);
+        export const useRef = value => current().useRef(value);
+        export const useEffect = () => current().useEffect();`;
+      if (id === "\0guest-health-jsx") return `
+        const element = (type, props) => ({ type, props: props ?? {} });
+        export const jsx = element; export const jsxs = element; export const jsxDEV = element;
+        export const Fragment = Symbol.for("guest-health-test.fragment");`;
+      if (id === "\0guest-health-ui") return "export const Icon = () => null; export const FloatingField = () => null; export const ModalFrame = () => null;";
+      return null;
+    },
+  }],
+  server: { middlewareMode: true, hmr: false, watch: null },
+  ssr: { noExternal: true },
+  logLevel: "error",
+});
+after(async () => {
+  await server.close();
+  delete (globalThis as Record<symbol, unknown>)[bridgeKey];
+});
+const { GuestServiceHealthCheck, GuestServiceHealthResultStatus } = await server.ssrLoadModule("/src/MobileHome.tsx");
+
+function elements(tree: unknown): ElementNode[] {
+  if (Array.isArray(tree)) return tree.flatMap(elements);
+  if (!tree || typeof tree !== "object" || !("props" in tree)) return [];
+  const node = tree as ElementNode;
+  return [node, ...elements(node.props.children)];
+}
+function text(tree: unknown): string {
+  if (typeof tree === "string" || typeof tree === "number") return String(tree);
+  if (Array.isArray(tree)) return tree.map(text).join("");
+  return tree && typeof tree === "object" && "props" in tree ? text((tree as ElementNode).props.children) : "";
+}
+function button(tree: ElementNode, label: string) {
+  return elements(tree).find(node => node.type === "button" && text(node) === label);
+}
+function createHarness() {
+  const address = "https://guest.example.test";
+  const slots: { value?: unknown; current?: unknown }[] = [];
+  const requests: Request[] = [];
+  let cursor = 0;
+  const harness = {
+    requests,
+    useState(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { value };
+      return [slots[index].value, (next: unknown) => { slots[index].value = next; }];
+    },
+    useRef(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { current: value };
+      return slots[index];
+    },
+    useEffect() { cursor++; },
+    render(): ElementNode {
+      cursor = 0;
+      bridge.current = harness;
+      return GuestServiceHealthCheck({ address, signaling: {
+        serviceURL: () => address,
+        testServerHealth: (_url: string, signal: AbortSignal) => new Promise<number>((resolve, reject) => {
+          requests.push({ signal, resolve, reject });
+        }),
+      } });
+    },
+    status(tree: ElementNode) {
+      const node = elements(tree).find(item => item.type === GuestServiceHealthResultStatus);
+      assert.ok(node);
+      return text(GuestServiceHealthResultStatus(node.props));
+    },
+  };
+  return harness;
+}
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+for (const lateOutcome of ["success", "failure"] as const) {
+  test(`guest health cancellation permits retry and ignores late ${lateOutcome}`, async () => {
+    const harness = createHarness();
+    assert.equal(button(harness.render(), "取消检查"), undefined);
+    button(harness.render(), "检查当前服务")!.props.onClick();
+    assert.equal(harness.requests.length, 1);
+    assert.equal(button(harness.render(), "正在检查当前服务…")!.props.disabled, true);
+    button(harness.render(), "取消检查")!.props.onClick();
+    assert.equal(harness.requests[0]!.signal.aborted, true);
+    const cancelled = harness.render();
+    assert.equal(button(cancelled, "取消检查"), undefined);
+    assert.equal(button(cancelled, "检查当前服务")!.props.disabled, false);
+    assert.equal(harness.status(cancelled), "检查已取消，可以重新检查当前服务。");
+
+    button(cancelled, "检查当前服务")!.props.onClick();
+    assert.equal(harness.requests.length, 2);
+    const [previous, current] = harness.requests;
+    if (lateOutcome === "success") previous!.resolve(1);
+    else previous!.reject(new Error("invalid-late-fixture-failure"));
+    await flush();
+    assert.equal(current!.signal.aborted, false);
+    assert.equal(button(harness.render(), "正在检查当前服务…")!.props.disabled, true);
+    assert.match(harness.status(harness.render()), /正在匿名检查/);
+
+    current!.resolve(35);
+    await flush();
+    const complete = harness.render();
+    assert.equal(button(complete, "取消检查"), undefined);
+    assert.equal(button(complete, "检查当前服务")!.props.disabled, false);
+    assert.match(harness.status(complete), /35/);
+    assert.doesNotMatch(harness.status(complete), /取消|invalid-late/);
+  });
+}
