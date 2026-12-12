@@ -19,6 +19,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   onAuth: (result: AuthResult, remember: boolean) => Promise<void>; signaling: SignalingClient;
 }) {
   const [busy, setBusy] = useState(false);
+  const [requestPending, setRequestPending] = useState(false);
   const [showServiceSettings, setShowServiceSettings] = useState(false);
   const active = useRef(true);
   const request = useRef<AbortController | null>(null);
@@ -48,6 +49,18 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
     if (!formRef.current?.closest("dialog")?.open) return;
     setFieldErrors(previous => ({...previous, [field]: validateAuthField(field, form, mode) || undefined}));
   }
+  function cancelRequest() {
+    const controller = request.current;
+    if (!controller) return;
+    request.current = null;
+    controller.abort();
+    setRequestPending(false);
+    setBusy(false);
+    setShowServiceSettings(false);
+    onError(mode === "register"
+      ? "注册请求已取消。服务器可能已经创建账号；请先尝试登录，再决定是否重试注册。"
+      : "登录请求已取消。你可以继续修改信息或服务地址，再手动重试。");
+  }
   async function submit() {
     if (busy) return;
     onError("");
@@ -63,17 +76,26 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
     const firstField = Object.keys(errors)[0];
     if (firstField) { if (firstField === "username" || firstField === "email") setRegisterStep(0); setFocusField(firstField as AuthField); return; }
     setBusy(true);
+    setRequestPending(true);
     const controller = new AbortController(); request.current = controller;
     try {
       const result = mode === "signin" ? await signaling.login(form.login.trim(), form.password, controller.signal) : await signaling.register(form.username.trim(), form.email.trim(), form.password, controller.signal);
       if (!active.current || controller.signal.aborted) { void signaling.logout(result.refreshToken).catch(() => undefined); return; }
+      request.current = null;
+      setRequestPending(false);
       await onAuth(result, remember);
     } catch (err) {
       if (active.current && !controller.signal.aborted) {
         onError(authDialogErrorMessage(mode, err));
         setShowServiceSettings(authErrorSuggestsServiceSettings(mode, err));
       }
-    } finally { if (active.current) setBusy(false); }
+    } finally {
+      if (active.current && (request.current === controller || (!controller.signal.aborted && request.current === null))) {
+        if (request.current === controller) request.current = null;
+        setRequestPending(false);
+        setBusy(false);
+      }
+    }
   }
   function changeMode() { onError(""); setShowServiceSettings(false); setFieldErrors({}); setRegisterStep(0); setShowPassword(false); setFocusField(mode === "signin" ? "username" : "login"); setForm({...form,password:"",confirm:""}); onMode(mode === "signin" ? "register" : "signin"); }
   const passwordStep = mode === "signin" || registerStep === 1;
@@ -100,7 +122,8 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
           {secureCredentialStorage ? <label className="check-row"><input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} disabled={busy} />在这台电脑上记住登录</label> : <p className="field-hint">登录仅保留在本次运行，关闭后需重新登录。</p>}
           </>}
           {error && <StatusMessage error>{error}{showServiceSettings && <button type="button" className="secondary-action wide-action" disabled={busy} onClick={openServiceSettings}>检查或修改服务地址</button>}</StatusMessage>}
-          <button className="primary-action wide-action" type="submit" disabled={busy} onPointerDown={ev=>{if(ev.button===0)ev.preventDefault();}}>{busy ? "正在连接…" : mode === "signin" ? "登录" : registerStep === 0 ? "下一步：设置密码" : "创建账号"}{busy ? <ButtonSpinner/> : <Icon name="arrow"/>}</button>
+          <button className="primary-action wide-action" type="submit" disabled={busy} onPointerDown={ev=>{if(ev.button===0)ev.preventDefault();}}>{busy ? requestPending ? "正在连接…" : "正在保存登录…" : mode === "signin" ? "登录" : registerStep === 0 ? "下一步：设置密码" : "创建账号"}{busy ? <ButtonSpinner/> : <Icon name="arrow"/>}</button>
+          {busy && requestPending && <button type="button" className="secondary-action wide-action" onClick={cancelRequest}>取消请求</button>}
           <p className="auth-switch">{mode === "register" && registerStep === 1 && <button type="button" className="link-button" disabled={busy} onClick={() => { setRegisterStep(0); setFieldErrors({}); setFocusField("username"); }}>上一步</button>}{mode === "signin" ? "还没有账号？" : "已经有账号？"}<button type="button" className="link-button" disabled={busy} onClick={changeMode}>{mode === "signin" ? "创建账号" : "返回登录"}</button></p>
         </form>
     </div>
