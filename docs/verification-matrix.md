@@ -20,6 +20,12 @@
 | Resume the requested sign-in after configuring a service address | **AUTOMATED — `node --experimental-transform-types --test src/loginContinuation.test.ts` 7/7 PASS; `npm run build` PASS; `git diff --check` PASS** | A one-time continuation stores only the requested `View` and selected service address, then opens sign-in after that address is active and credential restoration completes. Cancellation clears the intent; a continuation for another service or an unsupported page is discarded. No credentials are stored. Browser UI interaction and the complete configure → reload → sign-in flow remain **NOT VERIFIED**. |
 | Offer service settings after a connection-related sign-in failure | **IMPLEMENTED — `node --experimental-transform-types --test src/authErrorMessage.test.ts` 11/11 PASS; `npm run build` PASS; code review found no blocking issue** | The classifier offers the settings entry only for login network, timeout, HTTP 408 and 5xx errors; credential, permission, rate-limit, registration and generic failures do not trigger it. The App wiring returns from cancellation to the same login target and reuses the target-address-bound one-time continuation after a successful switch. Browser UI interaction, cancellation and reload behavior remain **NOT VERIFIED**. No credentials are stored in the continuation. |
 
+## 2026-12-12 anonymous guest service health check
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Check the configured signaling service from guest pages | **AUTOMATED — `node --experimental-transform-types --test src/guestServiceHealth.test.ts` 8/8 PASS; `npm exec tsc -- --noEmit` PASS** | The check sends an anonymous health-endpoint request without login credentials and does not block guest browsing or sign-in. Invalid/unconfigured addresses and the default `.invalid` placeholder do not trigger a request; failures use fixed guidance, and results are discarded if the configured address changes. Real service behavior, DNS, TLS certificate trust and guest UI interaction remain **NOT VERIFIED**. |
+
 ## 2026-12-12 downloadable Windows packages
 
 | Area | Status | Evidence and limits |
