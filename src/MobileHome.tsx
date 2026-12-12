@@ -108,6 +108,7 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
   const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string;elapsedMs?:number}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);const [testedAt,setTestedAt]=useState<number|null>(null);
+  const saveInFlight = useRef(false);
   const testController = useRef<AbortController | null>(null);
   const [savedAddresses, setSavedAddresses] = useState(() => {
     try { return readSavedServerAddresses(window.localStorage); } catch { return []; }
@@ -161,6 +162,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
     setTestResult({ ok: false, message: "测试已取消。请修改地址后重新测试。" });
   }
   function dismiss() {
+    if (saveInFlight.current) return;
     abortTestRequest();
     onClose();
   }
@@ -252,7 +254,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
 
   function saveConnection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || testing) return;
+    if (saveInFlight.current || busy || testing) return;
 
     let next: string;
     try {
@@ -273,14 +275,16 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       return;
     }
 
+    saveInFlight.current = true;
     setBusy(true);
-    void onSave(next).catch((saveError: unknown) => {
+    void Promise.resolve().then(() => onSave(next)).catch((saveError: unknown) => {
       setError(saveError instanceof Error&&saveError.message==="server_address_storage_unavailable"?"无法保存服务地址，原服务和登录状态均未更改。":saveError instanceof Error&&saveError.message==="server_address_storage_probe_cleanup_failed"?"无法清理临时存储检查项，尚未退出登录。请检查浏览器存储后重试。":saveError instanceof Error&&saveError.message==="server_address_save_after_auth_clear_failed"?"登录凭据已清除，但服务地址未能保存。请检查浏览器存储后重新登录。":saveError instanceof Error&&saveError.message==="stored_auth_clear_failed"?"无法清除旧服务器登录凭据，服务地址未更改。":saveError instanceof Error&&saveError.message==="native_capture_clear_failed"?"无法确认旧会话已结束，服务地址未更改。请先停止远程访问后重试。":"保存失败，请重试。");
+      saveInFlight.current = false;
       setBusy(false);
     });
   }
 
-  return <ModalFrame title="连接服务设置" onClose={dismiss} className="server-dialog">
+  return <ModalFrame title="连接服务设置" onClose={dismiss} closeDisabled={busy} className="server-dialog">
     <span className="eyebrow">连接你的服务</span><h2>手机和电脑用同一地址</h2><p>{serviceHelp}</p>
     <div className="service-profile-summary" aria-live="polite"><strong>服务类型：{serviceProfileLabel(profile)}</strong><span>{serviceProfileDescription(profile)}</span><small>社区服务尚未提供；RemoteAssist 不默认连接第三方服务器。</small></div>
     <form noValidate onSubmit={saveConnection}>
@@ -311,6 +315,7 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       <p className="field-hint">{sameAsCurrent?"测试连接只检查当前服务状态，不会保存地址或退出登录。":"切换地址将退出当前账号，需要重新登录。请先测试当前地址；测试不会保存地址或退出登录。"}</p>
       <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
       {testing&&<button type="button" className="secondary-action wide-action" onClick={cancelTestConnection}>取消测试</button>}
+      {busy&&<p className="field-hint" role="status" aria-live="polite">正在保存并切换服务，期间不能取消，请稍候。</p>}
       <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>
     </form>
   </ModalFrame>;

@@ -28,7 +28,7 @@ export function WindowBar({ onClose, onError }: { onClose: () => void; onError: 
   </div>;
 }
 
-export function ModalFrame({ title, children, onClose, className = "", closeLabel = "关闭弹窗" }: { title: string; children: ReactNode; onClose: () => void; className?: string; closeLabel?: string }) {
+export function ModalFrame({ title, children, onClose, className = "", closeLabel = "关闭弹窗", closeDisabled = false }: { title: string; children: ReactNode; onClose: () => void; className?: string; closeLabel?: string; closeDisabled?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -37,8 +37,8 @@ export function ModalFrame({ title, children, onClose, className = "", closeLabe
     dialog?.querySelector<HTMLElement>("[data-initial-focus]")?.focus({ preventScroll: true });
     return () => { dialog?.close(); queueMicrotask(() => { if (trigger?.isConnected && (!document.activeElement || document.activeElement === document.body || dialog?.contains(document.activeElement))) trigger.focus({ preventScroll: true }); }); };
   }, []);
-  return <dialog ref={ref} className={`workspace-dialog ${className}`} aria-label={title} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <button className="dialog-close" type="button" aria-label={closeLabel} title="关闭" onClick={onClose}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+  return <dialog ref={ref} className={`workspace-dialog ${className}`} aria-label={title} onCancel={event => { event.preventDefault(); if (!closeDisabled) onClose(); }}>
+    <button className="dialog-close" type="button" aria-label={closeLabel} title="关闭" disabled={closeDisabled} onClick={()=>{if(!closeDisabled)onClose();}}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     <div className="dialog-body">{children}</div>
   </dialog>;
 }

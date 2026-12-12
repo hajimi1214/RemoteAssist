@@ -1,5 +1,5 @@
 import type { View } from "./ux";
-import { browserContinuationStorage } from "./serviceSwitchContinuation";
+import { browserContinuationStorage } from "./serviceSwitchContinuation.ts";
 
 const storageKey = "remoteassist.guestServiceContinuation";
 const validViews = new Set<View>(["My Devices", "Remote Assist", "Sessions"]);
