@@ -624,7 +624,8 @@ export function App() {
     const identityGeneration = authRef.identityGeneration;
     const previousServiceAddress = readServiceAddress(signaling).address;
     const loginContinuation = pendingLoginContinuation;
-    const guestContinuationView = auth ? null : viewRef.current;
+    // Switching services clears auth, so continue supported workspace routes as a guest.
+    const guestContinuationView = viewRef.current;
     await switchServerAfterAuthClear(
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
       stopNativeSessionBeforeServerSwitch,
