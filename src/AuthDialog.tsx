@@ -7,11 +7,12 @@ import { authDialogErrorMessage, authErrorSuggestsServiceSettings } from "./auth
 import { FloatingField, PasswordStrength, PasswordVisibility } from "./forms";
 import { validateAuth, validateAuthField } from "./formRules";
 import type { AuthErrors, AuthField } from "./formRules";
+import { getAuthServiceTarget } from "./authServiceTarget";
 
 export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, onClose, onOpenServiceSettings, purpose }: {
   onClose: () => void; purpose: string; mode: "signin" | "register"; error: string; onError: (message: string) => void;
   onMode: (mode: "signin" | "register") => void;
-  onOpenServiceSettings?: () => void;
+  onOpenServiceSettings: () => void;
   onAuth: (result: AuthResult, remember: boolean) => Promise<void>; signaling: SignalingClient;
 }) {
   const [busy, setBusy] = useState(false);
@@ -27,6 +28,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   const [form, setForm] = useState({ login:"", username:"", email:"", password:"", confirm:"" });
   const [fieldErrors, setFieldErrors] = useState<AuthErrors>({});
   const formRef = useRef<HTMLFormElement>(null);
+  const serviceTarget = getAuthServiceTarget(signaling);
   useEffect(() => {
     if (focusField) { formRef.current?.querySelector<HTMLInputElement>(`[name="${focusField}"]`)?.focus(); setFocusField(null); }
   }, [focusField, registerStep]);
@@ -73,6 +75,12 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
     <div className="login-heading"><span className="eyebrow">{mode === "signin" ? "连接，从这里开始" : `第 ${registerStep + 1} 步，共 2 步 · 所有字段均需填写`}</span><h2 id="login-title">{mode === "signin" ? "欢迎回来" : registerStep === 0 ? "创建你的账号" : "设置独立密码"}</h2><p>{purpose}</p></div>
     <div className="auth-panel">
         <form ref={formRef} id="auth-form" noValidate onSubmit={(ev) => { ev.preventDefault(); void submit(); }} aria-busy={busy}>
+          <div className="field-hint" role="note">
+            <p>登录或注册信息将发送到</p>
+            <strong>{serviceTarget.origin ?? serviceTarget.label}</strong>
+            {serviceTarget.origin && <span>{serviceTarget.label}</span>}
+            <button type="button" className="secondary-action wide-action" disabled={busy} onClick={onOpenServiceSettings}>修改服务地址</button>
+          </div>
           {mode === "signin" ? <FloatingField label="用户名或邮箱" help="使用注册时的用户名或邮箱登录。" name="login" data-initial-focus required autoComplete="username" autoCapitalize="none" spellCheck={false} value={form.login} onChange={ev => changeField("login", ev.target.value)} onBlur={() => blurField("login")} error={fieldErrors.login} disabled={busy} /> : registerStep === 0 && <>
             <FloatingField label="用户名" help="3–40 位英文字母、数字、下划线、点或短横线。" name="username" data-initial-focus required minLength={3} maxLength={40} autoComplete="username" autoCapitalize="none" spellCheck={false} value={form.username} onChange={ev => changeField("username", ev.target.value)} onBlur={() => blurField("username")} error={fieldErrors.username} disabled={busy} />
             <FloatingField label="邮箱" help="例如 you@example.com，也可用于登录。" name="email" required type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} value={form.email} onChange={ev => changeField("email", ev.target.value)} onBlur={() => blurField("email")} error={fieldErrors.email} disabled={busy} />
