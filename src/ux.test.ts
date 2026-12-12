@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux.ts";
+import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -94,6 +94,20 @@ test("disconnected and recovering sessions never reuse stale frame readiness", (
 test("ordinary websocket closure reports interruption without exposing a close reason", () => {
   assert.equal(connectionCloseNotice(1006, false), "连接已中断，远程输入已停止。请检查网络后重试。");
   assert.equal(connectionCloseNotice(1000, true), "连接已中断，远程输入已停止。请检查网络后重试。");
+});
+
+test("failed one-time-code recovery asks for a newly generated code", () => {
+  const notice = connectionResumeFailureNotice(true);
+
+  assert.equal(notice, "连接恢复失败，远程输入已停止。请让主机重新生成操控码，再返回输入新码。");
+  assert.doesNotMatch(notice, /正在尝试恢复|direct_host_resume|private|secret/i);
+});
+
+test("failed same-account device recovery keeps device reconnect guidance", () => {
+  const notice = connectionResumeFailureNotice(false);
+
+  assert.equal(notice, "连接恢复失败，远程输入已停止。请检查网络后重新连接设备。");
+  assert.doesNotMatch(notice, /操控码|让主机|direct_host_resume/i);
 });
 
 test("failed media negotiation suggests checking both networks and self-hosted STUN/TURN without blaming a specific cause", () => {

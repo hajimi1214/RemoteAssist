@@ -74,6 +74,12 @@ export function connectionCloseNotice(code: number, oneTimeCodeSession: boolean)
   return "连接已中断，远程输入已停止。请检查网络后重试。";
 }
 
+export function connectionResumeFailureNotice(oneTimeCodeSession: boolean): string {
+  return oneTimeCodeSession
+    ? "连接恢复失败，远程输入已停止。请让主机重新生成操控码，再返回输入新码。"
+    : "连接恢复失败，远程输入已停止。请检查网络后重新连接设备。";
+}
+
 export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay" | "Unknown", relayProtocol?: "udp" | "tcp" | "tls"): string {
   if (route === "P2P") return "设备直连";
   if (route === "TURN Relay") return `中继连接 · TURN ${relayProtocol?.toUpperCase() ?? "传输未知"}`;

@@ -66,7 +66,7 @@ import { authSuccessNotice } from "./authErrorMessage";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
-import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
+import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
 
 const signaling = new SignalingClient();
@@ -944,6 +944,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
                 rejectAuthentication();
                 return;
               }
+              setError(connectionResumeFailureNotice(Boolean(joinCode)));
               disconnect("Connection lost", generation);
             }));
           }), 100);
