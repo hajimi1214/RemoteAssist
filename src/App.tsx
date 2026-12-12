@@ -77,6 +77,7 @@ export function App() {
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
   const [pendingLoginView, setPendingLoginView] = useState<View | null>(null);
   const [resumedLoginView, setResumedLoginView] = useState<View | null>(null);
+  const [restoreLoginAfterServerClose, setRestoreLoginAfterServerClose] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -217,6 +218,26 @@ export function App() {
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
   function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginView(next);setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
+  function openServiceSettingsFromLoginError() {
+    if (!loginTarget) return;
+    setPendingLoginView(loginTarget.view);
+    setRestoreLoginAfterServerClose(true);
+    setLoginTarget(null);
+    setLoginError("");
+    setServerOpen(true);
+  }
+  function closeServerSettings() {
+    const returnToLogin = restoreLoginAfterServerClose ? pendingLoginView : null;
+    clearLoginContinuation();
+    setPendingLoginView(null);
+    setRestoreLoginAfterServerClose(false);
+    setServerOpen(false);
+    if (returnToLogin) {
+      setAuthMode("signin");
+      setLoginError("");
+      setLoginTarget({ view: returnToLogin });
+    }
+  }
   async function enterControlFullscreen() {
     if(!nativeWindow)return;
     const epoch=++controlFullscreenEpoch.current;
@@ -684,8 +705,8 @@ export function App() {
         </>}
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
-      {serverOpen && <ServerDialog signaling={signaling} onClose={()=>{clearLoginContinuation();setPendingLoginView(null);setServerOpen(false);}} onSave={changeServer}/>}
-      {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
+      {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer}/>}
+      {loginTarget && <AuthDialog mode={authMode} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setLoginTarget(null); setLoginError(""); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
   );

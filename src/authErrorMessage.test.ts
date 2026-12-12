@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authDialogErrorMessage } from "./authErrorMessage.ts";
+import { authDialogErrorMessage, authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
 import { SignalingHttpError } from "./signaling.ts";
 import { friendlyError } from "./ux.ts";
 
@@ -34,4 +34,45 @@ test("protected API 401 keeps the shared session-expiry message", () => {
     friendlyError(new SignalingHttpError(401, "synthetic unauthorized")),
     "登录已过期或账号密码不正确，请重新登录。",
   );
+});
+
+test("sign-in network errors suggest checking the service address", () => {
+  assert.equal(authErrorSuggestsServiceSettings("signin", new TypeError("synthetic network failure")), true);
+});
+
+test("sign-in timeout errors suggest checking the service address", () => {
+  const error = new Error("synthetic timeout");
+  error.name = "TimeoutError";
+  assert.equal(authErrorSuggestsServiceSettings("signin", error), true);
+  assert.equal(authErrorSuggestsServiceSettings("signin", new SignalingHttpError(408, "synthetic request timeout")), true);
+});
+
+test("sign-in server failures suggest checking the service address", () => {
+  for (const status of [500, 503, 599]) {
+    assert.equal(authErrorSuggestsServiceSettings("signin", new SignalingHttpError(status, "synthetic server failure")), true, `status ${status}`);
+  }
+});
+
+test("authentication, permission, rate-limit, and conflict responses do not suggest changing the service", () => {
+  for (const status of [401, 403, 409, 429, 499]) {
+    assert.equal(authErrorSuggestsServiceSettings("signin", new SignalingHttpError(status, "synthetic response")), false, `status ${status}`);
+  }
+});
+
+test("registration errors never suggest changing the service address", () => {
+  const timeout = new Error("synthetic timeout");
+  timeout.name = "TimeoutError";
+  for (const error of [
+    new TypeError("synthetic network failure"),
+    timeout,
+    new SignalingHttpError(408, "synthetic request timeout"),
+    new SignalingHttpError(503, "synthetic server failure"),
+  ]) {
+    assert.equal(authErrorSuggestsServiceSettings("register", error), false);
+  }
+});
+
+test("generic errors do not suggest changing the service address", () => {
+  assert.equal(authErrorSuggestsServiceSettings("signin", new Error("synthetic failure")), false);
+  assert.equal(authErrorSuggestsServiceSettings("signin", "synthetic failure"), false);
 });

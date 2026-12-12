@@ -10,3 +10,9 @@ export function authDialogErrorMessage(mode: "signin" | "register", error: unkno
   }
   return friendlyError(error);
 }
+
+export function authErrorSuggestsServiceSettings(mode: "signin" | "register", error: unknown): boolean {
+  if (mode !== "signin") return false;
+  if (error instanceof SignalingHttpError) return error.status === 408 || error.status >= 500;
+  return error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
+}
