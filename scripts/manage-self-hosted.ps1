@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Logs", "Restart", "Upgrade", "Stop", "Backup")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Restart", "Upgrade", "Stop", "Backup")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -133,6 +133,9 @@ function Invoke-ManageAction([string]$SelectedAction) {
       if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $arguments.HealthCheckUrl = $selectedHealthCheckUrl }
       Invoke-ManageSelfHostedScript "status-self-hosted" $arguments
     }
+    "Resources" {
+      Invoke-ManageSelfHostedScript "report-self-hosted-resources" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+    }
     "Logs" {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
@@ -253,6 +256,7 @@ while ($true) {
   Write-Host "10. Back up the database"
   Write-Host "11. Restore a database backup"
   Write-Host "12. Check public DNS (read-only)"
+  Write-Host "13. Show container resource snapshot (read-only)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -268,7 +272,8 @@ while ($true) {
     "10" { Invoke-ManageMenuAction "Backup" }
     "11" { Invoke-ManageMenuAction "Restore" }
     "12" { Invoke-ManageMenuAction "CheckDns" }
+    "13" { Invoke-ManageMenuAction "Resources" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 12." }
+    default { Write-Host "Choose a number from 0 through 13." }
   }
 }

@@ -397,6 +397,8 @@ Compose checks signaling every 30 seconds. `depends_on: service_healthy` gates i
 
 Inspect the selected deployment's running containers without changing services:
 
+From the `manage-self-hosted.ps1` interactive menu, select **13. Show container resource snapshot (read-only)** for the same query. `HEALTHY` means only that the snapshot query succeeded; it does not mean the services are healthy.
+
 ```powershell
 .\scripts\report-self-hosted-resources.ps1
 .\scripts\report-self-hosted-resources.ps1 -EnvFile .\tenants\legacy\.env -ComposeFile .\tenants\legacy\docker-compose.yml -ProjectName remoteassist -QueryTimeoutSeconds 15 -Json

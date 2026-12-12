@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -112,6 +112,27 @@ try {
     Assert-ManageFixture ($directStatus.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "IncludeBackupFreshness") "Direct -Action Status changed its default by enabling the menu-only backup freshness report."
     Assert-ManageFixture ($directStatus.RemainingResponses -eq 0) "Direct -Action Status unexpectedly prompted for input."
     Write-Host "PASS direct -Action Status retains the existing backup freshness default"
+    return
+  }
+
+  if ($ResourcesOnly) {
+    $menuResources = Invoke-ManageFixture @("13", "0")
+    Assert-ManageFixture ($null -eq $menuResources.Failure) "The menu resource snapshot failed unexpectedly: $($menuResources.Failure.Exception.Message)"
+    Assert-ManageFixture ($menuResources.Calls.Count -eq 1 -and $menuResources.Calls[0].script -ceq "report-self-hosted-resources") "The Resources menu action did not delegate exactly once to the read-only report command."
+    $menuResourceArgumentNames = @($menuResources.Calls[0].arguments.PSObject.Properties.Name)
+    Assert-ManageFixture ($menuResourceArgumentNames.Count -eq 2 -and $menuResourceArgumentNames -contains "EnvFile" -and $menuResourceArgumentNames -contains "ComposeFile") "The Resources menu action passed unexpected parameters or omitted a selected deployment path."
+    Assert-ManageFixture ($menuResources.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $menuResources.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The Resources menu action changed the selected deployment paths."
+    Assert-ManageFixture ($menuResources.RemainingResponses -eq 0) "The Resources menu action prompted for unexpected input."
+    Write-Host "PASS menu option 13 delegates one resource snapshot with only the selected deployment paths"
+
+    $directResources = Invoke-ManageFixture @() "Resources"
+    Assert-ManageFixture ($null -eq $directResources.Failure) "Direct -Action Resources failed or prompted for input: $($directResources.Failure.Exception.Message)"
+    Assert-ManageFixture ($directResources.Calls.Count -eq 1 -and $directResources.Calls[0].script -ceq "report-self-hosted-resources") "Direct -Action Resources did not delegate exactly once to the read-only report command."
+    $directResourceArgumentNames = @($directResources.Calls[0].arguments.PSObject.Properties.Name)
+    Assert-ManageFixture ($directResourceArgumentNames.Count -eq 2 -and $directResourceArgumentNames -contains "EnvFile" -and $directResourceArgumentNames -contains "ComposeFile") "Direct -Action Resources passed unexpected parameters or omitted a selected deployment path."
+    Assert-ManageFixture ($directResources.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $directResources.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct -Action Resources changed the selected deployment paths."
+    Assert-ManageFixture ($directResources.RemainingResponses -eq 0) "Direct -Action Resources unexpectedly consumed input."
+    Write-Host "PASS direct -Action Resources is noninteractive and delegates exactly once"
     return
   }
 
