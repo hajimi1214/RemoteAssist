@@ -1,5 +1,16 @@
 import { SignalingHttpError } from "./signaling.ts";
 import { friendlyError } from "./ux.ts";
+import type { View } from "./ux.ts";
+
+export function authSuccessNotice(destination: View | null): string {
+  if (destination === "Remote Assist") {
+    return "登录成功。你可以生成操控码帮助他人，也可以输入对方提供的操控码。";
+  }
+  if (destination === "My Devices") {
+    return "登录成功，选择在线电脑即可直接进入桌面。";
+  }
+  return "登录成功，可以继续使用 RemoteAssist。";
+}
 
 export function authDialogErrorMessage(mode: "signin" | "register", error: unknown): string {
   if (mode === "signin" && error instanceof SignalingHttpError && error.status === 401) {

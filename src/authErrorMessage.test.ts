@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authDialogErrorMessage, authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
+import { authDialogErrorMessage, authErrorSuggestsServiceSettings, authSuccessNotice } from "./authErrorMessage.ts";
 import { SignalingHttpError } from "./signaling.ts";
 import { friendlyError } from "./ux.ts";
 
@@ -75,4 +75,27 @@ test("registration errors never suggest changing the service address", () => {
 test("generic errors do not suggest changing the service address", () => {
   assert.equal(authErrorSuggestsServiceSettings("signin", new Error("synthetic failure")), false);
   assert.equal(authErrorSuggestsServiceSettings("signin", "synthetic failure"), false);
+});
+
+test("successful Remote Assist sign-in guides both sides to generate or enter a code", () => {
+  const notice = authSuccessNotice("Remote Assist");
+  assert.match(notice, /生成/);
+  assert.match(notice, /输入/);
+  assert.match(notice, /操控码/);
+});
+
+test("successful Remote Assist sign-in does not claim an online device is available", () => {
+  assert.doesNotMatch(authSuccessNotice("Remote Assist"), /在线电脑|在线设备/);
+});
+
+test("successful My Devices sign-in retains online-computer guidance", () => {
+  assert.match(authSuccessNotice("My Devices"), /在线电脑/);
+});
+
+test("other destinations and the default success notice avoid unsupported next-step claims", () => {
+  for (const view of ["Dashboard", "Sessions", "Settings", null] as const) {
+    const notice = authSuccessNotice(view);
+    assert.match(notice, /登录成功/);
+    assert.doesNotMatch(notice, /在线电脑|在线设备|操控码/);
+  }
 });

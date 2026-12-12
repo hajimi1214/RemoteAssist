@@ -62,6 +62,7 @@ import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
 import { AuthDialog } from "./AuthDialog";
 import type { AuthDialogDraft } from "./authDialogDraft";
+import { authSuccessNotice } from "./authErrorMessage";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
@@ -586,7 +587,7 @@ export function App() {
     setRestoredAuthDialogDraft(null);
     setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
-    setNotice("登录成功，选择在线电脑即可直接进入桌面。");
+    setNotice(authSuccessNotice(destination?.view ?? null));
     if (destination) setView(destination.view);
     await setAuth(result, remember);
   }
