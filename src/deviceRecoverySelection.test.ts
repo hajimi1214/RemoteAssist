@@ -133,15 +133,22 @@ test("ordinary device navigation retains its explicit single-click connection", 
 for (const layout of ["grid", "list"] as const) {
   test(`recovery selection shows details and an explicit connect action in ${layout} layout`, () => {
     const harness = createHarness("值班控制机", layout);
-    candidates(harness.render())[0]!.props.onClick();
+    let tree = harness.render();
+    const initiallyUnselectedConnectButtons = elements(tree).filter(node => node.type === "button" && node.props.className === "device-connect-button");
+    assert.equal(initiallyUnselectedConnectButtons.length, 0);
     assert.equal(harness.connected.length, 0);
-    const tree = harness.render();
+
+    candidates(tree)[0]!.props.onClick();
+    assert.equal(harness.connected.length, 0);
+    tree = harness.render();
     assert.ok(elements(tree).some(node => node.props.className?.includes("device-overview-selected")));
     const selectedName = elements(tree).find(node => node.type === "button" && node.props.className === "device-overview-name");
     assert.equal(selectedName?.props["aria-pressed"], true);
     assert.ok(elements(tree).some(node => node.props.className === "device-details"));
     const connect = elements(tree).find(node => node.type === "button" && node.props.className === "device-connect-button");
     assert.ok(connect);
+    assert.equal(connect.props.disabled, false);
+    assert.equal(elements(tree).filter(node => node.type === "button" && node.props.className === "device-connect-button").filter(node => node.props.disabled).length, 1);
     connect.props.onClick();
     assert.deepEqual(harness.connected, [targets[0]]);
   });
