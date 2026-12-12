@@ -8,7 +8,8 @@ import { normalizeAssistCodePaste } from "./assistCodeInput";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 import { GuestServiceHealthCheck } from "./MobileHome";
-import { readServiceAddress } from "./serviceProfile";
+import { readServiceAddress, serviceProfileLabel } from "./serviceProfile";
+import { copyServiceAddress } from "./serviceAddressClipboard";
 
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
@@ -47,17 +48,60 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
     const { address } = readServiceAddress(signaling);
     return <RemoteAssistGuest address={address || null} signaling={signaling} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
   }
-  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
+  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
 function RemoteAssistGuest({ address, signaling, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; onLogin: () => void; onOpenServiceSettings: () => void }) {
-  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><GuestServiceHealthCheck address={address} signaling={signaling}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p><button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
+  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
-function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings }: { signaling: SignalingClient; onOpenServiceSettings: () => void }) {
+  const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | null>(null);
+  const { address, profile } = readServiceAddress(signaling);
+  const copyable = profile !== "unconfigured" && profile !== "invalid" && address !== "";
+  let serviceOrigin: string | null = null;
+  if (copyable) {
+    try {
+      serviceOrigin = new URL(address).origin;
+    } catch {
+      // A classified service address should parse, but never expose an unparsed value.
+    }
+  }
+  async function copyOrigin() {
+    setCopyFeedback(null);
+    if (!serviceOrigin) {
+      setCopyFeedback("failed");
+      return;
+    }
+    try {
+      const copied = await copyServiceAddress(serviceOrigin, profile, navigator.clipboard);
+      setCopyFeedback(copied ? "copied" : "failed");
+    } catch {
+      setCopyFeedback("failed");
+    }
+  }
+
+  return <article className="assist-service-summary assist-flow-card" aria-label="当前服务地址">
+    <div className="assist-flow-heading"><div><span className="eyebrow">双方连接核对</span><h3>两端需使用同一个服务地址</h3></div></div>
+    <p>服务类型：{serviceProfileLabel(profile)}</p>
+    {serviceOrigin
+      ? <>
+        <label htmlFor="remote-assist-service-origin">当前服务地址</label>
+        <input id="remote-assist-service-origin" type="text" readOnly value={serviceOrigin} onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} aria-label="当前安全服务根地址，可手动选择复制"/>
+        <button type="button" className="secondary-action" onClick={() => void copyOrigin()}>复制服务地址</button>
+      </>
+      : <p>{profile === "invalid" ? "当前地址无效或不安全，请设置可信服务地址。" : "尚未设置服务地址，请先设置可信服务地址。"}</p>}
+    {copyFeedback === "copied" && <p role="status" aria-live="polite">已复制服务地址。</p>}
+    {copyFeedback === "failed" && <p role="alert" aria-live="assertive">无法复制服务地址，请手动选择并复制。</p>}
+    <button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button>
+  </article>;
+}
+
+function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult;
   device: Device;
   signaling: SignalingClient;
+  onOpenServiceSettings: () => void;
   onJoin: (code: string) => void;
   onActivity: (owner: symbol, active: boolean) => void;
   onHostActive: (owner: symbol, active: boolean) => void;
@@ -131,6 +175,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onH
 
   return <section className="remote-assist-page">
     <div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div>
+    <RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/>
     <div className="assist-flow-grid">
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
