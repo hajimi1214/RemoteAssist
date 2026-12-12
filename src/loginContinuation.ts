@@ -1,4 +1,5 @@
 import type { View } from "./ux";
+import { browserContinuationStorage } from "./serviceSwitchContinuation";
 
 const storageKey = "remoteassist.loginContinuation";
 const validViews = new Set<View>(["Dashboard", "My Devices", "Remote Assist", "Sessions", "Settings"]);
@@ -8,7 +9,7 @@ export type LoginContinuation = { view: View; mode: AuthMode };
 export type LoginContinuationStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type LoginContinuationStorageSource = () => LoginContinuationStorage;
 
-const browserStorage: LoginContinuationStorageSource = () => globalThis.sessionStorage;
+const browserStorage: LoginContinuationStorageSource = () => browserContinuationStorage;
 
 export function rememberLoginContinuation(view: View, serviceAddress: string, mode: AuthMode = "signin", getStorage: LoginContinuationStorageSource = browserStorage): boolean {
   if (!serviceAddress || !validViews.has(view) || (mode !== "signin" && mode !== "register")) return false;

@@ -1,4 +1,5 @@
 import type { View } from "./ux";
+import { browserContinuationStorage } from "./serviceSwitchContinuation";
 
 const storageKey = "remoteassist.guestServiceContinuation";
 const validViews = new Set<View>(["My Devices", "Remote Assist", "Sessions"]);
@@ -6,7 +7,7 @@ const validViews = new Set<View>(["My Devices", "Remote Assist", "Sessions"]);
 export type GuestServiceContinuationStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type GuestServiceContinuationStorageSource = () => GuestServiceContinuationStorage;
 
-const browserStorage: GuestServiceContinuationStorageSource = () => globalThis.sessionStorage;
+const browserStorage: GuestServiceContinuationStorageSource = () => browserContinuationStorage;
 
 export function rememberGuestServiceContinuation(
   view: View,
