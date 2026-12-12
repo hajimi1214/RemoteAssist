@@ -25,13 +25,29 @@ $installer = Join-Path $root ("src-tauri\target\release\bundle\nsis\RemoteAssist
 
 Push-Location $root
 try {
+  $installerLastWriteTimeUtcBeforeBuild = $null
+  if (Test-Path -LiteralPath $installer -PathType Leaf) {
+    $installerLastWriteTimeUtcBeforeBuild = (Get-Item -LiteralPath $installer).LastWriteTimeUtc
+  }
   npm run tauri:build
   if ($LASTEXITCODE -ne 0) { throw "Windows package build failed (exit $LASTEXITCODE)." }
   if (!(Test-Path -LiteralPath $portable) -or !(Test-Path -LiteralPath $installer)) {
     throw "Windows package build did not produce both expected artifacts."
   }
+  if ($null -ne $installerLastWriteTimeUtcBeforeBuild -and (Get-Item -LiteralPath $installer).LastWriteTimeUtc -le $installerLastWriteTimeUtcBeforeBuild) {
+    throw "Windows package build did not refresh the existing NSIS installer."
+  }
+  $portableHash = (Get-FileHash -LiteralPath $portable -Algorithm SHA256).Hash.ToLowerInvariant()
+  $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($portableHash -notmatch '^[0-9a-f]{64}$' -or $installerHash -notmatch '^[0-9a-f]{64}$') {
+    throw "Windows package build produced an invalid artifact hash."
+  }
+  [System.IO.File]::WriteAllText("$portable.sha256", "$portableHash  $([System.IO.Path]::GetFileName($portable))", [System.Text.Encoding]::ASCII)
+  [System.IO.File]::WriteAllText("$installer.sha256", "$installerHash  $([System.IO.Path]::GetFileName($installer))", [System.Text.Encoding]::ASCII)
   Write-Host "Portable Windows EXE: $portable"
   Write-Host "Windows installer: $installer"
+  Write-Host "Portable SHA-256: $portableHash"
+  Write-Host "Installer SHA-256: $installerHash"
 } catch {
   $line = $_.InvocationInfo.ScriptLineNumber
   $scriptName = Split-Path -Leaf $_.InvocationInfo.ScriptName
