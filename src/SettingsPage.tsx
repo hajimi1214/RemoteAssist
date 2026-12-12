@@ -97,6 +97,8 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [serviceVersionResult, setServiceVersionResult] = useState<{ address: string; userId: string; version: string | null } | null>(null);
   const [adminState, setAdminState] = useState<{ status: string; identityStorage: string; requiresHostConsent: boolean } | null>(null);
   const [adminError, setAdminError] = useState("");
+  const [adminPending, setAdminPending] = useState(false);
+  const [adminCheckAttempt, setAdminCheckAttempt] = useState(0);
   const storageState = useSyncExternalStore(subscribePreferenceStorage, getPreferenceStorageState, getPreferenceStorageState);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const results = normalizedQuery ? searchable.filter(item => `${item.title} ${item.description} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery)) : [];
@@ -182,11 +184,17 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   useEffect(() => {
     let cancelled = false;
     setAdminState(null); setAdminError("");
-    if (user?.role === "admin" && auth) void signaling.adminStatus(auth.accessToken)
-      .then(value => { if (!cancelled) setAdminState(value); })
-      .catch(error => { if (!cancelled) setAdminError(friendlyError(error)); });
+    if (user?.role === "admin" && auth && auth.user.id === user.id) {
+      setAdminPending(true);
+      void signaling.adminStatus(auth.accessToken)
+        .then(value => { if (!cancelled) setAdminState(value); })
+        .catch(error => { if (!cancelled) setAdminError(friendlyError(error)); })
+        .finally(() => { if (!cancelled) setAdminPending(false); });
+    } else {
+      setAdminPending(false);
+    }
     return () => { cancelled = true; };
-  }, [user?.role, auth?.accessToken, signaling]);
+  }, [user?.id, user?.role, auth?.user.id, auth?.accessToken, serviceURL, signaling, adminCheckAttempt]);
 
   useEffect(() => {
     const target = pendingFocus.current;
@@ -432,7 +440,11 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
             {user ? <><div className="settings-profile"><span className="settings-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span><span><strong>{user.username}</strong><small>{user.role === "admin" ? "管理员账号" : "RemoteAssist 账号"}</small></span></div><dl className="settings-account-details"><div className="setting-row"><dt>邮箱</dt><dd>{user.email}</dd></div><div className="setting-row"><dt>账号角色</dt><dd>{user.role === "admin" ? "管理员" : "普通用户"}</dd></div><div className="setting-row"><dt>当前设备</dt><dd>{device?.deviceName ?? "等待设备登记"}</dd></div></dl><div className="settings-action-row"><button type="button" className="secondary-action" onClick={() => onNavigate("My Devices")}>管理我的设备</button><button type="button" className="secondary-action" onClick={() => onNavigate("Sessions")}>管理会话记录</button></div></>
               : <div className="settings-empty-account"><span className="settings-panel-icon"><Icon name="shield"/></span><div><strong>登录后管理账号</strong><p>未登录时也能调整本机外观和远程体验偏好。</p><button type="button" className="primary-action" onClick={onLogin}>登录账号</button></div></div>}
           </Panel>
-          {user?.role === "admin" && <Panel icon="settings" title="管理员服务检查" description="只读检查当前服务角色和账号存储类型。">{adminError && <StatusMessage error>{adminError}</StatusMessage>}<div className="setting-row"><span>服务端角色校验</span><strong>{adminState ? "已通过" : adminError ? "检查失败" : "正在检查…"}</strong></div><div className="setting-row"><span>账号存储</span><strong>{adminState?.identityStorage === "memory" ? "本机预览（内存）" : adminState?.identityStorage === "postgresql" ? "PostgreSQL" : "待检查"}</strong></div><Note>管理员身份不改变设备归属校验。</Note></Panel>}
+          {user?.role === "admin" && <AdminServiceCheckPanel state={adminState} error={adminError} pending={adminPending} onRetry={() => {
+            if (adminPending) return;
+            setAdminPending(true);
+            setAdminCheckAttempt(attempt => attempt + 1);
+          }}/>}
         </>}
 
         {section === "about" && <>
@@ -444,4 +456,20 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     </div>
     {confirmReset && <ConfirmDialog title="恢复默认设置？" description="主题、字号、动画、画质、触控和鼠标灵敏度将恢复默认。不会修改服务地址、登录信息、设备绑定或会话记录。" confirmLabel="恢复默认设置" onCancel={() => setConfirmReset(false)} onConfirm={restoreDefaults}/>}
   </section>;
+}
+
+type AdminServiceCheckState = { status: string; identityStorage: string; requiresHostConsent: boolean };
+
+export function AdminServiceCheckPanel({ state, error, pending, onRetry }: {
+  state: AdminServiceCheckState | null;
+  error: string;
+  pending: boolean;
+  onRetry: () => void;
+}) {
+  return <Panel icon="settings" title="管理员服务检查" description="只读检查当前服务角色和账号存储类型。">
+    {error && <><StatusMessage error>{error}</StatusMessage><div className="settings-action-row"><button type="button" className="secondary-action" disabled={pending} onClick={onRetry}>{pending ? "正在重新检查…" : "重新检查服务状态"}</button></div></>}
+    <div className="setting-row"><span>服务端角色校验</span><strong role="status" aria-live="polite">{pending ? "正在检查…" : state ? "已通过" : error ? "检查失败" : "尚未检查"}</strong></div>
+    <div className="setting-row"><span>账号存储</span><strong>{pending ? "正在检查…" : state?.identityStorage === "memory" ? "本机预览（内存）" : state?.identityStorage === "postgresql" ? "PostgreSQL" : "待检查"}</strong></div>
+    <Note>管理员身份不改变设备归属校验。</Note>
+  </Panel>;
 }
