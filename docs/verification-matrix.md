@@ -1,5 +1,10 @@
 # Verification Matrix
 
+## 2026-12-12 Guest service configuration entry
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Guide guests to configure an unconfigured or invalid signaling service | **AUTOMATED — `src/serviceAddress.test.ts`; 520 frontend tests PASS; production build PASS** | React SSR assertions verify the setup prompt appears for missing and invalid selected addresses, an HTTPS LAN address does not show it, and unsafe raw URL contents are not rendered. The prompt opens the existing service settings. This does not verify the packaged WebView or a physical client. See the [G1 progress report](g1-mobile-service-setup-progress-2026-12-12.md). |
 ## 2026-12-12 WebSocket authentication rejection and self-hosted menu recovery
 
 | Area | Status | Evidence and limits |
@@ -20,6 +25,7 @@
 |---|---|---|
 | Resume the requested sign-in after configuring a service address | **AUTOMATED — `node --experimental-transform-types --test src/loginContinuation.test.ts` 7/7 PASS; `npm run build` PASS; `git diff --check` PASS** | A one-time continuation stores only the requested `View` and selected service address, then opens sign-in after that address is active and credential restoration completes. Cancellation clears the intent; a continuation for another service or an unsupported page is discarded. No credentials are stored. Browser UI interaction and the complete configure → reload → sign-in flow remain **NOT VERIFIED**. |
 | Offer service settings after a connection-related sign-in failure | **IMPLEMENTED — `node --experimental-transform-types --test src/authErrorMessage.test.ts` 11/11 PASS; `npm run build` PASS; code review found no blocking issue** | The classifier offers the settings entry only for login network, timeout, HTTP 408 and 5xx errors; credential, permission, rate-limit, registration and generic failures do not trigger it. The App wiring returns from cancellation to the same login target and reuses the target-address-bound one-time continuation after a successful switch. Browser UI interaction, cancellation and reload behavior remain **NOT VERIFIED**. No credentials are stored in the continuation. |
+| Show the selected credential recipient before login or registration | **AUTOMATED — `node --experimental-transform-types --test src/authDialogServiceTarget.test.ts` 4/4 PASS; `npm exec tsc -- --noEmit` PASS; scoped `git diff --check` PASS** | Valid selected services show only their normalized origin and service-profile label. Unconfigured or invalid selections use fixed text and do not render the raw URL. The settings entry is a non-submit button. Browser interaction, settings callback behavior and actual authentication remain **NOT VERIFIED**. |
 
 ## 2026-12-12 anonymous guest service health check
 
@@ -31,7 +37,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Build the Windows x64 client installer and portable executable | **AUTOMATED — `scripts/package-windows.ps1 -SignalingUrl https://configure-your-server.invalid` PASS** | Built from source HEAD `9d8d51d3af835db5b90c81e6a81085e76675f961`. Portable executable: `remoteassist.exe`, 10,641,408 bytes, SHA-256 `8637869625e2c37cc6b4a5811a8f4d53fe4095467ee0d0cf348a0d0513cd1eda`. NSIS installer: `RemoteAssist_0.15.1-alpha_x64-setup.exe`, 2,464,097 bytes, SHA-256 `967503182dcff75a5ebf093323070105012523fcfc327846fdf83061e76a8159`. Both are unsigned and have not been installed or launched. Vite reported a 528.66 KB compressed JS chunk and the Rust linker emitted a warning; release packaging succeeded. Packaged WebView operation and real two-computer connectivity remain **NOT VERIFIED**. |
+| Build the Windows x64 client installer and portable executable | **AUTOMATED — `scripts/package-windows.ps1 -SignalingUrl https://configure-your-server.invalid` PASS** | Built from clean detached source `5582a3714fe67f3e1c36d5ddacb5d210a9eca51d`. Portable executable: `remoteassist.exe`, 10,641,408 bytes, SHA-256 `A3386E89A9DD8343CDF91FBED4DE15999B336883D0AEACD870AEBF49F9DCAA05`. NSIS installer: `RemoteAssist_0.15.1-alpha_x64-setup.exe`, 2,466,058 bytes, SHA-256 `3494836FC56B6DD925F6A9E4346EB6871EE60665BA7A8503CFEB310AE173A317`. Both are unsigned and have not been installed or launched. Vite reported a chunk over 500 kB; packaging completed. Packaged WebView interaction, installation and real two-computer connectivity remain **NOT VERIFIED**. The main worktree's uncommitted CSS change was excluded from this build. |
 | Build the Windows self-hosted deployment bundle | **AUTOMATED — package fixture 59 assertions PASS; ZIP sidecar SHA-256 matches** | Built from source HEAD `55419e2854a510a2092511a9fc3055c0ab5f46ac`. `RemoteAssist-SelfHosted-Windows-x64.zip` is 283,851 bytes, SHA-256 `143c71f186b49d138ec7bfc9c19127cf8895200890708b6c1e2147500bcea399`; includes `START-HERE.md`, the Configure/Validate/Start/Status/Logs/Diagnose/Stop menu flow, and existing backup, DNS and resource tools. The read-only Diagnose action collects Status then Logs. This is a deployment bundle, not a Windows client installer. Real DNS checks, Docker deployment and resource queries, PostgreSQL backup/restore execution, TLS, TURN, and two-computer operation remain **NOT VERIFIED**. No formal GitHub Release was created. |
 
 ## 2026-12-12 signed-in device preparation
