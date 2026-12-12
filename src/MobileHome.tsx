@@ -23,7 +23,7 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
   </section>;
 }
 
-function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
+export function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
   const [result, setResult] = useState<{ address: string | null; value: GuestServiceHealthResult | { kind: "checking" } } | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const visibleResult = result?.address === address ? result.value : null;

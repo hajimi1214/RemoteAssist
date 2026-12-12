@@ -7,6 +7,8 @@ import { copyAssistCode } from "./assistCodeClipboard";
 import { normalizeAssistCodePaste } from "./assistCodeInput";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
+import { GuestServiceHealthCheck } from "./MobileHome";
+import { readServiceAddress } from "./serviceProfile";
 
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
@@ -41,12 +43,15 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
   onRecord: (record: SessionSummary) => void;
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
-  if (!auth || !device) return <RemoteAssistGuest onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
+  if (!auth || !device) {
+    const { address } = readServiceAddress(signaling);
+    return <RemoteAssistGuest address={address || null} signaling={signaling} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
+  }
   return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
-function RemoteAssistGuest({ onLogin, onOpenServiceSettings }: { onLogin: () => void; onOpenServiceSettings: () => void }) {
-  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p><button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
+function RemoteAssistGuest({ address, signaling, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; onLogin: () => void; onOpenServiceSettings: () => void }) {
+  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><GuestServiceHealthCheck address={address} signaling={signaling}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p><button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
 function SignedInRemoteAssist({ auth, device, signaling, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
