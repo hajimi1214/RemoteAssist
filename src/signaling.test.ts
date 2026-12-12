@@ -749,3 +749,43 @@ test("signaling requests reject embedded credentials, paths, and URL parameters"
     globalThis.fetch = originalFetch;
   }
 });
+
+test("adminStatus forwards caller cancellation to fetch and rejects a stale body after abort", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const cancellation = new DOMException("Synthetic administrator status cancellation", "AbortError");
+  const staleBody = { status: "stale-status", identityStorage: "stale-storage", requiresHostConsent: false };
+  let fetchSignal: AbortSignal | null | undefined;
+  let deliverBody!: (body: unknown) => void;
+  let startBody!: () => void;
+  const bodyStarted = new Promise<void>(resolve => { startBody = resolve; });
+  const delayedBody = new Promise<unknown>(resolve => { deliverBody = resolve; });
+  globalThis.fetch = async (_input, init) => {
+    fetchSignal = init?.signal;
+    return {
+      ok: true,
+      json: async () => {
+        startBody();
+        return delayedBody;
+      },
+    } as Response;
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    const result = signaling.adminStatus("invalid-test-access", controller.signal);
+    void result.catch(() => undefined);
+    await bodyStarted;
+    controller.abort(cancellation);
+    deliverBody(staleBody);
+
+    await assert.rejects(result, error => error === cancellation);
+    assert.ok(fetchSignal instanceof AbortSignal);
+    assert.equal(fetchSignal.aborted, true);
+    assert.equal(fetchSignal.reason, cancellation);
+  } finally {
+    controller.abort(cancellation);
+    deliverBody(staleBody);
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -183,17 +183,18 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setAdminState(null); setAdminError("");
     if (user?.role === "admin" && auth && auth.user.id === user.id) {
       setAdminPending(true);
-      void signaling.adminStatus(auth.accessToken)
+      void signaling.adminStatus(auth.accessToken, controller.signal)
         .then(value => { if (!cancelled) setAdminState(value); })
         .catch(error => { if (!cancelled) setAdminError(friendlyError(error)); })
         .finally(() => { if (!cancelled) setAdminPending(false); });
     } else {
       setAdminPending(false);
     }
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [user?.id, user?.role, auth?.user.id, auth?.accessToken, serviceURL, signaling, adminCheckAttempt]);
 
   useEffect(() => {

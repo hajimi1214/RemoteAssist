@@ -147,8 +147,8 @@ export class SignalingClient {
     return body.user;
   }
 
-  async adminStatus(accessToken: string): Promise<{status:string;identityStorage:string;requiresHostConsent:boolean}> {
-    return this.request("/api/v1/admin/status",{},accessToken);
+  async adminStatus(accessToken: string, signal?: AbortSignal): Promise<{status:string;identityStorage:string;requiresHostConsent:boolean}> {
+    return this.request("/api/v1/admin/status",{signal},accessToken);
   }
 
   async serviceVersion(accessToken: string): Promise<string | null> {
