@@ -5,8 +5,9 @@ import type { SignalingClient } from "./signaling";
 import { isSameServerAddress, normalizeServerAddress } from "./mobileInput";
 import { developmentBuild, lanTestBuild } from "./lanTest";
 import { classifyServiceAddress, readServiceAddress, serviceProfileDescription, serviceProfileLabel } from "./serviceProfile";
-import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage";
+import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
 import { isServiceHealthCheckFresh, SERVICE_HEALTH_RESULT_TTL_MS } from "./serviceHealthCheckStatus";
+import { checkGuestServiceHealth, type GuestServiceHealthResult } from "./guestServiceHealth";
 import { readSavedServerAddresses, removeSavedServerAddress, setSavedServerAddressName } from "./serverAddressStorage";
 import { FloatingField } from "./forms";
 import { ModalFrame } from "./workspaceChrome";
@@ -17,14 +18,55 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
   return <section className="mobile-home"><div className="mobile-welcome"><span className="eyebrow">{androidClient?"REMOTEASSIST · 移动控制端":"REMOTEASSIST · 我的设备"}</span><h2>电脑不在身边，<br/><em>操作依然顺手。</em></h2><p>{signedIn ? `${username}，准备好连接你的电脑了吗？` : "登录同一个账号，直接连接你的在线 Windows 电脑。"}</p><span className="mobile-welcome-icon"><Icon name="monitor"/></span></div>
     <button className="mobile-connect-card" onClick={onConnect}><span><Icon name="devices"/></span><div><strong>连接我的电脑</strong><small>{signedIn?"选择同账号在线电脑":"登录后选择同账号在线电脑"}</small></div><Icon name="arrow"/></button>
     <ol className="mobile-start-steps"><li><b>1</b><span><strong>电脑保持在线</strong><small>运行新版 Windows 客户端并登录。</small></span></li><li><b>2</b><span><strong>选择我的设备</strong><small>手机与电脑连接同一信令服务。</small></span></li><li><b>3</b><span><strong>直接进入桌面</strong><small>点击、拖拽、滚动，也可以发送中文。</small></span></li></ol>
+    {!signedIn && <GuestServiceHealthCheck address={address || null} signaling={signaling}/>}
     <button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button>
   </section>;
+}
+
+function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
+  const [result, setResult] = useState<{ address: string | null; value: GuestServiceHealthResult | { kind: "checking" } } | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const visibleResult = result?.address === address ? result.value : null;
+
+  useEffect(() => {
+    setResult(null);
+    return () => {
+      const controller = controllerRef.current;
+      controllerRef.current = null;
+      controller?.abort();
+    };
+  }, [address, signaling]);
+
+  async function checkCurrentService() {
+    if (controllerRef.current) return;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setResult({ address, value: { kind: "checking" } });
+    const outcome = await checkGuestServiceHealth(
+      address,
+      () => readServiceAddress(signaling).address || null,
+      (url, signal) => signaling.testServerHealth(url, signal),
+      controller.signal,
+    );
+    if (controllerRef.current !== controller) return;
+    controllerRef.current = null;
+    setResult(outcome.kind === "stale" ? null : { address, value: outcome });
+  }
+
+  return <div className="mobile-guest-health">
+    <button type="button" className="secondary-action" onClick={() => void checkCurrentService()} disabled={visibleResult?.kind === "checking"}>
+      {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
+    </button>
+    {visibleResult?.kind === "checking" && <p className="field-hint" role="status" aria-live="polite">正在匿名检查服务健康状态…</p>}
+    {visibleResult?.kind === "healthy" && <p className="field-hint" role="status" aria-live="polite">{serviceHealthCheckSuccessMessage(visibleResult.elapsedMs)}</p>}
+    {visibleResult?.kind === "error" && <p className="field-hint" role="alert" aria-live="assertive">{visibleResult.message}</p>}
+  </div>;
 }
 
 export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: "My Devices" | "Sessions"; signaling: SignalingClient; onLogin: () => void; onServer: () => void }) {
   const sessions = page === "Sessions";
   const { address, profile } = readServiceAddress(signaling);
-  return <section className="mobile-guest-page"><span className="guest-feature-icon"><Icon name={sessions ? "history" : "devices"}/></span><h2>{sessions ? "登录后查看协助记录" : "登录后管理设备"}</h2><p>{sessions ? "登录后可以查看连接时间、方向、结果和传输路径。" : "登录后可以查看设备、添加备注并发起协助请求。"}</p><button className="primary-action" onClick={onLogin}>登录后使用<Icon name="arrow"/></button><button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button></section>;
+  return <section className="mobile-guest-page"><span className="guest-feature-icon"><Icon name={sessions ? "history" : "devices"}/></span><h2>{sessions ? "登录后查看协助记录" : "登录后管理设备"}</h2><p>{sessions ? "登录后可以查看连接时间、方向、结果和传输路径。" : "登录后可以查看设备、添加备注并发起协助请求。"}</p><button className="primary-action" onClick={onLogin}>登录后使用<Icon name="arrow"/></button><GuestServiceHealthCheck address={address || null} signaling={signaling}/><button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button></section>;
 }
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
