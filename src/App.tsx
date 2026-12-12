@@ -561,7 +561,7 @@ export function App() {
           deviceRefreshEpochs.current.applyResult(listRequestEpoch, () => {
             setDevices(previous => devicesAfterListRefreshFailure(previous, registered));
             setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(error)));
-            setServiceStatus("Disconnected");
+            setServiceStatus(serviceReachableAfterDeviceRefresh(true, false) ? "Connected" : "Disconnected");
           });
         }
       } catch (bootstrapError) {

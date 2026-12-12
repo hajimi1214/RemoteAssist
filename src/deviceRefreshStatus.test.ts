@@ -10,7 +10,7 @@ test("a successful device list reports the signaling API reachable when heartbea
   assert.equal(serviceReachableAfterDeviceRefresh(false, true), true);
 });
 
-test("a successful heartbeat reports the signaling API reachable when device list fails", () => {
+test("service remains reachable when any other request succeeds but the device list fails", () => {
   assert.equal(serviceReachableAfterDeviceRefresh(true, false), true);
 });
 
