@@ -29,6 +29,7 @@ import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
+import { clearGuestServiceContinuation, consumeGuestServiceContinuation, rememberGuestServiceContinuation } from "./guestServiceContinuation";
 import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
@@ -116,7 +117,13 @@ export function App() {
 
   useEffect(() => {
     const continuationView = consumeLoginContinuation(currentServiceAddress);
-    if (continuationView) setResumedLoginView(continuationView);
+    if (continuationView) {
+      clearGuestServiceContinuation();
+      setResumedLoginView(continuationView);
+      return;
+    }
+    const guestContinuationView = consumeGuestServiceContinuation(currentServiceAddress);
+    if (guestContinuationView) setView(guestContinuationView);
   }, []);
 
   useEffect(() => {
@@ -229,6 +236,7 @@ export function App() {
   function closeServerSettings() {
     const returnToLogin = restoreLoginAfterServerClose ? pendingLoginView : null;
     clearLoginContinuation();
+    clearGuestServiceContinuation();
     setPendingLoginView(null);
     setRestoreLoginAfterServerClose(false);
     setServerOpen(false);
@@ -605,6 +613,8 @@ export function App() {
   async function changeServer(url: string) {
     const identityGeneration = authRef.identityGeneration;
     const previousServiceAddress = readServiceAddress(signaling).address;
+    const loginContinuationView = pendingLoginView;
+    const guestContinuationView = auth ? null : viewRef.current;
     await switchServerAfterAuthClear(
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
       stopNativeSessionBeforeServerSwitch,
@@ -620,7 +630,9 @@ export function App() {
       },
       () => {
         clearLoginContinuation();
-        if (pendingLoginView) rememberLoginContinuation(pendingLoginView, url);
+        clearGuestServiceContinuation();
+        if (loginContinuationView) rememberLoginContinuation(loginContinuationView, url);
+        else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url);
         window.location.reload();
       },
       () => {
