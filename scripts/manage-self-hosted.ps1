@@ -99,7 +99,13 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Invoke-ManageSelfHostedScript "verify-deploy-config" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
     "Start" {
-      Invoke-ManageSelfHostedScript "start-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      $selectedHealthCheckUrl = $HealthCheckUrl
+      if ($Action -eq "Menu" -and [string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) {
+        $selectedHealthCheckUrl = Read-ManageInput "Optional HTTPS /healthz URL (press Enter to skip)"
+      }
+      $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $arguments.HealthCheckUrl = $selectedHealthCheckUrl }
+      Invoke-ManageSelfHostedScript "start-self-hosted" $arguments
     }
     "StartSelected" {
       $serviceInput = Read-ManageInput "Services to start (comma-separated: postgres, signaling, coturn, caddy)"

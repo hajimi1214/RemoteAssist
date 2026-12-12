@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -133,6 +133,34 @@ try {
     Assert-ManageFixture ($directResources.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $directResources.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct -Action Resources changed the selected deployment paths."
     Assert-ManageFixture ($directResources.RemainingResponses -eq 0) "Direct -Action Resources unexpectedly consumed input."
     Write-Host "PASS direct -Action Resources is noninteractive and delegates exactly once"
+    return
+  }
+
+  if ($StartHealthUrlOnly) {
+    $healthCheckUrl = "https://ra.example.test/healthz"
+    $menuStart = Invoke-ManageFixture @("3", $healthCheckUrl, "0")
+    Assert-ManageFixture ($null -eq $menuStart.Failure) "The menu start action with an HTTPS health endpoint failed unexpectedly: $($menuStart.Failure.Exception.Message)"
+    Assert-ManageFixture ($menuStart.Calls.Count -eq 1 -and $menuStart.Calls[0].script -ceq "start-self-hosted") "The menu Start action did not delegate exactly once to the existing startup command."
+    Assert-ManageFixture ($menuStart.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "The menu Start action did not forward the optional HTTPS health endpoint."
+    Assert-ManageFixture ($menuStart.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $menuStart.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The menu Start action changed the selected deployment paths."
+    Assert-ManageFixture ($menuStart.RemainingResponses -eq 0) "The menu Start action did not consume exactly the selection, health endpoint, and exit inputs."
+    Write-Host "PASS menu Start forwards one optional HTTPS health endpoint with selected deployment paths"
+
+    $composeOnlyStart = Invoke-ManageFixture @("3", "", "0")
+    Assert-ManageFixture ($null -eq $composeOnlyStart.Failure) "The menu Start action without an HTTPS endpoint failed unexpectedly: $($composeOnlyStart.Failure.Exception.Message)"
+    Assert-ManageFixture ($composeOnlyStart.Calls.Count -eq 1 -and $composeOnlyStart.Calls[0].script -ceq "start-self-hosted") "The menu Start action without an endpoint did not delegate exactly once to the existing startup command."
+    Assert-ManageFixture ($composeOnlyStart.Calls[0].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Leaving the menu HTTPS endpoint blank unexpectedly changed Compose-only startup behavior."
+    Assert-ManageFixture ($composeOnlyStart.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $composeOnlyStart.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Compose-only menu Start changed the selected deployment paths."
+    Assert-ManageFixture ($composeOnlyStart.RemainingResponses -eq 0) "Compose-only menu Start did not consume exactly the selection, blank endpoint, and exit inputs."
+    Write-Host "PASS blank optional endpoint preserves Compose-only startup"
+
+    $explicitStart = Invoke-ManageFixture @() "Start" $healthCheckUrl
+    Assert-ManageFixture ($null -eq $explicitStart.Failure) "Direct -Action Start with an explicit endpoint failed or prompted for input: $($explicitStart.Failure.Exception.Message)"
+    Assert-ManageFixture ($explicitStart.Calls.Count -eq 1 -and $explicitStart.Calls[0].script -ceq "start-self-hosted") "Direct -Action Start did not delegate exactly once to the existing startup command."
+    Assert-ManageFixture ($explicitStart.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "Direct -Action Start did not forward the explicit HTTPS health endpoint."
+    Assert-ManageFixture ($explicitStart.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $explicitStart.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Direct -Action Start changed the selected deployment paths."
+    Assert-ManageFixture ($explicitStart.RemainingResponses -eq 0) "Direct -Action Start unexpectedly prompted for input."
+    Write-Host "PASS direct -Action Start forwards the explicit endpoint without prompting"
     return
   }
 

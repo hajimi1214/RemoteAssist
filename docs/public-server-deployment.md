@@ -25,7 +25,7 @@ After configuration is ready:
 .\scripts\status-self-hosted.ps1 -EnvFile $envFile -ComposeFile $composeFile -Json -RequireHealthy
 ```
 
-`start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. If DNS and TLS are ready, add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain; the probe uses normal certificate validation. A failed start or HTTPS probe may leave services running, so inspect state before deciding what to do next.
+`start-self-hosted.ps1` validates the same configuration again, starts the required services in order, applies migrations, and waits for container health. The `manage-self-hosted.ps1` interactive Start action also asks for an optional HTTPS `/healthz` URL; press Enter to skip it and use only Compose health checks. If DNS and TLS are ready, provide the URL or add `-HealthCheckUrl "https://assist.example.com/healthz"` to the start or status command, replacing the example host with your domain. The probe preserves normal TLS certificate validation, rejects redirects, and has an eight-second total deadline. A failed start or HTTPS probe may leave services running without automatic stop or rollback, so inspect state before deciding what to do next.
 
 When a health check fails or returns `DEGRADED`, inspect status and then the relevant service logs; resource data is a separate read-only snapshot:
 
