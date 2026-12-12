@@ -1,4 +1,4 @@
-import { useEffect, useState, type ClipboardEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
@@ -111,6 +111,8 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
 }) {
   const { address: currentServiceAddress } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
+  const joinStarted = useRef(false);
+  const [joinPending, setJoinPending] = useState(false);
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -196,9 +198,9 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
         <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false}/>
-        <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(validCode)onJoin(enteredCode);}}>
+        <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
-          <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode}>连接电脑<Icon name="arrow"/></button></div>
+          <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
           {pasteError && <small className="field-hint" role="alert">{pasteError}</small>}
           <small>连接前请与对方核对两端显示的服务地址一致；连接失败后请对方重新生成操控码，不要重用旧码。</small>
         </form>

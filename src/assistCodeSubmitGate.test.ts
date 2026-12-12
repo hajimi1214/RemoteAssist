@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { createServer } from "vite";
+
+type ElementNode = { type: unknown; props: Record<string, any> };
+type HookSlot = { value?: unknown; current?: unknown };
+type Harness = ReturnType<typeof createHarness>;
+
+const bridgeKey = Symbol.for("remoteassist.assistCodeSubmitGate.test");
+const bridge: { current?: Harness } = {};
+(globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
+after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
+
+const stubs = new Map<string, string>([
+  ["react", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
+    export const useEffect = effect => current().useEffect(effect);
+    export const useRef = value => current().useRef(value);
+    export const useState = value => current().useState(value);`],
+  ["react/jsx-runtime", `const element = (type, props) => ({ type, props: props ?? {} });
+    export const Fragment = Symbol.for("assist-code-submit-test.fragment");
+    export const jsx = element;
+    export const jsxs = element;`],
+  ["react/jsx-dev-runtime", `const element = (type, props) => ({ type, props: props ?? {} });
+    export const Fragment = Symbol.for("assist-code-submit-test.fragment");
+    export const jsxDEV = element;`],
+  ["./ui", "export const Icon = () => null; export const StatusMessage = () => null;"],
+  ["./useCodeAssistHost", `export const useCodeAssistHost = () => ({ busy: false, code: null, controllerName: null,
+    error: null, start: async () => {}, stop: async () => {}, stopForServerSwitch: async () => {} });`],
+  ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => null; export const shouldRevealAssistCode = () => false;"],
+  ["./assistCodeClipboard", "export const copyAssistCode = async () => 'unavailable';"],
+  ["./assistCodeInput", "export const normalizeAssistCodePaste = () => null;"],
+  ["./platform", "export const nativeDesktop = false;"],
+  ["./MobileHome", "export const GuestServiceHealthCheck = () => null;"],
+  ["./serviceProfile", `export const readServiceAddress = () => ({ address: "https://assist.example.test", profile: "public-https" });
+    export const serviceProfileLabel = () => "测试服务";`],
+  ["./serviceAddressClipboard", "export const copyServiceAddress = async () => false;"],
+  ["./assistCodeHostStatus", "export const codeAssistHostRecoveryNotice = () => '';"],
+]);
+
+const server = await createServer({
+  configFile: false,
+  appType: "custom",
+  logLevel: "error",
+  ssr: { noExternal: true },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  plugins: [{
+    name: "assist-code-submit-gate-test-stubs",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source.startsWith("react")) return `\0assist-code-submit-test:${source}`;
+      if (stubs.has(source) && importer?.endsWith("/src/WorkflowPages.tsx")) {
+        return `\0assist-code-submit-test:${source}`;
+      }
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith("\0assist-code-submit-test:")) return null;
+      return stubs.get(id.slice("\0assist-code-submit-test:".length)) ?? null;
+    },
+  }],
+});
+after(async () => { await server.close(); });
+
+const { RemoteAssistWorkspace } = await server.ssrLoadModule("/src/WorkflowPages.tsx") as {
+  RemoteAssistWorkspace: (props: Record<string, unknown>) => ElementNode;
+};
+
+function createHarness() {
+  const slots: HookSlot[] = [];
+  const joins: string[] = [];
+  let cursor = 0;
+  const props = {
+    auth: { user: { id: "test-user", username: "helper", email: "helper@example.test", role: "user" }, accessToken: "", refreshToken: "", expiresAt: "" },
+    device: { id: "test-device", userId: "test-user", deviceName: "Test device", deviceFingerprint: "synthetic", osName: "Windows", appVersion: "test", note: "", lastSeenAt: "", online: true, current: true },
+    signaling: {},
+    onLogin() {},
+    onOpenServiceSettings() {},
+    onJoin(code: string) { joins.push(code); },
+    onActivity() {},
+    onHostActive() {},
+    onRecord() {},
+    onRegisterHostTeardown() {},
+  };
+
+  const harness = {
+    joins,
+    useEffect(_effect: () => unknown) { cursor++; },
+    useRef(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { current: value };
+      return slots[index];
+    },
+    useState(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { value: typeof value === "function" ? (value as () => unknown)() : value };
+      return [slots[index]!.value, (next: unknown) => {
+        slots[index]!.value = typeof next === "function"
+          ? (next as (previous: unknown) => unknown)(slots[index]!.value)
+          : next;
+      }];
+    },
+    render() {
+      bridge.current = harness;
+      const workspace = RemoteAssistWorkspace(props);
+      cursor = 0;
+      return workspace.type(workspace.props);
+    },
+  };
+  return harness;
+}
+
+function elements(node: unknown): ElementNode[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as ElementNode;
+  return [element, ...elements(element.props.children)];
+}
+
+function findCodeInput(tree: unknown): ElementNode {
+  const input = elements(tree).find(element => element.type === "input" && element.props.id === "assist-code");
+  assert.ok(input, "signed-in Remote Assist should render the one-time-code input");
+  return input;
+}
+
+function findJoinForm(tree: unknown): ElementNode {
+  const form = elements(tree).find(element => element.type === "form" && element.props.className === "join-form");
+  assert.ok(form, "signed-in Remote Assist should render the join form");
+  return form;
+}
+
+test("one valid assist code joins once when the actual form is submitted twice synchronously", () => {
+  const harness = createHarness();
+  const initialTree = harness.render();
+  findCodeInput(initialTree).props.onChange({ target: { value: "24681357" } });
+
+  const form = findJoinForm(harness.render());
+  let prevented = 0;
+  const event = { preventDefault() { prevented++; } };
+  form.props.onSubmit(event);
+  form.props.onSubmit(event);
+  const pendingTree = harness.render();
+
+  assert.equal(prevented, 2, "both native submit events should be handled");
+  assert.deepEqual(harness.joins, ["24681357"], "the same valid code must be handed to onJoin exactly once");
+  assert.equal(findCodeInput(pendingTree).props.disabled, true, "the input should be disabled while the join is pending");
+  const pendingButton = elements(findJoinForm(pendingTree)).find(element => element.type === "button");
+  assert.ok(pendingButton, "the join form should render its submit button");
+  assert.equal(pendingButton.props.disabled, true, "the submit button should be disabled while the join is pending");
+});
+
+test("an invalid assist code never invokes the join callback", () => {
+  const harness = createHarness();
+  findCodeInput(harness.render()).props.onChange({ target: { value: "2468135" } });
+
+  findJoinForm(harness.render()).props.onSubmit({ preventDefault() {} });
+  const afterInvalidSubmit = harness.render();
+
+  assert.deepEqual(harness.joins, [], "a code shorter than eight digits must not be joined");
+  assert.equal(findCodeInput(afterInvalidSubmit).props.disabled, false, "invalid input must not lock the form");
+});
