@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Restart", "Upgrade", "Stop", "Backup")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -145,6 +145,35 @@ function Invoke-ManageAction([string]$SelectedAction) {
     "Logs" {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
+    "Diagnose" {
+      $selectedHealthCheckUrl = $HealthCheckUrl
+      if ($Action -eq "Menu" -and [string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) {
+        $selectedHealthCheckUrl = Read-ManageInput "Optional HTTPS /healthz URL (press Enter to skip)"
+      }
+
+      $statusArguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      if ($Action -eq "Menu") { $statusArguments.IncludeBackupFreshness = $true }
+      if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $statusArguments.HealthCheckUrl = $selectedHealthCheckUrl }
+
+      $diagnosisFailed = $false
+      try {
+        Invoke-ManageSelfHostedScript "status-self-hosted" $statusArguments
+      } catch {
+        $diagnosisFailed = $true
+        Write-Host "Status could not be completed. Continuing with the read-only Logs check."
+      }
+
+      try {
+        Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      } catch {
+        $diagnosisFailed = $true
+        Write-Host "Logs could not be collected. No deployment changes were made."
+      }
+
+      if ($diagnosisFailed -and !$script:ManageMenuMode) {
+        throw "The read-only deployment diagnosis did not complete."
+      }
+    }
     "Backup" {
       $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
       if ($Action -eq "Menu") {
@@ -265,6 +294,7 @@ while ($true) {
   Write-Host "11. Restore a database backup"
   Write-Host "12. Check public DNS (read-only)"
   Write-Host "13. Show container resource snapshot (read-only)"
+  Write-Host "14. Diagnose deployment (read-only status + logs)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -281,7 +311,8 @@ while ($true) {
     "11" { Invoke-ManageMenuAction "Restore" }
     "12" { Invoke-ManageMenuAction "CheckDns" }
     "13" { Invoke-ManageMenuAction "Resources" }
+    "14" { Invoke-ManageMenuAction "Diagnose" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 13." }
+    default { Write-Host "Choose a number from 0 through 14." }
   }
 }

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -68,6 +68,46 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
+
+  if ($DiagnoseOnly) {
+    $healthCheckUrl = "https://ra.example.test/healthz"
+    $menuDiagnose = Invoke-ManageFixture @("14", $healthCheckUrl, "0")
+    Assert-ManageFixture ($null -eq $menuDiagnose.Failure) "The Diagnose menu action failed unexpectedly: $($menuDiagnose.Failure.Exception.Message)"
+    Assert-ManageFixture ($menuDiagnose.Calls.Count -eq 2 -and $menuDiagnose.Calls[0].script -ceq "status-self-hosted" -and $menuDiagnose.Calls[1].script -ceq "logs-self-hosted") "The Diagnose menu action did not call Status followed by Logs exactly once."
+    Assert-ManageFixture ($menuDiagnose.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl) "The Diagnose menu action did not forward the optional HTTPS endpoint to Status."
+    Assert-ManageFixture ($menuDiagnose.Calls[1].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "The Diagnose menu action unexpectedly forwarded the health endpoint to Logs."
+    foreach ($call in $menuDiagnose.Calls) {
+      Assert-ManageFixture ($call.arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $call.arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The Diagnose menu action changed or omitted the selected deployment paths."
+    }
+    Assert-ManageFixture ($menuDiagnose.RemainingResponses -eq 0) "The Diagnose menu action did not consume exactly the selection, health URL, and exit inputs."
+    Assert-ManageFixture (@($menuDiagnose.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("start-self-hosted", "stop-self-hosted", "restart-self-hosted", "upgrade-self-hosted") }).Count -eq 0) "The read-only Diagnose action invoked a service-mutating command."
+    Write-Host "PASS menu Diagnose option runs Status then Logs with selected paths and one optional health URL"
+
+    $directDiagnose = Invoke-ManageFixture @() "Diagnose" $healthCheckUrl
+    Assert-ManageFixture ($null -eq $directDiagnose.Failure) "Direct -Action Diagnose failed or prompted for input: $($directDiagnose.Failure.Exception.Message)"
+    Assert-ManageFixture ($directDiagnose.Calls.Count -eq 2 -and $directDiagnose.Calls[0].script -ceq "status-self-hosted" -and $directDiagnose.Calls[1].script -ceq "logs-self-hosted") "Direct -Action Diagnose did not invoke Status and then Logs exactly once."
+    Assert-ManageFixture ($directDiagnose.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl -and $directDiagnose.Calls[1].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Direct -Action Diagnose did not scope the explicit health endpoint to Status only."
+    Assert-ManageFixture ($directDiagnose.RemainingResponses -eq 0) "Direct -Action Diagnose unexpectedly prompted for input."
+    Write-Host "PASS direct -Action Diagnose is noninteractive and keeps the endpoint scoped to Status"
+
+    $failedStatus = Invoke-ManageFixture @("14", $healthCheckUrl, "0") "Menu" "" "status-self-hosted"
+    Assert-ManageFixture ($null -eq $failedStatus.Failure) "A failed Status check prevented Diagnose from returning safely: $($failedStatus.Failure.Exception.Message)"
+    Assert-ManageFixture ($failedStatus.Calls.Count -eq 2 -and $failedStatus.Calls[0].script -ceq "status-self-hosted" -and $failedStatus.Calls[1].script -ceq "logs-self-hosted") "Diagnose did not continue to Logs after Status failed."
+    Assert-ManageFixture ($failedStatus.RemainingResponses -eq 0) "Diagnose did not return to the menu after Status failure."
+    $failedStatusText = [string]::Join("`n", [string[]]@($failedStatus.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedStatusText -notmatch [regex]::Escape($secretMarker)) "Diagnose exposed a raw delegated Status error."
+    Write-Host "PASS Diagnose continues to Logs after a Status failure without exposing raw error text"
+
+    $failedLogs = Invoke-ManageFixture @("14", "", "0") "Menu" "" "logs-self-hosted"
+    Assert-ManageFixture ($null -eq $failedLogs.Failure) "A failed Logs query did not return to the menu safely: $($failedLogs.Failure.Exception.Message)"
+    Assert-ManageFixture ($failedLogs.Calls.Count -eq 2 -and $failedLogs.Calls[0].script -ceq "status-self-hosted" -and $failedLogs.Calls[1].script -ceq "logs-self-hosted") "The Logs failure case did not complete both read-only steps in order."
+    Assert-ManageFixture ($failedLogs.RemainingResponses -eq 0) "The Logs failure case did not return to the menu for exit."
+    $failedLogsText = [string]::Join("`n", [string[]]@($failedLogs.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedLogsText -notmatch [regex]::Escape($secretMarker)) "Diagnose exposed a raw delegated Logs error."
+    Write-Host "PASS Diagnose safely returns to the menu after a Logs failure"
+    Write-Host "PASS read-only Diagnose fixture"
+    return
+  }
 
   if ($StartSelectedOnly) {
     $selected = Invoke-ManageFixture @("9", " Signaling, caddy ", "0")
