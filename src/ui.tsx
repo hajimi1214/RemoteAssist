@@ -13,6 +13,7 @@ import { RelativeMouseAccumulator, shouldForwardRemoteKey } from "./gameInput";
 import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
+import { disconnectAfterReleasingInput, firstFrameRecoveryActions } from "./firstFrameTimeoutRecovery.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
 import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, watchForFirstVideoFrame } from "./videoReadiness.ts";
 import type { VideoReadiness } from "./videoReadiness.ts";
@@ -192,6 +193,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const frameReady=currentReadiness&&frameReadiness.state==="ready";
   const firstFrameTimedOut=currentReadiness&&frameReadiness.state==="timed-out";
   const hasVideo = connected && frameReady && source.width > 0 && source.height > 0;
+  const firstFrameActions=firstFrameRecoveryActions(connected,hasVideo,firstFrameTimedOut,playbackRetryError);
   const controlEnabled=inputEnabled&&hasVideo;
   const inputActive=controlEnabled&&!toolsOpen;
   const inputRef = useRef(false); inputRef.current = inputActive;
@@ -405,7 +407,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
           onPointerUp={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
           onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputActive)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
       </div>
-      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{connected&&(firstFrameTimedOut||playbackRetryError)&&<button type="button" className="secondary-action" onClick={retryVideoPlayback}>重试播放</button>}</div>}
+      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{firstFrameActions.retryPlayback&&<div className="screen-actions" style={{pointerEvents:"auto"}}><button type="button" className="secondary-action" onClick={retryVideoPlayback}>重试播放</button>{firstFrameActions.disconnect&&<button type="button" className="secondary-action" onClick={()=>disconnectAfterReleasingInput(onRelease,onDisconnect)}>断开并返回</button>}</div>}</div>}
       {hasVideo&&inputEnabled&&touchMode==="touchpad"&&<span className="touchpad-mode-badge">触控板 · 单指移动 / 双指滚动</span>}
     </div>
     {toolsOpen&&<div className="screen-tools-backdrop" aria-hidden="true" onContextMenu={event=>event.preventDefault()} onClick={()=>{setToolsOpen(false);toolToggle.current?.focus({preventScroll:true});}}/>}
