@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "ClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -30,6 +30,79 @@ $ComposeFile = Resolve-ManagePath $ComposeFile "deploy\docker-compose.yml"
 function Read-ManageInput([string]$Prompt) {
   if ($null -ne $InputProvider) { return [string](& $InputProvider $Prompt) }
   return Read-Host $Prompt
+}
+
+function Get-ManageClientAddress {
+  if (!(Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    throw "The selected environment file is unavailable; client address was not displayed."
+  }
+
+  $reader = $null
+  $readFailed = $false
+  $addressCount = 0
+  $rawAddress = $null
+  try {
+    $reader = [System.IO.StreamReader]::new($EnvFile, $true)
+    while (($line = $reader.ReadLine()) -ne $null) {
+      if ($line -match '^\s*PUBLIC_BASE_URL\s*=(.*)$') {
+        $addressCount++
+        if ($addressCount -eq 1) { $rawAddress = [string]$Matches[1] }
+      }
+    }
+  } catch {
+    $readFailed = $true
+  } finally {
+    if ($null -ne $reader) { $reader.Dispose() }
+  }
+
+  if ($readFailed) {
+    throw "The selected environment file is unavailable; client address was not displayed."
+  }
+  if ($addressCount -eq 0) {
+    throw "PUBLIC_BASE_URL is missing; client address was not displayed."
+  }
+  if ($addressCount -gt 1) {
+    throw "PUBLIC_BASE_URL appears more than once; client address was not displayed."
+  }
+  if ($rawAddress -match '[\x00-\x1F\x7F]') {
+    throw "PUBLIC_BASE_URL contains unsupported characters; client address was not displayed."
+  }
+
+  $clientBaseUrl = $rawAddress.Trim()
+  if ($clientBaseUrl.StartsWith('"') -or $clientBaseUrl.EndsWith('"')) {
+    if ($clientBaseUrl.Length -lt 2 -or !$clientBaseUrl.StartsWith('"') -or !$clientBaseUrl.EndsWith('"')) {
+      throw "PUBLIC_BASE_URL is invalid; client address was not displayed."
+    }
+    $clientBaseUrl = $clientBaseUrl.Substring(1, $clientBaseUrl.Length - 2)
+  }
+
+  $publicUri = $null
+  if (![Uri]::TryCreate($clientBaseUrl, [UriKind]::Absolute, [ref]$publicUri)) {
+    throw "PUBLIC_BASE_URL is invalid; client address was not displayed."
+  }
+  if ($publicUri.Scheme -cne "https") {
+    throw "PUBLIC_BASE_URL must use HTTPS; client address was not displayed."
+  }
+
+  $authorityStart = $clientBaseUrl.IndexOf("://", [System.StringComparison]::Ordinal) + 3
+  $authorityEnd = $clientBaseUrl.IndexOfAny([char[]]@('/', '?', '#', '\'), $authorityStart)
+  if ($authorityEnd -lt 0) { $authorityEnd = $clientBaseUrl.Length }
+  $authority = $clientBaseUrl.Substring($authorityStart, $authorityEnd - $authorityStart)
+  if ($publicUri.UserInfo -or $authority.Contains('@')) {
+    throw "PUBLIC_BASE_URL must not contain credentials; client address was not displayed."
+  }
+
+  $suffix = $clientBaseUrl.Substring($authorityEnd)
+  if (($suffix -cne "" -and $suffix -cne "/") -or
+      $publicUri.Query -or $publicUri.Fragment -or
+      ($publicUri.AbsolutePath -ne "/" -and $publicUri.AbsolutePath -ne "")) {
+    throw "PUBLIC_BASE_URL must be an HTTPS origin without a path, query, or fragment; client address was not displayed."
+  }
+  if ($publicUri.Port -ne 443) {
+    throw "PUBLIC_BASE_URL must use the default HTTPS port 443; client address was not displayed."
+  }
+
+  return $publicUri.GetLeftPart([UriPartial]::Authority)
 }
 
 function Write-ManageCapturedOutput([object[]]$CapturedOutput) {
@@ -194,6 +267,12 @@ function Invoke-ManageAction([string]$SelectedAction) {
       }
       Invoke-ManageSelfHostedScript "backup-postgres" $arguments
     }
+    "ClientAddress" {
+      $clientOrigin = Get-ManageClientAddress
+      Write-Host "Client HTTPS address: $clientOrigin"
+      Write-Host "Health check: $clientOrigin/healthz"
+      Write-Host "Enter the same address on both clients. Reachability and certificate trust have not been verified."
+    }
     "Restore" {
       $inputFile = Read-ManageInput "Backup archive path (press Enter to use the latest archive under .local)"
       Write-Host "Restore writes into an empty, dedicated RemoteAssist database. Review the selected environment and Compose target; stop signaling before restoring into the active DATABASE_URL database. Existing data is not dropped, but the target must be empty. A matching SHA-256 sidecar is required. Restore only archives from a trusted source; the sidecar detects changes but does not prove who created the archive."
@@ -263,6 +342,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {
       Write-Host "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
+    } elseif ($SelectedAction -ceq "ClientAddress") {
+      Write-Host "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."
     } else {
       Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
     }
@@ -295,6 +376,7 @@ while ($true) {
   Write-Host "12. Check public DNS (read-only)"
   Write-Host "13. Show container resource snapshot (read-only)"
   Write-Host "14. Diagnose deployment (read-only status + logs)"
+  Write-Host "15. Show the client HTTPS address (read-only)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -312,7 +394,8 @@ while ($true) {
     "12" { Invoke-ManageMenuAction "CheckDns" }
     "13" { Invoke-ManageMenuAction "Resources" }
     "14" { Invoke-ManageMenuAction "Diagnose" }
+    "15" { Invoke-ManageMenuAction "ClientAddress" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 14." }
+    default { Write-Host "Choose a number from 0 through 15." }
   }
 }
