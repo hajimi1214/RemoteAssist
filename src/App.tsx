@@ -73,6 +73,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
 import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
+import { controlSessionEndNotice } from "./controlSessionEndNotice";
 
 const signaling = new SignalingClient();
 const appVersion = "0.15.1-alpha";
@@ -1034,7 +1035,11 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
             catch { if (resumeHandshakePending) disconnect("Connection failed", generation); else startResume(); }
             return;
           }
-          if (["disconnect", "rejected", "expired"].includes(msg.type)) { disconnect(msg.type==="expired"?"Session expired":msg.type==="rejected"?"Rejected":"Session ended", generation); return; }
+          if (msg.type === "disconnect" || msg.type === "rejected" || msg.type === "expired") {
+            setError(controlSessionEndNotice(msg.type, Boolean(joinCode)));
+            disconnect(msg.type === "expired" ? "Session expired" : msg.type === "rejected" ? "Rejected" : "Session ended", generation);
+            return;
+          }
           void peer.handleSignal(msg);
         });
         socket.onclose = event => forCurrentGeneration(() => {

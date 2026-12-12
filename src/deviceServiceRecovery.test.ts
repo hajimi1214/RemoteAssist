@@ -24,6 +24,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
+  import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
+  const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
   const canOfferDeviceReauthentication = () => false;
   const reauthenticateAfterDeviceRejection = async () => false;
   const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
@@ -49,6 +51,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   class ControllerPeer {
     constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; }
     setPeerSignalingAvailable(available) { current().events.push({ action: "peer.setPeerSignalingAvailable", available }); }
+    suspendSignaling() { return true; }
     sendInput(input) {
       current().events.push({ action: "peer.sendInput", input });
       if (input.type === "release_all" && current().failOnRelease && !current().releaseFailureTriggered) {
@@ -197,6 +200,19 @@ test("authentication rejection keeps manual reconnect without offering service s
   const tree = await harness.close(1008);
   assert.equal(button(tree, "检查服务地址"), undefined);
   assert.ok(button(tree, "重新连接"));
+});
+
+test("terminal signaling replaces the stale recovery notice with a fixed session-end notice", async () => {
+  const harness = createHarness();
+  await harness.connectAndReady();
+  harness.socket!.onclose!({ code: 1006 });
+  assert.match(text(harness.render()), /连接暂时中断，正在尝试恢复/);
+
+  harness.socket!.message(JSON.stringify({ type: "expired", sessionId: testSessionId }));
+  const tree = harness.render();
+  assert.match(text(tree), /本次连接授权已到期，远程输入已停止/);
+  assert.doesNotMatch(text(tree), /连接暂时中断，正在尝试恢复/);
+  assert.deepEqual(harness.calls, ["connect", "disconnect", "peer.close", "socket.close", "exit-fullscreen"]);
 });
 
 for (const [description, message] of [
