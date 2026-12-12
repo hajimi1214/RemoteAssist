@@ -27,6 +27,7 @@ test("a device-list refresh error displays its message and refresh action", () =
     onRefresh: async () => {},
   }));
 
+  assert.match(html, /设备列表尚未更新，显示的在线状态可能已过期/);
   assert.match(html, /合成错误：设备列表暂时无法更新/);
   assert.match(html, /role="alert"/);
   assert.match(html, /<button type="button" class="secondary-action">刷新设备<\/button>/);
