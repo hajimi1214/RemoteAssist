@@ -65,6 +65,20 @@ test("does not send a request when no service address is configured", async () =
   assert.equal(requests, 0);
 });
 
+test("does not send a request for the default placeholder service address", async () => {
+  let requests = 0;
+  const placeholderAddress = "https://configure-your-server.invalid";
+  const result = await checkGuestServiceHealth(
+    placeholderAddress,
+    () => placeholderAddress,
+    async () => { requests++; return 200; },
+    new AbortController().signal,
+  );
+
+  assert.equal(result.kind, "error");
+  assert.equal(requests, 0);
+});
+
 test("does not send a request for an invalid service address", async () => {
   let requests = 0;
   const invalidAddress = "not a valid service URL";

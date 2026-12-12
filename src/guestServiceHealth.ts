@@ -1,4 +1,5 @@
 import { normalizeServerAddress } from "./mobileInput.ts";
+import { classifyServiceAddress } from "./serviceProfile.ts";
 import { serviceHealthCheckMessage } from "./serviceHealthCheckMessage.ts";
 
 export type GuestServiceHealthResult =
@@ -26,10 +27,15 @@ export async function checkGuestServiceHealth(
   if (signal.aborted) return { kind: "stale" };
 
   let url: string;
+  let profile: ReturnType<typeof classifyServiceAddress>;
   try {
     if (!address?.trim()) return { kind: "error", address: "", message: unavailableMessage };
     url = normalizeServerAddress(address);
+    profile = classifyServiceAddress(url);
   } catch {
+    return { kind: "error", address: "", message: unavailableMessage };
+  }
+  if (profile === "unconfigured" || profile === "invalid") {
     return { kind: "error", address: "", message: unavailableMessage };
   }
 
