@@ -55,7 +55,7 @@ function RemoteAssistGuest({ address, signaling, onLogin, onOpenServiceSettings 
   return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
-export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings }: { signaling: SignalingClient; onOpenServiceSettings: () => void }) {
+export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings, showProfileSummary = true, showSettingsAction = true }: { signaling: SignalingClient; onOpenServiceSettings: () => void; showProfileSummary?: boolean; showSettingsAction?: boolean }) {
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | null>(null);
   const { address, profile } = readServiceAddress(signaling);
   const copyable = profile !== "unconfigured" && profile !== "invalid" && address !== "";
@@ -83,17 +83,17 @@ export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings }:
 
   return <article className="assist-service-summary assist-flow-card" aria-label="当前服务地址">
     <div className="assist-flow-heading"><div><span className="eyebrow">双方连接核对</span><h3>两端需使用同一个服务地址</h3></div></div>
-    <p>服务类型：{serviceProfileLabel(profile)}</p>
+    {showProfileSummary && <p>服务类型：{serviceProfileLabel(profile)}</p>}
     {serviceOrigin
       ? <>
         <label htmlFor="remote-assist-service-origin">当前服务地址</label>
         <input id="remote-assist-service-origin" type="text" readOnly value={serviceOrigin} onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} aria-label="当前安全服务根地址，可手动选择复制"/>
         <button type="button" className="secondary-action" onClick={() => void copyOrigin()}>复制服务地址</button>
       </>
-      : <p>{profile === "invalid" ? "当前地址无效或不安全，请设置可信服务地址。" : "尚未设置服务地址，请先设置可信服务地址。"}</p>}
+      : showProfileSummary && <p>{profile === "invalid" ? "当前地址无效或不安全，请设置可信服务地址。" : "尚未设置服务地址，请先设置可信服务地址。"}</p>}
     {copyFeedback === "copied" && <p role="status" aria-live="polite">已复制服务地址。</p>}
     {copyFeedback === "failed" && <p role="alert" aria-live="assertive">无法复制服务地址，请手动选择并复制。</p>}
-    <button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button>
+    {showSettingsAction && <button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查或修改服务地址</button>}
   </article>;
 }
 
@@ -108,6 +108,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
   onRecord: (record: SessionSummary) => void;
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
+  const { address: currentServiceAddress } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -175,7 +176,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
 
   return <section className="remote-assist-page">
     <div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div>
-    <RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/>
+    <RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} showProfileSummary={false} showSettingsAction={false}/>
     <div className="assist-flow-grid">
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
@@ -193,11 +194,12 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
+        <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling}/>
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(validCode)onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
           <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode}>连接电脑<Icon name="arrow"/></button></div>
           {pasteError && <small className="field-hint" role="alert">{pasteError}</small>}
-          <small>操控码只对本次连接有效，过期或使用后需要对方重新生成。</small>
+          <small>连接前请与对方核对两端显示的服务地址一致；连接失败后请对方重新生成操控码，不要重用旧码。</small>
         </form>
       </article>
     </div>

@@ -60,6 +60,13 @@ function assertServiceSummary(html: string) {
   assert.match(html, /复制服务地址/);
 }
 
+function assertSingleCurrentServiceCheck(html: string) {
+  const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  const matchingButtons = buttons.filter((button) => button.includes("检查当前服务"));
+  assert.equal(matchingButtons.length, 1, "Remote Assist should render exactly one current-service check button");
+  return matchingButtons[0];
+}
+
 function assertCopyUnavailable(html: string) {
   const copyButton = html.match(/<button\b[^>]*>[\s\S]*?复制服务地址[\s\S]*?<\/button>/);
   if (copyButton) assert.match(copyButton[0], /\bdisabled(?:="")?/i);
@@ -69,11 +76,24 @@ test("anonymous Remote Assist shows the secure service origin, type, same-servic
   assertServiceSummary(renderWorkspace(null, validAddress));
 });
 
-test("signed-in Remote Assist shows the same service summary before the connection form", () => {
+test("signed-in Remote Assist checks the current service before code entry and keeps copy and manual connection", () => {
   const html = renderWorkspace(signedInAuth, validAddress);
 
-  assertServiceSummary(html);
+  assert.match(html, /aria-label="当前服务地址"/);
+  assert.match(html, /value="https:\/\/assist\.example\.test:8443"/);
+  assert.match(html, /复制服务地址/);
+  const checkButton = assertSingleCurrentServiceCheck(html);
+  const codeInputIndex = html.indexOf('id="assist-code"');
+  assert.notEqual(codeInputIndex, -1, "signed-in manual connection keeps its eight-digit input");
+  assert.ok(html.indexOf(checkButton) < codeInputIndex, "current-service check appears before the eight-digit code input");
+  assert.match(html, /<button\b[^>]*>[\s\S]*?连接电脑[\s\S]*?<\/button>/, "signed-in manual connection keeps its connect action");
   assert.ok(html.indexOf("两端需使用同一个服务地址") < html.indexOf("我来协助别人"));
+});
+
+test("anonymous Remote Assist keeps exactly one current-service check entry", () => {
+  const html = renderWorkspace(null, validAddress);
+
+  assertSingleCurrentServiceCheck(html);
 });
 
 test("invalid service configuration hides its unsafe path and makes copy unavailable", () => {
