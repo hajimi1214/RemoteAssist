@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$ClientAddressOnly)
 
 $ErrorActionPreference = "Stop"
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -40,6 +40,113 @@ try {
   }
   if (!(Test-Path -LiteralPath $sourceEntry -PathType Leaf) -or !(Test-Path -LiteralPath $sourceManage -PathType Leaf)) {
     throw "The actual starter or self-hosted management entry is missing."
+  }
+
+  if ($ClientAddressOnly) {
+    New-Item -ItemType Directory -Path $kitScripts -Force | Out-Null
+    Copy-Item -LiteralPath $sourceEntry -Destination (Join-Path $kitScripts "start-windows-kit.ps1") -Force
+    Copy-Item -LiteralPath $sourceManage -Destination (Join-Path $kitScripts "manage-self-hosted.ps1") -Force
+    $kitDeploy = Join-Path $kitRoot "deploy"
+    New-Item -ItemType Directory -Path $kitDeploy -Force | Out-Null
+    $syntheticEnv = Join-Path $kitDeploy ".env"
+    $harness = Join-Path $tempRoot "invoke-synthetic-client-address.ps1"
+    $harnessText = @'
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)][string]$EntryScript,
+  [Parameter(Mandatory = $true)][string]$ManageScript
+)
+
+$ErrorActionPreference = "Stop"
+$kitRoot = Split-Path -Parent (Split-Path -Parent $EntryScript)
+$expectedManagePath = [System.IO.Path]::GetFullPath((Join-Path $kitRoot "scripts\manage-self-hosted.ps1"))
+$choices = [System.Collections.Generic.Queue[string]]::new()
+$choices.Enqueue("5")
+$choices.Enqueue("0")
+$state = @{ ManageCalls = 0; ManagePath = ""; ManageAction = "" }
+$inputProvider = {
+  if ($choices.Count -eq 0) { throw "First-use menu requested an unexpected extra selection." }
+  return $choices.Dequeue()
+}.GetNewClosure()
+$manageInvoker = {
+  param([string]$Path, [string]$Action)
+  $state.ManageCalls++
+  $state.ManagePath = [System.IO.Path]::GetFullPath($Path)
+  $state.ManageAction = $Action
+  if (![string]::Equals($state.ManagePath, $expectedManagePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Starter invoked an unexpected management script path."
+  }
+  if ($Action -cne "ClientAddress") { throw "Starter did not request the ClientAddress action." }
+  & $ManageScript -Action $Action
+}.GetNewClosure()
+
+& $EntryScript -Action Menu -InputProvider $inputProvider -ManageInvoker $manageInvoker
+if ($state.ManageCalls -ne 1) { throw "First-use menu did not invoke ClientAddress exactly once." }
+if ($choices.Count -ne 0) { throw "First-use menu did not consume the 5 then 0 selection sequence." }
+Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once with ClientAddress; first-use 5,0 choices were consumed."
+'@
+    Write-SyntheticFile $harness $harnessText
+
+    $windowsPowerShell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+    if (!(Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+      throw "Windows PowerShell 5.1 executable was not found at the standard Windows path."
+    }
+
+    $entryScript = Join-Path $kitScripts "start-windows-kit.ps1"
+    $manageScript = Join-Path $kitScripts "manage-self-hosted.ps1"
+    $validEnv = "PUBLIC_BASE_URL=$expectedClientAddress`r`n"
+    $invalidOrigin = "http://remoteassist-invalid.synthetic.invalid"
+    $cases = @(
+      @{ Name = "valid HTTPS origin"; EnvContents = $validEnv; ExpectedOutput = "Client HTTPS address: $expectedClientAddress"; ForbiddenOutput = "" },
+      @{ Name = "missing environment file"; EnvContents = $null; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ForbiddenOutput = "" },
+      @{ Name = "invalid non-HTTPS origin"; EnvContents = "PUBLIC_BASE_URL=$invalidOrigin`r`n"; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ForbiddenOutput = $invalidOrigin }
+    )
+
+    foreach ($case in $cases) {
+      if (Test-Path -LiteralPath $syntheticEnv) { Remove-Item -LiteralPath $syntheticEnv -Force }
+      if ($null -ne $case.EnvContents) { Write-SyntheticFile $syntheticEnv $case.EnvContents }
+
+      $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+      $startInfo.FileName = $windowsPowerShell
+      $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$harness`" -EntryScript `"$entryScript`" -ManageScript `"$manageScript`""
+      $startInfo.UseShellExecute = $false
+      $startInfo.CreateNoWindow = $true
+      $startInfo.RedirectStandardOutput = $true
+      $startInfo.RedirectStandardError = $true
+      $process = [System.Diagnostics.Process]::new()
+      $process.StartInfo = $startInfo
+      if (!$process.Start()) { throw "Could not start the synthetic ClientAddress flow child process." }
+      $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+      $stderrTask = $process.StandardError.ReadToEndAsync()
+      if (!$process.WaitForExit(20000)) {
+        try { $process.Kill() } catch { }
+        throw ("Synthetic ClientAddress flow timed out for case: {0}" -f $case.Name)
+      }
+      $stdout = $stdoutTask.Result
+      $stderr = $stderrTask.Result
+      $combinedOutput = $stdout + $stderr
+
+      Assert-True ($process.ExitCode -eq 0) ("{0} completes through the real starter and management scripts (exit {1})" -f $case.Name, $process.ExitCode)
+      Assert-True ($stdout.Contains("CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once with ClientAddress; first-use 5,0 choices were consumed.")) ("{0} routes option 5 to ClientAddress and returns to the usable first-use menu" -f $case.Name)
+      Assert-True ($combinedOutput.Contains($case.ExpectedOutput)) ("{0} displays the expected address result or safe configuration error" -f $case.Name)
+      if ($case.Name -ne "valid HTTPS origin") {
+        Assert-True (!$combinedOutput.Contains("ERROR:")) ("{0} reports failure without exposing exception details" -f $case.Name)
+      }
+      if (![string]::IsNullOrEmpty($case.ForbiddenOutput)) {
+        Assert-True (!$combinedOutput.Contains($case.ForbiddenOutput)) ("{0} does not reveal the rejected address" -f $case.Name)
+      }
+      if ($case.Name -eq "valid HTTPS origin") {
+        Assert-True ($stdout.Contains("Health check: $expectedClientAddress/healthz")) "valid HTTPS origin displays its health endpoint"
+        Assert-True (!$combinedOutput.Contains("TURN_SECRET=")) "valid HTTPS origin output does not expose environment values"
+        Assert-True (!$stdout.Contains("Environment:")) "valid HTTPS origin action does not enter the self-hosted submenu"
+      }
+    }
+
+    Write-Host "Windows starter ClientAddress synthetic assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
+    if ($failedAssertions.Count -gt 0) {
+      throw ("Windows starter ClientAddress fixture found {0} failed assertion(s): {1}" -f $failedAssertions.Count, ($failedAssertions -join "; "))
+    }
+    return
   }
 
   New-Item -ItemType Directory -Path $kitScripts -Force | Out-Null

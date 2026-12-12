@@ -135,6 +135,23 @@ function Invoke-KitManageMenu {
   }
 }
 
+function Show-KitClientAddress {
+  $managePath = Join-Path $kitRoot "scripts\manage-self-hosted.ps1"
+  try {
+    if (!(Test-Path -LiteralPath $managePath -PathType Leaf)) {
+      throw "The self-hosted management entry is missing."
+    }
+
+    if ($null -ne $ManageInvoker) {
+      & $ManageInvoker $managePath "ClientAddress"
+    } else {
+      & $managePath -Action ClientAddress
+    }
+  } catch {
+    Write-Host "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."
+  }
+}
+
 function Start-KitPortableClient {
   $portablePath = Join-Path $clientDirectory "remoteassist.exe"
   $validation = Get-KitArtifactValidation $portablePath
@@ -161,8 +178,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
     }
     "3" { Show-KitGuide }
     "4" { [void](Test-KitPackage) }
+    "5" { Show-KitClientAddress }
     "0" { return $false }
-    default { Write-Host "Choose 0, 1, 2, 3, or 4." }
+    default { Write-Host "Choose 0, 1, 2, 3, 4, or 5." }
   }
   return $true
 }
@@ -184,6 +202,7 @@ switch ($Action) {
       Write-Host "2. Start the portable client (SHA-256 checked first)"
       Write-Host "3. Read the first-run guide"
       Write-Host "4. Check package files and client hashes (read-only)"
+      Write-Host "5. Show the configured client HTTPS address (read-only)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()
