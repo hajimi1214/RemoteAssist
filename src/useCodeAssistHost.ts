@@ -21,6 +21,9 @@ import {
   retryAfterCleanupFailure,
 } from "./sessionLifecycle";
 
+const serviceClosedNotice = "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。";
+const connectionLostNotice = "协助连接已中断。请检查网络和服务状态，再重新生成操控码。";
+
 type CodeSession = { id: string; code: string; hostToken: string; expiresAt: string };
 type RunningAssist = {
   code: CodeSession;
@@ -66,14 +69,14 @@ export function useCodeAssistHost(
   const [controllerName, setControllerName] = useState("");
   const [error, setError] = useState("");
 
-  function finishStoppedSession(current: RunningAssist) {
+  function finishStoppedSession(current: RunningAssist, notice = "") {
     finishCurrentSession(running.current, current, () => {
       running.current = null;
       if (mounted.current) {
         setCode(null);
         setControllerName("");
         setBusy(false);
-        setError("");
+        setError(switchRequested.current ? "" : notice);
       }
       onSharing(current.activityOwner, false);
       onActivity(current.activityOwner, false);
@@ -83,7 +86,7 @@ export function useCodeAssistHost(
     });
   }
 
-  function stop(reason = "Stopped by host"): Promise<void> {
+  function stop(reason = "Stopped by host", notice = ""): Promise<void> {
     const current = running.current;
     if (!current) return pendingCleanup.current ?? Promise.resolve();
     if (current.stopped) {
@@ -113,7 +116,7 @@ export function useCodeAssistHost(
       await invoke<void>("clear_direct_capture", { requestId: current.requestId });
     })().then(() => {
       if (pendingCleanup.current === cleanup) pendingCleanup.current = null;
-      finishStoppedSession(current);
+      finishStoppedSession(current, notice);
     }).catch(error => {
       if (running.current === current) {
         if (mounted.current) setError("无法安全释放远程输入，请重试结束本次远程协助。");
@@ -132,9 +135,7 @@ export function useCodeAssistHost(
   }
 
   function stopAfterAuthenticationRejection() {
-    void stop("Connection lost").then(() => {
-      if (mounted.current) setError("本次操控码授权已失效，屏幕共享已停止。请重新生成操控码。");
-    }).catch(() => undefined);
+    void stop("Connection lost", "本次操控码授权已失效，屏幕共享已停止。请重新生成操控码。").catch(() => undefined);
   }
 
   function bindSocket(current: RunningAssist, socket: WebSocket, authenticate: boolean) {
@@ -148,13 +149,13 @@ export function useCodeAssistHost(
         return;
       }
       if (closeCode === 1001) {
-        void stop("Signaling service unavailable").catch(() => undefined);
+        void stop("Signaling service unavailable", serviceClosedNotice).catch(() => undefined);
         return;
       }
       if (current.recoveryPromise) {
         // Once the resumed socket owns the peer, another loss cannot acquire a
         // fresh lease until media reconnects and clears the original window.
-        if (current.recoverySocketAttached) void stop("Connection lost").catch(() => undefined);
+        if (current.recoverySocketAttached) void stop("Connection lost", connectionLostNotice).catch(() => undefined);
         return;
       }
       void recoverSocket(current, socket, generation);
@@ -176,7 +177,7 @@ export function useCodeAssistHost(
           : reason === "suspended"
             ? "Signaling connection interrupted"
             : "Stopped by controller";
-        void stop(stopReason).catch(() => undefined);
+        void stop(stopReason, reason === "ended" ? "" : connectionLostNotice).catch(() => undefined);
       }, available => {
         current.peerConnected = available;
         current.peer?.setPeerSignalingAvailable(available);
@@ -189,13 +190,9 @@ export function useCodeAssistHost(
   function recoverSocket(current: RunningAssist, failedSocket: WebSocket, generation: number): Promise<void> {
     if (!isLive(current) || current.socket !== failedSocket || current.socketGeneration !== generation) return Promise.resolve();
     if (current.recoveryPromise) return current.recoveryPromise;
-    if (current.recoveryAttempted) {
-      void stop("Connection lost").catch(() => undefined);
-      return Promise.resolve();
-    }
     const peer = current.peer;
-    if (!peer) {
-      void stop("Connection lost").catch(() => undefined);
+    if (current.recoveryAttempted || !peer) {
+      void stop("Connection lost", connectionLostNotice).catch(() => undefined);
       return Promise.resolve();
     }
 
@@ -215,7 +212,7 @@ export function useCodeAssistHost(
     try { failedSocket.close(); } catch { /* It may already be closing. */ }
 
     if (!peer.suspendSignaling()) {
-      void stop("Connection lost").catch(() => undefined);
+      void stop("Connection lost", connectionLostNotice).catch(() => undefined);
       return Promise.resolve();
     }
     setControllerName("协助者连接暂时中断，正在恢复");
@@ -253,7 +250,8 @@ export function useCodeAssistHost(
         stopAfterAuthenticationRejection();
         return;
       }
-      void stop("Connection recovery failed").catch(() => undefined);
+      const serviceClosed = error instanceof Error && error.message === "direct_host_resume_service_unavailable";
+      void stop("Connection recovery failed", serviceClosed ? serviceClosedNotice : connectionLostNotice).catch(() => undefined);
     }).finally(() => {
       if (current.recoveryPromise === recovery) current.recoveryPromise = undefined;
       current.recoverySocketAttached = false;
@@ -301,16 +299,15 @@ export function useCodeAssistHost(
             onActivity(current.activityOwner, true);
           }
         },
-        onFailure: () => { void stop("Connection lost").catch(() => undefined); }
+        onFailure: () => { if (isLive(current)) void stop("Connection lost", connectionLostNotice).catch(() => undefined); }
       }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => signaling.iceServers(latestAuth.current.accessToken) });
       current.peer = peer;
       peer.setPeerSignalingAvailable(current.peerConnected);
       await peer.start(capture.stream, gate);
       if (mounted.current && !current.stopped && running.current === current) setBusy(false);
     } catch {
-      if (running.current === current && !current.stopped) {
-        setError("操控码连接准备失败，请重新生成操控码后再试。");
-        void stop("Connection failed").catch(() => undefined);
+      if (isLive(current)) {
+        void stop("Connection failed", "操控码连接准备失败，请重新生成操控码后再试。").catch(() => undefined);
       }
     }
   }

@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
+import test, { after } from "node:test";
+
+const bridgeKey = Symbol.for("remoteassist.useCodeAssistHost.test");
+const bridge: { current?: ReturnType<typeof createHarness> } = {};
+(globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
+after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
+
+const bridgeSource = 'globalThis[Symbol.for("remoteassist.useCodeAssistHost.test")].current';
+const stubs = new Map([
+  ["react", `export const useRef = value => ${bridgeSource}.useRef(value);
+    export const useState = value => ${bridgeSource}.useState(value);
+    export const useEffect = () => {};`],
+  ["@tauri-apps/api/core", `export const invoke = command => ${bridgeSource}.invoke(command);`],
+  ["./platform", "export const nativeDesktop = true;"],
+  ["./sessionJournal", "export const createSessionRecorder = () => ({ finish() {} });"],
+  ["./webrtc", "export class HostPeer { constructor() { throw new Error('unexpected_peer_start'); } }"],
+  ["./inputEvents", "export class InputEventGate {}"],
+  ["./nativeCapture", "export const startNativeStream = () => { throw new Error('unexpected_capture_start'); };"],
+  ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
+    export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
+    export const waitForDirectHostResume = retrySignalingResume;`],
+]);
+const hookURL = new URL("./useCodeAssistHost.ts", import.meta.url).href;
+const registration = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === hookURL || context.parentURL?.endsWith("/sessionLifecycle.ts")) {
+      const stub = stubs.get(specifier) ?? (specifier === "./platform.ts" ? stubs.get("./platform") : undefined);
+      if (stub !== undefined) return { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true };
+      if (specifier === "./sessionLifecycle" || specifier === "./codeAssistHostSignals") {
+        return { url: new URL(`${specifier}.ts`, hookURL).href, shortCircuit: true };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === hookURL) {
+      return { format: "module", source: stripTypeScriptTypes(readFileSync(new URL(url), "utf8")), shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+let useCodeAssistHost: typeof import("./useCodeAssistHost.ts").useCodeAssistHost;
+try { ({ useCodeAssistHost } = await import(hookURL)); }
+finally { registration.deregister(); }
+
+function createHarness(cleanupFails = false, nextStartFails = false) {
+  const slots: { value: unknown }[] = [];
+  let cursor = 0;
+  let clearCalls = 0;
+  let createCalls = 0;
+  const sockets: FakeSocket[] = [];
+  class FakeSocket {
+    onopen: (() => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    closed = false;
+    constructor() { sockets.push(this); }
+    close() { this.closed = true; }
+    send() {}
+  }
+  const auth = { user: { id: "", username: "", email: "", role: "user" as const }, accessToken: "", refreshToken: "", expiresAt: "" };
+  const signaling = {
+    async createCodeSession() {
+      if (++createCalls > 1 && nextStartFails) throw new Error("injected_create_failure");
+      return { id: `synthetic-session-${createCalls}`, code: "fixture-code", hostToken: "", expiresAt: "" };
+    },
+    async disconnect() {},
+    wsURL: () => "wss://unused.invalid",
+    serviceURL: () => "https://unused.invalid",
+  };
+  return {
+    FakeSocket,
+    sockets,
+    get createCalls() { return createCalls; },
+    get clearCalls() { return clearCalls; },
+    useRef(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { current: value };
+      return slots[index];
+    },
+    useState(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { value };
+      return [slots[index].value, (next: unknown) => { slots[index].value = next; }];
+    },
+    async invoke(command: string) {
+      if (command === "accept_code_capture") throw new Error("injected_accept_failure");
+      assert.equal(command, "clear_direct_capture");
+      if (++clearCalls === 2 && cleanupFails) throw new Error("injected_clear_failure");
+    },
+    render() {
+      cursor = 0;
+      return useCodeAssistHost(auth, {} as never, signaling as never, () => {}, () => {}, () => {});
+    },
+    ping() {
+      const code = this.render().code;
+      assert.ok(code, `start did not create a code session (calls=${createCalls})`);
+      const socket = sockets.at(-1)!;
+      const onmessage = socket.onmessage;
+      onmessage?.({ data: JSON.stringify({ type: "ping", sessionId: code.id }) });
+      return onmessage;
+    },
+    close(code: number) { sockets.at(-1)!.onclose?.({ code }); },
+  };
+}
+
+function installHarness(t: { after: (cleanup: () => void) => void }, cleanupFails = false, nextStartFails = false) {
+  const harness = createHarness(cleanupFails, nextStartFails);
+  const previousSocket = globalThis.WebSocket;
+  bridge.current = harness;
+  globalThis.WebSocket = harness.FakeSocket as unknown as typeof WebSocket;
+  t.after(() => { globalThis.WebSocket = previousSocket; bridge.current = undefined; });
+  return harness;
+}
+
+const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("activation failure remains visible after successful native cleanup", async t => {
+  const harness = installHarness(t);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+
+  const state = harness.render();
+  assert.equal(state.error, "操控码连接准备失败，请重新生成操控码后再试。");
+  assert.equal(state.code, null);
+  assert.equal(harness.clearCalls, 2);
+  assert.equal(harness.sockets[0].closed, true);
+});
+
+test("activation failure preserves the more important native cleanup error", async t => {
+  const harness = installHarness(t, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+
+  const state = harness.render();
+  assert.equal(state.error, "无法安全释放远程输入，请重试结束本次远程协助。");
+  assert.ok(state.code);
+  assert.equal(harness.clearCalls, 2);
+});
+
+test("a stale socket callback cannot replace a newer start error", async t => {
+  const harness = installHarness(t, false, true);
+  await harness.render().start();
+  const oldMessage = harness.ping();
+  await settle();
+  await harness.render().start();
+  oldMessage?.({ data: JSON.stringify({ type: "ping", sessionId: "synthetic-session-1" }) });
+
+  const state = harness.render();
+  assert.equal(state.error, "无法生成操控码，请检查服务是否在线并重新登录。");
+  assert.equal(state.code, null);
+  assert.equal(state.busy, false);
+});
+
+test("a 1001 socket close tells the host the signaling service is unavailable", async t => {
+  const harness = installHarness(t);
+  await harness.render().start();
+  harness.close(1001);
+  await settle();
+
+  const state = harness.render();
+  assert.equal(state.error, "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。");
+  assert.equal(state.code, null);
+});
+
+test("a socket loss before the peer is ready gives a recoverable next step", async t => {
+  const harness = installHarness(t);
+  await harness.render().start();
+  harness.close(1006);
+  await settle();
+
+  const state = harness.render();
+  assert.equal(state.error, "协助连接已中断。请检查网络和服务状态，再重新生成操控码。");
+  assert.equal(state.code, null);
+});

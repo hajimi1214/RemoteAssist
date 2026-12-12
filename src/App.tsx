@@ -906,6 +906,10 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         setError(connectionCloseNotice(1008, Boolean(joinCode)));
         disconnect("Connection lost", generation);
       };
+      const serviceClosed = () => {
+        setError(connectionCloseNotice(1001, Boolean(joinCode)));
+        disconnect("Service unavailable", generation);
+      };
       const attachSocket = (socket: WebSocket, resuming: boolean) => {
         const owner = ++socketGeneration;
         let resumeHandshakePending = resuming;
@@ -944,6 +948,10 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
                 rejectAuthentication();
                 return;
               }
+              if (error instanceof Error && error.message === "direct_host_resume_service_unavailable") {
+                serviceClosed();
+                return;
+              }
               setError(connectionResumeFailureNotice(Boolean(joinCode)));
               disconnect("Connection lost", generation);
             }));
@@ -979,7 +987,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         socket.onclose = event => forCurrentGeneration(() => {
           if (!ownsSocket()) return;
           if (event.code === 1008) { rejectAuthentication(); return; }
-          if (event.code === 1001) { setError(connectionCloseNotice(event.code, Boolean(joinCode))); disconnect("Service unavailable", generation); return; }
+          if (event.code === 1001) { serviceClosed(); return; }
           if (resumeHandshakePending) { disconnect("Connection lost", generation); return; }
           setError(connectionCloseNotice(event.code, Boolean(joinCode)));
           startResume();
