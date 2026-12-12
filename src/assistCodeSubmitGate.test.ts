@@ -68,13 +68,14 @@ const { RemoteAssistWorkspace } = await server.ssrLoadModule("/src/WorkflowPages
 function createHarness() {
   const slots: HookSlot[] = [];
   const joins: string[] = [];
+  let settingsOpens = 0;
   let cursor = 0;
   const props = {
     auth: { user: { id: "test-user", username: "helper", email: "helper@example.test", role: "user" }, accessToken: "", refreshToken: "", expiresAt: "" },
     device: { id: "test-device", userId: "test-user", deviceName: "Test device", deviceFingerprint: "synthetic", osName: "Windows", appVersion: "test", note: "", lastSeenAt: "", online: true, current: true },
     signaling: {},
     onLogin() {},
-    onOpenServiceSettings() {},
+    onOpenServiceSettings() { settingsOpens++; },
     onJoin(code: string) { joins.push(code); },
     onActivity() {},
     onHostActive() {},
@@ -84,6 +85,7 @@ function createHarness() {
 
   const harness = {
     joins,
+    get settingsOpens() { return settingsOpens; },
     useEffect(_effect: () => unknown) { cursor++; },
     useRef(value: unknown) {
       const index = cursor++;
@@ -157,4 +159,16 @@ test("an invalid assist code never invokes the join callback", () => {
 
   assert.deepEqual(harness.joins, [], "a code shorter than eight digits must not be joined");
   assert.equal(findCodeInput(afterInvalidSubmit).props.disabled, false, "invalid input must not lock the form");
+});
+
+test("signed-in health errors open service settings without joining a session", () => {
+  const harness = createHarness();
+  const tree = harness.render();
+  const health = elements(tree).find(element => typeof element.type === "function" && element.type.name === "GuestServiceHealthCheck");
+  assert.ok(health);
+  assert.equal(health.props.address, "https://assist.example.test");
+  assert.equal(typeof health.props.onOpenServiceSettings, "function");
+  health.props.onOpenServiceSettings();
+  assert.equal(harness.settingsOpens, 1);
+  assert.deepEqual(harness.joins, []);
 });

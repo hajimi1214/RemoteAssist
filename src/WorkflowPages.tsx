@@ -216,7 +216,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
-        <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false}/>
+        <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false} onOpenServiceSettings={onOpenServiceSettings}/>
         <RemoteAssistRelayPreflight auth={auth} signaling={signaling}/>
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
