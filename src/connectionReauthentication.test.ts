@@ -5,6 +5,7 @@ import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "
 
 test("offers reauthentication after a same-account authentication rejection", () => {
   assert.equal(canOfferDeviceReauthentication({ closeCode: 1008, oneTimeCodeSession: false }), true);
+  assert.equal(canOfferDeviceReauthentication({ httpStatus: 401, oneTimeCodeSession: false }), true);
 });
 
 test("does not offer reauthentication for one-time-code assistance", () => {
@@ -15,6 +16,14 @@ test("does not offer reauthentication for other close codes", () => {
   for (const closeCode of [1000, 1001, 1006]) {
     assert.equal(canOfferDeviceReauthentication({ closeCode, oneTimeCodeSession: false }), false);
   }
+});
+
+test("HTTP reauthentication is limited to same-account unauthorized responses", () => {
+  assert.equal(canOfferDeviceReauthentication({ httpStatus: 401, oneTimeCodeSession: true }), false);
+  for (const httpStatus of [403, 404, 408, 500]) {
+    assert.equal(canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: false }), false, `HTTP ${httpStatus}`);
+  }
+  assert.equal(canOfferDeviceReauthentication({ oneTimeCodeSession: false }), false, "network failures have no HTTP status");
 });
 
 test("clears persisted authentication before opening login", async () => {
@@ -53,6 +62,12 @@ test("App wires the re-login action only to same-account authentication rejectio
   const rejection = app.match(/const rejectAuthentication = \(\) => \{([\s\S]*?)\n\s*\};/);
   assert.ok(rejection, "find the actual WebSocket authentication-rejection handler");
   assert.ok(rejection[1]!.includes("setDeviceReauthenticationAvailable(canOfferDeviceReauthentication({ closeCode, oneTimeCodeSession: Boolean(joinCode) }))"));
+
+  const connectFailure = app.match(/async function connect\(\) \{([\s\S]*?)\n\s*function sendPointer/);
+  assert.ok(connectFailure, "find the actual ControlComputer connect error handling");
+  assert.ok(connectFailure[1]!.includes("const reauthenticationAvailable = canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: Boolean(joinCode) })"));
+  assert.ok(connectFailure[1]!.includes("setDeviceReauthenticationAvailable(reauthenticationAvailable)"));
+  assert.ok(connectFailure[1]!.includes("oneTimeCodeSession: Boolean(joinCode)"));
 
   assert.ok(app.includes("deviceReauthenticationAvailable&&onReauthenticate&&<button"));
   assert.ok(app.includes("onClick={()=>void reauthenticateAfterRejection()}"));

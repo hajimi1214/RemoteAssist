@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { createServer } from "vite";
+
+type ElementNode = { type: unknown; props: Record<string, any> };
+const bridgeKey = Symbol.for("remoteassist.deviceHttpReauthentication.test");
+const bridge: { current?: ReturnType<typeof createHarness> } = {};
+(globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
+after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
+
+const hooks = `const current = () => globalThis[Symbol.for("remoteassist.deviceHttpReauthentication.test")].current;
+  export const useRef = value => current().useRef(value);
+  export const useState = value => current().useState(value);
+  export const useEffect = effect => current().useEffect(effect);`;
+const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, key });
+  export const Fragment = Symbol.for("device-http-reauthentication.fragment");
+  export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
+const prefix = `import { useState, useRef, useEffect } from "react";
+  import { SignalingHttpError } from "./signaling.ts";
+  import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
+  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, transportFailure } from "./ux.ts";
+  import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
+  import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
+  import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
+  import { canOfferDeviceReauthentication } from "./connectionReauthentication.ts";
+  import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery.ts";
+  const current = () => globalThis[Symbol.for("remoteassist.deviceHttpReauthentication.test")].current;
+  const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(), wsURL: () => "wss://unused.invalid",
+    disconnect: async () => { current().calls.push("disconnect"); } };
+  class WebSocket { constructor() { current().socket = this; } close() { current().calls.push("socket.close"); } }
+  class ControllerPeer { close() { current().calls.push("peer.close"); } }
+  const readQualityPreference = () => "auto";
+  const appVersion = "test-version";
+  const createSessionRecorder = () => ({ finish() {}, targetName() {} });
+  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
+  const window = { clearTimeout() {}, setTimeout: () => 1 };
+`;
+
+const server = await createServer({
+  configFile: false,
+  appType: "custom",
+  logLevel: "error",
+  ssr: { noExternal: true },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  plugins: [{
+    name: "device-http-reauthentication-test-seam",
+    enforce: "pre",
+    resolveId(source) {
+      if (source.startsWith("react")) return `\0device-http-reauth-test:${source}`;
+      return null;
+    },
+    load(id) {
+      if (id === "\0device-http-reauth-test:react") return hooks;
+      if (id.startsWith("\0device-http-reauth-test:react/jsx")) return jsx;
+      return null;
+    },
+    transform(source, id) {
+      if (!id.endsWith("/src/App.tsx")) return null;
+      const start = source.indexOf("function ControlComputer(");
+      const end = source.indexOf("type StoredAuth", start);
+      assert.ok(start >= 0 && end > start, "locate the real ControlComputer implementation");
+      return prefix + source.slice(start, end) + "\nexport { ControlComputer };";
+    },
+  }],
+});
+after(async () => { await server.close(); });
+const [{ ControlComputer }, { SignalingHttpError }] = await Promise.all([
+  server.ssrLoadModule("/src/App.tsx"),
+  server.ssrLoadModule("/src/signaling.ts"),
+]) as [{ ControlComputer: (props: Record<string, unknown>) => ElementNode }, { SignalingHttpError: new (status: number, message: string) => Error }];
+
+function createHarness(failure: Error, oneTimeCodeSession = false) {
+  const slots: { value?: any; current?: unknown }[] = [];
+  const effects: (() => unknown)[] = [];
+  let cursor = 0;
+  let reauthenticationCalls = 0;
+  const harness = {
+    calls: [] as string[],
+    socket: null as { onclose: ((event: { code: number }) => void) | null } | null,
+    get reauthenticationCalls() { return reauthenticationCalls; },
+    props: {
+      auth: { accessToken: "synthetic-invalid-access-token" },
+      controller: { id: "synthetic-controller" },
+      target: oneTimeCodeSession ? undefined : { id: "synthetic-device", note: "", deviceName: "Synthetic device" },
+      joinCode: oneTimeCodeSession ? "31415926" : undefined,
+      serviceProfile: "self-hosted",
+      serviceVersion: null,
+      onBack() {}, onActivity() {}, onRecord() {}, onExitFullscreen() {}, onOpenServiceSettings() {},
+      async onReauthenticate() { reauthenticationCalls++; return false; },
+    },
+    async connect() {
+      this.calls.push("connect");
+      throw failure;
+    },
+    useRef(value: unknown) { const index = cursor++; slots[index] ??= { current: value }; return slots[index]; },
+    useState(value: unknown) {
+      const index = cursor++;
+      slots[index] ??= { value: typeof value === "function" ? value() : value };
+      return [slots[index].value, (next: unknown) => {
+        slots[index]!.value = typeof next === "function" ? next(slots[index]!.value) : next;
+      }];
+    },
+    useEffect(effect: () => unknown) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(effect); } },
+    render() { cursor = 0; bridge.current = harness; return ControlComputer(harness.props); },
+    async mount() {
+      this.render();
+      effects[0]!();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return this.render();
+    },
+  };
+  return harness;
+}
+
+function elements(node: unknown): ElementNode[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as ElementNode;
+  return [element, ...elements(element.props.children)];
+}
+
+function text(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(text).join("");
+  return node && typeof node === "object" && "props" in node ? text((node as ElementNode).props.children) : "";
+}
+
+function reauthenticateButton(tree: ElementNode): ElementNode | undefined {
+  return elements(tree).find(element => element.type === "button" && text(element.props.children) === "退出并重新登录");
+}
+
+async function settle(): Promise<void> {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+test("same-account HTTP 401 offers explicit reauthentication and failed credential clear can retry without reconnecting", async () => {
+  const harness = createHarness(new SignalingHttpError(401, "synthetic unauthorized"));
+  let tree = await harness.mount();
+  assert.ok(reauthenticateButton(tree), "same-account device denial should show the explicit re-login action");
+  assert.deepEqual(harness.calls, ["connect"], "the initial failed connection must not retry automatically");
+
+  reauthenticateButton(tree)!.props.onClick();
+  await settle();
+  tree = harness.render();
+  assert.equal(harness.reauthenticationCalls, 1);
+  assert.ok(reauthenticateButton(tree), "failed local credential clearing leaves the action available for retry");
+  assert.match(text(tree), /无法安全清除本机登录凭据/);
+  assert.deepEqual(harness.calls, ["connect"], "clicking re-login must not call connect again");
+
+  reauthenticateButton(tree)!.props.onClick();
+  await settle();
+  assert.equal(harness.reauthenticationCalls, 2);
+  assert.deepEqual(harness.calls, ["connect"]);
+});
+
+test("one-time-code HTTP 401 does not offer device reauthentication", async () => {
+  const harness = createHarness(new SignalingHttpError(401, "synthetic unauthorized"), true);
+  const tree = await harness.mount();
+
+  assert.equal(reauthenticateButton(tree), undefined);
+  assert.deepEqual(harness.calls, ["connect"]);
+});
+
+test("HTTP 403, 404, and network errors do not offer device reauthentication", async () => {
+  for (const failure of [
+    new SignalingHttpError(403, "synthetic forbidden"),
+    new SignalingHttpError(404, "synthetic missing resource"),
+    new TypeError("synthetic network failure"),
+  ]) {
+    const harness = createHarness(failure);
+    const tree = await harness.mount();
+    assert.equal(reauthenticateButton(tree), undefined, failure.message);
+    assert.deepEqual(harness.calls, ["connect"]);
+  }
+});

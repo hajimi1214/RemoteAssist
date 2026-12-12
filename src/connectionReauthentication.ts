@@ -1,11 +1,13 @@
 export function canOfferDeviceReauthentication({
   closeCode,
+  httpStatus,
   oneTimeCodeSession,
 }: {
-  closeCode: number;
+  closeCode?: number;
+  httpStatus?: number;
   oneTimeCodeSession: boolean;
 }): boolean {
-  return closeCode === 1008 && !oneTimeCodeSession;
+  return !oneTimeCodeSession && (closeCode === 1008 || httpStatus === 401);
 }
 
 export async function reauthenticateDeviceConnection(
