@@ -29,6 +29,7 @@ import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
+import type { AuthMode, LoginContinuation } from "./loginContinuation";
 import { clearGuestServiceContinuation, consumeGuestServiceContinuation, rememberGuestServiceContinuation } from "./guestServiceContinuation";
 import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
@@ -65,7 +66,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
 import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
-type AuthMode = "signin" | "register";
 
 const signaling = new SignalingClient();
 const appVersion = "0.15.1-alpha";
@@ -76,8 +76,8 @@ export function App() {
   const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
-  const [pendingLoginView, setPendingLoginView] = useState<View | null>(null);
-  const [resumedLoginView, setResumedLoginView] = useState<View | null>(null);
+  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<LoginContinuation | null>(null);
+  const [resumedLoginContinuation, setResumedLoginContinuation] = useState<LoginContinuation | null>(null);
   const [restoreLoginAfterServerClose, setRestoreLoginAfterServerClose] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [serverOpen, setServerOpen] = useState(false);
@@ -116,10 +116,10 @@ export function App() {
   const currentServiceVersion = selectBoundServiceVersion(serviceVersionResult, currentServiceAddress, auth?.user.id);
 
   useEffect(() => {
-    const continuationView = consumeLoginContinuation(currentServiceAddress);
-    if (continuationView) {
+    const continuation = consumeLoginContinuation(currentServiceAddress);
+    if (continuation) {
       clearGuestServiceContinuation();
-      setResumedLoginView(continuationView);
+      setResumedLoginContinuation(continuation);
       return;
     }
     const guestContinuationView = consumeGuestServiceContinuation(currentServiceAddress);
@@ -127,10 +127,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!authLoaded || !resumedLoginView) return;
-    setLoginTarget({ view: resumedLoginView });
-    setResumedLoginView(null);
-  }, [authLoaded, resumedLoginView]);
+    if (!authLoaded || !resumedLoginContinuation) return;
+    setAuthMode(resumedLoginContinuation.mode);
+    setLoginTarget({ view: resumedLoginContinuation.view });
+    setResumedLoginContinuation(null);
+  }, [authLoaded, resumedLoginContinuation]);
 
   useEffect(() => {
     let cancelled = false;
@@ -224,26 +225,26 @@ export function App() {
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
-  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginView(next);setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
+  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginContinuation({ view: next, mode: "signin" });setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
   function openServiceSettingsFromLoginError() {
     if (!loginTarget) return;
-    setPendingLoginView(loginTarget.view);
+    setPendingLoginContinuation({ view: loginTarget.view, mode: authMode });
     setRestoreLoginAfterServerClose(true);
     setLoginTarget(null);
     setLoginError("");
     setServerOpen(true);
   }
   function closeServerSettings() {
-    const returnToLogin = restoreLoginAfterServerClose ? pendingLoginView : null;
+    const returnToLogin = restoreLoginAfterServerClose ? pendingLoginContinuation : null;
     clearLoginContinuation();
     clearGuestServiceContinuation();
-    setPendingLoginView(null);
+    setPendingLoginContinuation(null);
     setRestoreLoginAfterServerClose(false);
     setServerOpen(false);
     if (returnToLogin) {
-      setAuthMode("signin");
+      setAuthMode(returnToLogin.mode);
       setLoginError("");
-      setLoginTarget({ view: returnToLogin });
+      setLoginTarget({ view: returnToLogin.view });
     }
   }
   async function enterControlFullscreen() {
@@ -613,7 +614,7 @@ export function App() {
   async function changeServer(url: string) {
     const identityGeneration = authRef.identityGeneration;
     const previousServiceAddress = readServiceAddress(signaling).address;
-    const loginContinuationView = pendingLoginView;
+    const loginContinuation = pendingLoginContinuation;
     const guestContinuationView = auth ? null : viewRef.current;
     await switchServerAfterAuthClear(
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
@@ -631,7 +632,7 @@ export function App() {
       () => {
         clearLoginContinuation();
         clearGuestServiceContinuation();
-        if (loginContinuationView) rememberLoginContinuation(loginContinuationView, url);
+        if (loginContinuation) rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode);
         else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url);
         window.location.reload();
       },

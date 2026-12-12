@@ -20,20 +20,48 @@ function createStorage(initial?: string): LoginContinuationStorage & { values: M
   };
 }
 
-test("login continuation is stored for the requested page and consumed only once", () => {
+test("login continuation defaults to sign-in and is consumed only once", () => {
   const storage = createStorage();
   const serviceAddress = "https://new.example.invalid";
 
-  assert.equal(rememberLoginContinuation("Remote Assist", serviceAddress, () => storage), true);
-  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), { view: "Remote Assist", serviceAddress });
-  assert.equal(consumeLoginContinuation(serviceAddress, () => storage), "Remote Assist");
+  assert.equal(rememberLoginContinuation("Remote Assist", serviceAddress, undefined, () => storage), true);
+  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), { view: "Remote Assist", serviceAddress, mode: "signin" });
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "Remote Assist", mode: "signin" });
   assert.equal(consumeLoginContinuation(serviceAddress, () => storage), null);
   assert.equal(storage.values.has(continuationKey), false);
 });
 
+test("registration continuation preserves the requested page and mode", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://new.example.invalid";
+
+  assert.equal(rememberLoginContinuation("Sessions", serviceAddress, "register", () => storage), true);
+  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), { view: "Sessions", serviceAddress, mode: "register" });
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "Sessions", mode: "register" });
+  assert.equal(consumeLoginContinuation(serviceAddress, () => storage), null);
+});
+
+test("legacy continuations without a mode default to sign-in", () => {
+  const serviceAddress = "https://new.example.invalid";
+  const storage = createStorage(JSON.stringify({ view: "My Devices", serviceAddress }));
+
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "My Devices", mode: "signin" });
+  assert.equal(storage.values.has(continuationKey), false);
+});
+
+test("continuations with invalid modes are discarded", () => {
+  const serviceAddress = "https://new.example.invalid";
+  for (const mode of ["", "unknown", null, 0, { mode: "register" }]) {
+    const storage = createStorage(JSON.stringify({ view: "Remote Assist", serviceAddress, mode }));
+
+    assert.equal(consumeLoginContinuation(serviceAddress, () => storage), null);
+    assert.equal(storage.values.has(continuationKey), false);
+  }
+});
+
 test("cancelling service configuration clears the pending login continuation", () => {
   const storage = createStorage();
-  rememberLoginContinuation("Sessions", "https://new.example.invalid", () => storage);
+  rememberLoginContinuation("Sessions", "https://new.example.invalid", "register", () => storage);
 
   clearLoginContinuation(() => storage);
 
@@ -67,7 +95,7 @@ test("malformed or unsupported stale continuations are discarded", () => {
 test("an empty service address is not persisted", () => {
   const storage = createStorage();
 
-  assert.equal(rememberLoginContinuation("My Devices", "", () => storage), false);
+  assert.equal(rememberLoginContinuation("My Devices", "", "signin", () => storage), false);
   assert.equal(storage.values.has(continuationKey), false);
 });
 
@@ -78,7 +106,7 @@ test("session storage failures do not block opening or cancelling service setup"
     removeItem: () => { throw new DOMException("Storage denied", "SecurityError"); },
   };
 
-  assert.equal(rememberLoginContinuation("My Devices", "https://new.example.invalid", () => unavailableStorage), false);
+  assert.equal(rememberLoginContinuation("My Devices", "https://new.example.invalid", "register", () => unavailableStorage), false);
   assert.equal(consumeLoginContinuation("https://new.example.invalid", () => unavailableStorage), null);
   assert.doesNotThrow(() => clearLoginContinuation(() => unavailableStorage));
 });
