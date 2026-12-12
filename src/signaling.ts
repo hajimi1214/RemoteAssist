@@ -197,8 +197,8 @@ export class SignalingClient {
     return body.device;
   }
 
-  async iceServers(accessToken: string): Promise<IceServer[]> {
-    const body = await this.request<{ iceServers: IceServer[] }>("/api/v1/ice-config", {}, accessToken);
+  async iceServers(accessToken: string, signal?: AbortSignal): Promise<IceServer[]> {
+    const body = await this.request<{ iceServers: IceServer[] }>("/api/v1/ice-config", { signal }, accessToken);
     return body.iceServers;
   }
 
@@ -263,6 +263,7 @@ export class SignalingClient {
         ...init.headers
       }
     });
+    init.signal?.throwIfAborted();
     if (!response.ok) {
       if (response.status === 401 && accessToken && !alreadyRetried && path !== "/api/v1/auth/me" && this.unauthorizedAccessRecovery) {
         try {
@@ -277,7 +278,9 @@ export class SignalingClient {
       const error = await response.text();
       throw new SignalingHttpError(response.status, `Request failed: ${response.status} ${error}`);
     }
-    return (await response.json()) as T;
+    const body = (await response.json()) as T;
+    init.signal?.throwIfAborted();
+    return body;
   }
 
   private getBaseURL(): string {

@@ -17,6 +17,11 @@
 .assist-flow-card .join-form { max-inline-size: none; margin: 0; padding-block-start: 6px; }
 .assist-flow-card .join-form > div { grid-template-columns: minmax(0,1fr) auto; }
 .assist-flow-card .join-form > small { color: var(--muted); font-size: .75rem; line-height: 1.5; }
+.relay-preflight { display: grid; gap: 8px; padding-block: 16px; border-block: 1px solid var(--line); }
+.relay-preflight-copy h4 { margin: 0 0 4px; font-size: .875rem; }
+.relay-preflight-copy p,.relay-preflight > p { margin: 0; color: var(--muted); font-size: .75rem; line-height: 1.5; }
+.relay-preflight-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.relay-preflight > small { color: var(--muted); font-size: .6875rem; line-height: 1.5; }
 .assist-auth-card { display: flex; align-items: center; gap: 16px; }
 .assist-auth-card > div { flex: 1; min-inline-size: 0; }
 .assist-auth-card .primary-action { flex: 0 0 auto; }

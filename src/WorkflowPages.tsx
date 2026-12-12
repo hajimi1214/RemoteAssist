@@ -12,6 +12,7 @@ import { readServiceAddress, serviceProfileLabel } from "./serviceProfile";
 import { copyServiceAddress } from "./serviceAddressClipboard";
 import { codeAssistHostRecoveryNotice } from "./assistCodeHostStatus";
 import { renewExpiredAssistCode } from "./expiredAssistCodeRenewal.ts";
+import { RemoteAssistRelayPreflight } from "./RemoteAssistRelayPreflight.tsx";
 
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
@@ -216,6 +217,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
         <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false}/>
+        <RemoteAssistRelayPreflight auth={auth} signaling={signaling}/>
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
           <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
