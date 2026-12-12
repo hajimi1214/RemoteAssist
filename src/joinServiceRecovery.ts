@@ -1,11 +1,7 @@
-export function shouldSuggestJoinServiceSettings({
-  joinCode,
-  hasSession,
+export function shouldSuggestServiceSettingsAfterClose({
   closeCode,
 }: {
-  joinCode?: string;
-  hasSession: boolean;
   closeCode: number;
 }): boolean {
-  return !!joinCode && !hasSession && closeCode === 1001;
+  return closeCode === 1001;
 }
