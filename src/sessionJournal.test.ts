@@ -21,6 +21,7 @@ test("unconnected attempts and failed connected sessions remain distinct",()=>{
 });
 test("connected assistance interrupted by signaling shutdown is not marked completed",()=>{
   assert.equal(sessionOutcome("Signaling service unavailable",true),"interrupted");
+  assert.equal(sessionOutcome("Service unavailable",true),"interrupted");
   assert.equal(sessionOutcome("Stopped by controller",true),"completed");
 });
 test("session results distinguish failed connection attempts from interrupted connections",()=>{

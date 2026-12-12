@@ -43,7 +43,7 @@ export function sanitizeSummaries(value: unknown, now=Date.now()): SessionSummar
 
 export function sessionOutcome(reason:string, connected:boolean):SessionOutcome {
   if(/expired/i.test(reason))return"expired";
-  if(["Connection lost","Connection failed","Disconnected","Signaling service unavailable","failed","Invalid signaling message"].includes(reason))return"interrupted";
+  if(["Connection lost","Connection failed","Disconnected","Service unavailable","Signaling service unavailable","failed","Invalid signaling message"].includes(reason))return"interrupted";
   return connected?"completed":"cancelled";
 }
 
