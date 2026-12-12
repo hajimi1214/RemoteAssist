@@ -8,9 +8,9 @@ A valid local, LAN HTTPS, or self-hosted HTTPS address does not show the prompt.
 
 ## Evidence
 
-- `npm test` — PASS, 520 tests.
-- `npm run build` — PASS (`tsc` and Vite production build).
-- This verifies TypeScript compilation and existing automated coverage. No packaged mobile/WebView or physical-device walkthrough was run for this UI change.
+- The implementation agent reported TypeScript and diff-check PASS for commit `5a44989`.
+- New service-address regression assertions were committed, but their execution result is unconfirmed.
+- Browser, packaged-client, and physical-device behavior are **NOT VERIFIED**. No full test-suite or production-build result is claimed here.
 
 ## G1 status
 

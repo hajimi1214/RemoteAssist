@@ -5,7 +5,7 @@ RemoteAssist is being developed as an open-source remote desktop platform that p
 ## Current source
 
 - Application version: `0.15.1-alpha`
-- GitHub `main` rechecked on 2026-12-12: `25b13dfcc88081a384bc42bd61f5fa50d3a025fa` (G1 work continues on its dedicated branch below).
+- GitHub `main` rechecked on 2026-12-06: `25b13dfcc88081a384bc42bd61f5fa50d3a025fa`
 - G0 accepted on 2026-11-30 at `d856c3237e9ecd17357d3137dbdb79f1a85d906b` on `codex/g0-current-source-review`
 - Current G1 branch: `codex/g1-lan-self-hosting-continuation`, created from the accepted G0 commit and merged with the prior `codex/g1-lan-self-hosting` history
 - G0 refresh report: [`current-source review`](docs/g0-current-source-review-2026-11-30.md). The earlier [`G0 audit`](docs/g0-open-source-audit.md) remains the historical report.
@@ -25,7 +25,7 @@ Complete and review each stage before starting the next one. Each stage needs a 
 
 ## Recent G1 implementation notes
 
-- **Guest service configuration entry point.** Commit 5a44989 adds a home-screen prompt for unsigned users when the selected service address is missing or invalid and opens the existing validated service settings. The prompt omits the raw invalid address. The [progress report](docs/g1-mobile-service-setup-progress-2026-12-12.md) records frontend test and production-build evidence; packaged/device behavior remains **NOT VERIFIED**.
+- **Guest service configuration entry point.** Commit 5a44989 adds a home-screen prompt for unsigned users when the selected service address is missing or invalid and opens the existing validated service settings. The prompt omits the raw invalid address. Its implementation agent reported TypeScript and diff-check PASS; the added service-address regression assertions are committed but their execution result is unconfirmed. Browser, packaged and physical-device behavior remain **NOT VERIFIED**; see the [progress report](docs/g1-mobile-service-setup-progress-2026-12-12.md).
 
 ## Source-review debt queued for its stage
 
