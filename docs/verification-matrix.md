@@ -1,5 +1,14 @@
 # Verification Matrix
 
+## 2026-12-12 Windows first-use kit
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Combined client and self-hosted kit with a single entry menu | **AUTOMATED — synthetic bundle fixture 37/37 and menu routing 9/9 on PowerShell 7 before the output-forwarding fix; forwarding sentinel check after the fix; nested actual menus 11/11 on Windows PowerShell 5.1** | `test-windows-starter-kit.ps1` covers required files, both client hashes, refusal to replace a ZIP when client checks fail, read-only checks, and rejection of a damaged client before launch. The later menu routing case covers explicit launch through a mock and return to the kit menu. `test-windows-starter-flow.ps1` exercises the actual nested menus after the fix and confirms service-menu output remains visible. No real client or service was launched. |
+| Show the configured HTTPS address for both clients | **AUTOMATED — `test-manage-client-address.ps1` 14 scenarios PASS on PowerShell 7.7** | Menu option 15 and `-Action ClientAddress` use the selected environment file, display only a validated HTTPS origin and `/healthz`, reject unsafe or duplicate values without reflecting them, and leave the menu usable after failure. This is not a DNS, TLS, account, or connectivity test. |
+| Reused client integrity and stale-installer protection | **AUTOMATED — four checksum cases previously PASS; new `-StaleInstallerOnly` scope PASS** | Both artifacts receive basename-bound SHA-256 sidecars after a successful build. A new portable executable with an unchanged old NSIS installer is rejected without replacing sidecars. Actual Tauri rebuilding after the timestamp guard was added is **NOT VERIFIED**. |
+| Local first-use ZIP ready for operator testing | **AUTOMATED — assembly and extracted `-Action Check` PASS on Windows PowerShell 5.1** | `RemoteAssist-Start-Windows-x64.zip`: 6,227,836 bytes; SHA-256 `1444a72d78abbb6b933cd357b8d469d6112ce77d571c0dc1240d33c93732082d`. Package scripts, guides and service sources are from `b40d8af9bc581747eb43065fe6e826f45a9263a5`; client EXE/NSIS are reused from `13cf1666f32d0cd694db5ab1dc88221dc901165c`, with hashes recorded below. `server/` and `deploy/` have no changes between those commits. This is not a single-checkout client rebuild. The ZIP sidecar and both inner client sidecars match; address menu and output fix are present. Client artifacts remain unsigned. Installation, packaged UI, real deployment and two-computer acceptance remain **NOT VERIFIED**; no GitHub Release was created. |
+
 ## 2026-12-12 Guest service configuration entry
 
 | Area | Status | Evidence and limits |
