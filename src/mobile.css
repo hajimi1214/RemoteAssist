@@ -3,12 +3,17 @@
 @media (min-width: 801px) and (max-height: 900px) {
   .app-frame:not(.android-frame) .workspace:has(.mobile-home) { display: flex; flex-direction: column; gap: 12px; }
   .app-frame:not(.android-frame) .mobile-home { flex: 1; min-block-size: 340px; inline-size: 100%; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(165px,1fr) auto auto; gap: 14px; }
+  .app-frame:not(.android-frame) .mobile-home:has(> .service-profile-summary) { grid-template-rows: minmax(165px,1fr) auto auto auto; }
+  .app-frame:not(.android-frame) .mobile-home:has(> .service-profile-summary) > .service-profile-summary { grid-column: 1/-1; grid-row: 2; }
   .app-frame:not(.android-frame) .mobile-welcome { grid-column: 1/-1; padding: 20px 28px; }
   .app-frame:not(.android-frame) .mobile-welcome h2 { font-size: 2rem; margin-block: 8px; }
   .app-frame:not(.android-frame) .mobile-welcome p { font-size: .8125rem; }
   .app-frame:not(.android-frame) .mobile-connect-card { grid-column: 1; grid-row: 2; padding: 16px; }
   .app-frame:not(.android-frame) .mobile-home > .mobile-server-link { grid-column: 2; grid-row: 2; }
   .app-frame:not(.android-frame) .mobile-start-steps { grid-column: 1/-1; grid-row: 3; padding: 8px 4px; }
+  .app-frame:not(.android-frame) .mobile-home:has(> .service-profile-summary) > .mobile-connect-card { grid-row: 3; }
+  .app-frame:not(.android-frame) .mobile-home:has(> .service-profile-summary) > .mobile-server-link { grid-row: 3; }
+  .app-frame:not(.android-frame) .mobile-home:has(> .service-profile-summary) > .mobile-start-steps { grid-row: 4; }
 }
 .mobile-welcome { position: relative; overflow: hidden; background: radial-gradient(ellipse at 95% 15%,#2d727c,transparent 65%),#163441; color: #eefaff; border-radius: 24px; padding: 30px; }
 .mobile-welcome .eyebrow { color: #a4d9d5; font-size: .65rem; }
