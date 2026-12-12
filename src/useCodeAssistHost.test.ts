@@ -52,29 +52,42 @@ function createHarness(cleanupFails = false, nextStartFails = false) {
   let clearCalls = 0;
   let createCalls = 0;
   const sockets: FakeSocket[] = [];
+  const events: string[] = [];
+  let sendFails = false;
   class FakeSocket {
+    static OPEN = 1;
+    readyState = 0;
     onopen: (() => void) | null = null;
     onclose: ((event: { code: number }) => void) | null = null;
     onerror: (() => void) | null = null;
     onmessage: ((event: { data: string }) => void) | null = null;
     closed = false;
     constructor() { sockets.push(this); }
-    close() { this.closed = true; }
-    send() {}
+    close() { this.closed = true; this.readyState = 3; events.push("socket.close"); }
+    send(data: string) {
+      const message = JSON.parse(data);
+      assert.equal(message.type, "disconnect");
+      assert.equal(message.sessionId, "synthetic-session-1");
+      assert.equal(message.sessionToken, "synthetic-invalid-host-token");
+      events.push("socket.terminate");
+      if (sendFails) throw new Error("synthetic-send-failure");
+    }
   }
   const auth = { user: { id: "", username: "", email: "", role: "user" as const }, accessToken: "", refreshToken: "", expiresAt: "" };
   const signaling = {
     async createCodeSession() {
       if (++createCalls > 1 && nextStartFails) throw new Error("injected_create_failure");
-      return { id: `synthetic-session-${createCalls}`, code: "fixture-code", hostToken: "", expiresAt: "" };
+      return { id: `synthetic-session-${createCalls}`, code: "fixture-code", hostToken: "synthetic-invalid-host-token", expiresAt: "" };
     },
-    async disconnect() {},
+    async disconnect() { events.push("http.disconnect"); },
     wsURL: () => "wss://unused.invalid",
     serviceURL: () => "https://unused.invalid",
   };
   return {
     FakeSocket,
     sockets,
+    events,
+    failSocketSend() { sendFails = true; },
     get createCalls() { return createCalls; },
     get clearCalls() { return clearCalls; },
     useRef(value: unknown) {
@@ -179,3 +192,17 @@ test("a socket loss before the peer is ready gives a recoverable next step", asy
   assert.equal(state.error, "协助连接已中断。请检查网络和服务状态，再重新生成操控码。");
   assert.equal(state.code, null);
 });
+
+for (const sendFails of [false, true]) {
+  test(`stopping a code session sends a terminal signal and keeps native cleanup${sendFails ? " when sending fails" : ""}`, async t => {
+    const harness = installHarness(t);
+    await harness.render().start();
+    harness.sockets[0]!.readyState = 1;
+    if (sendFails) harness.failSocketSend();
+    await harness.render().stop();
+    assert.deepEqual(harness.events, ["socket.terminate", "socket.close", "http.disconnect"]);
+    assert.equal(harness.clearCalls, 2);
+    assert.equal(harness.render().code, null);
+    assert.equal(harness.render().busy, false);
+  });
+}

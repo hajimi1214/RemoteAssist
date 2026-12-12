@@ -1,7 +1,7 @@
 export interface DirectHostCleanupSession {
   pending: { id: string; hostToken: string };
   requestId: string;
-  socket: Pick<WebSocket, "onclose" | "onerror" | "onmessage" | "close">;
+  socket: Pick<WebSocket, "onclose" | "onerror" | "onmessage" | "close" | "readyState" | "send">;
   peer?: { close: () => void };
   capture?: { stop: () => void };
   authorization?: Promise<unknown>;
@@ -38,6 +38,11 @@ export function stopDirectHostSession(
   session.cancelReady = undefined;
   session.peer?.close();
   session.capture?.stop();
+  if (session.socket.readyState === WebSocket.OPEN) {
+    try {
+      session.socket.send(JSON.stringify({ type: "disconnect", sessionId: session.pending.id, sessionToken: session.pending.hostToken, ts: Date.now() }));
+    } catch { /* Native cleanup and the HTTP disconnect must still proceed. */ }
+  }
   session.socket.onclose = null;
   session.socket.onerror = null;
   session.socket.onmessage = null;

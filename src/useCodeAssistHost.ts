@@ -103,6 +103,11 @@ export function useCodeAssistHost(
     current.recorder?.finish(reason);
     current.peer?.close();
     current.capture?.stop();
+    if (current.socket.readyState === WebSocket.OPEN) {
+      try {
+        current.socket.send(JSON.stringify({ type: "disconnect", sessionId: current.code.id, sessionToken: current.code.hostToken, ts: Date.now() }));
+      } catch { /* Native cleanup and the HTTP disconnect must still proceed. */ }
+    }
     current.socket.onclose = null;
     current.socket.onerror = null;
     current.socket.onmessage = null;

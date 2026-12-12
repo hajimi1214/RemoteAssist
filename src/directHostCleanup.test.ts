@@ -15,6 +15,8 @@ function deferred<T>() {
 function session(overrides: Record<string, unknown> = {}) {
   const events: string[] = [];
   const socket = {
+    readyState: 3,
+    send: (_data: string) => {},
     onclose: () => undefined,
     onerror: () => undefined,
     onmessage: () => undefined,
@@ -106,3 +108,32 @@ test("final native clear failure is reported and repeated stop shares cleanup", 
   assert.ok(events.includes("cleanup.failed"));
   assert.ok(!events.includes("cleanup.succeeded"));
 });
+
+for (const sendFails of [false, true]) {
+  test(`host termination notifies the socket before closing and preserves cleanup${sendFails ? " when send fails" : ""}`, async () => {
+    const { value, events } = session();
+    value.socket.readyState = 1;
+    value.socket.send = data => {
+      const message = JSON.parse(data);
+      assert.equal(value.stopped, true);
+      assert.equal(message.type, "disconnect");
+      assert.equal(message.sessionId, value.pending.id);
+      assert.equal(message.sessionToken, value.pending.hostToken);
+      assert.ok(message.ts > 0);
+      events.push("socket.terminate");
+      if (sendFails) throw new Error("synthetic-send-failure");
+    };
+    await stopDirectHostSession(value, {
+      markStopping: () => events.push("mark-stopping"),
+      clearNativeCapture: async () => { events.push("native.clear"); },
+      disconnectSession: async () => { events.push("http.disconnect"); },
+      onCleanupPending: () => {}, onCleanupSucceeded: () => events.push("complete"),
+      onCleanupFailed: () => assert.fail("send failure must not block local cleanup"),
+      onSessionDetached: () => {},
+    });
+    assert.deepEqual(events.slice(0, 5), ["mark-stopping", "peer.close", "capture.stop", "socket.terminate", "socket.close"]);
+    assert.equal(events.filter(event => event === "native.clear").length, 2);
+    assert.equal(events.filter(event => event === "http.disconnect").length, 1);
+    assert.equal(events.at(-1), "complete");
+  });
+}
