@@ -199,6 +199,33 @@ test("authentication rejection keeps manual reconnect without offering service s
   assert.ok(button(tree, "重新连接"));
 });
 
+for (const [description, message] of [
+  ["null", "null"],
+  ["array", "[]"],
+  ["object without type", JSON.stringify({ sessionId: testSessionId })],
+] as const) {
+  test(`invalid controller signaling ${description} uses normal disconnect cleanup`, async () => {
+    const harness = createHarness();
+    await harness.connectAndReady();
+    harness.socket!.message(message);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    assert.deepEqual(harness.calls, ["connect", "disconnect", "peer.close", "socket.close", "exit-fullscreen"]);
+    assert.equal(harness.events.filter(event => event.action === "peer.sendInput" && event.input.type === "release_all").length, 1);
+    assert.equal(harness.events.filter(event => event.action === "socket.send" && event.message.type === "disconnect").length, 1);
+  });
+}
+
+test("well-formed signaling for another session remains ignored", async () => {
+  const harness = createHarness();
+  await harness.connectAndReady();
+  harness.socket!.message(JSON.stringify({ type: "ping", sessionId: "other-test-session" }));
+
+  assert.deepEqual(harness.calls, ["connect"]);
+  assert.equal(harness.events.filter(event => event.action === "peer.sendInput").length, 0);
+  assert.equal(harness.events.filter(event => event.action === "socket.send" && event.message.type === "disconnect").length, 0);
+});
+
 for (const httpDisconnectFails of [false, true]) {
   test(`controller exit releases inputs and terminates signaling before cleanup${httpDisconnectFails ? " when HTTP fallback fails" : ""}`, async () => {
     const harness = createHarness();

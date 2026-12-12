@@ -1012,8 +1012,13 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         });
         socket.onmessage = ev => forCurrentGeneration(() => {
           if (!ownsSocket()) return;
-          let msg: SignalMessage;
-          try { msg = JSON.parse(ev.data) as SignalMessage; } catch { disconnect("Invalid signaling message", generation); return; }
+          let parsed: unknown;
+          try { parsed = JSON.parse(ev.data); } catch { disconnect("Invalid signaling message", generation); return; }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("type" in parsed) || typeof parsed.type !== "string") {
+            disconnect("Invalid signaling message", generation);
+            return;
+          }
+          const msg = parsed as SignalMessage;
           if (msg.sessionId !== joined.id) return;
           if (msg.type === "ready") {
             peer.setPeerSignalingAvailable(msg.peerConnected === true);
