@@ -24,6 +24,15 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
 }
 
 export function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
+  const targetProfile = address ? classifyServiceAddress(address) : "unconfigured";
+  let targetOrigin: string | null = null;
+  if (address && (targetProfile === "local" || targetProfile === "lan" || targetProfile === "self-hosted")) {
+    try {
+      targetOrigin = new URL(address).origin;
+    } catch {
+      // Classification and parsing should agree; keep the target hidden if they do not.
+    }
+  }
   const [result, setResult] = useState<{ address: string | null; value: GuestServiceHealthResult | { kind: "checking" } } | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const visibleResult = result?.address === address ? result.value : null;
@@ -54,6 +63,10 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
   }
 
   return <div className="mobile-guest-health">
+    <p className="field-hint" role="note">
+      检查目标： <strong>{targetOrigin ?? serviceProfileLabel(targetProfile)}</strong>
+      {targetOrigin && <span>（{serviceProfileLabel(targetProfile)}）</span>}
+    </p>
     <button type="button" className="secondary-action" onClick={() => void checkCurrentService()} disabled={visibleResult?.kind === "checking"}>
       {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
     </button>
