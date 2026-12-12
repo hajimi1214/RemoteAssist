@@ -1,0 +1,259 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = "Stop"
+$sourceRoot = Split-Path -Parent $PSScriptRoot
+$sourcePackager = Join-Path $PSScriptRoot "package-self-hosted-bundle.ps1"
+$sourceEntry = Join-Path $PSScriptRoot "start-windows-kit.ps1"
+$sourceCmd = Join-Path $PSScriptRoot "Start-RemoteAssist.cmd"
+$sourceGuide = Join-Path $sourceRoot "docs\windows-first-run.zh-CN.txt"
+$tempParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+$tempRoot = Join-Path $tempParent ("remoteassist-windows-starter-test-" + [Guid]::NewGuid().ToString("N"))
+$repoRoot = Join-Path $tempRoot "repo"
+$extractRoot = Join-Path $tempRoot "extracted-kit"
+$outputZip = Join-Path $tempRoot "RemoteAssist-Start-Windows-x64.zip"
+$sidecarPath = "$outputZip.sha256"
+$assertionCount = 0
+$failedAssertions = [System.Collections.Generic.List[string]]::new()
+
+function Assert-True([bool]$Condition, [string]$Message) {
+  if (!$Condition) {
+    $script:failedAssertions.Add($Message)
+    Write-Host "FAIL: $Message"
+    return
+  }
+  $script:assertionCount++
+  Write-Host "PASS: $Message"
+}
+
+function Get-SyntheticPath([string]$RelativePath) {
+  return Join-Path $repoRoot ($RelativePath -replace '/', '\')
+}
+
+function Write-SyntheticFile([string]$RelativePath, [string]$Content) {
+  $path = Get-SyntheticPath $RelativePath
+  $directory = Split-Path -Parent $path
+  if (!(Test-Path -LiteralPath $directory -PathType Container)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+  }
+  [System.IO.File]::WriteAllText($path, $Content, [System.Text.UTF8Encoding]::new($false))
+  return $path
+}
+
+function Write-ClientSidecar([string]$ClientPath) {
+  $hash = (Get-FileHash -LiteralPath $ClientPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sidecar = "$ClientPath.sha256"
+  [System.IO.File]::WriteAllText($sidecar, "$hash  $([System.IO.Path]::GetFileName($ClientPath))`n", [System.Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-PackagerExpectFailure([string]$CaseName) {
+  $failed = $false
+  try {
+    & (Join-Path $repoRoot "scripts\package-self-hosted-bundle.ps1") -IncludeWindowsClient -OutputPath $outputZip *> $null
+  } catch {
+    $failed = $true
+  }
+  Assert-True $failed "$CaseName is rejected"
+  Assert-True ((Get-FileHash -LiteralPath $outputZip -Algorithm SHA256).Hash -ceq $script:baselineZipHash) "$CaseName leaves the existing bundle unchanged"
+  Assert-True ([System.IO.File]::ReadAllText($sidecarPath) -ceq $script:baselineSidecar) "$CaseName leaves the existing bundle sidecar unchanged"
+}
+
+function Get-ZipEntryText($Archive, [string]$EntryName) {
+  $entry = $Archive.GetEntry($EntryName)
+  if ($null -eq $entry) { throw "Required ZIP entry is missing: $EntryName" }
+  $stream = $entry.Open()
+  try {
+    $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+  } finally {
+    $stream.Dispose()
+  }
+}
+
+function Invoke-ChildPowerShell([string]$ScriptPath, [string]$Arguments) {
+  $hostPath = (Get-Process -Id $PID).Path
+  if ([string]::IsNullOrWhiteSpace($hostPath) -or !(Test-Path -LiteralPath $hostPath -PathType Leaf)) {
+    throw "Cannot determine the active PowerShell executable for an isolated entry-point check."
+  }
+  $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+  $startInfo.FileName = $hostPath
+  $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$ScriptPath`" $Arguments"
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+  $process = [System.Diagnostics.Process]::new()
+  $process.StartInfo = $startInfo
+  if (!$process.Start()) { throw "Could not start isolated PowerShell check: $ScriptPath" }
+  $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+  $stderrTask = $process.StandardError.ReadToEndAsync()
+  if (!$process.WaitForExit(20000)) {
+    try { $process.Kill() } catch { }
+    throw "Entry-point check timed out: $ScriptPath $Arguments"
+  }
+  [pscustomobject]@{
+    ExitCode = $process.ExitCode
+    Stdout = $stdoutTask.Result
+    Stderr = $stderrTask.Result
+  }
+}
+
+try {
+  New-Item -ItemType Directory -Path $tempRoot -ErrorAction Stop | Out-Null
+  New-Item -ItemType Directory -Path (Join-Path $repoRoot "scripts") -Force | Out-Null
+  Copy-Item -LiteralPath $sourcePackager -Destination (Join-Path $repoRoot "scripts\package-self-hosted-bundle.ps1") -Force
+
+  foreach ($relativePath in @(
+    "README.md", "README.zh-CN.md", "LICENSE", "LICENSES.md",
+    "docs\self-hosted-bundle-quickstart.md", "docs\public-server-deployment.md", "docs\database.md",
+    "docs\third-party-components.csv", "docs\third-party-licenses\MPL-2.0.txt",
+    "deploy\docker-compose.yml", "deploy\.env.example", "deploy\caddy\Caddyfile",
+    "deploy\coturn\turnserver.conf.template", "deploy\postgres\10-remoteassist-roles.sh",
+    "scripts\new-self-hosted-env.ps1", "scripts\verify-deploy-config.ps1", "scripts\postgres-maintenance.ps1",
+    "scripts\self-hosted-health.ps1", "scripts\self-hosted-health-endpoint.ps1", "scripts\self-hosted-health-endpoint-worker.ps1",
+    "scripts\postgres-role-preflight.ps1", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
+    "scripts\start-selected-self-hosted.ps1", "scripts\restart-self-hosted.ps1", "scripts\status-self-hosted.ps1",
+    "scripts\report-self-hosted-resources.ps1", "scripts\check-public-server-dns.ps1", "scripts\compare-deploy-env.ps1",
+    "scripts\check-self-hosted-image-drift.ps1", "scripts\check-self-hosted-storage.ps1", "scripts\check-postgres-backup-freshness.ps1",
+    "scripts\logs-self-hosted.ps1", "scripts\stop-self-hosted.ps1", "scripts\backup-postgres.ps1",
+    "scripts\verify-postgres-backup.ps1", "scripts\restore-postgres.ps1", "scripts\upgrade-postgres-roles.ps1",
+    "scripts\upgrade-self-hosted.ps1"
+  )) {
+    [void](Write-SyntheticFile $relativePath "synthetic fixture: $relativePath`n")
+  }
+
+  foreach ($serverRelativePath in @(
+    "server\Dockerfile", "server\go.mod", "server\go.sum", "server\cmd\signaling\main.go",
+    "server\internal\database\migrations\001_synthetic.sql", "server\third_party\libpq\go.mod",
+    "server\third_party\libpq\README.md", "server\third_party\libpq\LICENSE.md",
+    "server\third_party\libpq-provenance\Apache-2.0.txt", "server\internal\secret_test.go"
+  )) {
+    [void](Write-SyntheticFile $serverRelativePath "synthetic server input: $serverRelativePath`n")
+  }
+  [void](Write-SyntheticFile "server\internal\database\migrations\local.dump" "must not enter bundle")
+  [void](Write-SyntheticFile "src-tauri\tauri.conf.json" '{"version":"0.15.1-alpha"}')
+
+  if (!(Test-Path -LiteralPath $sourceEntry -PathType Leaf) -or !(Test-Path -LiteralPath $sourceCmd -PathType Leaf) -or !(Test-Path -LiteralPath $sourceGuide -PathType Leaf)) {
+    throw "Windows starter entry or first-run guide is not available yet; refusing to test a placeholder implementation."
+  }
+  Copy-Item -LiteralPath $sourceEntry -Destination (Get-SyntheticPath "scripts\start-windows-kit.ps1") -Force
+  Copy-Item -LiteralPath $sourceCmd -Destination (Get-SyntheticPath "scripts\Start-RemoteAssist.cmd") -Force
+  Copy-Item -LiteralPath $sourceGuide -Destination (Get-SyntheticPath "docs\windows-first-run.zh-CN.txt") -Force
+
+  $clientPath = Write-SyntheticFile "src-tauri\target\release\remoteassist.exe" "not an executable; synthetic package fixture`n"
+  $installerPath = Write-SyntheticFile "src-tauri\target\release\bundle\nsis\RemoteAssist_0.15.1-alpha_x64-setup.exe" "not an installer; synthetic package fixture`n"
+  Write-ClientSidecar $clientPath
+  Write-ClientSidecar $installerPath
+
+  & (Join-Path $repoRoot "scripts\package-self-hosted-bundle.ps1") -IncludeWindowsClient -OutputPath $outputZip | Out-Null
+  Assert-True (Test-Path -LiteralPath $outputZip -PathType Leaf) "combined packager creates the requested ZIP"
+  Assert-True (Test-Path -LiteralPath $sidecarPath -PathType Leaf) "combined package writes the adjacent SHA-256 record"
+
+  $checksumRecord = [System.IO.File]::ReadAllText($sidecarPath).Trim()
+  $checksumMatch = [regex]::Match($checksumRecord, '\A(?<hash>[0-9a-fA-F]{64})  (?<file>[^\s]+)\z')
+  $actualZipHash = (Get-FileHash -LiteralPath $outputZip -Algorithm SHA256).Hash
+  Assert-True ($checksumMatch.Success -and $checksumMatch.Groups["hash"].Value -ieq $actualZipHash) "outer checksum matches the generated ZIP"
+  Assert-True ($checksumMatch.Groups["file"].Value -ceq [System.IO.Path]::GetFileName($outputZip)) "outer checksum names the generated ZIP"
+  $script:baselineZipHash = $actualZipHash
+  $script:baselineSidecar = [System.IO.File]::ReadAllText($sidecarPath)
+
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive = [System.IO.Compression.ZipFile]::OpenRead($outputZip)
+  try {
+    $entries = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $archive.Entries) { [void]$entries.Add($entry.FullName.Replace('\', '/')) }
+    foreach ($requiredEntry in @(
+      "Start-RemoteAssist.cmd", "START-HERE.txt", "SERVER-GUIDE.md", "scripts/start-windows-kit.ps1",
+      "client/remoteassist.exe", "client/remoteassist.exe.sha256",
+      "client/RemoteAssist_0.15.1-alpha_x64-setup.exe", "client/RemoteAssist_0.15.1-alpha_x64-setup.exe.sha256",
+      "deploy/.env.example", "deploy/docker-compose.yml", "server/Dockerfile", "server/cmd/signaling/main.go"
+    )) {
+      Assert-True $entries.Contains($requiredEntry) "combined archive contains $requiredEntry"
+    }
+    Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
+    Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
+    Assert-True (!$entries.Contains("server/internal/database/migrations/local.dump")) "combined archive excludes synthetic local dump"
+
+    foreach ($clientEntry in @(
+      "client/remoteassist.exe",
+      "client/RemoteAssist_0.15.1-alpha_x64-setup.exe"
+    )) {
+      $manifest = Get-ZipEntryText $archive "$clientEntry.sha256"
+      $manifestMatch = [regex]::Match($manifest.Trim(), '\A(?<hash>[0-9a-fA-F]{64})  (?<name>[^\s]+)\z')
+      Assert-True ($manifestMatch.Success -and $manifestMatch.Groups["name"].Value -ceq [System.IO.Path]::GetFileName($clientEntry)) "$clientEntry sidecar uses the package basename"
+      $entryStream = $archive.GetEntry($clientEntry).Open()
+      try {
+        $memory = [System.IO.MemoryStream]::new()
+        try {
+          $entryStream.CopyTo($memory)
+          $entryHash = [System.Security.Cryptography.SHA256]::Create()
+          try { $actualClientHash = [System.BitConverter]::ToString($entryHash.ComputeHash($memory.ToArray())).Replace('-', '') } finally { $entryHash.Dispose() }
+        } finally { $memory.Dispose() }
+      } finally { $entryStream.Dispose() }
+      Assert-True ($manifestMatch.Groups["hash"].Value -ieq $actualClientHash) "$clientEntry payload matches its bundled sidecar"
+    }
+  } finally {
+    $archive.Dispose()
+  }
+
+  $savedClientBytes = [System.IO.File]::ReadAllBytes($clientPath)
+  Remove-Item -LiteralPath $clientPath -Force
+  Invoke-PackagerExpectFailure "a missing portable client"
+  [System.IO.File]::WriteAllBytes($clientPath, $savedClientBytes)
+
+  $missingInstallerSidecar = "$installerPath.sha256"
+  Remove-Item -LiteralPath $missingInstallerSidecar -Force
+  Invoke-PackagerExpectFailure "a missing client sidecar"
+  Write-ClientSidecar $installerPath
+
+  $goodClientSidecar = [System.IO.File]::ReadAllText("$clientPath.sha256")
+  [System.IO.File]::WriteAllText("$clientPath.sha256", ("0" * 64) + "  remoteassist.exe`n", [System.Text.UTF8Encoding]::new($false))
+  Invoke-PackagerExpectFailure "a client checksum mismatch"
+  [System.IO.File]::WriteAllText("$clientPath.sha256", $goodClientSidecar, [System.Text.UTF8Encoding]::new($false))
+
+  New-Item -ItemType Directory -Path $extractRoot -ErrorAction Stop | Out-Null
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($outputZip, $extractRoot)
+  $entryScript = Join-Path $extractRoot "scripts\start-windows-kit.ps1"
+  $beforeCheck = @(Get-ChildItem -LiteralPath $extractRoot -File -Recurse | ForEach-Object {
+    "{0}|{1}" -f $_.FullName.Substring($extractRoot.Length), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+  } | Sort-Object)
+  $checkResult = Invoke-ChildPowerShell $entryScript "-Action Check"
+  Assert-True ($checkResult.ExitCode -eq 0) ("starter kit Check succeeds for a valid, extracted synthetic bundle (exit {0}; {1})" -f $checkResult.ExitCode, (($checkResult.Stdout + $checkResult.Stderr).Trim() -replace '[\r\n]+', ' '))
+  $afterCheck = @(Get-ChildItem -LiteralPath $extractRoot -File -Recurse | ForEach-Object {
+    "{0}|{1}" -f $_.FullName.Substring($extractRoot.Length), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+  } | Sort-Object)
+  Assert-True (($beforeCheck -join "`n") -ceq ($afterCheck -join "`n")) "starter kit Check is read-only"
+
+  [System.IO.File]::AppendAllText((Join-Path $extractRoot "client\remoteassist.exe"), "corruption")
+  $corruptCheck = Invoke-ChildPowerShell $entryScript "-Action Check"
+  Assert-True ($corruptCheck.ExitCode -ne 0) "starter kit Check rejects a client that no longer matches its checksum"
+
+  $menuState = @{ Selections = @("2", "0"); SelectionIndex = 0; ClientLaunchCount = 0 }
+  $menuInput = {
+    $selection = $menuState.Selections[$menuState.SelectionIndex]
+    $menuState.SelectionIndex++
+    return $selection
+  }.GetNewClosure()
+  $clientLauncher = {
+    param($path)
+    $menuState.ClientLaunchCount++
+  }.GetNewClosure()
+  & $entryScript -Action Menu -InputProvider $menuInput -ClientLauncher $clientLauncher *> $null
+  Assert-True ($menuState.ClientLaunchCount -eq 0) "menu rejects a corrupt portable client before invoking the launcher mock"
+  Assert-True ($menuState.SelectionIndex -eq 2) "menu remains interactive after a rejected launch and allows the user to exit"
+
+  Write-Host "Windows starter kit synthetic assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
+  if ($failedAssertions.Count -gt 0) {
+    throw ("Windows starter kit synthetic fixture found {0} failed assertion(s): {1}" -f $failedAssertions.Count, ($failedAssertions -join "; "))
+  }
+} finally {
+  $resolvedTempParent = [System.IO.Path]::GetFullPath($tempParent).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+  $resolvedTempRoot = [System.IO.Path]::GetFullPath($tempRoot)
+  if (!$resolvedTempRoot.StartsWith($resolvedTempParent, [System.StringComparison]::OrdinalIgnoreCase) -or
+      [System.IO.Path]::GetFileName($resolvedTempRoot) -notmatch '^remoteassist-windows-starter-test-[0-9a-f]{32}$') {
+    throw "Refusing to clean a test path outside this test's unique system temp directory."
+  }
+  if (Test-Path -LiteralPath $resolvedTempRoot) {
+    Remove-Item -LiteralPath $resolvedTempRoot -Recurse -Force
+  }
+}

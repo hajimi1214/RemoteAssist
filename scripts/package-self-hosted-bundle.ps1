@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param(
-  [string]$OutputPath = ""
+  [string]$OutputPath = "",
+  [switch]$IncludeWindowsClient
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-  $OutputPath = Join-Path $root "src-tauri\target\release\RemoteAssist-SelfHosted-Windows-x64.zip"
+  $defaultOutputName = if ($IncludeWindowsClient) { "RemoteAssist-Start-Windows-x64.zip" } else { "RemoteAssist-SelfHosted-Windows-x64.zip" }
+  $OutputPath = Join-Path $root ("src-tauri\target\release\{0}" -f $defaultOutputName)
 } elseif (![System.IO.Path]::IsPathRooted($OutputPath)) {
   $OutputPath = Join-Path $root $OutputPath
 }
@@ -33,6 +35,34 @@ function Copy-BundleFile([string]$RelativePath, [string]$BundlePath = $RelativeP
     New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
   }
   [System.IO.File]::Copy($source, $destination, $true)
+}
+
+function Copy-VerifiedWindowsClientFile([string]$SourceRelativePath, [string]$BundlePath) {
+  $source = Join-Path $root $SourceRelativePath
+  $sourceSidecar = "$source.sha256"
+  $expectedBasename = [System.IO.Path]::GetFileName($source)
+  if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
+    throw "Required Windows client package file is missing: $SourceRelativePath"
+  }
+  if (!(Test-Path -LiteralPath $sourceSidecar -PathType Leaf)) {
+    throw "Required Windows client SHA-256 sidecar is missing: $SourceRelativePath.sha256"
+  }
+
+  $sidecarText = [System.IO.File]::ReadAllText($sourceSidecar).TrimEnd([char[]]@("`r", "`n"))
+  if ($sidecarText -notmatch '^(?<hash>[0-9a-fA-F]{64})  (?<basename>[^\\/:]+)$') {
+    throw "Windows client SHA-256 sidecar is malformed: $SourceRelativePath.sha256"
+  }
+  if ($Matches.basename -cne $expectedBasename) {
+    throw "Windows client SHA-256 sidecar filename does not match: $SourceRelativePath.sha256"
+  }
+
+  $actualHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+  if ($actualHash -ine $Matches.hash) {
+    throw "Windows client SHA-256 does not match its sidecar: $SourceRelativePath"
+  }
+
+  Copy-BundleFile $SourceRelativePath $BundlePath
+  Copy-BundleFile "$SourceRelativePath.sha256" "$BundlePath.sha256"
 }
 
 function Test-ServerBuildContextFile([string]$RelativePath) {
@@ -88,8 +118,32 @@ try {
     "scripts\upgrade-postgres-roles.ps1",
     "scripts\upgrade-self-hosted.ps1"
   )) {
-    $bundlePath = if ($relativePath -ceq "docs\self-hosted-bundle-quickstart.md") { "START-HERE.md" } else { $relativePath }
+    $bundlePath = if ($relativePath -ceq "docs\self-hosted-bundle-quickstart.md") {
+      if ($IncludeWindowsClient) { "SERVER-GUIDE.md" } else { "START-HERE.md" }
+    } else {
+      $relativePath
+    }
     Copy-BundleFile $relativePath $bundlePath
+  }
+
+  if ($IncludeWindowsClient) {
+    $tauriConfigPath = Join-Path $root "src-tauri\tauri.conf.json"
+    if (!(Test-Path -LiteralPath $tauriConfigPath -PathType Leaf)) {
+      throw "Tauri configuration is missing; cannot determine the Windows client version."
+    }
+    $tauriConfig = [System.IO.File]::ReadAllText($tauriConfigPath) | ConvertFrom-Json
+    $clientVersion = [string]$tauriConfig.version
+    if ([string]::IsNullOrWhiteSpace($clientVersion) -or $clientVersion -notmatch '^[A-Za-z0-9][A-Za-z0-9.+-]*$') {
+      throw "Tauri configuration contains an invalid Windows client version."
+    }
+
+    Copy-BundleFile "scripts\Start-RemoteAssist.cmd" "Start-RemoteAssist.cmd"
+    Copy-BundleFile "scripts\start-windows-kit.ps1" "scripts\start-windows-kit.ps1"
+    Copy-BundleFile "docs\windows-first-run.zh-CN.txt" "docs\windows-first-run.zh-CN.txt"
+    Copy-BundleFile "docs\windows-first-run.zh-CN.txt" "START-HERE.txt"
+    Copy-VerifiedWindowsClientFile "src-tauri\target\release\remoteassist.exe" "client\remoteassist.exe"
+    $installerRelativePath = "src-tauri\target\release\bundle\nsis\RemoteAssist_${clientVersion}_x64-setup.exe"
+    Copy-VerifiedWindowsClientFile $installerRelativePath "client\RemoteAssist_${clientVersion}_x64-setup.exe"
   }
 
   $serverRoot = Join-Path $root "server"
@@ -107,8 +161,9 @@ try {
     }
   }
 
-  $quickstart = [System.IO.File]::ReadAllText((Join-Path $stagingRoot "START-HERE.md"))
-  if ($quickstart.Contains([char]0x1b)) { throw "START-HERE.md contains an unexpected terminal control character." }
+  $serverGuideName = if ($IncludeWindowsClient) { "SERVER-GUIDE.md" } else { "START-HERE.md" }
+  $quickstart = [System.IO.File]::ReadAllText((Join-Path $stagingRoot $serverGuideName))
+  if ($quickstart.Contains([char]0x1b)) { throw "$serverGuideName contains an unexpected terminal control character." }
   if (!(Test-Path -LiteralPath (Join-Path $stagingRoot "deploy\.env.example") -PathType Leaf)) {
     throw "The bundle must contain deploy/.env.example."
   }
