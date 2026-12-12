@@ -67,18 +67,33 @@ function assertSingleCurrentServiceCheck(html: string) {
   return matchingButtons[0];
 }
 
+function assertServiceOriginAppearsOnlyInCopySummary(html: string) {
+  const serviceOrigin = new URL(validAddress).origin;
+  const summary = html.match(/<article\b[^>]*aria-label="当前服务地址"[^>]*>[\s\S]*?<\/article>/);
+  assert.ok(summary, "Remote Assist should render its current-service summary");
+  assert.ok(summary[0].includes(`value="${serviceOrigin}"`), "the summary should show the service origin");
+  assert.match(summary[0], /复制服务地址/, "the service origin should be in the copyable summary");
+  assert.equal(html.split(serviceOrigin).length - 1, 1, "the service origin should appear only once on the page");
+  assert.doesNotMatch(html, /检查目标：/, "Remote Assist should not repeat the service origin as a check target");
+  assertSingleCurrentServiceCheck(html);
+}
+
 function assertCopyUnavailable(html: string) {
   const copyButton = html.match(/<button\b[^>]*>[\s\S]*?复制服务地址[\s\S]*?<\/button>/);
   if (copyButton) assert.match(copyButton[0], /\bdisabled(?:="")?/i);
 }
 
 test("anonymous Remote Assist shows the secure service origin, type, same-service guidance, and settings action", () => {
-  assertServiceSummary(renderWorkspace(null, validAddress));
+  const html = renderWorkspace(null, validAddress);
+
+  assertServiceSummary(html);
+  assertServiceOriginAppearsOnlyInCopySummary(html);
 });
 
 test("signed-in Remote Assist checks the current service before code entry and keeps copy and manual connection", () => {
   const html = renderWorkspace(signedInAuth, validAddress);
 
+  assertServiceOriginAppearsOnlyInCopySummary(html);
   assert.match(html, /aria-label="当前服务地址"/);
   assert.match(html, /value="https:\/\/assist\.example\.test:8443"/);
   assert.match(html, /复制服务地址/);
@@ -88,12 +103,6 @@ test("signed-in Remote Assist checks the current service before code entry and k
   assert.ok(html.indexOf(checkButton) < codeInputIndex, "current-service check appears before the eight-digit code input");
   assert.match(html, /<button\b[^>]*>[\s\S]*?连接电脑[\s\S]*?<\/button>/, "signed-in manual connection keeps its connect action");
   assert.ok(html.indexOf("两端需使用同一个服务地址") < html.indexOf("我来协助别人"));
-});
-
-test("anonymous Remote Assist keeps exactly one current-service check entry", () => {
-  const html = renderWorkspace(null, validAddress);
-
-  assertSingleCurrentServiceCheck(html);
 });
 
 test("invalid service configuration hides its unsafe path and makes copy unavailable", () => {

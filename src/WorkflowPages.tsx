@@ -52,7 +52,7 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
 }
 
 function RemoteAssistGuest({ address, signaling, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; onLogin: () => void; onOpenServiceSettings: () => void }) {
-  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
+  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling} showTarget={false}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
 export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings, showProfileSummary = true, showSettingsAction = true }: { signaling: SignalingClient; onOpenServiceSettings: () => void; showProfileSummary?: boolean; showSettingsAction?: boolean }) {
@@ -194,7 +194,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
-        <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling}/>
+        <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false}/>
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(validCode)onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
           <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode}>连接电脑<Icon name="arrow"/></button></div>

@@ -41,7 +41,7 @@ export function GuestServiceHealthResultStatus({ result, address, now = Date.now
     : <p className="field-hint" role="alert" aria-live="assertive">{value.message}</p>;
 }
 
-export function GuestServiceHealthCheck({ address, signaling }: { address: string | null; signaling: SignalingClient }) {
+export function GuestServiceHealthCheck({ address, signaling, showTarget = true }: { address: string | null; signaling: SignalingClient; showTarget?: boolean }) {
   const targetProfile = address ? classifyServiceAddress(address) : "unconfigured";
   let targetOrigin: string | null = null;
   if (address && (targetProfile === "local" || targetProfile === "lan" || targetProfile === "self-hosted")) {
@@ -89,10 +89,10 @@ export function GuestServiceHealthCheck({ address, signaling }: { address: strin
   }
 
   return <div className="mobile-guest-health">
-    <p className="field-hint" role="note">
+    {showTarget && <p className="field-hint" role="note">
       检查目标： <strong>{targetOrigin ?? serviceProfileLabel(targetProfile)}</strong>
       {targetOrigin && <span>（{serviceProfileLabel(targetProfile)}）</span>}
-    </p>
+    </p>}
     <button type="button" className="secondary-action" onClick={() => void checkCurrentService()} disabled={visibleResult?.kind === "checking"}>
       {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
     </button>
