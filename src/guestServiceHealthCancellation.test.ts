@@ -60,9 +60,11 @@ function createHarness() {
   const address = "https://guest.example.test";
   const slots: { value?: unknown; current?: unknown }[] = [];
   const requests: Request[] = [];
+  let settingsOpens = 0;
   let cursor = 0;
   const harness = {
     requests,
+    get settingsOpens() { return settingsOpens; },
     useState(value: unknown) {
       const index = cursor++;
       slots[index] ??= { value };
@@ -82,7 +84,7 @@ function createHarness() {
         testServerHealth: (_url: string, signal: AbortSignal) => new Promise<number>((resolve, reject) => {
           requests.push({ signal, resolve, reject });
         }),
-      } });
+      }, onOpenServiceSettings: () => { settingsOpens++; } });
     },
     status(tree: ElementNode) {
       const node = elements(tree).find(item => item.type === GuestServiceHealthResultStatus);
@@ -93,6 +95,18 @@ function createHarness() {
   return harness;
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("an anonymous health error opens existing service settings without retrying or logging in", async () => {
+  const harness = createHarness();
+  button(harness.render(), "检查当前服务")!.props.onClick();
+  harness.requests[0]!.reject(new Error("synthetic-health-error"));
+  await flush();
+  const failed = harness.render();
+  button(failed, "检查服务设置")!.props.onClick();
+  assert.equal(harness.settingsOpens, 1);
+  assert.equal(harness.requests.length, 1);
+  assert.doesNotMatch(harness.status(failed), /synthetic-health-error/);
+});
 
 for (const lateOutcome of ["success", "failure"] as const) {
   test(`guest health cancellation permits retry and ignores late ${lateOutcome}`, async () => {

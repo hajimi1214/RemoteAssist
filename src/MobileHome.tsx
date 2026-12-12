@@ -18,7 +18,7 @@ export function MobileHome({ signedIn, username, signaling, onConnect, onServer 
   return <section className="mobile-home"><div className="mobile-welcome"><span className="eyebrow">{androidClient?"REMOTEASSIST · 移动控制端":"REMOTEASSIST · 我的设备"}</span><h2>电脑不在身边，<br/><em>操作依然顺手。</em></h2><p>{signedIn ? `${username}，准备好连接你的电脑了吗？` : "登录同一个账号，直接连接你的在线 Windows 电脑。"}</p>{!signedIn && (profile === "unconfigured" || profile === "invalid") && <div className="service-profile-summary" role="status"><strong>{profile === "invalid" ? "当前服务地址无效" : "还没有设置服务地址"}</strong><span>设置你信任的 RemoteAssist 服务地址后，再登录连接设备。</span><button type="button" className="secondary-action" onClick={onServer}>设置服务地址</button></div>}<span className="mobile-welcome-icon"><Icon name="monitor"/></span></div>
     <button className="mobile-connect-card" onClick={onConnect}><span><Icon name="devices"/></span><div><strong>连接我的电脑</strong><small>{signedIn?"选择同账号在线电脑":"登录后选择同账号在线电脑"}</small></div><Icon name="arrow"/></button>
     <ol className="mobile-start-steps"><li><b>1</b><span><strong>电脑保持在线</strong><small>运行新版 Windows 客户端并登录。</small></span></li><li><b>2</b><span><strong>选择我的设备</strong><small>手机与电脑连接同一信令服务。</small></span></li><li><b>3</b><span><strong>直接进入桌面</strong><small>点击、拖拽、滚动，也可以发送中文。</small></span></li></ol>
-    {!signedIn && <GuestServiceHealthCheck address={address || null} signaling={signaling}/>}
+    {!signedIn && <GuestServiceHealthCheck address={address || null} signaling={signaling} onOpenServiceSettings={onServer}/>}
     <button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button>
   </section>;
 }
@@ -42,7 +42,7 @@ export function GuestServiceHealthResultStatus({ result, address, now = Date.now
     : <p className="field-hint" role="alert" aria-live="assertive">{value.message}</p>;
 }
 
-export function GuestServiceHealthCheck({ address, signaling, showTarget = true }: { address: string | null; signaling: SignalingClient; showTarget?: boolean }) {
+export function GuestServiceHealthCheck({ address, signaling, showTarget = true, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; showTarget?: boolean; onOpenServiceSettings?: () => void }) {
   const targetProfile = address ? classifyServiceAddress(address) : "unconfigured";
   let targetOrigin: string | null = null;
   if (address && (targetProfile === "local" || targetProfile === "lan" || targetProfile === "self-hosted")) {
@@ -106,6 +106,7 @@ export function GuestServiceHealthCheck({ address, signaling, showTarget = true 
       {visibleResult?.kind === "checking" ? "正在检查当前服务…" : "检查当前服务"}
     </button>
     {visibleResult?.kind === "checking" && <button type="button" className="secondary-action" onClick={cancelCurrentServiceCheck}>取消检查</button>}
+    {visibleResult?.kind === "error" && onOpenServiceSettings && <button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务设置</button>}
     <GuestServiceHealthResultStatus result={result} address={address}/>
   </div>;
 }
@@ -113,7 +114,7 @@ export function GuestServiceHealthCheck({ address, signaling, showTarget = true 
 export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: "My Devices" | "Sessions"; signaling: SignalingClient; onLogin: () => void; onServer: () => void }) {
   const sessions = page === "Sessions";
   const { address, profile } = readServiceAddress(signaling);
-  return <section className="mobile-guest-page"><span className="guest-feature-icon"><Icon name={sessions ? "history" : "devices"}/></span><h2>{sessions ? "登录后查看协助记录" : "登录后管理设备"}</h2><p>{sessions ? "登录后可以查看连接时间、方向、结果和传输路径。" : "登录后可以查看设备、添加备注并发起协助请求。"}</p><button className="primary-action" onClick={onLogin}>登录后使用<Icon name="arrow"/></button><GuestServiceHealthCheck address={address || null} signaling={signaling}/><button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button></section>;
+  return <section className="mobile-guest-page"><span className="guest-feature-icon"><Icon name={sessions ? "history" : "devices"}/></span><h2>{sessions ? "登录后查看协助记录" : "登录后管理设备"}</h2><p>{sessions ? "登录后可以查看连接时间、方向、结果和传输路径。" : "登录后可以查看设备、添加备注并发起协助请求。"}</p><button className="primary-action" onClick={onLogin}>登录后使用<Icon name="arrow"/></button><GuestServiceHealthCheck address={address || null} signaling={signaling} onOpenServiceSettings={onServer}/><button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button></section>;
 }
 
 export function ServerDialog({ signaling, onSave, onClose }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void }) {
