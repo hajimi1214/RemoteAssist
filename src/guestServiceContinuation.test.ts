@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   clearGuestServiceContinuation,
   consumeGuestServiceContinuation,
+  consumeGuestServiceContinuationDetails,
   rememberGuestServiceContinuation,
   type GuestServiceContinuationStorage,
 } from "./guestServiceContinuation.ts";
@@ -32,6 +33,56 @@ test("a guest continuation for a different service is discarded", () => {
   assert.equal(rememberGuestServiceContinuation("Sessions", "https://old.example.test", () => storage), true);
   assert.equal(consumeGuestServiceContinuation("https://new.example.test", () => storage), null);
   assert.equal(consumeGuestServiceContinuation("https://old.example.test", () => storage), null);
+});
+
+test("one-time-code service guidance is bound to the selected service and consumed once", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://assist.example.test";
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "one_time_code_service_check"), true);
+  assert.deepEqual(consumeGuestServiceContinuationDetails("https://other.example.test", () => storage), null);
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null,
+    "a continuation for another service is discarded and cannot later be consumed");
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "one_time_code_service_check"), true);
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), {
+    view: "Remote Assist",
+    reason: "one_time_code_service_check",
+  });
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null);
+});
+
+test("guest continuation stores only the selected page, service address, and fixed reason", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://assist.example.test";
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "one_time_code_service_check"), true);
+  const raw = storage.values.get("remoteassist.guestServiceContinuation");
+  assert.ok(raw);
+  assert.deepEqual(JSON.parse(raw), {
+    view: "Remote Assist",
+    serviceAddress,
+    reason: "one_time_code_service_check",
+  });
+  const saved = JSON.parse(raw) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(saved).sort(), ["reason", "serviceAddress", "view"]);
+  assert.equal("code" in saved, false);
+  assert.equal("token" in saved, false);
+});
+
+test("unknown continuation reasons are discarded while the safe page continuation remains", () => {
+  const storage = createStorage();
+  storage.values.set("remoteassist.guestServiceContinuation", JSON.stringify({
+    view: "Remote Assist",
+    serviceAddress: "https://assist.example.test",
+    reason: "untrusted arbitrary payload",
+  }));
+
+  assert.deepEqual(consumeGuestServiceContinuationDetails("https://assist.example.test", () => storage), {
+    view: "Remote Assist",
+    reason: null,
+  });
+  assert.equal(consumeGuestServiceContinuation("https://assist.example.test", () => storage), null,
+    "unknown reason payload is consumed once");
 });
 
 test("cancelling guest service configuration clears the pending page continuation", () => {
