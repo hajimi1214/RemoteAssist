@@ -46,12 +46,13 @@ export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAs
   </section>;
 }
 
-export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, confirmedHealthResult, promptForNewAssistCode, onNewAssistCodePromptConsumed, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, onOpenConnectionDiagnostics, confirmedHealthResult, promptForNewAssistCode, onNewAssistCodePromptConsumed, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult | null;
   device: Device | null;
   signaling: SignalingClient;
   onLogin: () => void;
   onOpenServiceSettings: () => void;
+  onOpenConnectionDiagnostics?: () => void;
   confirmedHealthResult?: GuestServiceHealthConfirmation | null;
   promptForNewAssistCode?: boolean;
   onNewAssistCodePromptConsumed?: () => void;
@@ -65,7 +66,7 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
     const { address } = readServiceAddress(signaling);
     return <RemoteAssistGuest address={address || null} signaling={signaling} confirmedHealthResult={confirmedHealthResult} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
   }
-  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={onNewAssistCodePromptConsumed} onOpenServiceSettings={onOpenServiceSettings} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
+  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={onNewAssistCodePromptConsumed} onOpenServiceSettings={onOpenServiceSettings} onOpenConnectionDiagnostics={onOpenConnectionDiagnostics} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
 function RemoteAssistGuest({ address, signaling, confirmedHealthResult, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; confirmedHealthResult?: GuestServiceHealthConfirmation | null; onLogin: () => void; onOpenServiceSettings: () => void }) {
@@ -114,13 +115,14 @@ export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings, s
   </article>;
 }
 
-function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode = false, onNewAssistCodePromptConsumed, onOpenServiceSettings, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode = false, onNewAssistCodePromptConsumed, onOpenServiceSettings, onOpenConnectionDiagnostics, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult;
   device: Device;
   signaling: SignalingClient;
   promptForNewAssistCode?: boolean;
   onNewAssistCodePromptConsumed?: () => void;
   onOpenServiceSettings: () => void;
+  onOpenConnectionDiagnostics?: () => void;
   onJoin: (code: string) => void;
   onActivity: (owner: symbol, active: boolean) => void;
   onHostActive: (owner: symbol, active: boolean) => void;
@@ -269,7 +271,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
         <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false} onOpenServiceSettings={onOpenServiceSettings}/>
-        <RemoteAssistRelayPreflight auth={auth} signaling={signaling}/>
+        <RemoteAssistRelayPreflight auth={auth} signaling={signaling} onOpenConnectionDiagnostics={onOpenConnectionDiagnostics}/>
         {showNewAssistCodePrompt && <p className="field-hint" role="status" aria-live="polite">请让对方重新生成操控码，再输入新码。旧操控码不会自动重试。</p>}
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>

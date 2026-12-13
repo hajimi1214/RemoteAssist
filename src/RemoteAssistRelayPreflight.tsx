@@ -13,9 +13,10 @@ type ActiveCheck = {
   controller: AbortController;
 };
 
-export function RemoteAssistRelayPreflight({ auth, signaling }: {
+export function RemoteAssistRelayPreflight({ auth, signaling, onOpenConnectionDiagnostics }: {
   auth: AuthResult;
   signaling: SignalingClient;
+  onOpenConnectionDiagnostics?: () => void;
 }) {
   const serviceAddress = readServiceAddress(signaling).address;
   const identity = `${serviceAddress}\u0000${auth.user.id}\u0000${auth.accessToken}`;
@@ -98,8 +99,19 @@ export function RemoteAssistRelayPreflight({ auth, signaling }: {
     </div>
     <small>检查会创建短时本机 TURN 连接并产生少量中继流量；结果只验证本机，不代表双机或公网验收。</small>
     {pending && <p role="status" aria-live="polite">正在检查本机 TURN 中继…</p>}
-    {result && <p role={result.status === "passed" || result.status === "cancelled" ? "status" : "alert"} aria-live={result.status === "passed" || result.status === "cancelled" ? "polite" : "assertive"}>
-      {remoteAssistRelayPreflightMessage(result)}
-    </p>}
+    {result && <RemoteAssistRelayPreflightResultNotice result={result} onOpenConnectionDiagnostics={onOpenConnectionDiagnostics}/>}
   </section>;
+}
+
+export function RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics }: {
+  result: RemoteAssistRelayPreflightResult;
+  onOpenConnectionDiagnostics?: () => void;
+}) {
+  const failed = result.status !== "passed" && result.status !== "cancelled";
+  return <div className="relay-preflight-result">
+    <p role={result.status === "passed" || result.status === "cancelled" ? "status" : "alert"} aria-live={result.status === "passed" || result.status === "cancelled" ? "polite" : "assertive"}>
+      {remoteAssistRelayPreflightMessage(result)}
+    </p>
+    {failed && onOpenConnectionDiagnostics && <button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button>}
+  </div>;
 }

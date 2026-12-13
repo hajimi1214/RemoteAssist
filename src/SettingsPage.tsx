@@ -51,6 +51,7 @@ const qualityDetails: Record<QualityMode, string> = {
 type Props = {
   user: User | null; device: Device | null; version: string; serviceStatus: string;
   preferences: ReturnType<typeof usePreferences>; auth: AuthResult | null; signaling: SignalingClient;
+  initialSection?: Section;
   onLogin: () => void; onChangeServer: () => void; onNavigate: (view: View) => void; onFeedback: () => void;
 };
 
@@ -65,11 +66,11 @@ function Note({ children }: { children: ReactNode }) {
   return <div className="settings-note"><Icon name="info"/><span>{children}</span></div>;
 }
 
-export function SettingsPage({ user, device, version, serviceStatus, preferences, auth, signaling, onLogin, onChangeServer, onNavigate, onFeedback }: Props) {
+export function SettingsPage({ user, device, version, serviceStatus, preferences, auth, signaling, initialSection = "general", onLogin, onChangeServer, onNavigate, onFeedback }: Props) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<string | null>(null);
-  const [section, setSection] = useState<Section>("general");
+  const [section, setSection] = useState<Section>(initialSection);
   const [query, setQuery] = useState("");
   const [quality, setQuality] = useState<QualityMode>(readQualityPreference);
   const [touchMode, setTouchMode] = useState(() => readPreference("remoteassist.touchMode") === "touchpad" ? "touchpad" : "direct");
