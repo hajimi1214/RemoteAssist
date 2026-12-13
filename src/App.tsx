@@ -1063,11 +1063,12 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       }),55_000);
     } catch (err) {
       forCurrentGeneration(() => {
-        setJoinServiceSettingsAvailable(!sessionRef.current && authErrorSuggestsServiceSettings("signin", err));
         const httpStatus = err instanceof SignalingHttpError ? err.status : undefined;
+        const invalidOneTimeCode = Boolean(joinCode) && httpStatus === 404;
+        setJoinServiceSettingsAvailable(!sessionRef.current && (invalidOneTimeCode || (!joinCode && authErrorSuggestsServiceSettings("signin", err))));
         const reauthenticationAvailable = canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: Boolean(joinCode) });
         setDeviceReauthenticationAvailable(reauthenticationAvailable);
-        setError(joinCode&&httpStatus===404?"操控码无效、已过期或已经使用，请让对方重新生成。":reauthenticationAvailable?"同账号设备连接请求未通过认证，可退出并重新登录后再试。":friendlyError(err));
+        setError(invalidOneTimeCode?"操控码无效、已过期或已经使用，也可能是两端服务地址不一致。请检查服务地址；若无误，请让对方重新生成操控码。":reauthenticationAvailable?"同账号设备连接请求未通过认证，可退出并重新登录后再试。":friendlyError(err));
         disconnect("failed", generation);
       });
     }

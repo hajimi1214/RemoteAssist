@@ -29,7 +29,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const canOfferDeviceReauthentication = () => false;
   const reauthenticateAfterDeviceRejection = async () => false;
   const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
-  const signaling = { connectDevice: () => current().connect(), wsURL: () => "wss://unused.invalid",
+  const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(), wsURL: () => "wss://unused.invalid",
     disconnect: async (sessionId, sessionToken) => {
       current().calls.push("disconnect");
       current().events.push({ action: "http.disconnect", sessionId, sessionToken });
@@ -104,19 +104,23 @@ const server = await createServer({
   }],
 });
 after(async () => { await server.close(); });
-const { ControlComputer, controlEntries } = await server.ssrLoadModule("/src/App.tsx") as {
+const [{ ControlComputer, controlEntries }, { SignalingHttpError }] = await Promise.all([
+  server.ssrLoadModule("/src/App.tsx"),
+  server.ssrLoadModule("/src/signaling.ts"),
+]) as [{
   ControlComputer: (props: Record<string, unknown>) => ElementNode;
   controlEntries: (props: Record<string, unknown>) => ElementNode[];
-};
+}, { SignalingHttpError: new (status: number, message: string) => Error }];
 
-function createHarness() {
+function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {}) {
   const slots: { value?: any; current?: unknown }[] = [];
   const effects: (() => unknown)[] = [];
   let cursor = 0;
   const props = {
     auth: { accessToken: "invalid-test-access" },
     controller: { id: "test-controller" },
-    target: { id: "test-target", note: "", deviceName: "Test device" },
+    target: options.oneTimeCode ? undefined : { id: "test-target", note: "", deviceName: "Test device" },
+    joinCode: options.oneTimeCode ? "31415926" : undefined,
     serviceProfile: "self-hosted",
     serviceVersion: null,
     onBack() { harness.events.push({ action: "navigation.onBack" }); }, onActivity() {}, onRecord() {},
@@ -133,6 +137,7 @@ function createHarness() {
     peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void } | null,
     async connect() {
       this.calls.push("connect");
+      if (options.failure) throw options.failure;
       return { id: testSessionId, controllerToken: testSessionToken };
     },
     useRef(value: unknown) { const index = cursor++; slots[index] ??= { current: value }; return slots[index]; },
@@ -145,6 +150,12 @@ function createHarness() {
     },
     useEffect(effect: () => unknown) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(effect); } },
     render() { cursor = 0; bridge.current = harness; return ControlComputer(props); },
+    async connectAndFail() {
+      this.render();
+      effects[0]!();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return this.render();
+    },
     async connectAndReady() {
       this.render();
       effects[0]!();
@@ -200,6 +211,25 @@ test("authentication rejection keeps manual reconnect without offering service s
   const tree = await harness.close(1008);
   assert.equal(button(tree, "检查服务地址"), undefined);
   assert.ok(button(tree, "重新连接"));
+});
+
+test("one-time-code 404 suggests a service-address mismatch and opens settings", async () => {
+  const harness = createHarness({ oneTimeCode: true, failure: new SignalingHttpError(404, "synthetic missing code") });
+  const tree = await harness.connectAndFail();
+
+  assert.match(text(tree), /两端服务地址不一致/);
+  const settings = button(tree, "检查服务地址");
+  assert.ok(settings, "one-time-code 404 exposes the service settings CTA");
+  settings.props.onClick();
+  assert.equal(harness.calls.at(-1), "settings", "CTA opens the existing service settings flow");
+});
+
+test("one-time-code HTTP 500 does not trigger the service-address CTA", async () => {
+  const harness = createHarness({ oneTimeCode: true, failure: new SignalingHttpError(500, "synthetic server failure") });
+  const tree = await harness.connectAndFail();
+
+  assert.equal(button(tree, "检查服务地址"), undefined);
+  assert.doesNotMatch(text(tree), /两端服务地址不一致/);
 });
 
 test("terminal signaling replaces the stale recovery notice with a fixed session-end notice", async () => {
