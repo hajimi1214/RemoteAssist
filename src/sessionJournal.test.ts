@@ -40,6 +40,18 @@ test("session results distinguish failed connection attempts from interrupted co
   assert.equal(sessionResult(makeSummary("local-failed-001","control","interrupted",null)),"failed");
   assert.equal(sessionResult(makeSummary("local-interrupted-001","control","interrupted",1500)),"interrupted");
 });
+test("a remote session end before connection is recoverable while an established end is completed",()=>{
+  const results:SessionSummary[]=[];
+  const pending=createSessionRecorder("control",s=>results.push(s),()=>1000,()=>"local-remote-end-before-001");
+  pending.finish("Session ended");
+  const connected=createSessionRecorder("control",s=>results.push(s),()=>1000,()=>"local-remote-end-after-001");
+  connected.connected();connected.finish("Session ended");
+
+  assert.equal(results[0].outcome,"interrupted");
+  assert.equal(sessionResult(results[0]),"failed");
+  assert.equal(results[1].outcome,"completed");
+  assert.equal(sessionResult(results[1]),"completed");
+});
 test("session result classification preserves completed, cancelled, and expired outcomes",()=>{
   assert.equal(sessionResult(makeSummary("local-completed-001","control","completed",1500)),"completed");
   assert.equal(sessionResult(makeSummary("local-cancelled-001","share","cancelled",null)),"cancelled");
