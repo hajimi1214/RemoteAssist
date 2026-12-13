@@ -36,7 +36,7 @@ function readyToConnect(item: Device, currentDevice: Device | null) { return can
 function clientCompatibility(item: Device) { return item.current || item.osName !== "Windows" ? "supported" : classifyDirectControlClient(item); }
 function clientUpgradeGuide(item: Device) {
   if (clientCompatibility(item) !== "outdated") return null;
-  return <details className="device-version-guidance" aria-label="电脑端升级方法"><summary>查看升级方法</summary><ol>
+  return <details className="device-upgrade-guide" aria-label="电脑端升级方法"><summary>查看升级方法</summary><ol>
     <li>从服务管理员或你信任的分发渠道取得 Windows 安装包，版本至少为 0.10。</li>
     <li>在被控电脑上手动退出旧版 RemoteAssist，运行安装器，并按 Windows 确认或 UAC 提示完成更新。</li>
     <li>启动新版并登录同一服务和账号，然后刷新设备列表。连接仍需你手动点击“进入桌面”。</li>
