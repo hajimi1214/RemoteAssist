@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "") {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues) {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   foreach ($response in $Responses) { $responseQueue.Enqueue([string]$response) }
@@ -51,6 +51,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
   $output = @()
   $entryArguments = @{ Action = $Action; EnvFile = $envFile; ComposeFile = $composeFile; CommandInvoker = $commandInvoker; InputProvider = $inputProvider }
   if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $entryArguments.HealthCheckUrl = $HealthCheckUrl }
+  if ($null -ne $ClipboardWriter) { $entryArguments.ClipboardWriter = $ClipboardWriter }
   try {
     $output = @(& $entryPoint @entryArguments *>&1)
   } catch {
@@ -61,6 +62,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     Output = $output
     Calls = @(Read-ManageFixtureCalls $callLog)
     RemainingResponses = $responseQueue.Count
+    ClipboardValues = if ($null -ne $ClipboardValues) { @($ClipboardValues.ToArray()) } else { @() }
   }
 }
 
@@ -68,6 +70,46 @@ try {
   New-Item -ItemType Directory -Path $fixtureScripts -Force | Out-Null
   New-Item -ItemType Directory -Path $fixtureDeploy -Force | Out-Null
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $callLog, "Process")
+
+  if ($CopyClientAddressOnly) {
+    $expectedClientAddress = "https://ra.example.test"
+    $clipboardValues = [System.Collections.Generic.List[string]]::new()
+    $clipboardWriter = {
+      param([string]$Value)
+      [void]$clipboardValues.Add($Value)
+    }.GetNewClosure()
+
+    [System.IO.File]::WriteAllText($envFile, "PUBLIC_BASE_URL=$expectedClientAddress/`n", [System.Text.UTF8Encoding]::new($false))
+    $copiedAddress = Invoke-ManageFixture -Responses @("16", "0") -Action "Menu" -ClipboardWriter $clipboardWriter -ClipboardValues $clipboardValues
+    Assert-ManageFixture ($null -eq $copiedAddress.Failure) "CopyClientAddress failed for a valid HTTPS origin: $($copiedAddress.Failure.Exception.Message)"
+    Assert-ManageFixture ($clipboardValues.Count -eq 1 -and $clipboardValues[0] -ceq $expectedClientAddress) "CopyClientAddress did not write exactly the validated root origin to the clipboard (observed $($clipboardValues.Count) write(s): $($clipboardValues -join ','))."
+    $copiedText = [string]::Join("`n", [string[]]@($copiedAddress.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($copiedText.Contains("Client HTTPS address copied to clipboard.")) "A successful copy did not show its fixed confirmation."
+    Assert-ManageFixture ($copiedAddress.Calls.Count -eq 0 -and $copiedAddress.RemainingResponses -eq 0) "The copy action invoked a deployment command or did not return to the menu."
+    Assert-ManageFixture ([regex]::Matches($copiedText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "The management menu did not remain usable after copying the address."
+    Write-Host "PASS valid HTTPS address copies only the root origin and returns to the menu without deployment commands"
+
+    foreach ($invalidAddress in @("http://ra.example.test", "https://ra.example.test/path")) {
+      $clipboardValues.Clear()
+      [System.IO.File]::WriteAllText($envFile, "PUBLIC_BASE_URL=$invalidAddress`n", [System.Text.UTF8Encoding]::new($false))
+      $rejectedAddress = Invoke-ManageFixture -Responses @("16", "0") -Action "Menu" -ClipboardWriter $clipboardWriter -ClipboardValues $clipboardValues
+      $rejectedText = [string]::Join("`n", [string[]]@($rejectedAddress.Output | ForEach-Object { [string]$_ }))
+      Assert-ManageFixture ($null -eq $rejectedAddress.Failure) "An invalid address did not return to the menu: $($rejectedAddress.Failure.Exception.Message)"
+      Assert-ManageFixture ($rejectedAddress.ClipboardValues.Count -eq 0) "An invalid address changed the clipboard."
+      Assert-ManageFixture ($rejectedText.Contains("Client address could not be copied.")) "An invalid address did not show the fixed copy failure."
+      Assert-ManageFixture (!$rejectedText.Contains($invalidAddress)) "An invalid address was exposed in the failure output."
+      Assert-ManageFixture ($rejectedAddress.Calls.Count -eq 0 -and $rejectedAddress.RemainingResponses -eq 0) "An invalid copy invoked a deployment command or failed to return to the menu."
+    }
+
+    Remove-Item -LiteralPath $envFile -Force
+    $missingAddress = Invoke-ManageFixture -Responses @("16", "0") -Action "Menu" -ClipboardWriter $clipboardWriter -ClipboardValues $clipboardValues
+    $missingText = [string]::Join("`n", [string[]]@($missingAddress.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($null -eq $missingAddress.Failure -and $missingAddress.ClipboardValues.Count -eq 0) "A missing address did not fail closed and preserve the clipboard."
+    Assert-ManageFixture ($missingText.Contains("Client address could not be copied.") -and $missingAddress.RemainingResponses -eq 0) "A missing address did not show fixed guidance and return to the menu."
+    Assert-ManageFixture ($missingAddress.Calls.Count -eq 0) "A missing address invoked a deployment command."
+    Write-Host "PASS missing and invalid HTTPS addresses leave the clipboard unchanged and return to the menu"
+    return
+  }
 
   if ($DiagnoseOnly) {
     $healthCheckUrl = "https://ra.example.test/healthz"

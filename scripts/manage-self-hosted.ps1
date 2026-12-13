@@ -1,12 +1,13 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "ClientAddress")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "ClientAddress", "CopyClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$HealthCheckUrl = "",
   [scriptblock]$CommandInvoker,
-  [scriptblock]$InputProvider
+  [scriptblock]$InputProvider,
+  [scriptblock]$ClipboardWriter
 )
 
 $ErrorActionPreference = "Stop"
@@ -273,6 +274,12 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Write-Host "Health check: $clientOrigin/healthz"
       Write-Host "Enter the same address on both clients. Reachability and certificate trust have not been verified."
     }
+    "CopyClientAddress" {
+      $clientOrigin = Get-ManageClientAddress
+      if ($null -ne $ClipboardWriter) { & $ClipboardWriter $clientOrigin }
+      else { Set-Clipboard -Value $clientOrigin -ErrorAction Stop }
+      Write-Host "Client HTTPS address copied to clipboard. Paste this address into RemoteAssist."
+    }
     "Restore" {
       $inputFile = Read-ManageInput "Backup archive path (press Enter to use the latest archive under .local)"
       Write-Host "Restore writes into an empty, dedicated RemoteAssist database. Review the selected environment and Compose target; stop signaling before restoring into the active DATABASE_URL database. Existing data is not dropped, but the target must be empty. A matching SHA-256 sidecar is required. Restore only archives from a trusted source; the sidecar detects changes but does not prove who created the archive."
@@ -344,6 +351,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       Write-Host "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
     } elseif ($SelectedAction -ceq "ClientAddress") {
       Write-Host "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."
+    } elseif ($SelectedAction -ceq "CopyClientAddress") {
+      Write-Host "Client address could not be copied. Check the selected environment file, PUBLIC_BASE_URL, and clipboard availability."
     } else {
       Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
     }
@@ -377,6 +386,7 @@ while ($true) {
   Write-Host "13. Show container resource snapshot (read-only)"
   Write-Host "14. Diagnose deployment (read-only status + logs)"
   Write-Host "15. Show the client HTTPS address (read-only)"
+  Write-Host "16. Copy the client HTTPS address"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -395,7 +405,8 @@ while ($true) {
     "13" { Invoke-ManageMenuAction "Resources" }
     "14" { Invoke-ManageMenuAction "Diagnose" }
     "15" { Invoke-ManageMenuAction "ClientAddress" }
+    "16" { Invoke-ManageMenuAction "CopyClientAddress" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 15." }
+    default { Write-Host "Choose a number from 0 through 16." }
   }
 }

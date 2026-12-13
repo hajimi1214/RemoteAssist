@@ -153,6 +153,23 @@ function Show-KitClientAddress {
   }
 }
 
+function Copy-KitClientAddress {
+  $managePath = Join-Path $kitRoot "scripts\manage-self-hosted.ps1"
+  try {
+    if (!(Test-Path -LiteralPath $managePath -PathType Leaf)) {
+      throw "The self-hosted management entry is missing."
+    }
+
+    if ($null -ne $ManageInvoker) {
+      & $ManageInvoker $managePath "CopyClientAddress"
+    } else {
+      & $managePath -Action CopyClientAddress
+    }
+  } catch {
+    Write-Host "Client address could not be copied. Check the selected environment file, PUBLIC_BASE_URL, and clipboard availability."
+  }
+}
+
 function Start-KitPortableClient {
   $portablePath = Join-Path $clientDirectory "remoteassist.exe"
   $validation = Get-KitArtifactValidation $portablePath
@@ -199,11 +216,14 @@ function Invoke-KitMenuChoice([string]$Selection) {
     "4" { [void](Test-KitPackage) }
     "5" { Show-KitClientAddress }
     "6" {
+      Copy-KitClientAddress
+    }
+    "7" {
       Start-KitInstaller
       Write-Host "The selected Windows installer was started."
     }
     "0" { return $false }
-    default { Write-Host "Choose 0, 1, 2, 3, 4, 5, or 6." }
+    default { Write-Host "Choose 0, 1, 2, 3, 4, 5, 6, or 7." }
   }
   return $true
 }
@@ -226,7 +246,8 @@ switch ($Action) {
       Write-Host "3. Read the first-run guide"
       Write-Host "4. Check package files and client hashes (read-only)"
       Write-Host "5. Show the configured client HTTPS address (read-only)"
-      Write-Host "6. Install the Windows client (interactive; select this option to open the installer)"
+      Write-Host "6. Copy the configured client HTTPS address to the clipboard"
+      Write-Host "7. Install the Windows client (interactive; select this option to open the installer)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$ClientAddressOnly)
+param([switch]$ClientAddressOnly, [switch]$ClientAddressCopyOnly)
 
 $ErrorActionPreference = "Stop"
 $sourceRoot = Split-Path -Parent $PSScriptRoot
@@ -42,7 +42,7 @@ try {
     throw "The actual starter or self-hosted management entry is missing."
   }
 
-  if ($ClientAddressOnly) {
+  if ($ClientAddressOnly -or $ClientAddressCopyOnly) {
     New-Item -ItemType Directory -Path $kitScripts -Force | Out-Null
     Copy-Item -LiteralPath $sourceEntry -Destination (Join-Path $kitScripts "start-windows-kit.ps1") -Force
     Copy-Item -LiteralPath $sourceManage -Destination (Join-Path $kitScripts "manage-self-hosted.ps1") -Force
@@ -54,16 +54,21 @@ try {
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$EntryScript,
-  [Parameter(Mandatory = $true)][string]$ManageScript
+  [Parameter(Mandatory = $true)][string]$ManageScript,
+  [switch]$CopyAddress,
+  [switch]$InstallerRoute,
+  [string]$ExpectedInstallerPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 $kitRoot = Split-Path -Parent (Split-Path -Parent $EntryScript)
 $expectedManagePath = [System.IO.Path]::GetFullPath((Join-Path $kitRoot "scripts\manage-self-hosted.ps1"))
 $choices = [System.Collections.Generic.Queue[string]]::new()
-$choices.Enqueue("5")
+$menuOption = if ($InstallerRoute) { "7" } elseif ($CopyAddress) { "6" } else { "5" }
+$expectedAction = if ($CopyAddress) { "CopyClientAddress" } else { "ClientAddress" }
+$choices.Enqueue($menuOption)
 $choices.Enqueue("0")
-$state = @{ ManageCalls = 0; ManagePath = ""; ManageAction = "" }
+$state = @{ ManageCalls = 0; ManagePath = ""; ManageAction = ""; ClipboardCalls = 0; ClipboardValue = ""; InstallerCalls = 0; InstallerPath = "" }
 $inputProvider = {
   if ($choices.Count -eq 0) { throw "First-use menu requested an unexpected extra selection." }
   return $choices.Dequeue()
@@ -76,14 +81,37 @@ $manageInvoker = {
   if (![string]::Equals($state.ManagePath, $expectedManagePath, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Starter invoked an unexpected management script path."
   }
-  if ($Action -cne "ClientAddress") { throw "Starter did not request the ClientAddress action." }
-  & $ManageScript -Action $Action
+  if ($Action -cne $expectedAction) { throw "Starter requested an unexpected client-address action." }
+  if ($CopyAddress) {
+    $clipboardWriter = {
+      param([string]$Value)
+      $state.ClipboardCalls++
+      $state.ClipboardValue = $Value
+    }.GetNewClosure()
+    & $ManageScript -Action $Action -ClipboardWriter $clipboardWriter
+  } else {
+    & $ManageScript -Action $Action
+  }
+}.GetNewClosure()
+$installerLauncher = {
+  param([string]$Path)
+  $state.InstallerCalls++
+  $state.InstallerPath = [System.IO.Path]::GetFullPath($Path)
 }.GetNewClosure()
 
-& $EntryScript -Action Menu -InputProvider $inputProvider -ManageInvoker $manageInvoker
-if ($state.ManageCalls -ne 1) { throw "First-use menu did not invoke ClientAddress exactly once." }
-if ($choices.Count -ne 0) { throw "First-use menu did not consume the 5 then 0 selection sequence." }
-Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once with ClientAddress; first-use 5,0 choices were consumed."
+& $EntryScript -Action Menu -InputProvider $inputProvider -ManageInvoker $manageInvoker -InstallerLauncher $installerLauncher
+if ($InstallerRoute) {
+  if ($state.InstallerCalls -ne 1) { throw "First-use option 7 did not invoke the installer mock exactly once." }
+  if (![string]::Equals($state.InstallerPath, [System.IO.Path]::GetFullPath($ExpectedInstallerPath), [System.StringComparison]::OrdinalIgnoreCase)) { throw "First-use option 7 selected an unexpected installer path." }
+  if ($state.ManageCalls -ne 0) { throw "First-use option 7 unexpectedly invoked management." }
+  if ($choices.Count -ne 0) { throw "First-use menu did not consume option 7 then exit." }
+  Write-Output "INSTALL-ROUTE-TEST: option 7 invoked the checksum-verified installer mock once; no installer process launched."
+  return
+}
+if ($state.ManageCalls -ne 1) { throw "First-use menu did not invoke the selected client-address action exactly once." }
+if ($choices.Count -ne 0) { throw "First-use menu did not consume the selected action and exit sequence." }
+if ($CopyAddress -and $state.ClipboardCalls -gt 1) { throw "Copy action wrote the clipboard more than once." }
+Write-Output ("CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked {0}; clipboard calls={1}; value={2}." -f $expectedAction, $state.ClipboardCalls, $state.ClipboardValue)
 '@
     Write-SyntheticFile $harness $harnessText
 
@@ -94,13 +122,27 @@ Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once wit
 
     $entryScript = Join-Path $kitScripts "start-windows-kit.ps1"
     $manageScript = Join-Path $kitScripts "manage-self-hosted.ps1"
+    $kitClient = Join-Path $kitRoot "client"
+    New-Item -ItemType Directory -Path $kitClient -Force | Out-Null
+    $installerPath = Join-Path $kitClient "RemoteAssist_0.15.1-alpha_x64-setup.exe"
+    [System.IO.File]::WriteAllBytes($installerPath, [byte[]](1, 2, 3, 4, 5))
+    $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$installerPath.sha256", "$installerHash  $(Split-Path -Leaf $installerPath)", [System.Text.Encoding]::ASCII)
     $validEnv = "PUBLIC_BASE_URL=$expectedClientAddress`r`n"
     $invalidOrigin = "http://remoteassist-invalid.synthetic.invalid"
-    $cases = @(
-      @{ Name = "valid HTTPS origin"; EnvContents = $validEnv; ExpectedOutput = "Client HTTPS address: $expectedClientAddress"; ForbiddenOutput = "" },
-      @{ Name = "missing environment file"; EnvContents = $null; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ForbiddenOutput = "" },
-      @{ Name = "invalid non-HTTPS origin"; EnvContents = "PUBLIC_BASE_URL=$invalidOrigin`r`n"; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ForbiddenOutput = $invalidOrigin }
-    )
+    $cases = if ($ClientAddressCopyOnly) {
+      @(
+        @{ Name = "valid HTTPS origin"; EnvContents = $validEnv; ExpectedOutput = "Client HTTPS address copied to clipboard."; ExpectedClipboard = $expectedClientAddress; ForbiddenOutput = "" },
+        @{ Name = "missing environment file"; EnvContents = $null; ExpectedOutput = "Client address could not be copied."; ExpectedClipboard = ""; ForbiddenOutput = "" },
+        @{ Name = "invalid non-HTTPS origin"; EnvContents = "PUBLIC_BASE_URL=$invalidOrigin`r`n"; ExpectedOutput = "Client address could not be copied."; ExpectedClipboard = ""; ForbiddenOutput = $invalidOrigin }
+      )
+    } else {
+      @(
+        @{ Name = "valid HTTPS origin"; EnvContents = $validEnv; ExpectedOutput = "Client HTTPS address: $expectedClientAddress"; ExpectedClipboard = ""; ForbiddenOutput = "" },
+        @{ Name = "missing environment file"; EnvContents = $null; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ExpectedClipboard = ""; ForbiddenOutput = "" },
+        @{ Name = "invalid non-HTTPS origin"; EnvContents = "PUBLIC_BASE_URL=$invalidOrigin`r`n"; ExpectedOutput = "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."; ExpectedClipboard = ""; ForbiddenOutput = $invalidOrigin }
+      )
+    }
 
     foreach ($case in $cases) {
       if (Test-Path -LiteralPath $syntheticEnv) { Remove-Item -LiteralPath $syntheticEnv -Force }
@@ -109,6 +151,7 @@ Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once wit
       $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
       $startInfo.FileName = $windowsPowerShell
       $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$harness`" -EntryScript `"$entryScript`" -ManageScript `"$manageScript`""
+      if ($ClientAddressCopyOnly) { $startInfo.Arguments += " -CopyAddress" }
       $startInfo.UseShellExecute = $false
       $startInfo.CreateNoWindow = $true
       $startInfo.RedirectStandardOutput = $true
@@ -127,7 +170,10 @@ Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once wit
       $combinedOutput = $stdout + $stderr
 
       Assert-True ($process.ExitCode -eq 0) ("{0} completes through the real starter and management scripts (exit {1})" -f $case.Name, $process.ExitCode)
-      Assert-True ($stdout.Contains("CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once with ClientAddress; first-use 5,0 choices were consumed.")) ("{0} routes option 5 to ClientAddress and returns to the usable first-use menu" -f $case.Name)
+      $expectedAction = if ($ClientAddressCopyOnly) { "CopyClientAddress" } else { "ClientAddress" }
+      $expectedOption = if ($ClientAddressCopyOnly) { "6" } else { "5" }
+      $expectedFlowMarker = "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked $expectedAction; clipboard calls=$(if($case.ExpectedClipboard){'1'}else{'0'}); value=$($case.ExpectedClipboard)."
+      Assert-True ($stdout.Contains($expectedFlowMarker)) ("{0} routes option {1} to {2}, verifies clipboard output, and returns to the first-use menu" -f $case.Name, $expectedOption, $expectedAction)
       Assert-True ($combinedOutput.Contains($case.ExpectedOutput)) ("{0} displays the expected address result or safe configuration error" -f $case.Name)
       if ($case.Name -ne "valid HTTPS origin") {
         Assert-True (!$combinedOutput.Contains("ERROR:")) ("{0} reports failure without exposing exception details" -f $case.Name)
@@ -135,16 +181,40 @@ Write-Output "CLIENT-ADDRESS-FLOW-TEST: actual management entry invoked once wit
       if (![string]::IsNullOrEmpty($case.ForbiddenOutput)) {
         Assert-True (!$combinedOutput.Contains($case.ForbiddenOutput)) ("{0} does not reveal the rejected address" -f $case.Name)
       }
-      if ($case.Name -eq "valid HTTPS origin") {
+      if (!$ClientAddressCopyOnly -and $case.Name -eq "valid HTTPS origin") {
         Assert-True ($stdout.Contains("Health check: $expectedClientAddress/healthz")) "valid HTTPS origin displays its health endpoint"
         Assert-True (!$combinedOutput.Contains("TURN_SECRET=")) "valid HTTPS origin output does not expose environment values"
         Assert-True (!$stdout.Contains("Environment:")) "valid HTTPS origin action does not enter the self-hosted submenu"
       }
     }
 
-    Write-Host "Windows starter ClientAddress synthetic assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
+    if ($ClientAddressCopyOnly) {
+      $installInfo = [System.Diagnostics.ProcessStartInfo]::new()
+      $installInfo.FileName = $windowsPowerShell
+      $installInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$harness`" -EntryScript `"$entryScript`" -ManageScript `"$manageScript`" -InstallerRoute -ExpectedInstallerPath `"$installerPath`""
+      $installInfo.UseShellExecute = $false
+      $installInfo.CreateNoWindow = $true
+      $installInfo.RedirectStandardOutput = $true
+      $installInfo.RedirectStandardError = $true
+      $installProcess = [System.Diagnostics.Process]::new()
+      $installProcess.StartInfo = $installInfo
+      if (!$installProcess.Start()) { throw "Could not start the synthetic option-7 installer-route child process." }
+      $installStdoutTask = $installProcess.StandardOutput.ReadToEndAsync()
+      $installStderrTask = $installProcess.StandardError.ReadToEndAsync()
+      if (!$installProcess.WaitForExit(20000)) {
+        try { $installProcess.Kill() } catch { }
+        throw "Synthetic option-7 installer route timed out."
+      }
+      $installStdout = $installStdoutTask.Result
+      $installStderr = $installStderrTask.Result
+      Assert-True ($installProcess.ExitCode -eq 0) ("option 7 route completes through the real starter and checksum validation (exit {0})" -f $installProcess.ExitCode)
+      Assert-True ($installStdout.Contains("INSTALL-ROUTE-TEST: option 7 invoked the checksum-verified installer mock once; no installer process launched.")) "option 7 retains the explicit installer route and does not launch a real installer"
+      Assert-True ($installStdout.Contains("The selected Windows installer was started.")) "option 7 reports the mocked installer action"
+    }
+
+    Write-Host "Windows starter client-address synthetic assertions passed: $assertionCount; failed: $($failedAssertions.Count)"
     if ($failedAssertions.Count -gt 0) {
-      throw ("Windows starter ClientAddress fixture found {0} failed assertion(s): {1}" -f $failedAssertions.Count, ($failedAssertions -join "; "))
+      throw ("Windows starter client-address fixture found {0} failed assertion(s): {1}" -f $failedAssertions.Count, ($failedAssertions -join "; "))
     }
     return
   }
