@@ -19,6 +19,18 @@ test("unconnected attempts and failed connected sessions remain distinct",()=>{
   assert.equal(results[0].outcome,"cancelled");assert.equal(results[1].outcome,"interrupted");
   assert.equal(sessionOutcome("Disconnected",true),"interrupted");assert.equal(sessionOutcome("Session expired",true),"expired");
 });
+test("a rejected assistance attempt is recorded as failed before connection and interrupted after connection",()=>{
+  const results:SessionSummary[]=[];
+  const rejected=createSessionRecorder("share",s=>results.push(s),()=>1000,()=>"local-rejected-before-001");
+  rejected.finish("Rejected");
+  const ended=createSessionRecorder("share",s=>results.push(s),()=>1000,()=>"local-rejected-after-001");
+  ended.connected();ended.finish("Rejected");
+
+  assert.equal(results[0].outcome,"interrupted");
+  assert.equal(sessionResult(results[0]),"failed");
+  assert.equal(results[1].outcome,"interrupted");
+  assert.equal(sessionResult(results[1]),"interrupted");
+});
 test("connected assistance interrupted by signaling shutdown is not marked completed",()=>{
   assert.equal(sessionOutcome("Signaling service unavailable",true),"interrupted");
   assert.equal(sessionOutcome("Service unavailable",true),"interrupted");
