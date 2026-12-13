@@ -1,5 +1,12 @@
 # Verification Matrix
 
+## 2026-12-13 Windows first-use ZIP refresh
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Reassemble the Windows first-use kit with the validated client-address menu | **AUTOMATED — ZIP sidecar and extracted `start-windows-kit.ps1 -Action Check` PASS** | `RemoteAssist-Start-Windows-x64.zip` is 6,240,915 bytes, SHA-256 `83a8d528c17568ea20a5dd2bd342b29a8d6ca4c3d24d644df9a9a86fd416fad0`. It combines client binaries built from `a1d46a7bdae3b4c43c468f81e649aa04f4d22605` with starter scripts and guide from `06785ac8153ef35cce39189cab73ac39e489ce0a`. Menu option 6 copies the validated HTTPS service root; option 7 opens the installer after checksum validation. The client and installer are unsigned. This package predates the subsequent signed-in service-switch continuation source change; no application or service was launched. |
+| Return to Remote Assist sign-in after changing service from the signed-in assistance page | **AUTOMATED — `src/serviceSwitchNoticeLoginCta.test.ts` 8/8 PASS; TypeScript `--noEmit` PASS; source `c9026f5`** | The settings entry records the Remote Assist continuation reason; after an actual address change, the guest page shows “登录当前服务.” Closing settings without changing the address leaves no switch notice. The action only requests Remote Assist sign-in and neither restores/submits a prior assist code nor connects automatically. Browser interaction, app reload UI and live service switching remain **NOT VERIFIED**. |
+
 ## 2026-12-12 Windows first-use kit
 
 | Area | Status | Evidence and limits |
