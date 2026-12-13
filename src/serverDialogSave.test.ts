@@ -67,6 +67,7 @@ function createHarness(onSave: (url: string) => Promise<void>) {
   let cursor = 0;
   let healthChecks = 0;
   let closeCalls = 0;
+  const healthSuccesses: Array<{ address: string; elapsedMs?: number; checkedAt: number }> = [];
   const props = {
     signaling: {
       serviceURL: () => "https://old-service.example.test",
@@ -74,10 +75,12 @@ function createHarness(onSave: (url: string) => Promise<void>) {
     },
     onSave,
     onClose() { closeCalls++; },
+    onHealthCheckSuccess(result: { address: string; elapsedMs?: number; checkedAt: number }) { healthSuccesses.push(result); },
   };
   const harness = {
     get healthChecks() { return healthChecks; },
     get closeCalls() { return closeCalls; },
+    healthSuccesses,
     useEffect(_effect: () => unknown) { cursor++; },
     useRef(value: unknown) {
       const index = cursor++;
@@ -289,4 +292,28 @@ test("a fresh health check of the current service can return without saving", as
   assert.equal(harness.healthChecks, 1);
   assert.equal(harness.closeCalls, 1, "the return action closes the settings dialog once");
   assert.equal(saveCalls, 0, "the current service is not saved or switched");
+  assert.equal(harness.healthSuccesses.length, 1, "the explicitly selected current-service return reports its checked health result once");
+  assert.equal(harness.healthSuccesses[0]!.address, "https://old-service.example.test");
+  assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
+  assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
+});
+
+test("closing settings after a successful current-service test does not report a confirmed return", async () => {
+  const harness = createHarness(async () => {});
+  let root = harness.render();
+  const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
+  assert.ok(testButton);
+  testButton.props.onClick();
+  await Promise.resolve();
+  await Promise.resolve();
+  root = harness.render();
+
+  const modal = harness.renderModal(root);
+  const closeButton = elements(modal).find(element => element.type === "button" && element.props["aria-label"] === "关闭弹窗");
+  assert.ok(closeButton);
+  closeButton.props.onClick();
+
+  assert.equal(harness.healthChecks, 1);
+  assert.equal(harness.closeCalls, 1, "ordinary dialog dismissal still closes settings");
+  assert.equal(harness.healthSuccesses.length, 0, "only the explicit use-current-service action reports the successful check");
 });

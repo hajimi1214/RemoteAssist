@@ -23,7 +23,7 @@ const server = await createServer({
         const current = () => globalThis[Symbol.for("remoteassist.guestHealthCancellation.test")].current;
         export const useState = value => current().useState(value);
         export const useRef = value => current().useRef(value);
-        export const useEffect = () => current().useEffect();`;
+        export const useEffect = effect => current().useEffect(effect);`;
       if (id === "\0guest-health-jsx") return `
         const element = (type, props) => ({ type, props: props ?? {} });
         export const jsx = element; export const jsxs = element; export const jsxDEV = element;
@@ -62,6 +62,14 @@ function createHarness() {
   const requests: Request[] = [];
   let settingsOpens = 0;
   let cursor = 0;
+  const pendingEffects: Array<() => unknown> = [];
+  let confirmedResult: { address: string; elapsedMs?: number; checkedAt: number } | null = null;
+  const signaling = {
+    serviceURL: () => address,
+    testServerHealth: (_url: string, signal: AbortSignal) => new Promise<number>((resolve, reject) => {
+      requests.push({ signal, resolve, reject });
+    }),
+  };
   const harness = {
     requests,
     get settingsOpens() { return settingsOpens; },
@@ -75,17 +83,20 @@ function createHarness() {
       slots[index] ??= { current: value };
       return slots[index];
     },
-    useEffect() { cursor++; },
+    useEffect(effect: () => unknown) { cursor++; pendingEffects.push(effect); },
     render(): ElementNode {
       cursor = 0;
+      pendingEffects.length = 0;
       bridge.current = harness;
       return GuestServiceHealthCheck({ address, signaling: {
-        serviceURL: () => address,
-        testServerHealth: (_url: string, signal: AbortSignal) => new Promise<number>((resolve, reject) => {
-          requests.push({ signal, resolve, reject });
-        }),
-      }, onOpenServiceSettings: () => { settingsOpens++; } });
+        ...signaling,
+      }, confirmedResult, onOpenServiceSettings: () => { settingsOpens++; } });
     },
+    confirmCurrentService(result: { address: string; elapsedMs?: number; checkedAt: number }) { confirmedResult = result; },
+    setOldError() {
+      slots[0] = { value: { address, value: { kind: "error", address, message: "当前服务暂时不可用，请检查服务地址后重试。" }, checkedAt: Date.now() } };
+    },
+    applyConfirmationEffect() { pendingEffects[1]?.(); },
     status(tree: ElementNode) {
       const node = elements(tree).find(item => item.type === GuestServiceHealthResultStatus);
       assert.ok(node);
@@ -95,6 +106,23 @@ function createHarness() {
   return harness;
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("a confirmed current-service health result replaces a stale guest error without another request", () => {
+  const harness = createHarness();
+  harness.setOldError();
+  const stale = harness.render();
+  assert.match(harness.status(stale), /当前服务暂时不可用/);
+  assert.equal(harness.requests.length, 0);
+
+  harness.confirmCurrentService({ address: "https://guest.example.test", elapsedMs: 12, checkedAt: Date.now() });
+  harness.render();
+  harness.applyConfirmationEffect();
+  const refreshed = harness.render();
+
+  assert.match(harness.status(refreshed), /健康检查通过/);
+  assert.doesNotMatch(harness.status(refreshed), /当前服务暂时不可用/);
+  assert.equal(harness.requests.length, 0, "returning the already-tested result does not issue another health request");
+});
 
 test("an anonymous health error opens existing service settings without retrying or logging in", async () => {
   const harness = createHarness();

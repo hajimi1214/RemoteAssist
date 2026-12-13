@@ -8,6 +8,7 @@ import { normalizeAssistCodePaste } from "./assistCodeInput";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 import { GuestServiceHealthCheck } from "./MobileHome";
+import type { GuestServiceHealthConfirmation } from "./MobileHome";
 import { readServiceAddress, serviceProfileLabel } from "./serviceProfile";
 import { copyServiceAddress } from "./serviceAddressClipboard";
 import { codeAssistHostRecoveryNotice } from "./assistCodeHostStatus";
@@ -35,12 +36,13 @@ export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAs
   </section>;
 }
 
-export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, confirmedHealthResult, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult | null;
   device: Device | null;
   signaling: SignalingClient;
   onLogin: () => void;
   onOpenServiceSettings: () => void;
+  confirmedHealthResult?: GuestServiceHealthConfirmation | null;
   onJoin: (code: string) => void;
   onActivity: (owner: symbol, active: boolean) => void;
   onHostActive: (owner: symbol, active: boolean) => void;
@@ -49,13 +51,13 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
 }) {
   if (!auth || !device) {
     const { address } = readServiceAddress(signaling);
-    return <RemoteAssistGuest address={address || null} signaling={signaling} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
+    return <RemoteAssistGuest address={address || null} signaling={signaling} confirmedHealthResult={confirmedHealthResult} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
   }
   return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
-function RemoteAssistGuest({ address, signaling, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; onLogin: () => void; onOpenServiceSettings: () => void }) {
-  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling} showTarget={false} onOpenServiceSettings={onOpenServiceSettings}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
+function RemoteAssistGuest({ address, signaling, confirmedHealthResult, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; confirmedHealthResult?: GuestServiceHealthConfirmation | null; onLogin: () => void; onOpenServiceSettings: () => void }) {
+  return <section className="remote-assist-page"><div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div><RemoteAssistServiceSummary signaling={signaling} onOpenServiceSettings={onOpenServiceSettings}/><GuestServiceHealthCheck address={address} signaling={signaling} confirmedResult={confirmedHealthResult} showTarget={false} onOpenServiceSettings={onOpenServiceSettings}/><article className="assist-auth-card"><span className="workflow-icon"><Icon name="devices"/></span><div><h3>登录后开始远程协助</h3><p>两端登录到同一个信令服务即可使用不同账号。自己的多台设备请到“我的设备”连接。</p></div><button className="primary-action" onClick={onLogin}>登录或注册<Icon name="arrow"/></button></article></section>;
 }
 
 export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings, showProfileSummary = true, showSettingsAction = true }: { signaling: SignalingClient; onOpenServiceSettings: () => void; showProfileSummary?: boolean; showSettingsAction?: boolean }) {
