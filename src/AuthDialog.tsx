@@ -11,11 +11,12 @@ import { getAuthServiceTarget } from "./authServiceTarget";
 import { createAuthDialogDraft, restoreAuthDialogDraft } from "./authDialogDraft";
 import type { AuthDialogDraft } from "./authDialogDraft";
 
-export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, onClose, onOpenServiceSettings, initialDraft, purpose }: {
+export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, onClose, onOpenServiceSettings, initialDraft, initialRemember, purpose }: {
   onClose: () => void; purpose: string; mode: "signin" | "register"; error: string; onError: (message: string) => void;
   onMode: (mode: "signin" | "register") => void;
-  onOpenServiceSettings: (draft: AuthDialogDraft) => void;
+  onOpenServiceSettings: (draft: AuthDialogDraft, remember: boolean) => void;
   initialDraft?: AuthDialogDraft | null;
+  initialRemember?: boolean;
   onAuth: (result: AuthResult, remember: boolean) => Promise<void>; signaling: SignalingClient;
 }) {
   const [busy, setBusy] = useState(false);
@@ -26,7 +27,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   useEffect(() => { active.current = true; return () => { active.current = false; request.current?.abort(); }; }, []);
   function dismiss() { active.current = false; request.current?.abort(); onClose(); }
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(secureCredentialStorage);
+  const [remember, setRemember] = useState(secureCredentialStorage && initialRemember !== false);
   const restoredDraft = restoreAuthDialogDraft(initialDraft);
   const [registerStep, setRegisterStep] = useState<0 | 1>(restoredDraft.registerStep);
   const [focusField, setFocusField] = useState<AuthField | null>(null);
@@ -35,7 +36,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   const formRef = useRef<HTMLFormElement>(null);
   const serviceTarget = getAuthServiceTarget(signaling);
   function openServiceSettings() {
-    onOpenServiceSettings(createAuthDialogDraft(form, registerStep));
+    onOpenServiceSettings(createAuthDialogDraft(form, registerStep), remember);
   }
   useEffect(() => {
     if (focusField) { formRef.current?.querySelector<HTMLInputElement>(`[name="${focusField}"]`)?.focus(); setFocusField(null); }

@@ -21,19 +21,14 @@ const stubs = new Map<string, string>([
   ["react/jsx-dev-runtime", `const element = (type, props, key) => ({ type, props: props ?? {}, key });
     export const Fragment = Symbol.for("auth-dialog-test.fragment");
     export const jsxDEV = element;`],
-  ["./platform", "export const secureCredentialStorage = false;"],
+  ["./platform", "export const secureCredentialStorage = true;"],
   ["./ui", "export const BrandMark = () => null; export const ButtonSpinner = () => null; export const Icon = () => null; export const StatusMessage = () => null;"],
   ["./workspaceChrome", "export const ModalFrame = () => null;"],
   ["./authErrorMessage", `export const authDialogErrorMessage = (_mode, error) => String(error?.message ?? error);
     export const authErrorSuggestsServiceSettings = () => false;`],
-  ["./forms", "export const FloatingField = () => null; export const PasswordStrength = () => null; export const PasswordVisibility = () => null;"],
+  ["./forms", "export const FloatingField = props => ({ type: 'input', props }); export const PasswordStrength = () => null; export const PasswordVisibility = () => null;"],
   ["./formRules", "export const validateAuth = () => ({}); export const validateAuthField = () => null;"],
   ["./authServiceTarget", `export const getAuthServiceTarget = () => ({ origin: "https://unused.invalid", label: "测试服务" });`],
-  ["./authDialogDraft", `export const createAuthDialogDraft = value => value;
-    export const restoreAuthDialogDraft = draft => ({
-      form: { login: draft?.login ?? "", username: draft?.username ?? "", email: draft?.email ?? "", password: "", confirm: "" },
-      registerStep: draft?.registerStep === 1 ? 1 : 0
-    });`],
 ]);
 
 const server = await createServer({
@@ -72,7 +67,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-function createHarness() {
+function createHarness(initialDraft: Record<string, unknown> | null = null, initialRemember?: boolean) {
   const slots: { value?: unknown; current?: unknown }[] = [];
   let cursor = 0;
   let error = "";
@@ -80,11 +75,14 @@ function createHarness() {
   const requests: { signal: AbortSignal; response: Deferred<Record<string, unknown>> }[] = [];
   const logouts: string[] = [];
   const authResults: Record<string, unknown>[] = [];
+  const serviceSettingsDrafts: Record<string, unknown>[] = [];
   const persistence = deferred<void>();
   const authStarted = deferred<void>();
 
   const props = {
     mode: "signin" as const,
+    initialDraft,
+    initialRemember,
     purpose: "合成登录测试",
     signaling: {
       login: (_login: string, _password: string, signal: AbortSignal) => {
@@ -102,13 +100,14 @@ function createHarness() {
       await persistence.promise;
     },
     onClose() {},
-    onOpenServiceSettings() {},
+    onOpenServiceSettings(draft: Record<string, unknown>, remember: boolean) { serviceSettingsDrafts.push({ draft, remember }); },
   };
 
   const harness = {
     requests,
     logouts,
     authResults,
+    serviceSettingsDrafts,
     errorCalls,
     authStarted,
     persistence,
@@ -248,4 +247,38 @@ test("the request cannot be cancelled after credential persistence starts", asyn
   harness.persistence.resolve();
   await flush();
   assert.equal(findForm(harness.render()).props["aria-busy"], false);
+});
+
+test("returning from service settings preserves the login name but clears password and remember choice", () => {
+  const original = createHarness();
+  let tree = original.render();
+  const login = elements(tree).find(element => element.props.name === "login");
+  const password = elements(tree).find(element => element.props.name === "password");
+  const remember = elements(tree).find(element => element.type === "input" && element.props.type === "checkbox");
+  assert.ok(login && password && remember, "sign-in fields and remember choice are rendered");
+  login.props.onChange({ target: { value: "operator@example.test" } });
+  password.props.onChange({ target: { value: "synthetic-password" } });
+  remember.props.onChange({ target: { checked: false } });
+  tree = original.render();
+  const settingsButton = elements(tree).find(element => element.type === "button" && textContent(element.props.children) === "修改服务地址");
+  assert.ok(settingsButton, "the user can open service settings from sign-in");
+  settingsButton.props.onClick();
+
+  assert.equal(original.serviceSettingsDrafts.length, 1);
+  const { draft, remember: rememberChoice } = original.serviceSettingsDrafts[0] as {
+    draft: Record<string, unknown>; remember: boolean;
+  };
+  assert.deepEqual(draft, { login: "operator@example.test", username: "", email: "", registerStep: 0 });
+  assert.equal(rememberChoice, false, "the explicit remember choice travels separately from the safe draft");
+  assert.equal("password" in draft, false);
+  assert.equal("confirm" in draft, false);
+
+  const resumed = createHarness(draft, rememberChoice);
+  tree = resumed.render();
+  const resumedFields = elements(tree);
+  assert.equal(resumedFields.find(element => element.props.name === "login")?.props.value, "operator@example.test");
+  assert.equal(resumedFields.find(element => element.props.name === "password")?.props.value, "");
+  assert.equal(resumedFields.find(element => element.type === "input" && element.props.type === "checkbox")?.props.checked, false);
+  assert.equal(resumed.requests.length, 0, "returning from service settings does not log in automatically");
+  assert.equal(resumed.authResults.length, 0);
 });

@@ -84,8 +84,8 @@ export function App() {
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
   const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
-  const [loginTarget, setLoginTarget] = useState<{ view: View } | null>(null);
-  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<LoginContinuation | null>(null);
+  const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean } | null>(null);
+  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean }) | null>(null);
   const [pendingAuthDialogDraft, setPendingAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [restoredAuthDialogDraft, setRestoredAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [resumedLoginContinuation, setResumedLoginContinuation] = useState<LoginContinuation | null>(null);
@@ -258,10 +258,10 @@ export function App() {
       () => requestLogin("My Devices"),
     );
   }
-  function openServiceSettingsFromLoginError(draft: AuthDialogDraft) {
+  function openServiceSettingsFromLoginError(draft: AuthDialogDraft, remember: boolean) {
     if (!loginTarget) return;
     setPendingAuthDialogDraft(draft);
-    setPendingLoginContinuation({ view: loginTarget.view, mode: authMode });
+    setPendingLoginContinuation({ view: loginTarget.view, mode: authMode, remember });
     setRestoreLoginAfterServerClose(true);
     setLoginTarget(null);
     setLoginError("");
@@ -281,7 +281,7 @@ export function App() {
       setRestoredAuthDialogDraft(returnDraft);
       setAuthMode(returnToLogin.mode);
       setLoginError("");
-      setLoginTarget({ view: returnToLogin.view });
+      setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember });
     }
   }
   async function enterControlFullscreen() {
@@ -779,7 +779,7 @@ export function App() {
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
       {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer}/>}
-      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
+      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
   );
