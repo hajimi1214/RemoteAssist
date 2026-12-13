@@ -71,7 +71,7 @@ const server = await createServer({
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
           ${continuationCondition}
         }
-        export function renderNotice({ notice, serviceSwitchLoginPrompt, requestLogin, setNotice, setServiceSwitchLoginPrompt }) {
+        export function renderNotice({ notice, serviceSwitchLoginPrompt, authLoaded = true, requestLogin, setNotice, setServiceSwitchLoginPrompt }) {
           return ${noticeExpression};
         }
         export const authSuccessClearsPrompt = ${/setServiceSwitchLoginPrompt\(false\)/.test(handleAuthBody)};
@@ -106,6 +106,10 @@ function text(node: unknown): string {
 
 function button(tree: unknown, label: string): ElementNode | undefined {
   return elements(tree).find(element => element.type === "button" && text(element.props.children) === label);
+}
+
+function clickButton(element: ElementNode | undefined): void {
+  if (!element?.props.disabled) element?.props.onClick?.();
 }
 
 test("only the one-time-code service-check notice exposes the current-service login action", () => {
@@ -175,6 +179,22 @@ test("guest service-switch login action does not connect or submit a code", () =
   assert.deepEqual(calls, ["login:Remote Assist"]);
   assert.equal(connections, 0);
   assert.equal(codeSubmissions, 0);
+});
+
+test("service-switch login stays unavailable while local authentication is restoring", () => {
+  const calls: string[] = [];
+  const tree = renderNotice({
+    notice: guestSettingsNotice,
+    serviceSwitchLoginPrompt: true,
+    authLoaded: false,
+    requestLogin: (target: string) => { calls.push(target); },
+  });
+  const login = button(tree, "正在恢复登录…");
+
+  assert.ok(login, "the CTA explains that local authentication is still restoring");
+  assert.equal(login.props.disabled, true, "the CTA cannot replace the service-switch guidance during restoration");
+  clickButton(login);
+  assert.deepEqual(calls, [], "a disabled CTA cannot start a login request");
 });
 
 test("closing the notice clears its login prompt and successful login also resets the prompt", () => {
