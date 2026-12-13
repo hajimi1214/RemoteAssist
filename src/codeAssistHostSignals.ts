@@ -12,6 +12,7 @@ export function dispatchCodeAssistHostMessage(
   onActivate: () => void,
   onEnd: (reason: CodeAssistHostSignalEndReason) => void,
   onPeerAvailability?: (available: boolean) => void,
+  onReady?: () => void,
 ): void {
   let message: unknown = data;
   if (typeof data === "string") {
@@ -37,6 +38,7 @@ export function dispatchCodeAssistHostMessage(
 
   if (candidate.type === "ready" || candidate.type === "peer_ready") {
     onPeerAvailability?.(candidate.peerConnected === true);
+    if (candidate.type === "ready") onReady?.();
     if (candidate.type === "peer_ready" && peer) void peer.handleSignal(candidate as unknown as SignalMessage);
     return;
   }

@@ -223,6 +223,8 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
         {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
         {stoppingHost ? <p role="status">正在结束远程协助…</p>
+        : !host?.code && host?.error === "无法安全释放远程输入，请重试结束本次远程协助。" ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
+        : host?.waitingForReady ? <div className="share-active"><p role="status">正在等待信令服务就绪，请稍候…</p><button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>取消生成操控码</button></div>
         : renewingExpiredCode && !host?.code ? <p role="status">正在重新生成操控码…</p>
         : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}

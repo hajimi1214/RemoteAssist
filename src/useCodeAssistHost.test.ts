@@ -46,7 +46,7 @@ let useCodeAssistHost: typeof import("./useCodeAssistHost.ts").useCodeAssistHost
 try { ({ useCodeAssistHost } = await import(hookURL)); }
 finally { registration.deregister(); }
 
-function createHarness(cleanupFails = false, nextStartFails = false, captureEnabled = false) {
+function createHarness(cleanupFails = false, nextStartFails = false, captureEnabled = false, autoReady = true) {
   const slots: { value?: unknown; current?: unknown }[] = [];
   let cursor = 0;
   let clearCalls = 0;
@@ -63,7 +63,14 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     onerror: (() => void) | null = null;
     onmessage: ((event: { data: string }) => void) | null = null;
     closed = false;
-    constructor() { sockets.push(this); }
+    readonly sessionId = `synthetic-session-${createCalls}`;
+    constructor() {
+      sockets.push(this);
+      if (autoReady) queueMicrotask(() => { if (!this.closed) this.message("ready"); });
+    }
+    message(type: string, sessionId = this.sessionId) {
+      this.onmessage?.({ data: JSON.stringify({ type, sessionId, peerConnected: false }) });
+    }
     close() { this.closed = true; this.readyState = 3; events.push("socket.close"); }
     send(data: string) {
       const message = JSON.parse(data);
@@ -140,12 +147,16 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
   };
 }
 
-function installHarness(t: { after: (cleanup: () => void) => void }, cleanupFails = false, nextStartFails = false, captureEnabled = false) {
-  const harness = createHarness(cleanupFails, nextStartFails, captureEnabled);
+function installHarness(t: { after: (cleanup: () => void | Promise<void>) => void }, cleanupFails = false, nextStartFails = false, captureEnabled = false, autoReady = true) {
+  const harness = createHarness(cleanupFails, nextStartFails, captureEnabled, autoReady);
   const previousSocket = globalThis.WebSocket;
   bridge.current = harness;
   globalThis.WebSocket = harness.FakeSocket as unknown as typeof WebSocket;
-  t.after(() => { globalThis.WebSocket = previousSocket; bridge.current = undefined; });
+  t.after(async () => {
+    await harness.render().stop().catch(() => undefined);
+    globalThis.WebSocket = previousSocket;
+    bridge.current = undefined;
+  });
   return harness;
 }
 
@@ -162,6 +173,68 @@ test("activation failure remains visible after successful native cleanup", async
   assert.equal(state.code, null);
   assert.equal(harness.clearCalls, 2);
   assert.equal(harness.sockets[0].closed, true);
+});
+
+test("a generated code stays hidden and busy until this session receives ready", async t => {
+  const harness = installHarness(t, false, false, false, false);
+  await harness.render().start();
+
+  const waiting = harness.render();
+  assert.equal(waiting.code, null);
+  assert.equal(waiting.busy, true);
+  assert.equal(waiting.waitingForReady, true);
+
+  const socket = harness.sockets[0]!;
+  socket.message("ready", "synthetic-other-session");
+  const stillWaiting = harness.render();
+  assert.equal(stillWaiting.code, null);
+  assert.equal(stillWaiting.busy, true);
+
+  socket.message("ready", "synthetic-session-1");
+  const ready = harness.render();
+  assert.equal(ready.code?.id, "synthetic-session-1");
+  assert.equal(ready.busy, false);
+  assert.equal(ready.waitingForReady, false);
+});
+
+test("a socket failure before ready hides the code and cleans the session with a fixed retry notice", async t => {
+  const harness = installHarness(t, false, false, false, false);
+  await harness.render().start();
+  const socket = harness.sockets[0]!;
+  assert.equal(harness.render().code, null);
+
+  socket.onerror?.();
+  await settle();
+  await settle();
+
+  const failed = harness.render();
+  assert.equal(failed.code, null);
+  assert.equal(failed.busy, false);
+  assert.equal(failed.error, "协助连接已中断。请检查网络和服务状态，再重新生成操控码。");
+  assert.equal(harness.clearCalls, 2);
+  assert.ok(harness.events.includes("socket.close"));
+  assert.ok(harness.events.includes("http.disconnect"));
+
+  socket.message("ready", "synthetic-session-1");
+  assert.equal(harness.render().code, null, "a late ready event cannot resurrect a stopped code");
+});
+
+test("a bounded ready timeout hides the code and finishes cleanup", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = installHarness(t, false, false, false, false);
+  await harness.render().start();
+  assert.equal(harness.render().code, null);
+  t.mock.timers.tick(5_001);
+  await settle();
+  await settle();
+
+  const failed = harness.render();
+  assert.equal(failed.code, null);
+  assert.equal(failed.busy, false);
+  assert.equal(failed.error, "协助连接已中断。请检查网络和服务状态，再重新生成操控码。");
+  assert.equal(harness.clearCalls, 2);
+  assert.ok(harness.events.includes("socket.close"));
+  assert.ok(harness.events.includes("http.disconnect"));
 });
 
 test("activation failure preserves the more important native cleanup error", async t => {

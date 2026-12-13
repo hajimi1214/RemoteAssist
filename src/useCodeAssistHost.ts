@@ -52,6 +52,8 @@ type RunningAssist = {
   stopped: boolean;
   activating: boolean;
   recorder?: ReturnType<typeof createSessionRecorder>;
+  readyTimer?: ReturnType<typeof setTimeout>;
+  signalingReady: boolean;
 };
 
 export function useCodeAssistHost(
@@ -75,6 +77,7 @@ export function useCodeAssistHost(
   const [busy, setBusy] = useState(false);
   const [controllerName, setControllerName] = useState("");
   const [error, setError] = useState("");
+  const [waitingForReady, setWaitingForReady] = useState(false);
 
   function finishStoppedSession(current: RunningAssist, notice = "") {
     finishCurrentSession(running.current, current, () => {
@@ -83,6 +86,7 @@ export function useCodeAssistHost(
         setCode(null);
         setControllerName("");
         setBusy(false);
+        setWaitingForReady(false);
         setError(switchRequested.current ? "" : notice);
       }
       onSharing(current.activityOwner, false);
@@ -107,6 +111,11 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
+    if (mounted.current) setWaitingForReady(false);
+    if (current.readyTimer !== undefined) {
+      clearTimeout(current.readyTimer);
+      current.readyTimer = undefined;
+    }
     current.recorder?.finish(reason);
     current.peer?.close();
     current.capture?.stop();
@@ -181,6 +190,7 @@ export function useCodeAssistHost(
     socket.onmessage = event => {
       if (!ownsSocket()) return;
       dispatchCodeAssistHostMessage(event.data, current.code.id, current.peer, () => {
+        if (!current.signalingReady) return;
         setControllerName("协助者正在连接");
         void activate(current);
       }, reason => {
@@ -189,6 +199,18 @@ export function useCodeAssistHost(
       }, available => {
         current.peerConnected = available;
         current.peer?.setPeerSignalingAvailable(available);
+      }, () => {
+        if (!isLive(current) || current.signalingReady) return;
+        current.signalingReady = true;
+        if (current.readyTimer !== undefined) {
+          clearTimeout(current.readyTimer);
+          current.readyTimer = undefined;
+        }
+        if (mounted.current) {
+          setCode(current.code);
+          setBusy(false);
+          setWaitingForReady(false);
+        }
       });
     };
     socket.onerror = () => signalingFailed();
@@ -338,17 +360,28 @@ export function useCodeAssistHost(
           await signaling.disconnect(created.id, created.hostToken).catch(() => undefined);
           return;
         }
-        const socket = new WebSocket(signaling.wsURL(created.id, "host"));
+        let socket: WebSocket;
+        try {
+          socket = new WebSocket(signaling.wsURL(created.id, "host"));
+        } catch {
+          await signaling.disconnect(created.id, created.hostToken).catch(() => undefined);
+          throw new Error("host_signaling_socket_unavailable");
+        }
         const current: RunningAssist = {
           code: created, requestId: crypto.randomUUID(), activityOwner: Symbol("code-assist-session"), socket,
           socketGeneration: 0, peerConnected: false, stopped: false, activating: false,
+          signalingReady: false,
           recorder: createSessionRecorder("share", onRecord)
         };
         running.current = current;
-        setCode(created);
+        setWaitingForReady(true);
         onSharing(current.activityOwner, true);
         bindSocket(current, socket, true);
-        setBusy(false);
+        current.readyTimer = setTimeout(() => {
+          if (isLive(current) && !current.signalingReady) {
+            void stop("Signaling readiness timed out", connectionLostNotice).catch(() => undefined);
+          }
+        }, DIRECT_HOST_SIGNALING_RECOVERY_MS);
       } catch {
         if (mounted.current) {
           setBusy(false);
@@ -394,5 +427,5 @@ export function useCodeAssistHost(
     mounted.current = true;
     return () => { mounted.current = false; void stop("Closed").catch(() => undefined); };
   }, []);
-  return { code, busy, controllerName, error, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, controllerName, error, start, stop, stopForServerSwitch };
 }
