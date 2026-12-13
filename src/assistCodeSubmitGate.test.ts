@@ -27,8 +27,9 @@ const stubs = new Map<string, string>([
     export const StatusMessage = ({ children, error }) => ({ type: "div", props: { role: error ? "alert" : "status", children } });`],
   ["./useCodeAssistHost", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
     export const useCodeAssistHost = () => current().host;`],
-  ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => null; export const shouldRevealAssistCode = () => false;"],
-  ["./assistCodeClipboard", "export const copyAssistCode = async () => 'unavailable';"],
+  ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => 60; export const shouldRevealAssistCode = (consumed, remaining) => !consumed && remaining !== null && remaining > 0;"],
+  ["./assistCodeClipboard", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
+    export const copyAssistCode = (...args) => current().copyAssistCode(...args);`],
   ["./assistCodeInput", "export const normalizeAssistCodePaste = () => null;"],
   ["./platform", "export const nativeDesktop = true;"],
   ["./MobileHome", "export const GuestServiceHealthCheck = () => null;"],
@@ -77,6 +78,7 @@ function createHarness() {
   let resolveHostStop: (() => void) | undefined;
   let settingsOpens = 0;
   let cursor = 0;
+  let copyImplementation: (...args: unknown[]) => Promise<"copied" | "unavailable" | "failed"> = async () => "unavailable";
   const host = {
     busy: false,
     code: null as null | { id: string; code: string; hostToken: string; expiresAt: string },
@@ -122,6 +124,10 @@ function createHarness() {
     resolveHostStop() { holdHostStop = false; resolveHostStop?.(); },
     rejectHostStop(times = 1) { hostStopFailuresRemaining += times; },
     get settingsOpens() { return settingsOpens; },
+    copyAssistCode(...args: unknown[]) { return copyImplementation(...args); },
+    setCopyAssistImplementation(implementation: (...args: unknown[]) => Promise<"copied" | "unavailable" | "failed">) {
+      copyImplementation = implementation;
+    },
     get effects() { return effects; },
     useEffect(effect: () => unknown) { cursor++; effects.push(effect); },
     useRef(value: unknown) {
@@ -217,6 +223,35 @@ test("service recovery asks for a new code, focuses the empty input, and never a
   assert.equal(consumed, 1, "the one-shot prompt is consumed after it is shown");
   assert.match(textContent(tree), /请让对方重新生成操控码，再输入新码/);
   assert.deepEqual(harness.joins, [], "showing the continuation never submits a code");
+});
+
+test("late clipboard success is ignored after the current assist code is consumed", async () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const initialTree = harness.render();
+  const copyButton = elements(initialTree).find(element => element.type === "button" && textContent(element) === "复制操控码");
+  assert.ok(copyButton, "a current unconsumed code can be copied");
+
+  let resolveCopy!: (result: "copied" | "unavailable" | "failed") => void;
+  harness.setCopyAssistImplementation(() => new Promise(resolve => { resolveCopy = resolve; }));
+  const copyInFlight = copyButton.props.onClick();
+
+  harness.host.controllerName = "协助者已连接，本码已使用";
+  const consumedTree = harness.render();
+  assert.equal(textContent(copyButton), "复制操控码", "a stale tree does not announce completion while copying");
+  resolveCopy("copied");
+  await copyInFlight;
+
+  const afterLateCopy = harness.render();
+  const afterCopyButton = elements(afterLateCopy).find(element => element.type === "button" && textContent(element).includes("复制操控码"));
+  assert.ok(afterCopyButton, "the consumed session remains visible for explicit cleanup");
+  assert.notEqual(textContent(afterCopyButton), "已复制", "a consumed code cannot be reported as newly copied");
+  assert.match(textContent(consumedTree), /本码已使用/);
 });
 
 test("signed-in health errors open service settings without joining a session", () => {

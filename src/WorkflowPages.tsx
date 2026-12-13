@@ -137,6 +137,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const copyStateRef = useRef<{ codeId: string | null; consumed: boolean; expired: boolean }>({ codeId: null, consumed: false, expired: false });
   const host = useCodeAssistHost(
     auth,
     device,
@@ -161,6 +162,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const codeExpired = !codeConsumed && remainingSeconds === 0;
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
   const codeVisible = !!host?.code && shouldRevealAssistCode(codeConsumed, remainingSeconds);
+  copyStateRef.current = { codeId: host?.code?.id ?? null, consumed: codeConsumed, expired: codeExpired };
   useEffect(() => {
     setCopied(false);
     setCopyFailed(false);
@@ -181,6 +183,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   };
   const copyCode = async () => {
     if (!host?.code) return;
+    const codeId = host.code.id;
     setCopied(false);
     setCopyFailed(false);
     const result = await copyAssistCode(
@@ -189,6 +192,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
       codeConsumed,
       text => navigator.clipboard.writeText(text),
     );
+    const currentCopyState = copyStateRef.current;
+    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired) return;
     if (result === "unavailable") return;
     if (result === "failed") {
       setCopyFailed(true);
