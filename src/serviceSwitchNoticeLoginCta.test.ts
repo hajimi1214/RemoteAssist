@@ -40,6 +40,8 @@ const server = await createServer({
 
       const noticeConstant = source.match(/const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = ("(?:[^"\\]|\\.)*");/);
       assert.ok(noticeConstant, "the app defines the one-time-code service-check notice");
+      const guestSettingsNoticeConstant = source.match(/const GUEST_SERVICE_SWITCH_NOTICE = ("(?:[^"\\]|\\.)*");/);
+      assert.ok(guestSettingsNoticeConstant, "the app defines the guest service-settings notice");
       const noticeStart = source.indexOf("{notice && <div className=\"notice-banner\"");
       assert.ok(noticeStart >= 0, "the app renders its actual notice banner");
       const noticeEndMarker = "</div>}";
@@ -50,7 +52,12 @@ const server = await createServer({
       const continuationConditionStart = source.indexOf('if (guestContinuation.reason === "one_time_code_service_check")');
       assert.ok(continuationConditionStart >= 0, "the app gates the prompt on the one-time-code service-check reason");
       const continuationOpenBrace = source.indexOf("{", continuationConditionStart);
-      const continuationCondition = source.slice(continuationConditionStart, extractBalancedBlock(source, continuationOpenBrace).length + continuationOpenBrace);
+      const oneTimeCodeBlock = extractBalancedBlock(source, continuationOpenBrace);
+      const guestSettingsConditionStart = source.indexOf('else if (guestContinuation.view === "Remote Assist" && guestContinuation.reason === "guest_service_settings")', continuationConditionStart);
+      assert.ok(guestSettingsConditionStart > continuationConditionStart, "the app handles guest service-settings continuation");
+      const guestSettingsOpenBrace = source.indexOf("{", guestSettingsConditionStart);
+      const guestSettingsBlock = extractBalancedBlock(source, guestSettingsOpenBrace);
+      const continuationCondition = source.slice(continuationConditionStart, guestSettingsOpenBrace + guestSettingsBlock.length);
       const handleAuthStart = source.indexOf("async function handleAuth(");
       const handleAuthEnd = source.indexOf("\n  async function ", handleAuthStart + 1);
       assert.ok(handleAuthStart >= 0 && handleAuthEnd > handleAuthStart, "the app has a bounded authentication success handler");
@@ -59,6 +66,8 @@ const server = await createServer({
       return `import { jsx, jsxs, Fragment } from "react/jsx-runtime";
         const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = ${noticeConstant[1]};
         export const serviceCheckNotice = ONE_TIME_CODE_SERVICE_CHECK_NOTICE;
+        const GUEST_SERVICE_SWITCH_NOTICE = ${guestSettingsNoticeConstant[1]};
+        export const guestSettingsNotice = GUEST_SERVICE_SWITCH_NOTICE;
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
           ${continuationCondition}
         }
@@ -72,11 +81,12 @@ const server = await createServer({
 });
 after(async () => { await server.close(); });
 
-const { applyGuestContinuation, authSuccessClearsPrompt, renderNotice, serviceCheckNotice } = await server.ssrLoadModule("/src/App.tsx") as {
+const { applyGuestContinuation, authSuccessClearsPrompt, renderNotice, serviceCheckNotice, guestSettingsNotice } = await server.ssrLoadModule("/src/App.tsx") as {
   applyGuestContinuation: (continuation: { reason: string }, setNotice: (notice: string) => void, setPrompt: (show: boolean) => void) => void;
   authSuccessClearsPrompt: boolean;
   renderNotice: (props: Record<string, unknown>) => ElementNode | false | "";
   serviceCheckNotice: string;
+  guestSettingsNotice: string;
 };
 
 function elements(node: unknown): ElementNode[] {
@@ -115,6 +125,18 @@ test("only the one-time-code service-check notice exposes the current-service lo
   assert.ok(button(serviceSwitchTree, "登录当前服务"));
 });
 
+test("a successful guest service-settings switch shows the same-page login action", () => {
+  let notice = "";
+  let prompt = false;
+  applyGuestContinuation({ view: "Remote Assist", reason: "guest_service_settings" }, value => { notice = value; }, value => { prompt = value; });
+  assert.equal(notice, guestSettingsNotice);
+  assert.equal(prompt, true);
+  assert.match(notice, /请登录当前服务/);
+  assert.match(notice, /尚未验证远程桌面连接/);
+  const tree = renderNotice({ notice, serviceSwitchLoginPrompt: prompt });
+  assert.ok(button(tree, "登录当前服务"));
+});
+
 test("the current-service action targets Remote Assist login without connecting or submitting a code", () => {
   const calls: string[] = [];
   let connections = 0;
@@ -128,6 +150,26 @@ test("the current-service action targets Remote Assist login without connecting 
   });
   const login = button(tree, "登录当前服务");
   assert.ok(login, "the service-check notice shows the login action");
+  login.props.onClick();
+
+  assert.deepEqual(calls, ["login:Remote Assist"]);
+  assert.equal(connections, 0);
+  assert.equal(codeSubmissions, 0);
+});
+
+test("guest service-switch login action does not connect or submit a code", () => {
+  const calls: string[] = [];
+  let connections = 0;
+  let codeSubmissions = 0;
+  const tree = renderNotice({
+    notice: guestSettingsNotice,
+    serviceSwitchLoginPrompt: true,
+    requestLogin: (target: string) => { calls.push(`login:${target}`); },
+    connect: () => { connections++; },
+    submitCode: () => { codeSubmissions++; },
+  });
+  const login = button(tree, "登录当前服务");
+  assert.ok(login, "the guest settings notice shows the login action");
   login.props.onClick();
 
   assert.deepEqual(calls, ["login:Remote Assist"]);
