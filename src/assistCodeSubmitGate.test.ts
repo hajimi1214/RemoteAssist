@@ -266,6 +266,62 @@ test("signed-in health errors open service settings without joining a session", 
   assert.deepEqual(harness.joins, []);
 });
 
+test("host signaling failures offer service settings without starting or stopping a session", () => {
+  for (const error of [
+    "无法生成操控码，请检查服务是否在线并重新登录。",
+    "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。",
+    "协助连接已中断。请检查网络和服务状态，再重新生成操控码。",
+  ]) {
+    const harness = createHarness();
+    harness.host.error = error;
+    const tree = harness.render();
+    const settingsButton = elements(tree).find(element => element.type === "button" && textContent(element) === "检查服务地址");
+    assert.ok(settingsButton, `${error} should offer nearby service settings`);
+    settingsButton.props.onClick();
+
+    assert.equal(harness.settingsOpens, 1, "the action opens the existing settings callback once");
+    assert.equal(harness.hostStartCalls, 0, "opening settings never starts or retries code generation");
+    assert.equal(harness.hostStopCalls, 0, "opening settings never stops a session");
+    assert.deepEqual(harness.joins, [], "opening settings never joins a session");
+  }
+});
+
+test("terminal and unrelated host errors do not offer service settings", () => {
+  for (const error of [
+    "本次远程协助请求已被拒绝，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。",
+    "本次操控码或远程协助授权已到期，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。",
+    "协助者已结束本次远程协助，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。",
+    "无法安全释放远程输入，请重试结束本次远程协助。",
+  ]) {
+    const harness = createHarness();
+    harness.host.error = error;
+    const tree = harness.render();
+    assert.equal(elements(tree).some(element => element.type === "button" && textContent(element) === "检查服务地址"), false,
+      `${error} should not offer service settings`);
+    assert.equal(harness.settingsOpens, 0);
+    assert.equal(harness.hostStartCalls, 0);
+    assert.equal(harness.hostStopCalls, 0);
+  }
+});
+
+test("a retained host code keeps service settings hidden while its session is active", () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  harness.host.error = "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。";
+  const tree = harness.render();
+
+  assert.equal(elements(tree).some(element => element.type === "button" && textContent(element) === "检查服务地址"), false,
+    "an active code session must not expose service switching before cleanup finishes");
+  assert.equal(harness.settingsOpens, 0);
+  assert.equal(harness.hostStartCalls, 0);
+  assert.equal(harness.hostStopCalls, 0);
+});
+
 function textContent(node: unknown): string {
   if (Array.isArray(node)) return node.map(textContent).join("");
   if (typeof node === "string" || typeof node === "number") return String(node);

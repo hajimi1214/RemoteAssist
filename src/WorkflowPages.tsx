@@ -15,6 +15,16 @@ import { codeAssistHostRecoveryNotice } from "./assistCodeHostStatus";
 import { renewExpiredAssistCode } from "./expiredAssistCodeRenewal.ts";
 import { RemoteAssistRelayPreflight } from "./RemoteAssistRelayPreflight.tsx";
 
+const hostServiceSettingsErrors = new Set([
+  "无法生成操控码，请检查服务是否在线并重新登录。",
+  "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。",
+  "协助连接已中断。请检查网络和服务状态，再重新生成操控码。",
+]);
+
+export function shouldOfferHostServiceSettings(error: string | null | undefined): boolean {
+  return !!error && hostServiceSettingsErrors.has(error);
+}
+
 export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAssist }: {
   username?: string;
   onlineDevices: number;
@@ -238,7 +248,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     <div className="assist-flow-grid">
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
-        {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
+        {host?.error&&<StatusMessage error>{host.error}{!host.code&&shouldOfferHostServiceSettings(host.error)&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}</StatusMessage>}
         {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
         {stoppingHost ? <p role="status">正在结束远程协助…</p>
         : !host?.code && host?.error === "无法安全释放远程输入，请重试结束本次远程协助。" ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
