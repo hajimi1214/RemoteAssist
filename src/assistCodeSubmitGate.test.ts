@@ -23,7 +23,8 @@ const stubs = new Map<string, string>([
   ["react/jsx-dev-runtime", `const element = (type, props) => ({ type, props: props ?? {} });
     export const Fragment = Symbol.for("assist-code-submit-test.fragment");
     export const jsxDEV = element;`],
-  ["./ui", "export const Icon = () => null; export const StatusMessage = () => null;"],
+  ["./ui", `export const Icon = () => null;
+    export const StatusMessage = ({ children, error }) => ({ type: "div", props: { role: error ? "alert" : "status", children } });`],
   ["./useCodeAssistHost", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
     export const useCodeAssistHost = () => current().host;`],
   ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => null; export const shouldRevealAssistCode = () => false;"],
@@ -70,7 +71,7 @@ function createHarness() {
   const joins: string[] = [];
   let hostStartCalls = 0;
   let hostStopCalls = 0;
-  let hostStopRejects = false;
+  let hostStopFailuresRemaining = 0;
   let holdHostStop = false;
   let resolveHostStop: (() => void) | undefined;
   let settingsOpens = 0;
@@ -84,7 +85,12 @@ function createHarness() {
     stop: async () => {
       hostStopCalls++;
       if (holdHostStop) await new Promise<void>(resolve => { resolveHostStop = resolve; });
-      if (hostStopRejects) throw new Error("synthetic-cleanup-failure");
+      if (hostStopFailuresRemaining > 0) {
+        hostStopFailuresRemaining--;
+        host.error = "无法安全释放远程输入，请重试结束本次远程协助。";
+        throw new Error("synthetic-cleanup-failure");
+      }
+      host.error = null;
       host.code = null;
       host.controllerName = null;
     },
@@ -110,7 +116,7 @@ function createHarness() {
     get hostStopCalls() { return hostStopCalls; },
     deferHostStop() { holdHostStop = true; },
     resolveHostStop() { holdHostStop = false; resolveHostStop?.(); },
-    rejectHostStop() { hostStopRejects = true; },
+    rejectHostStop(times = 1) { hostStopFailuresRemaining += times; },
     get settingsOpens() { return settingsOpens; },
     useEffect(_effect: () => unknown) { cursor++; },
     useRef(value: unknown) {
@@ -141,6 +147,9 @@ function elements(node: unknown): ElementNode[] {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!node || typeof node !== "object" || !("props" in node)) return [];
   const element = node as ElementNode;
+  if (typeof element.type === "function") {
+    return [element, ...elements((element.type as (props: Record<string, any>) => unknown)(element.props))];
+  }
   return [element, ...elements(element.props.children)];
 }
 
@@ -263,7 +272,7 @@ test("ending a host session twice locks host actions until cleanup completes", a
   assert.equal(harness.hostStartCalls, 1, "a new code can be generated after the previous session is stopped");
 });
 
-test("a failed host cleanup never shows the successful end confirmation", async () => {
+test("host cleanup can be retried after repeated failures and confirms only after retry succeeds", async () => {
   const harness = createHarness();
   harness.host.code = {
     id: "synthetic-session",
@@ -272,17 +281,41 @@ test("a failed host cleanup never shows the successful end confirmation", async 
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   };
   harness.host.controllerName = "协助者已连接，本码已使用";
-  harness.rejectHostStop();
+  harness.rejectHostStop(2);
   const initialTree = harness.render();
   const stopButton = elements(initialTree).find(element => element.type === "button" && textContent(element).includes("结束本次远程协助"));
   assert.ok(stopButton, "a live host session exposes its explicit end action");
 
   stopButton.props.onClick();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
 
-  const afterStop = harness.render();
+  let afterStop = harness.render();
   assert.equal(harness.hostStopCalls, 1);
+  assert.ok(elements(afterStop).some(element => element.props.role === "alert" && textContent(element).includes("无法安全释放远程输入")),
+    "a rejected cleanup visibly renders its error message as an alert");
+  let retryButton = elements(afterStop).find(element => element.type === "button" && textContent(element).includes("重试结束远程协助"));
+  assert.ok(retryButton, "a rejected cleanup exposes an explicit retry action");
   assert.equal(elements(afterStop).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")), false,
     "a rejected cleanup must not report success");
+  assert.equal(elements(afterStop).some(element => element.type === "button" && textContent(element).includes("生成操控码")), false,
+    "a failed cleanup must not expose a new-code action");
+
+  retryButton.props.onClick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  afterStop = harness.render();
+  assert.equal(harness.hostStopCalls, 2);
+  assert.ok(elements(afterStop).some(element => element.type === "button" && textContent(element).includes("重试结束远程协助")),
+    "a second cleanup failure keeps the retry action available");
+  assert.equal(elements(afterStop).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")), false);
+
+  retryButton = elements(afterStop).find(element => element.type === "button" && textContent(element).includes("重试结束远程协助"));
+  assert.ok(retryButton);
+  retryButton.props.onClick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const afterSuccessfulRetry = harness.render();
+  assert.equal(harness.hostStopCalls, 3);
+  assert.ok(elements(afterSuccessfulRetry).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")),
+    "successful retry shows the existing completion status");
+  assert.ok(elements(afterSuccessfulRetry).some(element => element.type === "button" && textContent(element).includes("生成操控码")),
+    "successful retry restores the new-code action");
 });
