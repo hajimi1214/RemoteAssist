@@ -73,7 +73,7 @@ import { authErrorSuggestsServiceSettings, authSuccessNotice } from "./authError
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
-import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
+import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
 import { controlSessionEndNotice } from "./controlSessionEndNotice";
 
@@ -792,10 +792,10 @@ export function App() {
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
-        {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
+        {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{navigate("Settings", "connection");setPromptForNewAssistCode(true);}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
         {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onOpenConnectionDiagnostics={()=>navigate("Settings", "connection")} onJoin={code=>{setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
-        {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={returnToDevices}/>}
+        {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>navigate("Settings", "connection")} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={returnToDevices}/>}
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onDelete={journal.remove} onRetryStorage={journal.retryStorage} onStart={()=>startRemoteAssist(navigate)} onDevices={searchTerm=>{setPendingDeviceSearch(searchTerm?.trim()||undefined);navigate("My Devices");}} />}
         {view === "Settings" && <SettingsPage initialSection={settingsInitialSection} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />}
@@ -812,7 +812,7 @@ export function App() {
   );
 }
 
-function ControlComputer({ auth, target, controller, joinCode, serviceProfile, serviceVersion, onBack, onExitFullscreen, onOpenServiceSettings, onReauthenticate, onActivity, onRecord }: { auth: AuthResult; target?:Device;controller:Device;joinCode?:string;serviceProfile:ServiceProfile;serviceVersion:string|null;onBack:()=>void;onExitFullscreen:()=>void;onOpenServiceSettings:()=>void;onReauthenticate?:()=>Promise<boolean>;onActivity: (owner: symbol, active: boolean) => void; onRecord:(summary:SessionSummary)=>void }) {
+function ControlComputer({ auth, target, controller, joinCode, serviceProfile, serviceVersion, onBack, onExitFullscreen, onOpenServiceSettings, onOpenConnectionDiagnostics, onReauthenticate, onActivity, onRecord }: { auth: AuthResult; target?:Device;controller:Device;joinCode?:string;serviceProfile:ServiceProfile;serviceVersion:string|null;onBack:()=>void;onExitFullscreen:()=>void;onOpenServiceSettings:()=>void;onOpenConnectionDiagnostics?:()=>void;onReauthenticate?:()=>Promise<boolean>;onActivity: (owner: symbol, active: boolean) => void; onRecord:(summary:SessionSummary)=>void }) {
   type PresentedFrameVideo = HTMLVideoElement & {
     requestVideoFrameCallback?: (callback: (now: number, metadata: { presentedFrames: number }) => void) => number;
     cancelVideoFrameCallback?: (handle: number) => void;
@@ -850,6 +850,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [joinServiceSettingsAvailable, setJoinServiceSettingsAvailable] = useState(false);
+  const [connectionDiagnosticsAvailable, setConnectionDiagnosticsAvailable] = useState(false);
   const [deviceReauthenticationAvailable, setDeviceReauthenticationAvailable] = useState(false);
   const [reauthenticationPending, setReauthenticationPending] = useState(false);
   const reauthenticationInFlight = useRef(false);
@@ -903,7 +904,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
     activityOwner.current = connectionOwner;
     const forCurrentGeneration = (callback: () => void) =>
       runIfCurrentGeneration(generationRef.current, generation, callback);
-    setBusy(true); setError(""); setJoinServiceSettingsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
+    setBusy(true); setError(""); setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
@@ -976,7 +977,10 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
           setTelemetry({ ...sample, ...(presentation?{presentation}:{}), ...(connectToFirstPresentedFrameMs==null?{}:{connectToFirstPresentedFrameMs}) });
           recorder.current?.route(sample.route);
         }),
-        onFailure: reason => forCurrentGeneration(() => setError(transportFailure(reason)))
+        onFailure: reason => forCurrentGeneration(() => {
+          setError(transportFailure(reason));
+          disconnect("Connection lost", generation, false, reason);
+        })
       },{qualityMode,loadIceServers:()=>signaling.iceServers(latestAuth.current.accessToken)});
       peerRef.current = peer;
       let activeSocket: WebSocket | null = null;
@@ -1152,10 +1156,11 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
     peerRef.current?.sendInput(wheelInput(sessionRef.current.controllerToken, ev));
   }
 
-  function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false) {
+  function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false, transportFailureReason?: string) {
     if (generationRef.current !== expectedGeneration) return;
     generationRef.current++;
     connectingRef.current = false;
+    setConnectionDiagnosticsAvailable(shouldOfferConnectionDiagnostics(transportFailureReason ?? ""));
     const current = sessionRef.current;
     if (current && !inputAlreadyReleased) {
       try { releaseInputs(); } catch { /* Continue teardown if the peer can no longer send input. */ }
@@ -1266,6 +1271,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
           ? <div className="hero-actions"><button className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
+      {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button></div>}
       {busy&&<p role="status">正在连接设备…</p>}
       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack();}} />
       <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>

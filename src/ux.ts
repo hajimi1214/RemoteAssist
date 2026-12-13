@@ -97,6 +97,10 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
   return "路径未知";
 }
 
+export function shouldOfferConnectionDiagnostics(reason: string): boolean {
+  return ["negotiation_timeout", "negotiation_failed", "media_network_failed"].includes(reason);
+}
+
 export function transportFailure(reason:string):string {
   const messages:Record<string,string>={
     negotiation_timeout:"画面连接超时，请检查双方网络或中继服务，再重新发起协助。",
