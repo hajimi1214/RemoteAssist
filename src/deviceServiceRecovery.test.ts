@@ -222,6 +222,8 @@ test("one-time-code 404 suggests a service-address mismatch and opens settings",
   assert.ok(settings, "one-time-code 404 exposes the service settings CTA");
   settings.props.onClick();
   assert.equal(harness.calls.at(-1), "settings", "CTA opens the existing service settings flow");
+  assert.equal(harness.calls.filter(call => call === "connect").length, 1, "opening service settings does not retry the failed code");
+  assert.match(text(harness.render()), /两端服务地址不一致/, "the failed join context remains visible when the settings dialog is opened");
 });
 
 test("one-time-code HTTP 500 does not trigger the service-address CTA", async () => {
