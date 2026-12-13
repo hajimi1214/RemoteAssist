@@ -26,6 +26,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
   const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
+  const pendingGuestServiceContinuationReason = { current: null };
   const canOfferDeviceReauthentication = () => false;
   const reauthenticateAfterDeviceRejection = async () => false;
   const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
@@ -66,7 +67,15 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
-  const window = { clearTimeout() {}, setTimeout: () => 1 };
+  const window = {
+    clearTimeout(id) { current().windowTimers.delete(id); },
+    setTimeout(callback, delay) {
+      const harness = current();
+      const id = harness.nextWindowTimer++;
+      harness.windowTimers.set(id, { callback, delay });
+      return id;
+    },
+  };
 `;
 
 const server = await createServer({
@@ -130,6 +139,8 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
   const harness = {
     calls: [] as string[],
     events: [] as Record<string, any>[],
+    nextWindowTimer: 1,
+    windowTimers: new Map<number, { callback: () => void; delay: number }>(),
     httpDisconnectFails: false,
     failOnRelease: false,
     releaseFailureTriggered: false,
@@ -155,6 +166,22 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
       effects[0]!();
       await new Promise(resolve => setTimeout(resolve, 5));
       return this.render();
+    },
+    async connectAndWaitForReady() {
+      this.render();
+      effects[0]!();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      assert.ok(this.socket, "the real connect flow creates a signaling socket");
+      return this.render();
+    },
+    takeWindowTimer(delay: number) {
+      return [...this.windowTimers.entries()].find(([, timer]) => timer.delay === delay);
+    },
+    fireWindowTimer(delay: number) {
+      const timer = this.takeWindowTimer(delay);
+      assert.ok(timer, `the connect flow scheduled a ${delay}ms timer`);
+      this.windowTimers.delete(timer[0]);
+      timer[1].callback();
     },
     async connectAndReady() {
       this.render();
@@ -224,6 +251,38 @@ test("one-time-code 404 suggests a service-address mismatch and opens settings",
   assert.equal(harness.calls.at(-1), "settings", "CTA opens the existing service settings flow");
   assert.equal(harness.calls.filter(call => call === "connect").length, 1, "opening service settings does not retry the failed code");
   assert.match(text(harness.render()), /两端服务地址不一致/, "the failed join context remains visible when the settings dialog is opened");
+});
+
+test("one-time-code connection timeout offers settings without retrying the submitted code", async () => {
+  const harness = createHarness({ oneTimeCode: true });
+  await harness.connectAndWaitForReady();
+  harness.fireWindowTimer(55_000);
+
+  const failed = harness.render();
+  assert.match(text(failed), /本次操控码已使用但未能建立连接/);
+  assert.ok(button(failed, "返回输入新操控码"), "timeout keeps the explicit fresh-code path");
+  const settings = button(failed, "检查服务地址");
+  assert.ok(settings, "one-time-code timeout exposes service diagnostics");
+  settings.props.onClick();
+  assert.equal(harness.calls.at(-1), "settings", "the CTA opens existing settings only");
+  assert.equal(harness.calls.filter(call => call === "connect").length, 1, "settings never retries the submitted code");
+});
+
+test("a late one-time-code timeout after user exit is ignored by the generation guard", async () => {
+  const harness = createHarness({ oneTimeCode: true });
+  const waiting = await harness.connectAndWaitForReady();
+  const timer = harness.takeWindowTimer(55_000);
+  assert.ok(timer, "one-time-code connection schedules its bounded timeout");
+
+  const back = button(waiting, "返回远程协助");
+  assert.ok(back);
+  back.props.onClick();
+  timer[1].callback();
+
+  const afterLateTimeout = harness.render();
+  assert.equal(button(afterLateTimeout, "检查服务地址"), undefined);
+  assert.doesNotMatch(text(afterLateTimeout), /本次操控码已使用但未能建立连接/);
+  assert.equal(harness.calls.filter(call => call === "exit-fullscreen").length, 1);
 });
 
 for (const [description, failure, expectedSettings] of [

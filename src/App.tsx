@@ -1081,6 +1081,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       };
       attachSocket(ws, false);
       readyTimer.current=window.setTimeout(()=>forCurrentGeneration(()=>{
+        setJoinServiceSettingsAvailable(Boolean(joinCode));
         setError(joinCode?"本次操控码已使用但未能建立连接。请让对方重新生成操控码，再返回输入新码。":"设备暂未就绪。请确认电脑客户端已升级、保持登录且没有暂停远程访问。");
         disconnect("failed", generation);
       }),55_000);
