@@ -79,6 +79,7 @@ import { controlSessionEndNotice } from "./controlSessionEndNotice";
 const signaling = new SignalingClient();
 const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
+const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = "服务地址已切换。请登录当前服务，与对方核对服务地址后，再输入对方重新生成的操控码。旧操控码不会自动重试。";
 
 export function App() {
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
@@ -107,6 +108,7 @@ export function App() {
   const [deviceRefreshError, setDeviceRefreshError] = useState("");
   const [manualDeviceRefresh, setManualDeviceRefresh] = useState<{ owner: string; request: number } | null>(null);
   const [notice, setNotice] = useState("");
+  const [serviceSwitchLoginPrompt, setServiceSwitchLoginPrompt] = useState(false);
   const pendingGuestServiceContinuationReason = useRef<GuestServiceContinuationReason | null>(null);
   const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
   const [assistHostActivity, setAssistHostActivity] = useState<OwnedActivity>({ owner: null, active: false });
@@ -147,7 +149,8 @@ export function App() {
     if (guestContinuation) {
       setView(guestContinuation.view);
       if (guestContinuation.reason === "one_time_code_service_check") {
-        setNotice("服务地址已切换。请登录当前服务，与对方核对服务地址后，再输入对方重新生成的操控码。旧操控码不会自动重试。");
+        setNotice(ONE_TIME_CODE_SERVICE_CHECK_NOTICE);
+        setServiceSwitchLoginPrompt(true);
       }
     }
   }, []);
@@ -633,6 +636,7 @@ export function App() {
     const destination = loginTarget;setTargetDevice(null);setAssistCode(null);
     setPendingAuthDialogDraft(null);
     setRestoredAuthDialogDraft(null);
+    setServiceSwitchLoginPrompt(false);
     setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
     setNotice(authSuccessNotice(destination?.view ?? null));
@@ -755,7 +759,7 @@ export function App() {
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
-        {notice && <div className="notice-banner" role="status"><span>{notice}</span><button className="link-button" onClick={()=>setNotice("")}>关闭提示</button></div>}
+        {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE && <button type="button" className="secondary-action" onClick={()=>requestLogin("Remote Assist")}>登录当前服务</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
           <h2>{devicePreparationState === "failed" ? "这台设备尚未准备就绪" : "正在准备这台设备"}</h2>

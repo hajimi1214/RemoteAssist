@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { createServer } from "vite";
+
+type ElementNode = { type: unknown; props: Record<string, any>; key?: unknown };
+
+function extractBalancedBlock(source: string, openBrace: number): string {
+  let depth = 0;
+  for (let index = openBrace; index < source.length; index++) {
+    if (source[index] === "{") depth++;
+    if (source[index] === "}") {
+      depth--;
+      if (depth === 0) return source.slice(openBrace, index + 1);
+    }
+  }
+  throw new Error("Could not find the end of the guest continuation condition");
+}
+
+const server = await createServer({
+  configFile: false,
+  appType: "custom",
+  logLevel: "error",
+  ssr: { noExternal: true },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  plugins: [{
+    name: "service-switch-notice-login-cta-test-seam",
+    enforce: "pre",
+    resolveId(source) {
+      if (source.startsWith("react/jsx")) return `\0service-switch-test:${source}`;
+      return null;
+    },
+    load(id) {
+      if (!id.startsWith("\0service-switch-test:react/jsx")) return null;
+      return `const element = (type, props, key) => ({ type, props: props ?? {}, key });
+        export const Fragment = Symbol.for("service-switch-test.fragment");
+        export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
+    },
+    async transform(source, id) {
+      if (!id.endsWith("/src/App.tsx")) return null;
+
+      const noticeConstant = source.match(/const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = ("(?:[^"\\]|\\.)*");/);
+      assert.ok(noticeConstant, "the app defines the one-time-code service-check notice");
+      const noticeStart = source.indexOf("{notice && <div className=\"notice-banner\"");
+      assert.ok(noticeStart >= 0, "the app renders its actual notice banner");
+      const noticeEndMarker = "</div>}";
+      const noticeEnd = source.indexOf(noticeEndMarker, noticeStart);
+      assert.ok(noticeEnd > noticeStart, "the notice banner JSX is complete");
+      const noticeExpression = source.slice(noticeStart + 1, noticeEnd + noticeEndMarker.length - 1);
+
+      const continuationConditionStart = source.indexOf('if (guestContinuation.reason === "one_time_code_service_check")');
+      assert.ok(continuationConditionStart >= 0, "the app gates the prompt on the one-time-code service-check reason");
+      const continuationOpenBrace = source.indexOf("{", continuationConditionStart);
+      const continuationCondition = source.slice(continuationConditionStart, extractBalancedBlock(source, continuationOpenBrace).length + continuationOpenBrace);
+      const handleAuthStart = source.indexOf("async function handleAuth(");
+      const handleAuthEnd = source.indexOf("\n  async function ", handleAuthStart + 1);
+      assert.ok(handleAuthStart >= 0 && handleAuthEnd > handleAuthStart, "the app has a bounded authentication success handler");
+      const handleAuthBody = source.slice(handleAuthStart, handleAuthEnd);
+
+      return `import { jsx, jsxs, Fragment } from "react/jsx-runtime";
+        const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = ${noticeConstant[1]};
+        export const serviceCheckNotice = ONE_TIME_CODE_SERVICE_CHECK_NOTICE;
+        export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
+          ${continuationCondition}
+        }
+        export function renderNotice({ notice, serviceSwitchLoginPrompt, requestLogin, setNotice, setServiceSwitchLoginPrompt }) {
+          return ${noticeExpression};
+        }
+        export const authSuccessClearsPrompt = ${/setServiceSwitchLoginPrompt\(false\)/.test(handleAuthBody)};
+      `;
+    },
+  }],
+});
+after(async () => { await server.close(); });
+
+const { applyGuestContinuation, authSuccessClearsPrompt, renderNotice, serviceCheckNotice } = await server.ssrLoadModule("/src/App.tsx") as {
+  applyGuestContinuation: (continuation: { reason: string }, setNotice: (notice: string) => void, setPrompt: (show: boolean) => void) => void;
+  authSuccessClearsPrompt: boolean;
+  renderNotice: (props: Record<string, unknown>) => ElementNode | false | "";
+  serviceCheckNotice: string;
+};
+
+function elements(node: unknown): ElementNode[] {
+  if (Array.isArray(node)) return node.flatMap(elements);
+  if (!node || typeof node !== "object" || !("props" in node)) return [];
+  const element = node as ElementNode;
+  return [element, ...elements(element.props.children)];
+}
+
+function text(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(text).join("");
+  return node && typeof node === "object" && "props" in node
+    ? text((node as ElementNode).props.children)
+    : "";
+}
+
+function button(tree: unknown, label: string): ElementNode | undefined {
+  return elements(tree).find(element => element.type === "button" && text(element.props.children) === label);
+}
+
+test("only the one-time-code service-check notice exposes the current-service login action", () => {
+  let notice = "";
+  let prompt = false;
+  applyGuestContinuation({ reason: "ordinary" }, value => { notice = value; }, value => { prompt = value; });
+  assert.equal(prompt, false, "ordinary guest continuations do not enable the login CTA");
+  const ordinaryTree = renderNotice({ notice: "An ordinary notice", serviceSwitchLoginPrompt: prompt });
+  assert.equal(button(ordinaryTree, "登录当前服务"), undefined);
+  const stalePromptTree = renderNotice({ notice: "An ordinary notice", serviceSwitchLoginPrompt: true });
+  assert.equal(button(stalePromptTree, "登录当前服务"), undefined, "an unrelated notice cannot inherit the login CTA");
+
+  applyGuestContinuation({ reason: "one_time_code_service_check" }, value => { notice = value; }, value => { prompt = value; });
+  assert.equal(notice, serviceCheckNotice);
+  assert.equal(prompt, true);
+  const serviceSwitchTree = renderNotice({ notice, serviceSwitchLoginPrompt: prompt });
+  assert.ok(button(serviceSwitchTree, "登录当前服务"));
+});
+
+test("the current-service action targets Remote Assist login without connecting or submitting a code", () => {
+  const calls: string[] = [];
+  let connections = 0;
+  let codeSubmissions = 0;
+  const tree = renderNotice({
+    notice: serviceCheckNotice,
+    serviceSwitchLoginPrompt: true,
+    requestLogin: (target: string) => { calls.push(`login:${target}`); },
+    connect: () => { connections++; },
+    submitCode: () => { codeSubmissions++; },
+  });
+  const login = button(tree, "登录当前服务");
+  assert.ok(login, "the service-check notice shows the login action");
+  login.props.onClick();
+
+  assert.deepEqual(calls, ["login:Remote Assist"]);
+  assert.equal(connections, 0);
+  assert.equal(codeSubmissions, 0);
+});
+
+test("closing the notice clears its login prompt and successful login also resets the prompt", () => {
+  const changes: unknown[] = [];
+  const tree = renderNotice({
+    notice: serviceCheckNotice,
+    serviceSwitchLoginPrompt: true,
+    setNotice: (value: string) => changes.push(["notice", value]),
+    setServiceSwitchLoginPrompt: (value: boolean) => changes.push(["prompt", value]),
+  });
+  const close = button(tree, "关闭提示");
+  assert.ok(close);
+  close.props.onClick();
+  assert.deepEqual(changes, [["notice", ""], ["prompt", false]]);
+  assert.equal(authSuccessClearsPrompt, true, "authentication success resets the service-switch prompt");
+});
