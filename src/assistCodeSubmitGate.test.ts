@@ -24,12 +24,12 @@ const stubs = new Map<string, string>([
     export const Fragment = Symbol.for("assist-code-submit-test.fragment");
     export const jsxDEV = element;`],
   ["./ui", "export const Icon = () => null; export const StatusMessage = () => null;"],
-  ["./useCodeAssistHost", `export const useCodeAssistHost = () => ({ busy: false, code: null, controllerName: null,
-    error: null, start: async () => {}, stop: async () => {}, stopForServerSwitch: async () => {} });`],
+  ["./useCodeAssistHost", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
+    export const useCodeAssistHost = () => current().host;`],
   ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => null; export const shouldRevealAssistCode = () => false;"],
   ["./assistCodeClipboard", "export const copyAssistCode = async () => 'unavailable';"],
   ["./assistCodeInput", "export const normalizeAssistCodePaste = () => null;"],
-  ["./platform", "export const nativeDesktop = false;"],
+  ["./platform", "export const nativeDesktop = true;"],
   ["./MobileHome", "export const GuestServiceHealthCheck = () => null;"],
   ["./serviceProfile", `export const readServiceAddress = () => ({ address: "https://assist.example.test", profile: "public-https" });
     export const serviceProfileLabel = () => "测试服务";`],
@@ -68,8 +68,22 @@ const { RemoteAssistWorkspace } = await server.ssrLoadModule("/src/WorkflowPages
 function createHarness() {
   const slots: HookSlot[] = [];
   const joins: string[] = [];
+  let hostStopCalls = 0;
+  let hostStopRejects = false;
   let settingsOpens = 0;
   let cursor = 0;
+  const host = {
+    busy: false,
+    code: null as null | { id: string; code: string; hostToken: string; expiresAt: string },
+    controllerName: null as string | null,
+    error: null as string | null,
+    start: async () => {},
+    stop: async () => {
+      hostStopCalls++;
+      if (hostStopRejects) throw new Error("synthetic-cleanup-failure");
+    },
+    stopForServerSwitch: async () => {},
+  };
   const props = {
     auth: { user: { id: "test-user", username: "helper", email: "helper@example.test", role: "user" }, accessToken: "", refreshToken: "", expiresAt: "" },
     device: { id: "test-device", userId: "test-user", deviceName: "Test device", deviceFingerprint: "synthetic", osName: "Windows", appVersion: "test", note: "", lastSeenAt: "", online: true, current: true },
@@ -85,6 +99,9 @@ function createHarness() {
 
   const harness = {
     joins,
+    host,
+    get hostStopCalls() { return hostStopCalls; },
+    rejectHostStop() { hostStopRejects = true; },
     get settingsOpens() { return settingsOpens; },
     useEffect(_effect: () => unknown) { cursor++; },
     useRef(value: unknown) {
@@ -171,4 +188,57 @@ test("signed-in health errors open service settings without joining a session", 
   health.props.onOpenServiceSettings();
   assert.equal(harness.settingsOpens, 1);
   assert.deepEqual(harness.joins, []);
+});
+
+function textContent(node: unknown): string {
+  if (Array.isArray(node)) return node.map(textContent).join("");
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (!node || typeof node !== "object" || !("props" in node)) return "";
+  return textContent((node as ElementNode).props.children);
+}
+
+test("ending a live host session confirms completion after cleanup resolves", async () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  harness.host.controllerName = "协助者已连接，本码已使用";
+  const initialTree = harness.render();
+  const stopButton = elements(initialTree).find(element => element.type === "button" && textContent(element).includes("结束本次远程协助"));
+  assert.ok(stopButton, "a live host session exposes its explicit end action");
+
+  stopButton.props.onClick();
+  await Promise.resolve();
+
+  const afterStop = harness.render();
+  assert.equal(harness.hostStopCalls, 1, "the explicit action runs cleanup once");
+  assert.ok(elements(afterStop).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")),
+    "successful cleanup shows a user-visible completion status");
+});
+
+test("a failed host cleanup never shows the successful end confirmation", async () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  harness.host.controllerName = "协助者已连接，本码已使用";
+  harness.rejectHostStop();
+  const initialTree = harness.render();
+  const stopButton = elements(initialTree).find(element => element.type === "button" && textContent(element).includes("结束本次远程协助"));
+  assert.ok(stopButton, "a live host session exposes its explicit end action");
+
+  stopButton.props.onClick();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const afterStop = harness.render();
+  assert.equal(harness.hostStopCalls, 1);
+  assert.equal(elements(afterStop).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")), false,
+    "a rejected cleanup must not report success");
 });

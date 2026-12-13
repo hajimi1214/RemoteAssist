@@ -117,6 +117,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
   const expiredCodeRenewalInFlight = useRef(false);
   const [joinPending, setJoinPending] = useState(false);
   const [renewingExpiredCode, setRenewingExpiredCode] = useState(false);
+  const [hostStopNotice, setHostStopNotice] = useState("");
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -194,6 +195,15 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       setRenewingExpiredCode(false);
     });
   };
+  const stopHostSession = async () => {
+    setHostStopNotice("");
+    try {
+      await host.stop();
+      setHostStopNotice("本次远程协助已结束，屏幕共享和远程输入已停止。可以按需生成新操控码。");
+    } catch {
+      // The host hook exposes its native cleanup error; never announce success here.
+    }
+  };
 
   return <section className="remote-assist-page">
     <div className="assist-intro"><span className="eyebrow">ONE-TIME REMOTE ASSISTANCE</span><h2>帮助另一位用户操作电脑</h2><p>两个人各用自己的设备。被协助者生成一次性操控码，协助者输入后连接。</p></div>
@@ -202,6 +212,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       {nativeDesktop&&<article className="assist-flow-card assist-host-card">
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
+        {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
         {host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {codeConsumed
@@ -212,7 +223,7 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
                 ? <p role="status">无法读取操控码有效期，已禁用复制。结束本次远程协助后可重新生成。</p>
                 : <p>剩余有效时间：<time dateTime={host.code.expiresAt}>{remainingLabel}</time>。输入即表示允许本次控制。</p>}
           {codeExpired&&!codeConsumed&&<button type="button" className="primary-action" disabled={renewingExpiredCode||host.busy} onClick={renewExpiredCode}>{renewingExpiredCode?"正在重新生成…":"重新生成操控码"}<Icon name="arrow"/></button>}
-          <button className="danger-quiet" disabled={renewingExpiredCode} onClick={()=>void host.stop().catch(()=>undefined)}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>void host?.start()}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
+          <button className="danger-quiet" disabled={renewingExpiredCode} onClick={()=>void stopHostSession()}>结束本次远程协助</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>{setHostStopNotice("");void host?.start();}}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
