@@ -58,6 +58,16 @@ const server = await createServer({
       const guestSettingsOpenBrace = source.indexOf("{", guestSettingsConditionStart);
       const guestSettingsBlock = extractBalancedBlock(source, guestSettingsOpenBrace);
       const continuationCondition = source.slice(continuationConditionStart, guestSettingsOpenBrace + guestSettingsBlock.length);
+      const signedInRemoteAssistStart = source.indexOf('{view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace');
+      assert.ok(signedInRemoteAssistStart >= 0, "the app renders the signed-in Remote Assist workspace");
+      const settingsAttributeStart = source.indexOf("onOpenServiceSettings=", signedInRemoteAssistStart);
+      assert.ok(settingsAttributeStart >= 0, "the signed-in Remote Assist workspace has a service-settings action");
+      const settingsExpressionStart = source.indexOf("{", settingsAttributeStart);
+      const settingsExpression = extractBalancedBlock(source, settingsExpressionStart).slice(1, -1);
+      const switchReasonStart = source.indexOf('const guestContinuationReason = pendingGuestContinuationReason === "guest_service_settings"', source.indexOf("async function changeServer("));
+      assert.ok(switchReasonStart >= 0, "the app filters same-address settings closes from switch guidance");
+      const switchReasonEnd = source.indexOf(";", switchReasonStart) + 1;
+      const switchReasonDeclaration = source.slice(switchReasonStart, switchReasonEnd);
       const handleAuthStart = source.indexOf("async function handleAuth(");
       const handleAuthEnd = source.indexOf("\n  async function ", handleAuthStart + 1);
       assert.ok(handleAuthStart >= 0 && handleAuthEnd > handleAuthStart, "the app has a bounded authentication success handler");
@@ -71,6 +81,14 @@ const server = await createServer({
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
           ${continuationCondition}
         }
+        export function openSignedInAssistServiceSettings(pendingGuestServiceContinuationReason, setServerOpen) {
+          const openSettings = ${settingsExpression};
+          openSettings();
+        }
+        export function resolveGuestContinuationReason(previousServiceAddress, url, pendingGuestContinuationReason) {
+          ${switchReasonDeclaration}
+          return guestContinuationReason;
+        }
         export function renderNotice({ notice, serviceSwitchLoginPrompt, authLoaded = true, requestLogin, setNotice, setServiceSwitchLoginPrompt }) {
           return ${noticeExpression};
         }
@@ -81,9 +99,11 @@ const server = await createServer({
 });
 after(async () => { await server.close(); });
 
-const { applyGuestContinuation, authSuccessClearsPrompt, renderNotice, serviceCheckNotice, guestSettingsNotice } = await server.ssrLoadModule("/src/App.tsx") as {
-  applyGuestContinuation: (continuation: { reason: string }, setNotice: (notice: string) => void, setPrompt: (show: boolean) => void) => void;
+const { applyGuestContinuation, authSuccessClearsPrompt, openSignedInAssistServiceSettings, resolveGuestContinuationReason, renderNotice, serviceCheckNotice, guestSettingsNotice } = await server.ssrLoadModule("/src/App.tsx") as {
+  applyGuestContinuation: (continuation: { view?: string; reason: string | null }, setNotice: (notice: string) => void, setPrompt: (show: boolean) => void) => void;
   authSuccessClearsPrompt: boolean;
+  openSignedInAssistServiceSettings: (pendingReason: { current: string | null }, setServerOpen: (open: boolean) => void) => void;
+  resolveGuestContinuationReason: (previousServiceAddress: string, url: string, pendingReason: string | null) => string | null;
   renderNotice: (props: Record<string, unknown>) => ElementNode | false | "";
   serviceCheckNotice: string;
   guestSettingsNotice: string;
@@ -139,6 +159,52 @@ test("a successful guest service-settings switch shows the same-page login actio
   assert.match(notice, /尚未验证远程桌面连接/);
   const tree = renderNotice({ notice, serviceSwitchLoginPrompt: prompt });
   assert.ok(button(tree, "登录当前服务"));
+});
+
+test("signed-in Remote Assist service settings continues with guest login guidance after a service switch", () => {
+  const pendingReason = { current: null as string | null };
+  let settingsOpened = false;
+  openSignedInAssistServiceSettings(pendingReason, value => { settingsOpened = value; });
+  assert.equal(settingsOpened, true, "the existing settings dialog still opens");
+  assert.equal(pendingReason.current, "guest_service_settings", "the signed-in assist path records the intended continuation");
+
+  const reason = resolveGuestContinuationReason("https://old.example.test", "https://new.example.test", pendingReason.current);
+  assert.equal(reason, "guest_service_settings", "changing services keeps the guest guidance reason");
+  let notice = "";
+  let prompt = false;
+  applyGuestContinuation({ view: "Remote Assist", reason }, value => { notice = value; }, value => { prompt = value; });
+  assert.equal(notice, guestSettingsNotice);
+  assert.equal(prompt, true);
+
+  const calls: string[] = [];
+  let connections = 0;
+  let codeSubmissions = 0;
+  const login = button(renderNotice({
+    notice,
+    serviceSwitchLoginPrompt: prompt,
+    requestLogin: (target: string, newAssistCode: boolean) => { calls.push(`${target}:${newAssistCode}`); },
+    connect: () => { connections++; },
+    submitCode: () => { codeSubmissions++; },
+  }), "登录当前服务");
+  assert.ok(login, "the returned Remote Assist page exposes the current-service login action");
+  login.props.onClick();
+  assert.deepEqual(calls, ["Remote Assist:false"], "the action asks for Remote Assist login only");
+  assert.equal(connections, 0, "service recovery does not start a remote connection");
+  assert.equal(codeSubmissions, 0, "service recovery does not submit an old assist code");
+});
+
+test("closing unchanged signed-in Remote Assist service settings does not show switch guidance", () => {
+  const pendingReason = { current: null as string | null };
+  openSignedInAssistServiceSettings(pendingReason, () => {});
+  const reason = resolveGuestContinuationReason("https://same.example.test", "https://same.example.test", pendingReason.current);
+  assert.equal(reason, null, "only a changed service address receives guest switch guidance");
+
+  let notice = "";
+  let prompt = false;
+  applyGuestContinuation({ view: "Remote Assist", reason }, value => { notice = value; }, value => { prompt = value; });
+  assert.equal(notice, "");
+  assert.equal(prompt, false);
+  assert.equal(button(renderNotice({ notice, serviceSwitchLoginPrompt: prompt }), "登录当前服务"), undefined);
 });
 
 test("the current-service action targets Remote Assist login without connecting or submitting a code", () => {
