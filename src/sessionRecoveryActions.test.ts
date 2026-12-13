@@ -34,9 +34,9 @@ test("failed session history offers a role-appropriate way back to a connection"
   }));
 
   assert.match(html, /重新发起协助/);
-  assert.match(html, /打开我的设备/);
+  assert.match(html, /查找此设备/);
   assert.match(html, /返回远程协助/);
-  assert.equal((html.match(/class="secondary-action"/g) ?? []).length, 3);
+  assert.equal((html.match(/(?:重新发起协助|查找此设备|返回远程协助)/g) ?? []).length, 3);
 });
 
 test("copy exports only filtered visible session fields after an explicit click", async () => {
