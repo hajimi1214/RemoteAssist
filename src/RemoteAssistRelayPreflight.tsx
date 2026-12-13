@@ -112,6 +112,7 @@ export function RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectio
     <p role={result.status === "passed" || result.status === "cancelled" ? "status" : "alert"} aria-live={result.status === "passed" || result.status === "cancelled" ? "polite" : "assertive"}>
       {remoteAssistRelayPreflightMessage(result)}
     </p>
+    {result.status === "passed" && <p className="field-hint">请核对双方服务地址一致，输入对方当前的 8 位操控码，再点击“连接电脑”。</p>}
     {failed && onOpenConnectionDiagnostics && <button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button>}
   </div>;
 }

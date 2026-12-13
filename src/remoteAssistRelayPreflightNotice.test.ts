@@ -28,6 +28,13 @@ function findButtons(node: unknown): Array<{ props: { onClick?: () => void; chil
   return [...ownButton, ...findButtons(element.props?.children)];
 }
 
+function collectText(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join("");
+  if (!node || typeof node !== "object") return "";
+  return collectText((node as { props?: { children?: unknown } }).props?.children);
+}
+
 test("failed relay outcomes expose one action that only invokes connection diagnostics", () => {
   const failedStatuses: RemoteAssistRelayPreflightResult[] = [
     { status: "turn_not_configured" },
@@ -58,6 +65,9 @@ test("passed and cancelled relay outcomes do not expose a diagnostics action", (
   for (const result of [{ status: "passed" }, { status: "cancelled" }] satisfies RemoteAssistRelayPreflightResult[]) {
     const notice = RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics });
     assert.deepEqual(findButtons(notice), [], `${result.status} should not offer failure diagnostics`);
+    const text = collectText(notice);
+    const nextStepGuidance = "请核对双方服务地址一致，输入对方当前的 8 位操控码，再点击“连接电脑”。";
+    assert.equal(text.includes(nextStepGuidance), result.status === "passed", `${result.status} should ${result.status === "passed" ? "show" : "hide"} next-step guidance`);
   }
 
   assert.equal(calls, 0);
