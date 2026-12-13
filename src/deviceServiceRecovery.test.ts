@@ -226,13 +226,19 @@ test("one-time-code 404 suggests a service-address mismatch and opens settings",
   assert.match(text(harness.render()), /两端服务地址不一致/, "the failed join context remains visible when the settings dialog is opened");
 });
 
-test("one-time-code HTTP 500 does not trigger the service-address CTA", async () => {
-  const harness = createHarness({ oneTimeCode: true, failure: new SignalingHttpError(500, "synthetic server failure") });
-  const tree = await harness.connectAndFail();
-
-  assert.equal(button(tree, "检查服务地址"), undefined);
-  assert.doesNotMatch(text(tree), /两端服务地址不一致/);
-});
+for (const [description, failure, expectedSettings] of [
+  ["network failure", new TypeError("synthetic network failure"), true],
+  ["HTTP 503", new SignalingHttpError(503, "synthetic unavailable"), true],
+  ["HTTP 500", new SignalingHttpError(500, "synthetic server failure"), true],
+  ["HTTP 401", new SignalingHttpError(401, "synthetic unauthorized"), false],
+  ["HTTP 429", new SignalingHttpError(429, "synthetic rate limit"), false],
+] as const) {
+  test(`one-time-code ${description} ${expectedSettings ? "offers" : "does not offer"} service settings`, async () => {
+    const harness = createHarness({ oneTimeCode: true, failure });
+    const tree = await harness.connectAndFail();
+    assert.equal(Boolean(button(tree, "检查服务地址")), expectedSettings);
+  });
+}
 
 test("terminal signaling replaces the stale recovery notice with a fixed session-end notice", async () => {
   const harness = createHarness();
