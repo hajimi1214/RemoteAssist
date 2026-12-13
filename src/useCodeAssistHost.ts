@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer } from "./webrtc";
 import { InputEventGate } from "./inputEvents";
-import { dispatchCodeAssistHostMessage } from "./codeAssistHostSignals";
+import { dispatchCodeAssistHostMessage, type CodeAssistHostSignalEndReason } from "./codeAssistHostSignals";
 import {
   DIRECT_HOST_SIGNALING_RECOVERY_MS,
   retrySignalingResume,
@@ -23,6 +23,13 @@ import {
 
 const serviceClosedNotice = "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。";
 const connectionLostNotice = "协助连接已中断。请检查网络和服务状态，再重新生成操控码。";
+const signalEndStates: Record<CodeAssistHostSignalEndReason, { reason: string; notice: string }> = {
+  invalid: { reason: "Invalid signaling message", notice: connectionLostNotice },
+  suspended: { reason: "Signaling connection interrupted", notice: connectionLostNotice },
+  disconnect: { reason: "Stopped by controller", notice: "协助者已结束本次远程协助，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。" },
+  rejected: { reason: "Rejected", notice: "本次远程协助请求已被拒绝，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。" },
+  expired: { reason: "Session expired", notice: "本次操控码或远程协助授权已到期，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。" },
+};
 
 type CodeSession = { id: string; code: string; hostToken: string; expiresAt: string };
 type RunningAssist = {
@@ -177,12 +184,8 @@ export function useCodeAssistHost(
         setControllerName("协助者正在连接");
         void activate(current);
       }, reason => {
-        const stopReason = reason === "invalid"
-          ? "Invalid signaling message"
-          : reason === "suspended"
-            ? "Signaling connection interrupted"
-            : "Stopped by controller";
-        void stop(stopReason, reason === "ended" ? "" : connectionLostNotice).catch(() => undefined);
+        const ended = signalEndStates[reason];
+        void stop(ended.reason, ended.notice).catch(() => undefined);
       }, available => {
         current.peerConnected = available;
         current.peer?.setPeerSignalingAvailable(available);

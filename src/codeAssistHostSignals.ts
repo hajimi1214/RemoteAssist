@@ -1,6 +1,6 @@
 import type { HostPeer, SignalMessage } from "./webrtc.ts";
 
-export type CodeAssistHostSignalEndReason = "invalid" | "ended" | "suspended";
+export type CodeAssistHostSignalEndReason = "invalid" | "suspended" | "disconnect" | "rejected" | "expired";
 
 type SignalPeer = Pick<HostPeer, "handleSignal">;
 
@@ -50,8 +50,8 @@ export function dispatchCodeAssistHostMessage(
     else onEnd("suspended");
     return;
   }
-  if (["disconnect", "expired", "rejected"].includes(candidate.type)) {
-    onEnd("ended");
+  if (candidate.type === "disconnect" || candidate.type === "expired" || candidate.type === "rejected") {
+    onEnd(candidate.type);
     return;
   }
   if (["offer", "answer", "ice"].includes(candidate.type)) {

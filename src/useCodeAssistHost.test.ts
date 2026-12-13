@@ -15,10 +15,10 @@ const stubs = new Map([
     export const useEffect = () => {};`],
   ["@tauri-apps/api/core", `export const invoke = command => ${bridgeSource}.invoke(command);`],
   ["./platform", "export const nativeDesktop = true;"],
-  ["./sessionJournal", "export const createSessionRecorder = () => ({ finish() {} });"],
-  ["./webrtc", "export class HostPeer { constructor() { throw new Error('unexpected_peer_start'); } }"],
+  ["./sessionJournal", "export const createSessionRecorder = () => ({ connected() {}, finish() {} });"],
+  ["./webrtc", `export class HostPeer { constructor(...args) { return ${bridgeSource}.createPeer(...args); } }`],
   ["./inputEvents", "export class InputEventGate {}"],
-  ["./nativeCapture", "export const startNativeStream = () => { throw new Error('unexpected_capture_start'); };"],
+  ["./nativeCapture", `export const startNativeStream = () => ${bridgeSource}.startNativeStream();`],
   ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
     export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
     export const waitForDirectHostResume = retrySignalingResume;`],
@@ -46,11 +46,12 @@ let useCodeAssistHost: typeof import("./useCodeAssistHost.ts").useCodeAssistHost
 try { ({ useCodeAssistHost } = await import(hookURL)); }
 finally { registration.deregister(); }
 
-function createHarness(cleanupFails = false, nextStartFails = false) {
+function createHarness(cleanupFails = false, nextStartFails = false, captureEnabled = false) {
   const slots: { value?: unknown; current?: unknown }[] = [];
   let cursor = 0;
   let clearCalls = 0;
   let createCalls = 0;
+  let captureStarts = 0;
   const sockets: FakeSocket[] = [];
   const events: string[] = [];
   let sendFails = false;
@@ -90,6 +91,21 @@ function createHarness(cleanupFails = false, nextStartFails = false) {
     failSocketSend() { sendFails = true; },
     get createCalls() { return createCalls; },
     get clearCalls() { return clearCalls; },
+    get captureStarts() { return captureStarts; },
+    createPeer(...args: unknown[]) {
+      if (!captureEnabled) throw new Error("unexpected_peer_start");
+      const callbacks = args[4] as { onConnectionStatus: (status: string) => void };
+      return {
+        setPeerSignalingAvailable() {},
+        async start() { callbacks.onConnectionStatus("connected"); },
+        close() { events.push("peer.close"); },
+      };
+    },
+    async startNativeStream() {
+      if (!captureEnabled) throw new Error("unexpected_capture_start");
+      captureStarts++;
+      return { stream: {}, setFrameRate() {}, stop() { events.push("capture.stop"); } };
+    },
     useRef(value: unknown) {
       const index = cursor++;
       slots[index] ??= { current: value };
@@ -101,7 +117,10 @@ function createHarness(cleanupFails = false, nextStartFails = false) {
       return [slots[index].value, (next: unknown) => { slots[index].value = next; }];
     },
     async invoke(command: string) {
-      if (command === "accept_code_capture") throw new Error("injected_accept_failure");
+      if (command === "accept_code_capture") {
+        if (!captureEnabled) throw new Error("injected_accept_failure");
+        return { controllerToken: "synthetic-invalid-controller-token", expiresAt: "" };
+      }
       assert.equal(command, "clear_direct_capture");
       if (++clearCalls === 2 && cleanupFails) throw new Error("injected_clear_failure");
     },
@@ -121,8 +140,8 @@ function createHarness(cleanupFails = false, nextStartFails = false) {
   };
 }
 
-function installHarness(t: { after: (cleanup: () => void) => void }, cleanupFails = false, nextStartFails = false) {
-  const harness = createHarness(cleanupFails, nextStartFails);
+function installHarness(t: { after: (cleanup: () => void) => void }, cleanupFails = false, nextStartFails = false, captureEnabled = false) {
+  const harness = createHarness(cleanupFails, nextStartFails, captureEnabled);
   const previousSocket = globalThis.WebSocket;
   bridge.current = harness;
   globalThis.WebSocket = harness.FakeSocket as unknown as typeof WebSocket;
@@ -192,6 +211,37 @@ test("a socket loss before the peer is ready gives a recoverable next step", asy
   assert.equal(state.error, "协助连接已中断。请检查网络和服务状态，再重新生成操控码。");
   assert.equal(state.code, null);
 });
+
+for (const [type, expectedNotice] of [
+  ["disconnect", "协助者已结束本次远程协助，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。"],
+  ["rejected", "本次远程协助请求已被拒绝，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。"],
+  ["expired", "本次操控码或远程协助授权已到期，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。"],
+] as const) {
+  test(`one-time-code terminal event ${type} stops capture and shows a fixed notice`, async t => {
+    const harness = installHarness(t, false, false, true);
+    await harness.render().start();
+    harness.ping();
+    await settle();
+    assert.equal(harness.captureStarts, 1, "the host should have started its single capture before the terminal event");
+
+    harness.sockets[0]!.onmessage?.({ data: JSON.stringify({
+      type,
+      sessionId: "synthetic-session-1",
+      payload: { detail: "untrusted event detail" },
+    }) });
+    await settle();
+
+    const state = harness.render();
+    assert.equal(state.error, expectedNotice);
+    assert.equal(state.code, null);
+    assert.equal(harness.captureStarts, 1, "a terminal event must not restart capture");
+    assert.equal(harness.createCalls, 1, "a terminal event must not create another code session");
+    assert.ok(harness.events.includes("capture.stop"), "the local capture must stop");
+    assert.ok(harness.events.includes("peer.close"), "the media peer must close");
+    assert.equal(harness.clearCalls, 2, "native input authorization must be cleared before and after startup settles");
+    assert.doesNotMatch(state.error, /synthetic-session-1|untrusted event detail/);
+  });
+}
 
 for (const sendFails of [false, true]) {
   test(`stopping a code session sends a terminal signal and keeps native cleanup${sendFails ? " when sending fails" : ""}`, async t => {

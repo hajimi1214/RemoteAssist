@@ -57,14 +57,30 @@ test("activates on ping only before a peer exists", () => {
 });
 
 for (const type of ["disconnect", "expired", "rejected"] as const) {
-  test(`${type} ends the active one-time-code session`, () => {
+  test(`terminal host event ${type} preserves its reason without forwarding payload`, () => {
     const ended: string[] = [];
+    const received: SignalMessage[] = [];
+    let activate = 0;
 
-    dispatchCodeAssistHostMessage(message(type), "active-session", undefined, () => {}, reason => ended.push(reason));
+    dispatchCodeAssistHostMessage(message(type), "active-session", createPeer(received), () => activate++, reason => ended.push(reason));
 
-    assert.deepEqual(ended, ["ended"]);
+    assert.deepEqual(ended, [type]);
+    assert.deepEqual(received, []);
+    assert.equal(activate, 0);
   });
 }
+
+test("terminal host events for a different session leave the active session untouched", () => {
+  const ended: string[] = [];
+  const received: SignalMessage[] = [];
+  let activate = 0;
+  for (const type of ["disconnect", "expired", "rejected"]) {
+    dispatchCodeAssistHostMessage(message(type, "other-session"), "active-session", createPeer(received), () => activate++, reason => ended.push(reason));
+  }
+  assert.deepEqual(ended, []);
+  assert.deepEqual(received, []);
+  assert.equal(activate, 0);
+});
 
 for (const type of ["peer_suspended", "peer_resumed"] as const) {
   test(`dispatches ${type} to the active one-time-code peer`, () => {
