@@ -68,8 +68,11 @@ const { RemoteAssistWorkspace } = await server.ssrLoadModule("/src/WorkflowPages
 function createHarness() {
   const slots: HookSlot[] = [];
   const joins: string[] = [];
+  let hostStartCalls = 0;
   let hostStopCalls = 0;
   let hostStopRejects = false;
+  let holdHostStop = false;
+  let resolveHostStop: (() => void) | undefined;
   let settingsOpens = 0;
   let cursor = 0;
   const host = {
@@ -77,10 +80,13 @@ function createHarness() {
     code: null as null | { id: string; code: string; hostToken: string; expiresAt: string },
     controllerName: null as string | null,
     error: null as string | null,
-    start: async () => {},
+    start: async () => { hostStartCalls++; },
     stop: async () => {
       hostStopCalls++;
+      if (holdHostStop) await new Promise<void>(resolve => { resolveHostStop = resolve; });
       if (hostStopRejects) throw new Error("synthetic-cleanup-failure");
+      host.code = null;
+      host.controllerName = null;
     },
     stopForServerSwitch: async () => {},
   };
@@ -100,7 +106,10 @@ function createHarness() {
   const harness = {
     joins,
     host,
+    get hostStartCalls() { return hostStartCalls; },
     get hostStopCalls() { return hostStopCalls; },
+    deferHostStop() { holdHostStop = true; },
+    resolveHostStop() { holdHostStop = false; resolveHostStop?.(); },
     rejectHostStop() { hostStopRejects = true; },
     get settingsOpens() { return settingsOpens; },
     useEffect(_effect: () => unknown) { cursor++; },
@@ -217,6 +226,41 @@ test("ending a live host session confirms completion after cleanup resolves", as
   assert.equal(harness.hostStopCalls, 1, "the explicit action runs cleanup once");
   assert.ok(elements(afterStop).some(element => element.props.role === "status" && textContent(element).includes("远程协助已结束")),
     "successful cleanup shows a user-visible completion status");
+});
+
+test("ending a host session twice locks host actions until cleanup completes", async () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  harness.host.controllerName = "协助者已连接，本码已使用";
+  harness.deferHostStop();
+
+  const initialTree = harness.render();
+  const stopButton = elements(initialTree).find(element => element.type === "button" && textContent(element).includes("结束本次远程协助"));
+  assert.ok(stopButton, "a live host session exposes its explicit end action");
+  stopButton.props.onClick();
+  stopButton.props.onClick();
+  await Promise.resolve();
+
+  const whileStopping = harness.render();
+  assert.equal(harness.hostStopCalls, 1, "synchronous double-click starts cleanup once");
+  assert.ok(elements(whileStopping).some(element => element.props.role === "status" && textContent(element).includes("正在结束")),
+    "pending cleanup is announced in a status region");
+  assert.equal(elements(whileStopping).some(element => element.type === "button" && /生成操控码/.test(textContent(element))), false,
+    "host cannot generate a code while cleanup is pending");
+  assert.equal(harness.hostStartCalls, 0);
+
+  harness.resolveHostStop();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const afterStop = harness.render();
+  const generateButton = elements(afterStop).find(element => element.type === "button" && textContent(element).includes("生成操控码"));
+  assert.ok(generateButton, "the generate action returns after cleanup completes");
+  generateButton.props.onClick();
+  assert.equal(harness.hostStartCalls, 1, "a new code can be generated after the previous session is stopped");
 });
 
 test("a failed host cleanup never shows the successful end confirmation", async () => {

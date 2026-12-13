@@ -114,7 +114,8 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
   const { address: currentServiceAddress } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
   const joinStarted = useRef(false);
-  const expiredCodeRenewalInFlight = useRef(false);
+  const hostActionInFlight = useRef(false);
+  const [stoppingHost, setStoppingHost] = useState(false);
   const [joinPending, setJoinPending] = useState(false);
   const [renewingExpiredCode, setRenewingExpiredCode] = useState(false);
   const [hostStopNotice, setHostStopNotice] = useState("");
@@ -182,8 +183,8 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
     window.setTimeout(() => setCopied(false), 1600);
   };
   const renewExpiredCode = () => {
-    if (!codeExpired || codeConsumed || expiredCodeRenewalInFlight.current) return;
-    expiredCodeRenewalInFlight.current = true;
+    if (!codeExpired || codeConsumed || hostActionInFlight.current) return;
+    hostActionInFlight.current = true;
     setRenewingExpiredCode(true);
     void renewExpiredAssistCode({
       codeExpired,
@@ -191,17 +192,23 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
       stop: host.stop,
       start: host.start,
     }).catch(() => undefined).finally(() => {
-      expiredCodeRenewalInFlight.current = false;
+      hostActionInFlight.current = false;
       setRenewingExpiredCode(false);
     });
   };
   const stopHostSession = async () => {
+    if (hostActionInFlight.current) return;
+    hostActionInFlight.current = true;
+    setStoppingHost(true);
     setHostStopNotice("");
     try {
       await host.stop();
       setHostStopNotice("本次远程协助已结束，屏幕共享和远程输入已停止。可以按需生成新操控码。");
     } catch {
       // The host hook exposes its native cleanup error; never announce success here.
+    } finally {
+      hostActionInFlight.current = false;
+      setStoppingHost(false);
     }
   };
 
@@ -213,7 +220,9 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}</StatusMessage>}
         {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
-        {host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
+        {stoppingHost ? <p role="status">正在结束远程协助…</p>
+        : renewingExpiredCode && !host?.code ? <p role="status">正在重新生成操控码…</p>
+        : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {codeConsumed
             ? <><p>{host.controllerName}</p><p role="status">{codeAssistHostRecoveryNotice(host.controllerName)}</p></>
