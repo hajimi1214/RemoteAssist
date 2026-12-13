@@ -148,7 +148,7 @@ test("the current-service action targets Remote Assist login without connecting 
   const tree = renderNotice({
     notice: serviceCheckNotice,
     serviceSwitchLoginPrompt: true,
-    requestLogin: (target: string) => { calls.push(`login:${target}`); },
+    requestLogin: (target: string, newAssistCode: boolean) => { calls.push(`login:${target}:${newAssistCode}`); },
     connect: () => { connections++; },
     submitCode: () => { codeSubmissions++; },
   });
@@ -156,7 +156,7 @@ test("the current-service action targets Remote Assist login without connecting 
   assert.ok(login, "the service-check notice shows the login action");
   login.props.onClick();
 
-  assert.deepEqual(calls, ["login:Remote Assist"]);
+  assert.deepEqual(calls, ["login:Remote Assist:true"]);
   assert.equal(connections, 0);
   assert.equal(codeSubmissions, 0);
 });
@@ -168,7 +168,7 @@ test("guest service-switch login action does not connect or submit a code", () =
   const tree = renderNotice({
     notice: guestSettingsNotice,
     serviceSwitchLoginPrompt: true,
-    requestLogin: (target: string) => { calls.push(`login:${target}`); },
+    requestLogin: (target: string, newAssistCode: boolean) => { calls.push(`login:${target}:${newAssistCode}`); },
     connect: () => { connections++; },
     submitCode: () => { codeSubmissions++; },
   });
@@ -176,7 +176,7 @@ test("guest service-switch login action does not connect or submit a code", () =
   assert.ok(login, "the guest settings notice shows the login action");
   login.props.onClick();
 
-  assert.deepEqual(calls, ["login:Remote Assist"]);
+  assert.deepEqual(calls, ["login:Remote Assist:false"]);
   assert.equal(connections, 0);
   assert.equal(codeSubmissions, 0);
 });

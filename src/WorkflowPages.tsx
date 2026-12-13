@@ -36,13 +36,15 @@ export function DashboardPage({ username, onlineDevices, onMyDevices, onRemoteAs
   </section>;
 }
 
-export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, confirmedHealthResult, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpenServiceSettings, confirmedHealthResult, promptForNewAssistCode, onNewAssistCodePromptConsumed, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult | null;
   device: Device | null;
   signaling: SignalingClient;
   onLogin: () => void;
   onOpenServiceSettings: () => void;
   confirmedHealthResult?: GuestServiceHealthConfirmation | null;
+  promptForNewAssistCode?: boolean;
+  onNewAssistCodePromptConsumed?: () => void;
   onJoin: (code: string) => void;
   onActivity: (owner: symbol, active: boolean) => void;
   onHostActive: (owner: symbol, active: boolean) => void;
@@ -53,7 +55,7 @@ export function RemoteAssistWorkspace({ auth, device, signaling, onLogin, onOpen
     const { address } = readServiceAddress(signaling);
     return <RemoteAssistGuest address={address || null} signaling={signaling} confirmedHealthResult={confirmedHealthResult} onLogin={onLogin} onOpenServiceSettings={onOpenServiceSettings}/>;
   }
-  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} onOpenServiceSettings={onOpenServiceSettings} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
+  return <SignedInRemoteAssist auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={onNewAssistCodePromptConsumed} onOpenServiceSettings={onOpenServiceSettings} onJoin={onJoin} onActivity={onActivity} onHostActive={onHostActive} onRecord={onRecord} onRegisterHostTeardown={onRegisterHostTeardown}/>;
 }
 
 function RemoteAssistGuest({ address, signaling, confirmedHealthResult, onLogin, onOpenServiceSettings }: { address: string | null; signaling: SignalingClient; confirmedHealthResult?: GuestServiceHealthConfirmation | null; onLogin: () => void; onOpenServiceSettings: () => void }) {
@@ -102,10 +104,12 @@ export function RemoteAssistServiceSummary({ signaling, onOpenServiceSettings, s
   </article>;
 }
 
-function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
+function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode = false, onNewAssistCodePromptConsumed, onOpenServiceSettings, onJoin, onActivity, onHostActive, onRecord, onRegisterHostTeardown }: {
   auth: AuthResult;
   device: Device;
   signaling: SignalingClient;
+  promptForNewAssistCode?: boolean;
+  onNewAssistCodePromptConsumed?: () => void;
   onOpenServiceSettings: () => void;
   onJoin: (code: string) => void;
   onActivity: (owner: symbol, active: boolean) => void;
@@ -115,6 +119,15 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
 }) {
   const { address: currentServiceAddress } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
+  const [showNewAssistCodePrompt, setShowNewAssistCodePrompt] = useState(promptForNewAssistCode);
+  const codeInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!promptForNewAssistCode) return;
+    setShowNewAssistCodePrompt(true);
+    setEnteredCode("");
+    codeInputRef.current?.focus();
+    onNewAssistCodePromptConsumed?.();
+  }, [promptForNewAssistCode, onNewAssistCodePromptConsumed]);
   const joinStarted = useRef(false);
   const hostActionInFlight = useRef(false);
   const [stoppingHost, setStoppingHost] = useState(false);
@@ -242,9 +255,10 @@ function SignedInRemoteAssist({ auth, device, signaling, onOpenServiceSettings, 
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>
         <GuestServiceHealthCheck address={currentServiceAddress || null} signaling={signaling} showTarget={false} onOpenServiceSettings={onOpenServiceSettings}/>
         <RemoteAssistRelayPreflight auth={auth} signaling={signaling}/>
+        {showNewAssistCodePrompt && <p className="field-hint" role="status" aria-live="polite">请让对方重新生成操控码，再输入新码。旧操控码不会自动重试。</p>}
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
-          <div><input id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
+          <div><input ref={codeInputRef} id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
           {pasteError && <small className="field-hint" role="alert">{pasteError}</small>}
           <small>连接前请与对方核对两端显示的服务地址一致；连接失败后请对方重新生成操控码，不要重用旧码。</small>
         </form>

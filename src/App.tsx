@@ -87,8 +87,8 @@ export function App() {
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
   const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
-  const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean } | null>(null);
-  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean }) | null>(null);
+  const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean; newAssistCode?: boolean } | null>(null);
+  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean; newAssistCode?: boolean }) | null>(null);
   const [pendingAuthDialogDraft, setPendingAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [restoredAuthDialogDraft, setRestoredAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [resumedLoginContinuation, setResumedLoginContinuation] = useState<LoginContinuation | null>(null);
@@ -111,6 +111,7 @@ export function App() {
   const [manualDeviceRefresh, setManualDeviceRefresh] = useState<{ owner: string; request: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [serviceSwitchLoginPrompt, setServiceSwitchLoginPrompt] = useState(false);
+  const [promptForNewAssistCode, setPromptForNewAssistCode] = useState(false);
   const [guestHealthConfirmation, setGuestHealthConfirmation] = useState<GuestServiceHealthConfirmation | null>(null);
   const pendingGuestServiceContinuationReason = useRef<GuestServiceContinuationReason | null>(null);
   const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
@@ -164,7 +165,7 @@ export function App() {
   useEffect(() => {
     if (!authLoaded || !resumedLoginContinuation) return;
     setAuthMode(resumedLoginContinuation.mode);
-    setLoginTarget({ view: resumedLoginContinuation.view });
+    setLoginTarget({ view: resumedLoginContinuation.view, newAssistCode: resumedLoginContinuation.newAssistCode });
     setResumedLoginContinuation(null);
   }, [authLoaded, resumedLoginContinuation]);
 
@@ -260,7 +261,18 @@ export function App() {
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
-  function requestLogin(next: View = view) { if(needsServiceConfiguration(signaling)){setPendingLoginContinuation({ view: next, mode: "signin" });setServerOpen(true);return;} if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; } setLoginError(""); setAuthMode("signin"); setLoginTarget({ view: next }); }
+  function requestLogin(next: View = view, newAssistCode = false) {
+    if (needsServiceConfiguration(signaling)) {
+      if (newAssistCode) pendingGuestServiceContinuationReason.current = "one_time_code_service_check";
+      setPendingLoginContinuation({ view: next, mode: "signin", newAssistCode });
+      setServerOpen(true);
+      return;
+    }
+    if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; }
+    setLoginError("");
+    setAuthMode("signin");
+    setLoginTarget({ view: next, newAssistCode });
+  }
   function reauthenticateAfterDeviceRejection() {
     return reauthenticateDeviceConnection(
       async () => { await signOut(true); },
@@ -270,7 +282,7 @@ export function App() {
   function openServiceSettingsFromLoginError(draft: AuthDialogDraft, remember: boolean) {
     if (!loginTarget) return;
     setPendingAuthDialogDraft(draft);
-    setPendingLoginContinuation({ view: loginTarget.view, mode: authMode, remember });
+    setPendingLoginContinuation({ ...loginTarget, mode: authMode, remember });
     setRestoreLoginAfterServerClose(true);
     setLoginTarget(null);
     setLoginError("");
@@ -290,7 +302,7 @@ export function App() {
       setRestoredAuthDialogDraft(returnDraft);
       setAuthMode(returnToLogin.mode);
       setLoginError("");
-      setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember });
+      setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember, newAssistCode: returnToLogin.newAssistCode });
     }
   }
   async function enterControlFullscreen() {
@@ -469,7 +481,7 @@ export function App() {
   function navigate(next: View) {
     if (next === viewRef.current) return;
     if (next !== "My Devices") setPendingDeviceSearch(undefined);
-    guard(() => { if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);}else{setNotice("");}setView(next); });
+    guard(() => { if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);setPromptForNewAssistCode(false);}else{setNotice("");}setView(next); });
   }
   useEffect(() => { headingRef.current?.focus({ preventScroll:true }); }, [view]);
 
@@ -643,6 +655,7 @@ export function App() {
     setPendingAuthDialogDraft(null);
     setRestoredAuthDialogDraft(null);
     setServiceSwitchLoginPrompt(false);
+    setPromptForNewAssistCode(destination?.view === "Remote Assist" && !!destination.newAssistCode);
     setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Connecting");
     setLoginTarget(null); setLoginError(""); setUser(result.user); setError("");
     setNotice(authSuccessNotice(destination?.view ?? null));
@@ -704,7 +717,7 @@ export function App() {
       () => {
         clearLoginContinuation();
         clearGuestServiceContinuation();
-        if (loginContinuation) rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode);
+        if (loginContinuation) rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode, undefined, loginContinuation.newAssistCode);
         else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url, undefined, guestContinuationReason);
         pendingGuestServiceContinuationReason.current = null;
         window.location.reload();
@@ -768,7 +781,7 @@ export function App() {
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
-        {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist")}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
+        {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
           <h2>{devicePreparationState === "failed" ? "这台设备尚未准备就绪" : "正在准备这台设备"}</h2>
@@ -779,7 +792,7 @@ export function App() {
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onJoin={code=>{setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={returnToDevices}/>}
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}

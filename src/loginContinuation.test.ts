@@ -41,6 +41,17 @@ test("registration continuation preserves the requested page and mode", () => {
   assert.equal(consumeLoginContinuation(serviceAddress, () => storage), null);
 });
 
+test("new assist-code login intent is preserved without storing a code", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://new.example.invalid";
+
+  assert.equal(rememberLoginContinuation("Remote Assist", serviceAddress, "signin", () => storage, true), true);
+  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), {
+    view: "Remote Assist", serviceAddress, mode: "signin", newAssistCode: true,
+  });
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "Remote Assist", mode: "signin", newAssistCode: true });
+});
+
 test("legacy continuations without a mode default to sign-in", () => {
   const serviceAddress = "https://new.example.invalid";
   const storage = createStorage(JSON.stringify({ view: "My Devices", serviceAddress }));

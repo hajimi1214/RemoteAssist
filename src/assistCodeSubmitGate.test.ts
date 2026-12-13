@@ -68,6 +68,7 @@ const { RemoteAssistWorkspace } = await server.ssrLoadModule("/src/WorkflowPages
 
 function createHarness() {
   const slots: HookSlot[] = [];
+  const effects: (() => unknown)[] = [];
   const joins: string[] = [];
   let hostStartCalls = 0;
   let hostStopCalls = 0;
@@ -102,6 +103,8 @@ function createHarness() {
     signaling: {},
     onLogin() {},
     onOpenServiceSettings() { settingsOpens++; },
+    promptForNewAssistCode: false,
+    onNewAssistCodePromptConsumed() {},
     onJoin(code: string) { joins.push(code); },
     onActivity() {},
     onHostActive() {},
@@ -112,13 +115,15 @@ function createHarness() {
   const harness = {
     joins,
     host,
+    props,
     get hostStartCalls() { return hostStartCalls; },
     get hostStopCalls() { return hostStopCalls; },
     deferHostStop() { holdHostStop = true; },
     resolveHostStop() { holdHostStop = false; resolveHostStop?.(); },
     rejectHostStop(times = 1) { hostStopFailuresRemaining += times; },
     get settingsOpens() { return settingsOpens; },
-    useEffect(_effect: () => unknown) { cursor++; },
+    get effects() { return effects; },
+    useEffect(effect: () => unknown) { cursor++; effects.push(effect); },
     useRef(value: unknown) {
       const index = cursor++;
       slots[index] ??= { current: value };
@@ -194,6 +199,24 @@ test("an invalid assist code never invokes the join callback", () => {
 
   assert.deepEqual(harness.joins, [], "a code shorter than eight digits must not be joined");
   assert.equal(findCodeInput(afterInvalidSubmit).props.disabled, false, "invalid input must not lock the form");
+});
+
+test("service recovery asks for a new code, focuses the empty input, and never auto-joins", () => {
+  const harness = createHarness();
+  let focused = 0;
+  let consumed = 0;
+  harness.props.promptForNewAssistCode = true;
+  harness.props.onNewAssistCodePromptConsumed = () => { consumed++; };
+  const tree = harness.render();
+  const input = findCodeInput(tree);
+  input.props.ref.current = { focus() { focused++; } };
+  for (const effect of harness.effects) effect();
+
+  assert.equal(input.props.value, "", "an old one-time code is never restored");
+  assert.equal(focused, 1, "the user is placed in the new-code field");
+  assert.equal(consumed, 1, "the one-shot prompt is consumed after it is shown");
+  assert.match(textContent(tree), /请让对方重新生成操控码，再输入新码/);
+  assert.deepEqual(harness.joins, [], "showing the continuation never submits a code");
 });
 
 test("signed-in health errors open service settings without joining a session", () => {
