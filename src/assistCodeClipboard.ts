@@ -7,13 +7,16 @@ export async function copyAssistCode(
   expiresAt: string,
   consumed: boolean,
   writeText?: (text: string) => Promise<void>,
-  nowMs = Date.now(),
+  nowMs?: number,
+  now: () => number = nowMs === undefined ? Date.now : () => nowMs,
 ): Promise<AssistCodeCopyResult> {
-  if (!shouldRevealAssistCode(consumed, remainingAssistCodeSeconds(expiresAt, nowMs))) return "unavailable";
+  const requestedAt = nowMs ?? now();
+  if (!shouldRevealAssistCode(consumed, remainingAssistCodeSeconds(expiresAt, requestedAt))) return "unavailable";
   if (!writeText) return "failed";
 
   try {
     await writeText(code);
+    if (!shouldRevealAssistCode(consumed, remainingAssistCodeSeconds(expiresAt, now()))) return "unavailable";
     return "copied";
   } catch {
     return "failed";

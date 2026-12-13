@@ -14,6 +14,38 @@ test("copies an unconsumed assist code that has not expired", async () => {
   assert.deepEqual(copied, [code]);
 });
 
+test("does not report success when a pending clipboard write completes at expiry", async t => {
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const writes: string[] = [];
+  let completeWrite!: () => void;
+  const result = copyAssistCode(code, expiresAt, false, value => {
+    writes.push(value);
+    return new Promise<void>(resolve => { completeWrite = resolve; });
+  });
+
+  assert.deepEqual(writes, [code], "a still-valid code starts one clipboard write");
+  clock = now + 60_000;
+  completeWrite();
+
+  assert.equal(await result, "unavailable");
+  assert.deepEqual(writes, [code], "expiry does not trigger a second write or clear the clipboard");
+});
+
+test("reports success when a pending clipboard write completes before expiry", async t => {
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  let completeWrite!: () => void;
+  const result = copyAssistCode(code, expiresAt, false, () => new Promise<void>(resolve => {
+    completeWrite = resolve;
+  }));
+
+  clock = now + 59_999;
+  completeWrite();
+
+  assert.equal(await result, "copied");
+});
+
 test("classifies a rejected clipboard write without returning its error text", async () => {
   const result = await copyAssistCode(code, expiresAt, false, async () => {
     throw new Error("synthetic clipboard permission and private code error");
