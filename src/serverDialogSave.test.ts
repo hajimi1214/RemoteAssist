@@ -267,3 +267,26 @@ test("successful save remains busy until navigation reloads", async () => {
   assert.match(text(save), /正在保存/);
   assertCloseBlocked(harness, savedRoot);
 });
+
+test("a fresh health check of the current service can return without saving", async () => {
+  let saveCalls = 0;
+  const harness = createHarness(async () => { saveCalls++; });
+  let root = harness.render();
+  assert.equal(elements(root).some(element => element.type === "button" && text(element.props.children) === "使用当前服务并返回"), false,
+    "the return action is unavailable before a successful health check");
+
+  const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
+  assert.ok(testButton, "the current service can be tested");
+  testButton.props.onClick();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  root = harness.render();
+  const returnButton = elements(root).find(element => element.type === "button" && text(element.props.children) === "使用当前服务并返回");
+  assert.ok(returnButton, "a successful fresh test offers a direct return to the failed page");
+  returnButton.props.onClick();
+
+  assert.equal(harness.healthChecks, 1);
+  assert.equal(harness.closeCalls, 1, "the return action closes the settings dialog once");
+  assert.equal(saveCalls, 0, "the current service is not saved or switched");
+});

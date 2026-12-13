@@ -327,7 +327,9 @@ export function ServerDialog({ signaling, onSave, onClose }: { signaling: Signal
       <button type="button" className="secondary-action wide-action" disabled={busy||testing} onClick={()=>void testConnection()}>{testing?"正在测试…":"测试连接"}</button>
       {testing&&<button type="button" className="secondary-action wide-action" onClick={cancelTestConnection}>取消测试</button>}
       {busy&&<p className="field-hint" role="status" aria-live="polite">正在保存并切换服务，期间不能取消，请稍候。</p>}
-      <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>
+      {sameAsCurrent&&candidateTested&&testResult?.ok
+        ? <button type="button" className="primary-action wide-action" disabled={busy||testing} onClick={dismiss}>使用当前服务并返回</button>
+        : <button type="submit" className="primary-action wide-action" disabled={busy||testing||!candidateTested||sameAsCurrent}>{sameAsCurrent?"已是当前服务":busy?"正在保存…":"保存并重新载入"}</button>}
     </form>
   </ModalFrame>;
 }
