@@ -36,6 +36,12 @@ test("connected assistance interrupted by signaling shutdown is not marked compl
   assert.equal(sessionOutcome("Service unavailable",true),"interrupted");
   assert.equal(sessionOutcome("Stopped by controller",true),"completed");
 });
+test("automatic host capture and recovery failures are interrupted before or after connection",()=>{
+  for(const reason of ["Capture stopped","Connection recovery failed","Signaling connection interrupted"]){
+    assert.equal(sessionOutcome(reason,true),"interrupted",`${reason} after connection`);
+    assert.equal(sessionOutcome(reason,false),"interrupted",`${reason} before connection`);
+  }
+});
 test("session results distinguish failed connection attempts from interrupted connections",()=>{
   assert.equal(sessionResult(makeSummary("local-failed-001","control","interrupted",null)),"failed");
   assert.equal(sessionResult(makeSummary("local-interrupted-001","control","interrupted",1500)),"interrupted");
