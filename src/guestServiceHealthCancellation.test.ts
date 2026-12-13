@@ -169,3 +169,55 @@ for (const lateOutcome of ["success", "failure"] as const) {
     assert.doesNotMatch(harness.status(complete), /取消|invalid-late/);
   });
 }
+
+for (const lateOutcome of ["success", "failure"] as const) {
+  test(`a fresh service-settings confirmation aborts an in-flight check and ignores its late ${lateOutcome}`, async () => {
+    const harness = createHarness();
+    button(harness.render(), "检查当前服务")!.props.onClick();
+    assert.equal(harness.requests.length, 1);
+    const previous = harness.requests[0]!;
+    assert.equal(previous.signal.aborted, false);
+
+    harness.confirmCurrentService({ address: "https://guest.example.test", elapsedMs: 18, checkedAt: Date.now() });
+    harness.render();
+    harness.applyConfirmationEffect();
+    assert.equal(previous.signal.aborted, true, "a matching fresh confirmation supersedes the page check");
+
+    if (lateOutcome === "success") previous.resolve(999);
+    else previous.reject(new Error("late-page-check-failure"));
+    await flush();
+
+    const confirmed = harness.render();
+    assert.match(harness.status(confirmed), /健康检查通过/);
+    assert.match(harness.status(confirmed), /18/);
+    assert.doesNotMatch(harness.status(confirmed), /999|late-page-check-failure|暂时不可用/);
+  });
+}
+
+for (const confirmation of [
+  { address: "https://guest.example.test", checkedAt: Date.now() - 30_001 },
+  { address: "https://other.example.test", checkedAt: Date.now() },
+]) {
+  test(`a stale or mismatched settings confirmation does not cancel the in-flight page check (${confirmation.address})`, () => {
+    const harness = createHarness();
+    button(harness.render(), "检查当前服务")!.props.onClick();
+    assert.equal(harness.requests.length, 1);
+    const current = harness.requests[0]!;
+
+    harness.confirmCurrentService({ ...confirmation, elapsedMs: 4 });
+    harness.render();
+    harness.applyConfirmationEffect();
+
+    const pending = harness.render();
+    assert.equal(button(pending, "正在检查当前服务…")?.props.disabled, true);
+    assert.ok(button(pending, "取消检查"), "the original cancellation action remains available");
+    assert.match(harness.status(pending), /正在匿名检查/);
+    assert.equal(current.signal.aborted, false);
+    current.resolve(22);
+    return flush().then(() => {
+      assert.equal(current.signal.aborted, false);
+      assert.match(harness.status(harness.render()), /健康检查通过/);
+      assert.match(harness.status(harness.render()), /22/);
+    });
+  });
+}

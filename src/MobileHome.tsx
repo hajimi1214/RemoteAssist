@@ -74,6 +74,14 @@ export function GuestServiceHealthCheck({ address, signaling, showTarget = true,
 
   useEffect(() => {
     if (!confirmedResult || confirmedResult.address !== address) return;
+    const isFresh = isServiceHealthCheckFresh({ address: confirmedResult.address, checkedAt: confirmedResult.checkedAt }, address ?? "", Date.now());
+    if (isFresh) {
+      const controller = controllerRef.current;
+      controllerRef.current = null;
+      controller?.abort();
+    } else if (controllerRef.current) {
+      return;
+    }
     setResult({
       address: confirmedResult.address,
       value: { kind: "healthy", address: confirmedResult.address, elapsedMs: confirmedResult.elapsedMs ?? 0 },
