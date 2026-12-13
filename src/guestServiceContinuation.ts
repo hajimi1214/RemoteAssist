@@ -6,7 +6,7 @@ const validViews = new Set<View>(["My Devices", "Remote Assist", "Sessions"]);
 
 export type GuestServiceContinuationStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type GuestServiceContinuationStorageSource = () => GuestServiceContinuationStorage;
-export type GuestServiceContinuationReason = "one_time_code_service_check";
+export type GuestServiceContinuationReason = "one_time_code_service_check" | "guest_service_settings";
 export type GuestServiceContinuation = { view: View; reason: GuestServiceContinuationReason | null };
 
 const browserStorage: GuestServiceContinuationStorageSource = () => browserContinuationStorage;
@@ -38,8 +38,9 @@ export function consumeGuestServiceContinuationDetails(
     const continuation: unknown = JSON.parse(raw);
     if (!continuation || typeof continuation !== "object") return null;
     const { view, serviceAddress: savedAddress, reason } = continuation as { view?: unknown; serviceAddress?: unknown; reason?: unknown };
+    const validReason = reason === "one_time_code_service_check" || reason === "guest_service_settings" ? reason : null;
     return savedAddress === serviceAddress && typeof view === "string" && validViews.has(view as View)
-      ? { view: view as View, reason: reason === "one_time_code_service_check" ? reason : null }
+      ? { view: view as View, reason: validReason }
       : null;
   } catch {
     return null;

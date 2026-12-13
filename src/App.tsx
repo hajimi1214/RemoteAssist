@@ -80,6 +80,7 @@ const signaling = new SignalingClient();
 const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
 const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = "服务地址已切换。请登录当前服务，与对方核对服务地址后，再输入对方重新生成的操控码。旧操控码不会自动重试。";
+const GUEST_SERVICE_SWITCH_NOTICE = "服务地址已切换。请登录当前服务后继续远程协助。健康检查仅确认服务可响应，尚未验证远程桌面连接。";
 
 export function App() {
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
@@ -151,6 +152,8 @@ export function App() {
       if (guestContinuation.reason === "one_time_code_service_check") {
         setNotice(ONE_TIME_CODE_SERVICE_CHECK_NOTICE);
         setServiceSwitchLoginPrompt(true);
+      } else if (guestContinuation.view === "Remote Assist" && guestContinuation.reason === "guest_service_settings") {
+        setNotice(GUEST_SERVICE_SWITCH_NOTICE);
       }
     }
   }, []);
@@ -678,7 +681,10 @@ export function App() {
     const loginContinuation = pendingLoginContinuation;
     // Switching services clears auth, so continue supported workspace routes as a guest.
     const guestContinuationView = viewRef.current;
-    const guestContinuationReason = pendingGuestServiceContinuationReason.current;
+    const pendingGuestContinuationReason = pendingGuestServiceContinuationReason.current;
+    const guestContinuationReason = pendingGuestContinuationReason === "guest_service_settings" && previousServiceAddress === url
+      ? null
+      : pendingGuestContinuationReason;
     await switchServerAfterAuthClear(
       () => verifyServerAddressWritable(window.localStorage, "remoteassist.serverURL", url),
       stopNativeSessionBeforeServerSwitch,
@@ -771,7 +777,7 @@ export function App() {
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setView("Remote Assist");}}/>}
         {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onJoin={code=>{void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
-        {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>setServerOpen(true)} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={returnToDevices}/>}
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onDelete={journal.remove} onRetryStorage={journal.retryStorage} onStart={()=>startRemoteAssist(navigate)} onDevices={searchTerm=>{setPendingDeviceSearch(searchTerm?.trim()||undefined);navigate("My Devices");}} />}

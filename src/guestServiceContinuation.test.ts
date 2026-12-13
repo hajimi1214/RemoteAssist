@@ -51,6 +51,29 @@ test("one-time-code service guidance is bound to the selected service and consum
   assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null);
 });
 
+test("guest service settings guidance is bound to the selected service and consumed once", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://assist.example.test";
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "guest_service_settings"), true);
+  assert.deepEqual(JSON.parse(storage.values.get("remoteassist.guestServiceContinuation")!), {
+    view: "Remote Assist",
+    serviceAddress,
+    reason: "guest_service_settings",
+  });
+  assert.deepEqual(consumeGuestServiceContinuationDetails("https://other.example.test", () => storage), null);
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null,
+    "a service-settings continuation for another address is discarded");
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "guest_service_settings"), true);
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), {
+    view: "Remote Assist",
+    reason: "guest_service_settings",
+  });
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null,
+    "the success guidance is consumed only once");
+});
+
 test("guest continuation stores only the selected page, service address, and fixed reason", () => {
   const storage = createStorage();
   const serviceAddress = "https://assist.example.test";
@@ -88,10 +111,21 @@ test("unknown continuation reasons are discarded while the safe page continuatio
 test("cancelling guest service configuration clears the pending page continuation", () => {
   const storage = createStorage();
 
-  assert.equal(rememberGuestServiceContinuation("My Devices", "https://assist.example.test", () => storage), true);
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", "https://assist.example.test", () => storage, "guest_service_settings"), true);
   clearGuestServiceContinuation(() => storage);
 
   assert.equal(consumeGuestServiceContinuation("https://assist.example.test", () => storage), null);
+});
+
+test("failed storage cannot create a guest service-switch success continuation", () => {
+  const unavailableStorage: GuestServiceContinuationStorage = {
+    getItem: () => null,
+    setItem: () => { throw new DOMException("Storage denied", "SecurityError"); },
+    removeItem: () => {},
+  };
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", "https://assist.example.test", () => unavailableStorage, "guest_service_settings"), false);
+  assert.equal(consumeGuestServiceContinuationDetails("https://assist.example.test", () => unavailableStorage), null);
 });
 
 test("session storage failures fail safely without blocking page navigation", () => {
