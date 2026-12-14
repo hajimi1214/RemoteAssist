@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-14 host cleanup retry recovery
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Keep expired-code renewal closed until old host cleanup succeeds | **AUTOMATED — `node --experimental-transform-types --test --test-name-pattern="expired-code renewal failure leaves only the cleanup retry" src/assistCodeSubmitGate.test.ts` 1/1 PASS; TypeScript `--noEmit` PASS** | When expired-code cleanup fails, the UI keeps only the explicit end-session retry; it cannot start a replacement host session until cleanup succeeds. A successful retry returns the existing manual generate-code action. Browser interaction and physical host/input cleanup remain **NOT VERIFIED**. |
+
 ## 2026-12-13 Windows first-use ZIP refresh
 
 | Area | Status | Evidence and limits |

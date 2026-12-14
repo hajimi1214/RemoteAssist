@@ -176,6 +176,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const codeConsumed = !!host?.controllerName;
   const codeExpired = !codeConsumed && remainingSeconds === 0;
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
+  const hostCleanupRetryRequired = host?.error === "无法安全释放远程输入，请重试结束本次远程协助。";
   const codeVisible = !!host?.code && shouldRevealAssistCode(codeConsumed, remainingSeconds);
   copyStateRef.current = { codeId: host?.code?.id ?? null, consumed: codeConsumed, expired: codeExpired };
   useEffect(() => {
@@ -298,7 +299,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         {host?.error&&<StatusMessage error>{host.error}{!host.code&&shouldOfferHostServiceSettings(host.error)&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}</StatusMessage>}
         {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
         {stoppingHost ? <p role="status">正在结束远程协助…</p>
-        : !host?.code && host?.error === "无法安全释放远程输入，请重试结束本次远程协助。" ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
+        : !host?.code && hostCleanupRetryRequired ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
         : host?.waitingForReady ? <div className="share-active"><p role="status">正在等待信令服务就绪，请稍候…</p><button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>取消生成操控码</button></div>
         : renewingExpiredCode && !host?.code ? <p role="status">正在重新生成操控码…</p>
         : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button>{codeVisible&&formatAssistInvite({serviceAddress:currentServiceAddress,serviceProfile:currentServiceProfile,code:host.code.code,expiresAt:host.code.expiresAt,consumed:codeConsumed,nowMs:clockMs})&&<button type="button" className="secondary-action" onClick={()=>void copyInvite()}><Icon name="copy"/>{inviteCopied?"已复制协助信息":"复制协助信息"}</button>}</div>
@@ -311,8 +312,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
               : expiryUnavailable
                 ? <p role="status">无法读取操控码有效期，已禁用复制。结束本次远程协助后可重新生成。</p>
                 : <p>剩余有效时间：<time dateTime={host.code.expiresAt}>{remainingLabel}</time>。输入即表示允许本次控制。</p>}
-          {codeExpired&&!codeConsumed&&<button type="button" className="primary-action" disabled={renewingExpiredCode||host.busy} onClick={renewExpiredCode}>{renewingExpiredCode?"正在重新生成…":"重新生成操控码"}<Icon name="arrow"/></button>}
-          <button className="danger-quiet" disabled={renewingExpiredCode} onClick={()=>void stopHostSession()}>{host?.error === "无法安全释放远程输入，请重试结束本次远程协助。" ? "重试结束远程协助" : "结束本次远程协助"}</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>{setHostStopNotice("");void host?.start();}}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
+          {codeExpired&&!codeConsumed&&!hostCleanupRetryRequired&&<button type="button" className="primary-action" disabled={renewingExpiredCode||host.busy} onClick={renewExpiredCode}>{renewingExpiredCode?"正在重新生成…":"重新生成操控码"}<Icon name="arrow"/></button>}
+          <button className="danger-quiet" disabled={renewingExpiredCode} onClick={()=>void stopHostSession()}>{hostCleanupRetryRequired ? "重试结束远程协助" : "结束本次远程协助"}</button></div> : <div className="share-start"><div className="large-monitor"><Icon name="monitor"/></div><div><strong>生成一次性操控码</strong><p>把 8 位码告诉正在协助你的人。码被使用后立即失效，本次连接可随时结束。</p><button className="primary-action" disabled={host?.busy} onClick={()=>{setHostStopNotice("");void host?.start();}}>{host?.busy?"正在生成…":"生成操控码"}<Icon name="arrow"/></button></div></div>}
       </article>}
       <article className="assist-flow-card assist-controller-card">
         <div className="assist-flow-heading"><span className="workflow-icon green-icon"><Icon name="devices"/></span><div><h3>我来协助别人</h3><p>输入对方电脑上显示的一次性操控码。</p></div></div>

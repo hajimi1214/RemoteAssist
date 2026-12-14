@@ -27,7 +27,7 @@ const stubs = new Map<string, string>([
     export const StatusMessage = ({ children, error }) => ({ type: "div", props: { role: error ? "alert" : "status", children } });`],
   ["./useCodeAssistHost", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
     export const useCodeAssistHost = () => current().host;`],
-  ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = () => 60; export const shouldRevealAssistCode = (consumed, remaining) => !consumed && remaining !== null && remaining > 0;"],
+  ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = (expiresAt, now = Date.now()) => { const expiry = Date.parse(expiresAt); return Number.isFinite(expiry) && Number.isFinite(now) ? Math.max(0, Math.ceil((expiry - now) / 1000)) : null; }; export const shouldRevealAssistCode = (consumed, remaining) => !consumed && remaining !== null && remaining > 0;"],
   ["./assistCodeClipboard", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
     export const copyAssistCode = (...args) => current().copyAssistCode(...args);`],
   ["./assistCodeInput", "export const normalizeAssistCodePaste = () => null;"],
@@ -432,4 +432,39 @@ test("host cleanup can be retried after repeated failures and confirms only afte
     "successful retry shows the existing completion status");
   assert.ok(elements(afterSuccessfulRetry).some(element => element.type === "button" && textContent(element).includes("生成操控码")),
     "successful retry restores the new-code action");
+});
+
+test("expired-code renewal failure leaves only the cleanup retry until the old session stops", async () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-expired-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() - 1_000).toISOString(),
+  };
+  harness.rejectHostStop();
+  let tree = harness.render();
+  const renewButton = elements(tree).find(element => element.type === "button" && textContent(element) === "重新生成操控码");
+  assert.ok(renewButton, "an expired code may be renewed before cleanup fails");
+  renewButton.props.onClick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  tree = harness.render();
+  assert.equal(harness.hostStopCalls, 1);
+  assert.equal(harness.hostStartCalls, 0, "failed cleanup must not start a new code session");
+  assert.equal(elements(tree).some(element => element.type === "button" && textContent(element) === "重新生成操控码"), false,
+    "the duplicate renewal action is hidden while cleanup is unresolved");
+  let retry = elements(tree).find(element => element.type === "button" && textContent(element) === "重试结束远程协助");
+  assert.ok(retry, "the single safe recovery action remains available");
+  retry.props.onClick();
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  tree = harness.render();
+  assert.equal(harness.hostStopCalls, 2);
+  assert.equal(harness.hostStartCalls, 0, "the retry only ends the old session");
+  assert.equal(elements(tree).some(element => element.type === "button" && textContent(element) === "重新生成操控码"), false);
+  const generate = elements(tree).find(element => element.type === "button" && textContent(element).includes("生成操控码"));
+  assert.ok(generate, "a clean session restores the explicit generate-code action");
+  generate.props.onClick();
+  assert.equal(harness.hostStartCalls, 1, "generating the replacement requires a separate user action");
 });
