@@ -1,19 +1,26 @@
 RemoteAssist Windows 首次使用包
 
 下载 ZIP 后先在 PowerShell 中核对旁边的 `.sha256` sidecar。以下示例假设
-ZIP 和 sidecar 都在“下载”目录：
+ZIP 和 sidecar 都在当前 Windows 用户的“下载”目录。命令会校验 sidecar 格式、
+文件名和 SHA-256；任一不匹配都会停止，不能继续解压：
 
 ```powershell
-$zip = Join-Path $HOME "Downloads\RemoteAssist-Start-Windows-x64.zip"
-Get-Content -LiteralPath "$zip.sha256"
-Get-FileHash -LiteralPath $zip -Algorithm SHA256
+$profileDirectory = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
+$zipPath = Join-Path -Path $profileDirectory -ChildPath 'Downloads\RemoteAssist-Start-Windows-x64.zip'
+$sidecarPath = "$zipPath.sha256"
+if (!(Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw "ZIP not found: $zipPath" }
+if (!(Test-Path -LiteralPath $sidecarPath -PathType Leaf)) { throw 'ZIP SHA-256 sidecar is missing.' }
+$sidecarText = [System.IO.File]::ReadAllText($sidecarPath).TrimEnd([char[]]@("`r", "`n"))
+$sidecarMatch = [regex]::Match($sidecarText, '\A(?<hash>[0-9a-fA-F]{64})  (?<name>[^\\/:]+)\z')
+if (!$sidecarMatch.Success -or $sidecarMatch.Groups['name'].Value -cne [System.IO.Path]::GetFileName($zipPath)) { throw 'ZIP SHA-256 sidecar format or filename is invalid.' }
+$actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+if (![string]::Equals($actualHash, $sidecarMatch.Groups['hash'].Value, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'ZIP SHA-256 does not match its sidecar; do not extract or run it.' }
+Write-Host "ZIP SHA-256 matches its sidecar: $actualHash"
 ```
 
-确认 sidecar 中记录的文件名是 `RemoteAssist-Start-Windows-x64.zip`，并将记录的
-64 位哈希与 `Get-FileHash` 输出的 `Hash` 完全比对；不匹配或 sidecar 缺失时，
-不要解压或运行，重新从可信来源获取完整文件。若要确认发布者身份，必须把
-实际哈希与通过独立可信渠道取得的预期值比较。与 ZIP 一起下载的 sidecar 只能
-帮助发现传输或存储损坏，不能证明包来自谁。
+如果文件不匹配，请重新从可信来源获取完整包，不要修改校验值后继续。这个 sidecar
+若与 ZIP 从同一下载来源取得，只能帮助发现传输或存储损坏，不能证明包来自谁；
+若要确认发布者身份，必须把实际哈希与通过独立可信渠道取得的预期值比较。
 
 校验通过后再完整解压 ZIP，双击根目录的 `Start-RemoteAssist.cmd`，并先在菜单
 选择 4 核验包内 `PACKAGE-MANIFEST.json`、服务脚本、便携客户端和安装器的哈希。

@@ -302,8 +302,15 @@ try {
     }
     Assert-True ($starterGuide.Contains("已过期但尚未使用的码，可直接在本页选择") -and $starterGuide.Contains("重新生成操控码")) "START-HERE guides direct renewal of an expired unused code"
     Assert-True ($starterGuide.Contains("已使用的码不可复用，结束当前协助后再生成新码。")) "START-HERE requires ending used-code assistance before creating a new code"
-    Assert-True ($firstRunGuide.Contains('Get-Content -LiteralPath "$zip.sha256"') -and $firstRunGuide.Contains('Get-FileHash -LiteralPath $zip -Algorithm SHA256')) "first-run guide provides executable outer ZIP sidecar/hash checks"
-    Assert-True ($firstRunGuide.Contains("独立可信渠道") -and $firstRunGuide.Contains("不能证明包来自谁")) "first-run guide distinguishes trusted publisher identity from a co-downloaded sidecar"
+    Assert-True (
+      $starterGuide.Contains('```powershell') -and
+      $starterGuide.Contains('$sidecarMatch = [regex]::Match($sidecarText,') -and
+      $starterGuide.Contains("[System.IO.Path]::GetFileName(`$zipPath)") -and
+      $starterGuide.Contains('(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash') -and
+      $starterGuide.Contains('[string]::Equals($actualHash, $sidecarMatch.Groups[''hash''].Value, [System.StringComparison]::OrdinalIgnoreCase)') -and
+      $starterGuide.Contains("throw 'ZIP SHA-256 does not match its sidecar; do not extract or run it.'")
+    ) "combined START-HERE contains a copyable sidecar parser, basename check, computed hash comparison, and mismatch failure"
+    Assert-True ($starterGuide.Contains("独立可信渠道") -and $starterGuide.Contains("不能证明包来自谁")) "combined START-HERE requires an independent trusted channel to establish publisher identity"
     Assert-True ($firstRunGuide.Contains("校验通过后再完整解压 ZIP") -and $firstRunGuide.Contains('选择 4 核验包内 `PACKAGE-MANIFEST.json`')) "first-run guide requires ZIP validation before extraction and package manifest Check after extraction"
     Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
     Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
