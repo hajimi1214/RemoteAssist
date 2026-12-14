@@ -74,12 +74,13 @@ function New-SyntheticManifestRecord([string]$RelativePath) {
 }
 
 function Write-SyntheticStarterManifest {
-  $requiredPaths = @(
+  $coreRequiredPaths = @(
     "Start-RemoteAssist.cmd", "scripts\start-windows-kit.ps1", "START-HERE.txt",
     "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
     "scripts\status-self-hosted.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
-    "server\Dockerfile", "scripts\start-lan-host.ps1", "scripts\check-lan-host.ps1"
+    "server\Dockerfile"
   )
+  $requiredPaths = @($coreRequiredPaths + $windowsLanAssets | Select-Object -Unique)
   foreach ($relativePath in $requiredPaths) {
     if (!(Test-Path -LiteralPath (Get-SyntheticPath $relativePath) -PathType Leaf)) {
       [void](Write-SyntheticFile $relativePath "synthetic menu fixture: $relativePath`n")
@@ -566,6 +567,20 @@ try {
   [System.IO.File]::WriteAllText($manifestPath, $validManifest.Replace('"packageKind": "windows-starter"', '"packageKind": "tampered"'), [System.Text.UTF8Encoding]::new($false))
   $tamperedManifestCheck = Invoke-ChildPowerShell $entryScript "-Action Check"
   Assert-True ($tamperedManifestCheck.ExitCode -ne 0) "starter kit Check rejects a tampered package manifest before launch"
+  [System.IO.File]::WriteAllText($manifestPath, $validManifest, [System.Text.UTF8Encoding]::new($false))
+
+  $manifestObject = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $manifestObject.serviceBaseline = @($manifestObject.serviceBaseline | Where-Object {
+    [string]$_.path -cne "scripts/check-lan-client-trust.ps1"
+  })
+  [System.IO.File]::WriteAllText(
+    $manifestPath,
+    ($manifestObject | ConvertTo-Json -Depth 8),
+    [System.Text.UTF8Encoding]::new($false)
+  )
+  $missingLanBaselineCheck = Invoke-ChildPowerShell $entryScript "-Action Check"
+  Assert-True ($missingLanBaselineCheck.ExitCode -ne 0) "starter kit Check rejects a missing LAN trust-helper baseline record"
+  Assert-True (($missingLanBaselineCheck.Stdout + $missingLanBaselineCheck.Stderr) -match 'manifest_baseline_missing') "missing LAN trust-helper record reports manifest_baseline_missing"
   [System.IO.File]::WriteAllText($manifestPath, $validManifest, [System.Text.UTF8Encoding]::new($false))
 
   [System.IO.File]::AppendAllText((Join-Path $extractRoot "client\remoteassist.exe"), "corruption")

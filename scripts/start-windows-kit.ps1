@@ -92,9 +92,33 @@ function Test-KitManifest {
   }
   $baseline = @($manifest.serviceBaseline)
   $requiredBaseline = @("scripts/manage-self-hosted.ps1", "scripts/start-self-hosted.ps1", "scripts/status-self-hosted.ps1", "deploy/docker-compose.yml", $(if ($manifest.packageKind -ceq "windows-starter") { "SERVER-GUIDE.md" } else { "START-HERE.md" }))
+  if ($manifest.packageKind -ceq "windows-starter") {
+    $requiredBaseline += @(
+      "scripts/start-lan-host.ps1",
+      "scripts/dev-lan.ps1",
+      "scripts/new-lan-test-cert.py",
+      "scripts/requirements-lan-cert.txt",
+      "scripts/lan-host-index.html",
+      "scripts/check-lan-client-trust.ps1",
+      "scripts/check-lan-download.ps1",
+      "scripts/check-lan-endpoint.ps1",
+      "scripts/check-lan-host.ps1",
+      "scripts/check-lan-peer.ps1",
+      "scripts/download-lan-client.ps1",
+      "scripts/install-lan-client-ca.ps1",
+      "scripts/remove-lan-test-ca.ps1",
+      "docs/lan-two-pc-runbook.md",
+      "src-tauri/tauri.conf.json"
+    )
+  }
   foreach ($requiredPath in $requiredBaseline) {
-    if (!($baseline | Where-Object { [string]$_.path -ceq $requiredPath })) {
+    $matchingRecords = @($baseline | Where-Object { [string]$_.path -ceq $requiredPath })
+    if ($matchingRecords.Count -eq 0) {
       Write-Host "FAIL: manifest_baseline_missing"
+      return $false
+    }
+    if ($matchingRecords.Count -ne 1) {
+      Write-Host "FAIL: manifest_baseline_duplicate"
       return $false
     }
   }
