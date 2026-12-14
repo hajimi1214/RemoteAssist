@@ -177,6 +177,9 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     ? remainingAssistCodeSeconds(host.code.expiresAt, clockMs)
     : null;
   const codeConsumed = !!host?.controllerName;
+  const hostRecoveryNotice = codeConsumed
+    ? codeAssistHostRecoveryNotice(host?.controllerName ?? "")
+    : null;
   const codeExpired = !codeConsumed && remainingSeconds === 0;
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
   const hostCleanupRetryRequired = host?.error === "无法安全释放远程输入，请重试结束本次远程协助。";
@@ -339,7 +342,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {inviteCopyFailed&&codeVisible&&<p role="alert" className="field-hint">复制协助信息失败，请重试或手动分享服务地址和操控码。</p>}
           {codeConsumed
-            ? <><p>{host.controllerName}</p><p role="status">{codeAssistHostRecoveryNotice(host.controllerName)}</p></>
+            ? <><div className="field-hint" role="status" aria-live="polite"><strong>协助状态</strong><span>{host?.controllerName}</span></div>{hostRecoveryNotice && <p className="field-hint">{hostRecoveryNotice}</p>}</>
             : codeExpired
               ? <p role="status">操控码已过期，不能再使用。可以直接重新生成新码。</p>
               : expiryUnavailable

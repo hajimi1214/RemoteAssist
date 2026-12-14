@@ -478,6 +478,27 @@ test("a retained host code keeps service settings hidden while its session is ac
   assert.equal(harness.hostStopCalls, 0);
 });
 
+test("host shows the consumed code controller as a labeled connected status without failure recovery copy", () => {
+  const harness = createHarness();
+  harness.host.code = {
+    id: "synthetic-session",
+    code: "24681357",
+    hostToken: "synthetic-invalid-host",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  harness.host.controllerName = "协助者已连接，本码已使用";
+
+  const tree = harness.render();
+  assert.ok(elements(tree).some(element => element.type === "strong" && textContent(element).trim() === "协助状态"),
+    "the host card labels the controller progress separately from a person name");
+  const connectedStatus = elements(tree).find(element => element.props.role === "status" && textContent(element).includes("协助者已连接"));
+  assert.ok(connectedStatus, "the consumed-code state is exposed as an accessible connection status");
+  assert.doesNotMatch(textContent(connectedStatus), /未能成功进入桌面|结束本次远程协助后重新生成/,
+    "connected state does not imply that the connection failed");
+  assert.ok(elements(tree).some(element => element.type === "button" && textContent(element).includes("结束本次远程协助")),
+    "the host can still explicitly end the active session");
+});
+
 function textContent(node: unknown): string {
   if (Array.isArray(node)) return node.map(textContent).join("");
   if (typeof node === "string" || typeof node === "number") return String(node);
