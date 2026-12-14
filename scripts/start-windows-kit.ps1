@@ -5,7 +5,8 @@ param(
   [scriptblock]$InputProvider,
   [scriptblock]$ManageInvoker,
   [scriptblock]$ClientLauncher,
-  [scriptblock]$InstallerLauncher
+  [scriptblock]$InstallerLauncher,
+  [scriptblock]$LanHostInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -302,6 +303,85 @@ function Start-KitInstaller {
   }
 }
 
+function Start-KitLanHost {
+  $lanHostScript = Join-Path $kitRoot "scripts\start-lan-host.ps1"
+  if (!(Test-Path -LiteralPath $lanHostScript -PathType Leaf)) {
+    throw "The packaged LAN host entry is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. The LAN host was not started."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ([string]$manifest.packageKind -cne "windows-starter" -or [string]::IsNullOrWhiteSpace([string]$manifest.applicationVersion)) {
+    throw "The package manifest does not describe a versioned Windows Starter ZIP."
+  }
+  $lanHostRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/start-lan-host.ps1" })
+  if ($lanHostRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN host entry point."
+  }
+
+  $installerName = "RemoteAssist_{0}_x64-setup.exe" -f [string]$manifest.applicationVersion
+  $installerPath = Get-KitInstallerPath
+  if ([string]::IsNullOrWhiteSpace($installerPath) -or
+      [System.IO.Path]::GetFileName($installerPath) -cne $installerName) {
+    throw "The packaged installer does not match the Windows client version in PACKAGE-MANIFEST.json."
+  }
+
+  $installerRecord = @($manifest.clientArtifacts | Where-Object {
+    [string]$_.kind -ceq "installer" -and [string]$_.path -ceq "client/$installerName"
+  })
+  if ($installerRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one matching Windows installer."
+  }
+
+  $installerValidation = Get-KitArtifactValidation $installerPath
+  if (!$installerValidation.Valid) {
+    throw "Windows installer integrity check failed ($($installerValidation.Reason)); the LAN host was not started."
+  }
+
+  $addressLines = if ($null -ne $LanHostInvoker) {
+    @(& $LanHostInvoker $lanHostScript @("-ListAddresses"))
+  } else {
+    @(& $lanHostScript -ListAddresses)
+  }
+  foreach ($line in $addressLines) { Write-Host ([string]$line) }
+
+  $listedAddresses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  foreach ($line in $addressLines) {
+    $match = [regex]::Match([string]$line, '(?<address>(?:\d{1,3}\.){3}\d{1,3})/\d{1,2}\s*\z')
+    if (!$match.Success) { continue }
+    $parsed = $null
+    $candidate = $match.Groups["address"].Value
+    if (![Net.IPAddress]::TryParse($candidate, [ref]$parsed) -or
+        $parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+        $parsed.ToString() -cne $candidate) {
+      continue
+    }
+    $octets = $parsed.GetAddressBytes()
+    $isPrivate = $octets[0] -eq 10 -or
+      ($octets[0] -eq 172 -and $octets[1] -ge 16 -and $octets[1] -le 31) -or
+      ($octets[0] -eq 192 -and $octets[1] -eq 168)
+    if ($isPrivate) { [void]$listedAddresses.Add($candidate) }
+  }
+  if ($listedAddresses.Count -eq 0) {
+    throw "No RFC1918 IPv4 address is available for the LAN host. No service was started."
+  }
+
+  $address = (Read-KitInput "Enter one RFC1918 IPv4 address from the list above").Trim()
+  if (!$listedAddresses.Contains($address)) {
+    throw "Choose one of the listed RFC1918 IPv4 addresses. No service was started."
+  }
+
+  Write-Host "Starting the LAN test host with the bundled installer. Keep this window open; press Ctrl+C to stop it."
+  if ($null -ne $LanHostInvoker) {
+    & $LanHostInvoker $lanHostScript @("-Address", $address, "-InstallerPath", $installerPath)
+  } else {
+    & $lanHostScript -Address $address -InstallerPath $installerPath
+  }
+  Write-Host "The LAN host has stopped. No client was installed and no certificate trust was changed by the starter menu."
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -322,8 +402,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
       Start-KitInstaller
       Write-Host "The selected Windows installer was started."
     }
+    "8" { Start-KitLanHost }
     "0" { return $false }
-    default { Write-Host "Choose 0, 1, 2, 3, 4, 5, 6, or 7." }
+    default { Write-Host "Choose 0 through 8." }
   }
   return $true
 }
@@ -348,6 +429,7 @@ switch ($Action) {
       Write-Host "5. Show the configured client HTTPS address (read-only)"
       Write-Host "6. Copy the configured client HTTPS address to the clipboard"
       Write-Host "7. Install the Windows client (interactive; select this option to open the installer)"
+      Write-Host "8. Start a LAN test host (explicit; validates the package, asks for a listed private IP, and runs until Ctrl+C)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

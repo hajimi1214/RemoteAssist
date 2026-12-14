@@ -63,6 +63,49 @@ function Write-ClientSidecar([string]$ClientPath) {
   [System.IO.File]::WriteAllText($sidecar, "$hash  $([System.IO.Path]::GetFileName($ClientPath))`n", [System.Text.UTF8Encoding]::new($false))
 }
 
+function New-SyntheticManifestRecord([string]$RelativePath) {
+  $path = Get-SyntheticPath $RelativePath
+  $item = Get-Item -LiteralPath $path -ErrorAction Stop
+  return [ordered]@{
+    path = $RelativePath.Replace('\', '/')
+    bytes = [int64]$item.Length
+    sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+}
+
+function Write-SyntheticStarterManifest {
+  $requiredPaths = @(
+    "Start-RemoteAssist.cmd", "scripts\start-windows-kit.ps1", "START-HERE.txt",
+    "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
+    "scripts\status-self-hosted.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
+    "server\Dockerfile", "scripts\start-lan-host.ps1"
+  )
+  foreach ($relativePath in $requiredPaths) {
+    if (!(Test-Path -LiteralPath (Get-SyntheticPath $relativePath) -PathType Leaf)) {
+      [void](Write-SyntheticFile $relativePath "synthetic menu fixture: $relativePath`n")
+    }
+  }
+
+  $portableRecord = New-SyntheticManifestRecord "client\remoteassist.exe"
+  $portableRecord.kind = "portable"
+  $installerRecord = New-SyntheticManifestRecord "client\RemoteAssist_0.15.1-alpha_x64-setup.exe"
+  $installerRecord.kind = "installer"
+  $baseline = @($requiredPaths | ForEach-Object { New-SyntheticManifestRecord $_ })
+  $manifest = [ordered]@{
+    manifestVersion = 1
+    packageKind = "windows-starter"
+    applicationVersion = "0.15.1-alpha"
+    integrity = [ordered]@{ algorithm = "SHA-256"; signatureStatus = "unsigned"; identityEstablished = $false }
+    clientArtifacts = @($portableRecord, $installerRecord)
+    serviceBaseline = $baseline
+  }
+  [System.IO.File]::WriteAllText(
+    (Get-SyntheticPath "PACKAGE-MANIFEST.json"),
+    ($manifest | ConvertTo-Json -Depth 6),
+    [System.Text.UTF8Encoding]::new($false)
+  )
+}
+
 function Invoke-PackagerExpectFailure([string]$CaseName) {
   $failed = $false
   try {
@@ -133,7 +176,7 @@ try {
     $expectedInstallerPath = Join-Path $repoRoot "client\$installerName"
 
     $routeState = @{
-      Selections = @("1", "2", "6", "0")
+      Selections = @("1", "2", "7", "0")
       SelectionIndex = 0
       ManageCalls = 0
       ManagePath = ""
@@ -171,9 +214,9 @@ try {
     Assert-True ($routeState.ManageAction -ceq "Menu") "management mock receives the Menu action"
     Assert-True ($routeState.ClientLaunchCalls -eq 1) "menu selection 2 launches a valid portable client exactly once"
     Assert-True ([string]::Equals($routeState.ClientPath, $expectedClientPath, [StringComparison]::OrdinalIgnoreCase)) "client launcher mock receives the packaged portable client path"
-    Assert-True ($routeState.InstallerLaunchCalls -eq 1) "explicit menu selection 6 launches a valid installer exactly once"
+    Assert-True ($routeState.InstallerLaunchCalls -eq 1) "explicit menu selection 7 launches a valid installer exactly once"
     Assert-True ([string]::Equals($routeState.InstallerPath, $expectedInstallerPath, [StringComparison]::OrdinalIgnoreCase)) "installer launcher mock receives the actual packaged installer path"
-    Assert-True ($routeState.SelectionIndex -eq 4) "menu sequence 1, 2, 6 then 0 reads the exit choice and terminates"
+    Assert-True ($routeState.SelectionIndex -eq 4) "menu sequence 1, 2, 7 then 0 reads the exit choice and terminates"
 
     $noLaunchState = @{
       Selections = @("1", "0")
@@ -212,9 +255,66 @@ try {
     Assert-True ($noLaunchState.ClientLaunchCalls -eq 0) "menu selection 1 followed by exit never starts the client automatically"
     Assert-True ($noLaunchState.InstallerLaunchCalls -eq 0) "menu selection 1 followed by exit never starts the installer automatically"
 
+    Write-SyntheticStarterManifest
+    $lanState = @{
+      Inputs = @("8", "192.168.10.24", "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+      Events = [System.Collections.Generic.List[string]]::new()
+    }
+    $lanInput = {
+      param($prompt)
+      $lanState.InputIndex++
+      if ([string]$prompt -like "Enter one RFC1918 IPv4 address*") { $lanState.Events.Add("prompt") }
+      return $lanState.Inputs[$lanState.InputIndex - 1]
+    }.GetNewClosure()
+    $lanHostInvoker = {
+      param($path, $arguments)
+      $arguments = @($arguments | ForEach-Object { [string]$_ })
+      $lanState.Calls.Add([pscustomobject]@{ Path = [string]$path; Arguments = $arguments })
+      if ($arguments.Count -eq 1 -and $arguments[0] -ceq "-ListAddresses") {
+        $lanState.Events.Add("list")
+        return @("Ethernet: 192.168.10.24/24", "Wi-Fi: 172.20.1.7/24")
+      }
+      $lanState.Events.Add("start")
+    }.GetNewClosure()
+    $lanOutput = @(& $entryScript -Action Menu -InputProvider $lanInput -LanHostInvoker $lanHostInvoker *>&1 | ForEach-Object { [string]$_ })
+    Assert-True ($lanState.Calls.Count -eq 2) "explicit menu selection 8 lists candidate addresses and starts the selected LAN host once"
+    Assert-True ($lanState.Calls.Count -ge 2 -and $lanState.Calls[0].Arguments.Count -eq 1 -and $lanState.Calls[0].Arguments[0] -ceq "-ListAddresses") "LAN address discovery occurs before asking for the host address"
+    Assert-True (($lanState.Events -join "|") -ceq "list|prompt|start") "LAN flow lists available addresses, prompts, then starts the host in order"
+    Assert-True ($lanState.Calls.Count -ge 2 -and ($lanState.Calls[1].Arguments -join "|") -ceq ("-Address|192.168.10.24|-InstallerPath|{0}" -f $expectedInstallerPath)) "LAN host receives the selected listed address and exact bundled installer path"
+
+    $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
+    $invalidLanInput = {
+      param($prompt)
+      $invalidLanState.InputIndex++
+      return $invalidLanState.Inputs[$invalidLanState.InputIndex - 1]
+    }.GetNewClosure()
+    $invalidLanInvoker = {
+      param($path, $arguments)
+      $arguments = @($arguments | ForEach-Object { [string]$_ })
+      $invalidLanState.Calls.Add([pscustomobject]@{ Path = [string]$path; Arguments = $arguments })
+      if ($arguments.Count -eq 1 -and $arguments[0] -ceq "-ListAddresses") { return @("Ethernet: 192.168.10.24/24") }
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $invalidLanInput -LanHostInvoker $invalidLanInvoker *>&1)
+    Assert-True ($invalidLanState.Calls.Count -eq 1) "an address not present in the listed private addresses never starts the LAN host"
+
+    $exitLanState = @{ Inputs = @("0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
+    $exitLanInput = {
+      param($prompt)
+      $exitLanState.InputIndex++
+      return $exitLanState.Inputs[$exitLanState.InputIndex - 1]
+    }.GetNewClosure()
+    $exitLanInvoker = {
+      param($path)
+      $exitLanState.Calls.Add([string]$path)
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitLanInput -LanHostInvoker $exitLanInvoker *>&1)
+    Assert-True ($exitLanState.Calls.Count -eq 0) "ordinary menu exit never queries or starts the LAN host"
+
     $installerSidecarPath = "$installerPath.sha256"
     Remove-Item -LiteralPath $installerSidecarPath -Force
-    $invalidInstallState = @{ Selections = @("6", "0"); SelectionIndex = 0; InstallerLaunchCalls = 0 }
+    $invalidInstallState = @{ Selections = @("7", "0"); SelectionIndex = 0; InstallerLaunchCalls = 0 }
     $invalidInstallInput = {
       $selection = $invalidInstallState.Selections[$invalidInstallState.SelectionIndex]
       $invalidInstallState.SelectionIndex++
