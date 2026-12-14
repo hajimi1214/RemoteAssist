@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -138,6 +138,19 @@ try {
     Assert-ManageFixture ($validatedText.Contains("Validation passed. Next choose Start. No services were changed.")) "Validate did not show the fixed next-step guidance."
     Assert-ManageFixture (!$validatedText.Contains($secretMarker) -and !$validatedText.Contains("Synthetic delegated failure")) "Validate exposed the delegated secret or raw error text."
     Write-Host "PASS Validate confirms configuration and tells the operator to Start without mutating services"
+    return
+  }
+
+  if ($StartSuccessNextStepOnly) {
+    $started = Invoke-ManageFixture @("3", "", "0")
+    Assert-ManageFixture ($null -eq $started.Failure) "Start did not return to the menu cleanly: $($started.Failure.Exception.Message)"
+    Assert-ManageFixture ($started.Calls.Count -eq 1 -and $started.Calls[0].script -ceq "start-self-hosted") "Start did not delegate exactly once to start-self-hosted. Calls=$($started.Calls.script -join ',')"
+    Assert-ManageFixture (@($started.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("status-self-hosted", "CopyClientAddress", "manage-self-hosted") }).Count -eq 0) "Start automatically ran another operational action. Calls=$($started.Calls.script -join ',')"
+    Assert-ManageFixture ($started.RemainingResponses -eq 0) "Start did not consume exactly the optional health URL and exit selection."
+    $startedText = [string]::Join("`n", [string[]]@($started.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($startedText.Contains("Startup completed. Next choose Status to confirm health, or Copy client address for users.")) "Start did not show the fixed next-step guidance."
+    Assert-ManageFixture (!$startedText.Contains($secretMarker) -and !$startedText.Contains("Synthetic delegated failure")) "Start exposed the delegated secret or raw error text."
+    Write-Host "PASS Start confirms completion and gives Status/client-address next steps without extra actions"
     return
   }
 

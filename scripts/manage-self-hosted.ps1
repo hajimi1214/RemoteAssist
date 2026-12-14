@@ -182,6 +182,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
       $arguments = @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
       if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $arguments.HealthCheckUrl = $selectedHealthCheckUrl }
       Invoke-ManageSelfHostedScript "start-self-hosted" $arguments
+      Write-Host "Startup completed. Next choose Status to confirm health, or Copy client address for users."
     }
     "StartSelected" {
       $serviceInput = Read-ManageInput "Services to start (comma-separated: postgres, signaling, coturn, caddy)"
