@@ -172,6 +172,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
     }
     "Validate" {
       Invoke-ManageSelfHostedScript "verify-deploy-config" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+      Write-Host "Validation passed. Next choose Start. No services were changed."
     }
     "Start" {
       $selectedHealthCheckUrl = $HealthCheckUrl

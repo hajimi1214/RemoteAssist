@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -125,6 +125,19 @@ try {
     Assert-ManageFixture ($configuredText.Contains("Configuration created. Next choose Validate, then Start. No services were started.")) "Configure did not show the fixed next-step guidance."
     Assert-ManageFixture (!$configuredText.Contains($secretMarker) -and !$configuredText.Contains("Synthetic delegated failure")) "Configure exposed the delegated secret or raw error text."
     Write-Host "PASS Configure creates one environment and tells the operator to Validate before Start without mutating services"
+    return
+  }
+
+  if ($ValidateNextStepOnly) {
+    $validated = Invoke-ManageFixture @("2", "0")
+    Assert-ManageFixture ($null -eq $validated.Failure) "Validate did not return to the menu cleanly: $($validated.Failure.Exception.Message)"
+    Assert-ManageFixture ($validated.Calls.Count -eq 1 -and $validated.Calls[0].script -ceq "verify-deploy-config") "Validate did not delegate exactly once to verify-deploy-config. Calls=$($validated.Calls.script -join ',')"
+    Assert-ManageFixture (@($validated.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -ceq "start-self-hosted" }).Count -eq 0) "Validate automatically started the deployment."
+    Assert-ManageFixture ($validated.RemainingResponses -eq 0) "Validate did not consume exactly the menu selection and exit selection."
+    $validatedText = [string]::Join("`n", [string[]]@($validated.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($validatedText.Contains("Validation passed. Next choose Start. No services were changed.")) "Validate did not show the fixed next-step guidance."
+    Assert-ManageFixture (!$validatedText.Contains($secretMarker) -and !$validatedText.Contains("Synthetic delegated failure")) "Validate exposed the delegated secret or raw error text."
+    Write-Host "PASS Validate confirms configuration and tells the operator to Start without mutating services"
     return
   }
 
