@@ -12,6 +12,12 @@
 |---|---|---|
 | Keep expired-code renewal closed until old host cleanup succeeds | **AUTOMATED — `node --experimental-transform-types --test --test-name-pattern="expired-code renewal failure leaves only the cleanup retry" src/assistCodeSubmitGate.test.ts` 1/1 PASS; TypeScript `--noEmit` PASS** | When expired-code cleanup fails, the UI keeps only the explicit end-session retry; it cannot start a replacement host session until cleanup succeeds. A successful retry returns the existing manual generate-code action. Browser interaction and physical host/input cleanup remain **NOT VERIFIED**. |
 
+## 2026-12-14 LAN startup network-profile preflight
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Check the selected Windows LAN interface's network category before startup | **AUTOMATED — `pwsh -NoLogo -NoProfile -File scripts/test-start-lan-host.ps1 -NetworkProfileOnly` PASS for synthetic Private, Public, and query-failure cases** | `start-lan-host.ps1` reports the selected interface and category after address/TCP-port preflight. It stops before local output, client build, or service startup when the category is Public, missing, unreadable, or unrecognized; the Public message says not to allow firewall rules on Public networks and recommends a trusted Private network or administrator help. The fixture checks selected-interface lookup, ordering, fixed guidance, no local output, and absence of network/firewall mutation commands. No network or firewall settings were changed. Actual Windows network profiles and two-PC LAN reachability remain **NOT VERIFIED**. |
+
 ## 2026-12-13 Windows first-use ZIP refresh
 
 | Area | Status | Evidence and limits |
