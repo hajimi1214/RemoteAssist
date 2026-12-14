@@ -52,6 +52,9 @@ test("only one-time-code diagnostics create the Remote Assist return intent", ()
   const deviceDiagnostics = blockHandler(directDeviceRoute, "onOpenConnectionDiagnostics=");
 
   assert.match(codeDiagnostics, /setAssistCodeDiagnosticReturn\(/);
+  assert.match(codeDiagnostics, /setAssistCode\(null\)/, "discard the consumed code as soon as diagnostics opens");
+  assert.match(codeDiagnostics, /setPromptForNewAssistCode\(true\)/, "returning requires a fresh code");
+  assert.ok(codeDiagnostics.indexOf("setAssistCode(null)") < codeDiagnostics.indexOf('navigate("Settings"'), "clear the code before leaving the join screen");
   assert.match(codeDiagnostics, /navigate\("Settings",\s*"connection"\)/);
   assert.doesNotMatch(deviceDiagnostics, /setAssistCodeDiagnosticReturn\(/);
   assert.match(deviceDiagnostics, /setDeviceDiagnosticReturn\(/);
