@@ -198,10 +198,21 @@ function Write-LanPeerResult([string]$Status, [object]$Signaling, [object]$Downl
     $result.nextStep = Get-LanPeerNextStep $Failure
     $result | ConvertTo-Json -Depth 5 -Compress | Write-Output
   } else {
-    Write-Output ("{0}: signaling={1}, download={2}, checks={3}/{4}, error={5}" -f
-      $Status, $Signaling.status, $Download.status, $script:lanPeerChecksCompleted, $checksExpected, $Failure)
+    # Keep the human-readable result useful at a terminal while limiting it to
+    # safe status categories. Do not echo the requested URLs, response bodies,
+    # or exception text; the JSON mode remains the machine-readable contract.
+    Write-Output "LAN peer preflight (read-only)"
+    Write-Output ("Status: {0}" -f $Status)
+    Write-Output ("Signaling: {0}" -f $Signaling.status)
+    Write-Output ("Download: {0}" -f $Download.status)
+    Write-Output ("Checks completed: {0}/{1}" -f $script:lanPeerChecksCompleted, $checksExpected)
+    Write-Output ("Next step: {0}" -f (Get-LanPeerNextStep $Failure))
+    if (![string]::IsNullOrEmpty([string]$Failure)) {
+      Write-Output ("Error category: {0}" -f [string]$Failure)
+    }
   }
   if (!$Healthy) { exit 1 }
+  if (!$Json) { exit 0 }
 }
 
 $signalingResult = [ordered]@{ status = "NOT_RUN"; error = $null }
@@ -265,3 +276,4 @@ if ($hasDownloadUrl -and $downloadResult.status -ne "HEALTHY") {
   return
 }
 Write-LanPeerResult "HEALTHY" $signalingResult $downloadResult $true $null
+if (!$Json) { exit 0 }
