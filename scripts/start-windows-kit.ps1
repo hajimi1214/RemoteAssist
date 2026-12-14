@@ -17,12 +17,110 @@ function Get-KitRequiredPaths {
     @{ Path = "Start-RemoteAssist.cmd"; Type = "Leaf" },
     @{ Path = "scripts\start-windows-kit.ps1"; Type = "Leaf" },
     @{ Path = "START-HERE.txt"; Type = "Leaf" },
+    @{ Path = "PACKAGE-MANIFEST.json"; Type = "Leaf" },
     @{ Path = "SERVER-GUIDE.md"; Type = "Leaf" },
     @{ Path = "scripts\manage-self-hosted.ps1"; Type = "Leaf" },
     @{ Path = "deploy\docker-compose.yml"; Type = "Leaf" },
     @{ Path = "deploy\.env.example"; Type = "Leaf" },
     @{ Path = "server\Dockerfile"; Type = "Leaf" }
   )
+}
+
+function Test-KitManifestPath([object]$Record) {
+  if ($null -eq $Record -or $Record.path -isnot [string] -or [string]::IsNullOrWhiteSpace($Record.path)) { return $false }
+  $path = [string]$Record.path
+  return $path -notmatch '\\' -and $path -notmatch '\A/' -and $path -notmatch '\A[A-Za-z]:' -and $path -notmatch '(^|/)\.\.(?:/|$)'
+}
+
+function Test-KitManifestRecord([object]$Record, [string]$Category) {
+  if (!(Test-KitManifestPath $Record)) {
+    Write-Host ("FAIL: manifest_{0}_path_invalid" -f $Category)
+    return $false
+  }
+  if ($Record.bytes -isnot [int] -and $Record.bytes -isnot [long] -and $Record.bytes -isnot [double]) {
+    Write-Host ("FAIL: manifest_{0}_size_mismatch" -f $Category)
+    return $false
+  }
+  if ([int64]$Record.bytes -lt 0 -or [string]$Record.sha256 -notmatch '\A[0-9a-f]{64}\z') {
+    Write-Host ("FAIL: manifest_{0}_malformed" -f $Category)
+    return $false
+  }
+  $relativePath = ([string]$Record.path) -replace '/', '\'
+  $filePath = Join-Path $kitRoot $relativePath
+  if (!(Test-Path -LiteralPath $filePath -PathType Leaf)) {
+    Write-Host ("FAIL: manifest_{0}_missing" -f $Category)
+    return $false
+  }
+  $file = Get-Item -LiteralPath $filePath -Force
+  if ([int64]$file.Length -ne [int64]$Record.bytes) {
+    Write-Host ("FAIL: manifest_{0}_size_mismatch" -f $Category)
+    return $false
+  }
+  $actualHash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualHash -cne [string]$Record.sha256) {
+    Write-Host ("FAIL: manifest_{0}_hash_mismatch" -f $Category)
+    return $false
+  }
+  return $true
+}
+
+function Test-KitManifest {
+  $manifestPath = Join-Path $kitRoot "PACKAGE-MANIFEST.json"
+  if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    Write-Host "FAIL: manifest_missing"
+    return $false
+  }
+  try {
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  } catch {
+    Write-Host "FAIL: manifest_unreadable"
+    return $false
+  }
+  if ($null -eq $manifest -or [int]$manifest.manifestVersion -ne 1) {
+    Write-Host "FAIL: manifest_version_unsupported"
+    return $false
+  }
+  if ([string]$manifest.packageKind -notin @("self-hosted", "windows-starter")) {
+    Write-Host "FAIL: manifest_malformed"
+    return $false
+  }
+  if ([string]$manifest.integrity.algorithm -cne "SHA-256" -or [string]$manifest.integrity.signatureStatus -cne "unsigned" -or [bool]$manifest.integrity.identityEstablished) {
+    Write-Host "FAIL: manifest_malformed"
+    return $false
+  }
+  $baseline = @($manifest.serviceBaseline)
+  $requiredBaseline = @("scripts/manage-self-hosted.ps1", "scripts/start-self-hosted.ps1", "scripts/status-self-hosted.ps1", "deploy/docker-compose.yml", $(if ($manifest.packageKind -ceq "windows-starter") { "SERVER-GUIDE.md" } else { "START-HERE.md" }))
+  foreach ($requiredPath in $requiredBaseline) {
+    if (!($baseline | Where-Object { [string]$_.path -ceq $requiredPath })) {
+      Write-Host "FAIL: manifest_baseline_missing"
+      return $false
+    }
+  }
+  foreach ($record in $baseline) {
+    if (!(Test-KitManifestRecord $record "baseline")) { return $false }
+  }
+  $clients = @($manifest.clientArtifacts)
+  if ($manifest.packageKind -ceq "windows-starter") {
+    if ($clients.Count -ne 2 -or @($clients | Where-Object { [string]$_.kind -ceq "portable" }).Count -ne 1 -or @($clients | Where-Object { [string]$_.kind -ceq "installer" }).Count -ne 1) {
+      Write-Host "FAIL: manifest_artifact_missing"
+      return $false
+    }
+    foreach ($client in $clients) {
+      if (!(Test-KitManifestRecord $client "artifact")) { return $false }
+      $artifactPath = Join-Path $kitRoot (([string]$client.path) -replace '/', '\')
+      $validation = Get-KitArtifactValidation $artifactPath
+      if (!$validation.Valid) {
+        Write-Host "FAIL: manifest_sidecar_invalid"
+        return $false
+      }
+    }
+  } elseif ($clients.Count -ne 0) {
+    Write-Host "FAIL: manifest_artifact_missing"
+    return $false
+  }
+  Write-Host "PASS: PACKAGE-MANIFEST.json and package file hashes"
+  Write-Host "PASS: package artifacts are unsigned; SHA-256 proves integrity only, not publisher identity"
+  return $true
 }
 
 function Get-KitArtifactValidation([string]$ArtifactPath) {
@@ -78,6 +176,8 @@ function Test-KitPackage {
       $allValid = $false
     }
   }
+
+  if (!(Test-KitManifest)) { $allValid = $false }
 
   $portablePath = Join-Path $clientDirectory "remoteassist.exe"
   $portableValidation = Get-KitArtifactValidation $portablePath

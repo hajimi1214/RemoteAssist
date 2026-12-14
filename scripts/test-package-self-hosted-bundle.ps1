@@ -21,6 +21,18 @@ function Assert-True([bool]$Condition, [string]$Message) {
   Write-Host "PASS: $Message"
 }
 
+function Get-ZipEntryText($Archive, [string]$EntryName) {
+  $entry = $Archive.GetEntry($EntryName)
+  if ($null -eq $entry) { throw "Required ZIP entry is missing: $EntryName" }
+  $stream = $entry.Open()
+  try {
+    $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+  } finally {
+    $stream.Dispose()
+  }
+}
+
 try {
   if ($ownsTempRoot) {
     New-Item -ItemType Directory -Path $tempRoot -ErrorAction Stop | Out-Null
@@ -56,6 +68,7 @@ try {
 
     $requiredEntries = @(
       "START-HERE.md",
+      "PACKAGE-MANIFEST.json",
       "LICENSE",
       "LICENSES.md",
       "docs/third-party-components.csv",
@@ -96,6 +109,26 @@ try {
     foreach ($requiredEntry in $requiredEntries) {
       Assert-True $entries.Contains($requiredEntry) "archive contains $requiredEntry"
     }
+
+    $manifestJson = Get-ZipEntryText $archive "PACKAGE-MANIFEST.json"
+    try {
+      $manifest = $manifestJson | ConvertFrom-Json
+    } catch {
+      throw "The service-only package manifest is not valid JSON: $($_.Exception.Message)"
+    }
+    Assert-True ([int]$manifest.manifestVersion -eq 1) "service-only manifest uses version 1"
+    Assert-True ([string]$manifest.packageKind -ceq "self-hosted") "service-only manifest identifies a self-hosted package"
+    Assert-True (@($manifest.clientArtifacts).Count -eq 0) "service-only manifest has no client artifacts"
+    foreach ($baselinePath in @(
+      "scripts/manage-self-hosted.ps1",
+      "scripts/start-self-hosted.ps1",
+      "scripts/status-self-hosted.ps1",
+      "deploy/docker-compose.yml",
+      "START-HERE.md"
+    )) {
+      Assert-True (@($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq $baselinePath }).Count -eq 1) "service-only manifest records baseline $baselinePath"
+    }
+    Assert-True ([string]$manifest.integrity.signatureStatus -ceq "unsigned" -and [bool]$manifest.integrity.identityEstablished -eq $false) "service-only manifest states the unsigned integrity boundary"
 
     $startHereEntry = $archive.GetEntry("START-HERE.md")
     $startHereStream = $startHereEntry.Open()

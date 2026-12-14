@@ -292,6 +292,7 @@ try {
     foreach ($entry in $archive.Entries) { [void]$entries.Add($entry.FullName.Replace('\', '/')) }
     foreach ($requiredEntry in @(
       "Start-RemoteAssist.cmd", "START-HERE.txt", "SERVER-GUIDE.md", "scripts/start-windows-kit.ps1",
+      "PACKAGE-MANIFEST.json",
       "client/remoteassist.exe", "client/remoteassist.exe.sha256",
       "client/RemoteAssist_0.15.1-alpha_x64-setup.exe", "client/RemoteAssist_0.15.1-alpha_x64-setup.exe.sha256",
       "deploy/.env.example", "deploy/docker-compose.yml", "server/Dockerfile", "server/cmd/signaling/main.go"
@@ -303,6 +304,28 @@ try {
     Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
     Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
     Assert-True (!$entries.Contains("server/internal/database/migrations/local.dump")) "combined archive excludes synthetic local dump"
+
+    $packageManifest = Get-ZipEntryText $archive "PACKAGE-MANIFEST.json"
+    try {
+      $manifestObject = $packageManifest | ConvertFrom-Json
+    } catch {
+      throw "The Windows starter package manifest is not valid JSON: $($_.Exception.Message)"
+    }
+    Assert-True ([int]$manifestObject.manifestVersion -eq 1) "combined manifest uses version 1"
+    Assert-True ([string]$manifestObject.packageKind -ceq "windows-starter") "combined manifest identifies a Windows starter package"
+    Assert-True (@($manifestObject.clientArtifacts).Count -eq 2) "combined manifest records portable and installer artifacts"
+    Assert-True (@($manifestObject.clientArtifacts | Where-Object { [string]$_.kind -ceq "portable" }).Count -eq 1) "combined manifest records one portable artifact"
+    Assert-True (@($manifestObject.clientArtifacts | Where-Object { [string]$_.kind -ceq "installer" }).Count -eq 1) "combined manifest records one installer artifact"
+    foreach ($baselinePath in @(
+      "scripts/manage-self-hosted.ps1",
+      "scripts/start-self-hosted.ps1",
+      "scripts/status-self-hosted.ps1",
+      "deploy/docker-compose.yml",
+      "SERVER-GUIDE.md"
+    )) {
+      Assert-True (@($manifestObject.serviceBaseline | Where-Object { [string]$_.path -ceq $baselinePath }).Count -eq 1) "combined manifest records baseline $baselinePath"
+    }
+    Assert-True ([string]$manifestObject.integrity.signatureStatus -ceq "unsigned" -and [bool]$manifestObject.integrity.identityEstablished -eq $false) "combined manifest states the unsigned integrity boundary"
 
     foreach ($clientEntry in @(
       "client/remoteassist.exe",
@@ -353,6 +376,13 @@ try {
     "{0}|{1}" -f $_.FullName.Substring($extractRoot.Length), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   } | Sort-Object)
   Assert-True (($beforeCheck -join "`n") -ceq ($afterCheck -join "`n")) "starter kit Check is read-only"
+
+  $manifestPath = Join-Path $extractRoot "PACKAGE-MANIFEST.json"
+  $validManifest = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+  [System.IO.File]::WriteAllText($manifestPath, $validManifest.Replace('"packageKind": "windows-starter"', '"packageKind": "tampered"'), [System.Text.UTF8Encoding]::new($false))
+  $tamperedManifestCheck = Invoke-ChildPowerShell $entryScript "-Action Check"
+  Assert-True ($tamperedManifestCheck.ExitCode -ne 0) "starter kit Check rejects a tampered package manifest before launch"
+  [System.IO.File]::WriteAllText($manifestPath, $validManifest, [System.Text.UTF8Encoding]::new($false))
 
   [System.IO.File]::AppendAllText((Join-Path $extractRoot "client\remoteassist.exe"), "corruption")
   $corruptCheck = Invoke-ChildPowerShell $entryScript "-Action Check"

@@ -74,6 +74,20 @@ function Test-ServerBuildContextFile([string]$RelativePath) {
   return $RelativePath -ceq "third_party\libpq-provenance\Apache-2.0.txt"
 }
 
+function Get-StagedManifestRecord([string]$RelativePath) {
+  $normalizedPath = $RelativePath -replace '\\', '/'
+  $source = Join-Path $stagingRoot ($normalizedPath -replace '/', '\')
+  if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
+    throw "Cannot add missing staged file to PACKAGE-MANIFEST.json: $RelativePath"
+  }
+  $file = Get-Item -LiteralPath $source -Force
+  return [ordered]@{
+    path = $normalizedPath
+    bytes = [int64]$file.Length
+    sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+}
+
 try {
   New-Item -ItemType Directory -Path $stagingRoot -ErrorAction Stop | Out-Null
 
@@ -170,6 +184,42 @@ try {
   if (Test-Path -LiteralPath (Join-Path $stagingRoot "deploy\.env")) {
     throw "The runtime deploy/.env file must never be included in the bundle."
   }
+
+  $baselinePaths = @(
+    "scripts/manage-self-hosted.ps1",
+    "scripts/start-self-hosted.ps1",
+    "scripts/status-self-hosted.ps1",
+    "deploy/docker-compose.yml",
+    $serverGuideName
+  )
+  $clientRecords = @()
+  if ($IncludeWindowsClient) {
+    $portableRecord = Get-StagedManifestRecord "client/remoteassist.exe"
+    $installerName = (Get-ChildItem -LiteralPath (Join-Path $stagingRoot "client") -Filter "RemoteAssist_*_x64-setup.exe" -File | Select-Object -First 1).Name
+    if ([string]::IsNullOrWhiteSpace($installerName)) {
+      throw "Cannot add missing staged installer to PACKAGE-MANIFEST.json."
+    }
+    $installerRecord = Get-StagedManifestRecord ("client/{0}" -f $installerName)
+    $clientRecords = @(
+      [ordered]@{ kind = "portable"; path = $portableRecord.path; bytes = $portableRecord.bytes; sha256 = $portableRecord.sha256 },
+      [ordered]@{ kind = "installer"; path = $installerRecord.path; bytes = $installerRecord.bytes; sha256 = $installerRecord.sha256 }
+    )
+  }
+  $manifest = [ordered]@{
+    manifestVersion = 1
+    packageKind = if ($IncludeWindowsClient) { "windows-starter" } else { "self-hosted" }
+    applicationVersion = if ($IncludeWindowsClient) { $clientVersion } else { $null }
+    integrity = [ordered]@{
+      algorithm = "SHA-256"
+      signatureStatus = "unsigned"
+      identityEstablished = $false
+      note = "SHA-256 detects file changes but does not authenticate the publisher."
+    }
+    clientArtifacts = @($clientRecords)
+    serviceBaseline = @($baselinePaths | ForEach-Object { Get-StagedManifestRecord $_ })
+  }
+  $manifestJson = $manifest | ConvertTo-Json -Depth 8
+  [System.IO.File]::WriteAllText((Join-Path $stagingRoot "PACKAGE-MANIFEST.json"), $manifestJson + "`n", [System.Text.UTF8Encoding]::new($false))
 
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
