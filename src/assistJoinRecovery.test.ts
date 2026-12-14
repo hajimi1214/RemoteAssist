@@ -18,16 +18,20 @@ const jsx = `const element = (type, props) => ({ type, props: props ?? {} });
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
-  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel } from "./ux.ts";
+  import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
+  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming } from "./firstFrameTiming.ts";
+  import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
+  import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   const signaling = { joinCodeSession: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args),
     connectDevice: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args) };
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
-  const window = { clearTimeout };
+  const window = { clearTimeout, setTimeout, addEventListener() {}, removeEventListener() {} };
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({
@@ -69,6 +73,7 @@ function createHarness(failure: Error, joinCode: string | null = "00000000") {
   let cursor = 0;
   let requests = 0;
   let settings = 0;
+  let reauthentications = 0;
   const props = {
     auth: { accessToken: "synthetic-invalid-access-token" },
     controller: { id: "invalid-controller" },
@@ -78,10 +83,12 @@ function createHarness(failure: Error, joinCode: string | null = "00000000") {
     serviceVersion: null,
     onBack() {}, onExitFullscreen() {}, onActivity() {}, onRecord() {},
     onOpenServiceSettings() { settings++; },
+    onReauthenticate() { reauthentications++; return Promise.resolve(true); },
   };
   const harness = {
     get requests() { return requests; },
     get settings() { return settings; },
+    get reauthentications() { return reauthentications; },
     async join() { requests++; throw failure; },
     useRef(value: unknown) { const index = cursor++; slots[index] ??= { current: value }; return slots[index]; },
     useState(value: unknown) {
@@ -95,7 +102,7 @@ function createHarness(failure: Error, joinCode: string | null = "00000000") {
     render() { cursor = 0; bridge.current = harness; return ControlComputer(props); },
     async mount() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 0));
       return this.render();
     },
@@ -138,7 +145,6 @@ for (const [label, failure] of [
 }
 
 for (const [label, failure] of [
-  ["invalid or expired code", new SignalingHttpError(404, "synthetic invalid code")],
   ["invalid request", new SignalingHttpError(400, "synthetic invalid request")],
   ["unclassified failure", new Error("synthetic failure")],
 ] as const) {
@@ -147,6 +153,26 @@ for (const [label, failure] of [
     assert.equal(settingsAction(await harness.mount()), undefined);
   });
 }
+
+test("one-time-code 404 lets the user check the service address without retrying the used code", async () => {
+  const harness = createHarness(new SignalingHttpError(404, "synthetic invalid code"));
+  const action = settingsAction(await harness.mount());
+  assert.ok(action, "404 can mean the two sides selected different services");
+  action.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual({ settings: harness.settings, requests: harness.requests }, { settings: 1, requests: 1 });
+});
+
+test("one-time-code HTTP 401 offers reauthentication without retrying the used code", async () => {
+  const harness = createHarness(new SignalingHttpError(401, "synthetic unauthorized"));
+  const tree = await harness.mount();
+  const action = elements(tree).find(element => element.type === "button" && text(element.props.children) === "退出并重新登录");
+  assert.ok(action, "HTTP 401 offers an explicit login recovery action");
+  assert.equal(settingsAction(tree), undefined);
+  action.props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual({ settings: harness.settings, requests: harness.requests, reauthentications: harness.reauthentications }, { settings: 0, requests: 1, reauthentications: 1 });
+});
 
 test("same-account device network failure offers settings without retrying the connection", async () => {
   const harness = createHarness(new TypeError("synthetic network failure"), null);
