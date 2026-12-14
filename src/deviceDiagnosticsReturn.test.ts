@@ -67,10 +67,10 @@ const server = await createServer({
       const invalidationOpen = source.indexOf("{", invalidationStart);
       const invalidation = extractBlock(source, invalidationOpen);
 
-      return `export function openDirectDeviceDiagnostics(targetDevice, auth, currentServiceAddress, setDeviceDiagnosticReturn, navigate) {
+      return `export function openDirectDeviceDiagnostics(targetDevice, auth, currentServiceAddress, setDeviceDiagnosticReturn, leaveControlFullscreen, navigate) {
           const handler = ${directCallback}; handler();
         }
-        export function openOneTimeCodeDiagnostics(navigate, setPromptForNewAssistCode) {
+        export function openOneTimeCodeDiagnostics(navigate, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, setAssistCodeDiagnosticReturn) {
           const handler = ${codeCallback}; handler();
         }
         export function shouldShowReturn(view, auth, deviceDiagnosticReturn, currentServiceAddress) {
@@ -104,9 +104,11 @@ test("direct-device diagnostics return to My Devices with a one-time name search
   const service = "https://assist.example.test";
   let intent: unknown = null;
   const navigation: unknown[][] = [];
-  openDirectDeviceDiagnostics({ note: "  Workstation note  ", deviceName: "Spare PC" }, identity, service, value => { intent = value; }, (...args) => navigation.push(args));
+  const actions: string[] = [];
+  openDirectDeviceDiagnostics({ note: "  Workstation note  ", deviceName: "Spare PC" }, identity, service, value => { intent = value; }, () => actions.push("leave-fullscreen"), (...args) => { actions.push("navigate-settings"); navigation.push(args); });
   assert.deepEqual(intent, { userId: "user-a", serviceAddress: service, query: "Workstation note" });
   assert.deepEqual(navigation, [["Settings", "connection"]]);
+  assert.deepEqual(actions, ["leave-fullscreen", "navigate-settings"]);
   assert.equal(shouldShowReturn("Settings", identity, intent as { userId: string; serviceAddress: string; query: string }, service), true);
 
   let storedSearch: string | undefined;
@@ -121,23 +123,29 @@ test("direct-device diagnostics return to My Devices with a one-time name search
   assert.equal(deviceWorkspaceUsesInitialSearchOnly, true, "the real My Devices route passes the search term as initialSearchQuery only");
 });
 
-test("missing names and one-time-code diagnostics do not expose a device-return action", () => {
+test("missing names do not expose a device-return action and code recovery remains manual", () => {
   const identity = { user: { id: "user-a" } };
   const service = "https://assist.example.test";
   let fallbackIntent: unknown = null;
-  openDirectDeviceDiagnostics({ note: "   ", deviceName: "Fallback PC" }, identity, service, value => { fallbackIntent = value; }, () => {});
+  openDirectDeviceDiagnostics({ note: "   ", deviceName: "Fallback PC" }, identity, service, value => { fallbackIntent = value; }, () => {}, () => {});
   assert.deepEqual(fallbackIntent, { userId: "user-a", serviceAddress: service, query: "Fallback PC" }, "a blank note falls back to the device name");
 
   for (const target of [{ note: "  ", deviceName: "  " }, { note: "", deviceName: "" }]) {
     let intent: unknown = "stale";
-    openDirectDeviceDiagnostics(target, identity, service, value => { intent = value; }, () => {});
+    openDirectDeviceDiagnostics(target, identity, service, value => { intent = value; }, () => {}, () => {});
     assert.equal(intent, null);
     assert.equal(shouldShowReturn("Settings", identity, intent as null, service), false);
   }
 
   let promptForCode = false;
-  openOneTimeCodeDiagnostics(() => {}, value => { promptForCode = value; });
-  assert.equal(promptForCode, true, "one-time-code recovery keeps the existing new-code guidance");
+  const actions: string[] = [];
+  const navigation: unknown[][] = [];
+  let codeReturnIntent: unknown = null;
+  openOneTimeCodeDiagnostics((...args) => { actions.push("navigate-settings"); navigation.push(args); }, value => { promptForCode = value; }, () => actions.push("leave-fullscreen"), identity, service, value => { codeReturnIntent = value; });
+  assert.equal(promptForCode, false, "opening diagnostics does not prompt for a new code until the user chooses the return action");
+  assert.deepEqual(codeReturnIntent, { userId: "user-a", serviceAddress: service });
+  assert.deepEqual(actions, ["leave-fullscreen", "navigate-settings"]);
+  assert.deepEqual(navigation, [["Settings", "connection"]]);
   assert.equal(shouldShowReturn("Settings", identity, null, service), false, "a code session does not inherit a device target");
 });
 
