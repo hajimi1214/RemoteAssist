@@ -9,7 +9,8 @@ param(
   [scriptblock]$LanHostInvoker,
   [scriptblock]$LanDiagnosticsInvoker,
   [scriptblock]$LanDownloadInvoker,
-  [scriptblock]$LanCaTrustCheckInvoker
+  [scriptblock]$LanCaTrustCheckInvoker,
+  [scriptblock]$LanPeerCheckInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -584,6 +585,77 @@ function Invoke-KitLanCaTrustCheck {
   }
 }
 
+function Invoke-KitLanPeerCheck {
+  $peerCheckScript = Join-Path $kitRoot "scripts\check-lan-peer.ps1"
+  if (!(Test-Path -LiteralPath $peerCheckScript -PathType Leaf)) {
+    throw "The packaged LAN peer preflight entry is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. No peer preflight was run."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ([string]$manifest.packageKind -cne "windows-starter") {
+    throw "The package manifest does not describe a Windows Starter ZIP."
+  }
+  $peerCheckRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/check-lan-peer.ps1" })
+  if ($peerCheckRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN peer preflight helper."
+  }
+
+  Write-Host "This bounded peer preflight is read-only. It preserves normal HTTPS certificate validation and will not download files, change trust, start services, or connect a client."
+  $hostAddress = (Read-KitInput "Host RFC1918 IPv4 address (canonical dotted-decimal form)").Trim()
+  $parsedAddress = $null
+  if ($hostAddress -notmatch '\A[0-9]{1,3}(?:\.[0-9]{1,3}){3}\z' -or
+    ![System.Net.IPAddress]::TryParse($hostAddress, [ref]$parsedAddress) -or
+    $parsedAddress.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
+    $parsedAddress.ToString() -cne $hostAddress) {
+    throw "Enter a canonical RFC1918 IPv4 address. No peer preflight was run."
+  }
+  $addressBytes = $parsedAddress.GetAddressBytes()
+  $isPrivateAddress = $addressBytes[0] -eq 10 -or
+    ($addressBytes[0] -eq 172 -and $addressBytes[1] -ge 16 -and $addressBytes[1] -le 31) -or
+    ($addressBytes[0] -eq 192 -and $addressBytes[1] -eq 168)
+  if (!$isPrivateAddress) {
+    throw "Enter an RFC1918 private IPv4 address. No peer preflight was run."
+  }
+
+  $httpsPortText = (Read-KitInput "Host HTTPS port (default 8443)").Trim()
+  if ([string]::IsNullOrEmpty($httpsPortText)) { $httpsPortText = "8443" }
+  $httpsPort = 0
+  if (![int]::TryParse($httpsPortText, [ref]$httpsPort) -or
+    $httpsPort -lt 1 -or $httpsPort -gt 65535 -or
+    $httpsPortText -cne [string]$httpsPort) {
+    throw "Enter a canonical HTTPS port from 1 through 65535. No peer preflight was run."
+  }
+
+  $downloadPortText = (Read-KitInput "Optional HTTP download port (blank omits download checks; otherwise 1024-65535)").Trim()
+  $downloadPort = $null
+  if (![string]::IsNullOrEmpty($downloadPortText)) {
+    $parsedDownloadPort = 0
+    if (![int]::TryParse($downloadPortText, [ref]$parsedDownloadPort) -or
+      $parsedDownloadPort -lt 1024 -or $parsedDownloadPort -gt 65535 -or
+      $downloadPortText -cne [string]$parsedDownloadPort) {
+      throw "Enter a canonical HTTP download port from 1024 through 65535, or leave it blank. No peer preflight was run."
+    }
+    $downloadPort = $parsedDownloadPort
+  }
+
+  $timeoutSeconds = 30
+  $serverUrl = "https://$hostAddress`:$httpsPort/"
+  $arguments = @("-ServerUrl", $serverUrl, "-TimeoutSeconds", [string]$timeoutSeconds)
+  if ($null -ne $downloadPort) {
+    $arguments += @("-DownloadUrl", "http://$hostAddress`:$downloadPort/")
+  }
+
+  Write-Host "Running the read-only peer preflight in human-readable mode. A healthy result confirms checks from this computer only."
+  if ($null -ne $LanPeerCheckInvoker) {
+    & $LanPeerCheckInvoker $peerCheckScript $arguments | Out-Host
+  } else {
+    & $peerCheckScript @arguments | Out-Host
+  }
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -608,8 +680,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
     "9" { Invoke-KitLanDiagnostics }
     "10" { Invoke-KitLanDownload }
     "11" { Invoke-KitLanCaTrustCheck }
+    "12" { Invoke-KitLanPeerCheck }
     "0" { return $false }
-    default { Write-Host "Choose 0 through 11." }
+    default { Write-Host "Choose 0 through 12." }
   }
   return $true
 }
@@ -638,6 +711,7 @@ switch ($Action) {
       Write-Host "9. Check LAN network and firewall status (read-only; does not start or stop services)"
       Write-Host "10. Download and verify a LAN installer and public CA (no install or trust changes)"
       Write-Host "11. Check the downloaded LAN CA fingerprint and current-user trust (read-only; no trust changes)"
+      Write-Host "12. Check a LAN peer's HTTPS health and optional download page (read-only; no downloads or trust changes)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

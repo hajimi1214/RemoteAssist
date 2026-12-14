@@ -483,6 +483,101 @@ try {
     [void](& $entryScript -Action Menu -InputProvider $exitTrustCheckInput -LanCaTrustCheckInvoker $exitTrustCheckInvoker *>&1)
     Assert-True ($exitTrustCheckState.Calls -eq 0) "ordinary menu exit never invokes the CA trust checker"
 
+    $peerNoDownloadState = @{
+      Inputs = @("12", "192.168.10.24", "", "", "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+    }
+    $peerNoDownloadInput = {
+      $peerNoDownloadState.InputIndex++
+      return $peerNoDownloadState.Inputs[$peerNoDownloadState.InputIndex - 1]
+    }.GetNewClosure()
+    $peerNoDownloadInvoker = {
+      param($path, $arguments)
+      $peerNoDownloadState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($arguments | ForEach-Object { [string]$_ })
+        InputIndexAtCall = $peerNoDownloadState.InputIndex
+      })
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $peerNoDownloadInput -LanPeerCheckInvoker $peerNoDownloadInvoker *>&1)
+    Assert-True ($peerNoDownloadState.Calls.Count -eq 1) "explicit menu selection 12 invokes the LAN peer preflight once"
+    Assert-True ($peerNoDownloadState.Calls.Count -eq 1 -and [string]::Equals($peerNoDownloadState.Calls[0].Path, (Get-SyntheticPath "scripts\check-lan-peer.ps1"), [StringComparison]::OrdinalIgnoreCase)) "LAN peer preflight invokes the exact packaged helper"
+    $expectedPeerNoDownloadArguments = @("-ServerUrl", "https://192.168.10.24:8443/", "-TimeoutSeconds", "30")
+    Assert-True ($peerNoDownloadState.Calls.Count -eq 1 -and ($peerNoDownloadState.Calls[0].Arguments -join "|") -ceq ($expectedPeerNoDownloadArguments -join "|")) "blank HTTPS, download and timeout inputs use default HTTPS 8443 and timeout 30 while omitting the optional download URL"
+    Assert-True ($peerNoDownloadState.Calls.Count -eq 1 -and $peerNoDownloadState.Calls[0].InputIndexAtCall -eq 4) "peer preflight runs only after explicit menu choice, host and both port prompts"
+
+    $peerWithDownloadState = @{
+      Inputs = @("12", "10.20.30.40", "", "8090", "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+    }
+    $peerWithDownloadInput = {
+      $peerWithDownloadState.InputIndex++
+      return $peerWithDownloadState.Inputs[$peerWithDownloadState.InputIndex - 1]
+    }.GetNewClosure()
+    $peerWithDownloadInvoker = {
+      param($path, $arguments)
+      $peerWithDownloadState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($arguments | ForEach-Object { [string]$_ })
+        InputIndexAtCall = $peerWithDownloadState.InputIndex
+      })
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $peerWithDownloadInput -LanPeerCheckInvoker $peerWithDownloadInvoker *>&1)
+    Assert-True ($peerWithDownloadState.Calls.Count -eq 1) "explicit menu selection 12 with a download port invokes the LAN peer preflight once"
+    $expectedPeerWithDownloadArguments = @("-ServerUrl", "https://10.20.30.40:8443/", "-TimeoutSeconds", "30", "-DownloadUrl", "http://10.20.30.40:8090/")
+    Assert-True ($peerWithDownloadState.Calls.Count -eq 1 -and ($peerWithDownloadState.Calls[0].Arguments -join "|") -ceq ($expectedPeerWithDownloadArguments -join "|")) "peer preflight receives exact HTTPS and optional HTTP download URLs for the selected private host"
+    Assert-True ($peerWithDownloadState.Calls.Count -eq 1 -and $peerWithDownloadState.Calls[0].InputIndexAtCall -eq 4) "peer preflight waits for explicit choice and all selected address and port inputs"
+
+    $publicPeerState = @{ Inputs = @("12", "203.0.113.7", "", "", "0"); InputIndex = 0; Calls = 0 }
+    $publicPeerInput = {
+      $publicPeerState.InputIndex++
+      return $publicPeerState.Inputs[$publicPeerState.InputIndex - 1]
+    }.GetNewClosure()
+    $publicPeerInvoker = {
+      param($path, $arguments)
+      $publicPeerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $publicPeerInput -LanPeerCheckInvoker $publicPeerInvoker *>&1)
+    Assert-True ($publicPeerState.Calls -eq 0) "public IPv4 address is rejected before invoking the LAN peer helper"
+
+    $malformedPeerPortState = @{ Inputs = @("12", "192.168.10.24", "08x", "", "0"); InputIndex = 0; Calls = 0 }
+    $malformedPeerPortInput = {
+      $malformedPeerPortState.InputIndex++
+      return $malformedPeerPortState.Inputs[$malformedPeerPortState.InputIndex - 1]
+    }.GetNewClosure()
+    $malformedPeerPortInvoker = {
+      param($path, $arguments)
+      $malformedPeerPortState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $malformedPeerPortInput -LanPeerCheckInvoker $malformedPeerPortInvoker *>&1)
+    Assert-True ($malformedPeerPortState.Calls -eq 0) "malformed HTTPS port is rejected before invoking the LAN peer helper"
+
+    $invalidDownloadPeerPortState = @{ Inputs = @("12", "192.168.10.24", "", "80", "0"); InputIndex = 0; Calls = 0 }
+    $invalidDownloadPeerPortInput = {
+      $invalidDownloadPeerPortState.InputIndex++
+      return $invalidDownloadPeerPortState.Inputs[$invalidDownloadPeerPortState.InputIndex - 1]
+    }.GetNewClosure()
+    $invalidDownloadPeerPortInvoker = {
+      param($path, $arguments)
+      $invalidDownloadPeerPortState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $invalidDownloadPeerPortInput -LanPeerCheckInvoker $invalidDownloadPeerPortInvoker *>&1)
+    Assert-True ($invalidDownloadPeerPortState.Calls -eq 0) "out-of-range optional download port is rejected before invoking the LAN peer helper"
+
+    $exitPeerState = @{ Inputs = @("0"); InputIndex = 0; Calls = 0 }
+    $exitPeerInput = {
+      $exitPeerState.InputIndex++
+      return $exitPeerState.Inputs[$exitPeerState.InputIndex - 1]
+    }.GetNewClosure()
+    $exitPeerInvoker = {
+      param($path, $arguments)
+      $exitPeerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitPeerInput -LanPeerCheckInvoker $exitPeerInvoker *>&1)
+    Assert-True ($exitPeerState.Calls -eq 0) "ordinary menu exit never invokes the LAN peer helper"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)
