@@ -22,3 +22,8 @@ export async function reauthenticateDeviceConnection(
   openLogin();
   return true;
 }
+
+
+export function canOfferOneTimeCodeReauthentication({ httpStatus }: { httpStatus?: number }): boolean {
+  return httpStatus === 401;
+}

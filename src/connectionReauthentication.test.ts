@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
+import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
 
 test("offers reauthentication after a same-account authentication rejection", () => {
   assert.equal(canOfferDeviceReauthentication({ closeCode: 1008, oneTimeCodeSession: false }), true);
   assert.equal(canOfferDeviceReauthentication({ httpStatus: 401, oneTimeCodeSession: false }), true);
 });
 
-test("does not offer reauthentication for one-time-code assistance", () => {
+test("one-time-code 401 offers explicit reauthentication while websocket rejection stays on the new-code path", () => {
   assert.equal(canOfferDeviceReauthentication({ closeCode: 1008, oneTimeCodeSession: true }), false);
+  assert.equal(canOfferOneTimeCodeReauthentication({ httpStatus: 401 }), true);
+  for (const httpStatus of [403, 404, 408, 500]) {
+    assert.equal(canOfferOneTimeCodeReauthentication({ httpStatus }), false, `HTTP ${httpStatus}`);
+  }
 });
 
 test("does not offer reauthentication for other close codes", () => {
@@ -57,7 +61,7 @@ test("App wires the re-login action only to same-account authentication rejectio
   const assistanceCall = controlCalls.find(line => line.includes("assistCode && <ControlComputer"));
   assert.ok(deviceCall?.includes("onReauthenticate={reauthenticateAfterDeviceRejection}"));
   assert.ok(assistanceCall);
-  assert.ok(!assistanceCall.includes("onReauthenticate="), "the one-time-code flow must not wire reauthentication");
+  assert.ok(assistanceCall.includes("onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)}"), "the one-time-code flow wires only its explicit reauthentication action");
 
   const rejection = app.match(/const rejectAuthentication = \(\) => \{([\s\S]*?)\n\s*\};/);
   assert.ok(rejection, "find the actual WebSocket authentication-rejection handler");
@@ -65,14 +69,17 @@ test("App wires the re-login action only to same-account authentication rejectio
 
   const connectFailure = app.match(/async function connect\(\) \{([\s\S]*?)\n\s*function sendPointer/);
   assert.ok(connectFailure, "find the actual ControlComputer connect error handling");
-  assert.ok(connectFailure[1]!.includes("const reauthenticationAvailable = canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: Boolean(joinCode) })"));
+  assert.ok(connectFailure[1]!.includes("? canOfferOneTimeCodeReauthentication({ httpStatus })"));
+  assert.ok(connectFailure[1]!.includes(": canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: false })"));
   assert.ok(connectFailure[1]!.includes("setDeviceReauthenticationAvailable(reauthenticationAvailable)"));
-  assert.ok(connectFailure[1]!.includes("oneTimeCodeSession: Boolean(joinCode)"));
 
-  assert.ok(app.includes("deviceReauthenticationAvailable&&onReauthenticate&&<button"));
+  assert.equal(app.match(/deviceReauthenticationAvailable&&onReauthenticate&&<button/g)?.length, 2, "both code-session 401 and same-account device failures expose explicit reauthentication");
   assert.ok(app.includes("onClick={()=>void reauthenticateAfterRejection()}"));
   assert.ok(app.includes("{reauthenticationPending?\"正在退出登录…\":\"退出并重新登录\"}"));
 
+  const reauthFlow = app.match(/async function reauthenticateAfterDeviceRejection\(oneTimeCodeSession = false\) \{([\s\S]*?)\n\s*\}/);
+  assert.ok(reauthFlow, "find the app-level credential clear and login continuation");
+  assert.ok(reauthFlow[1]!.includes('requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession)'));
   const handler = app.match(/async function reauthenticateAfterRejection\(\) \{([\s\S]*?)\n\s*\}/);
   assert.ok(handler, "find the actual reauthentication button handler");
   assert.ok(handler[1]!.includes("const opened = await onReauthenticate().catch(() => false)"));

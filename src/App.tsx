@@ -41,7 +41,7 @@ import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { shouldSuggestServiceSettingsAfterClose, shouldSuggestServiceSettingsAfterResumeFailure } from "./joinServiceRecovery.ts";
-import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
+import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
@@ -295,15 +295,15 @@ export function App() {
     setAuthMode("signin");
     setLoginTarget({ view: next, newAssistCode });
   }
-  async function reauthenticateAfterDeviceRejection() {
+  async function reauthenticateAfterDeviceRejection(oneTimeCodeSession = false) {
     const targetName = targetDevice?.note.trim() || targetDevice?.deviceName.trim() || "";
-    const recoverySearch = auth && targetDevice && targetDevice.userId === auth.user.id && targetName
+    const recoverySearch = !oneTimeCodeSession && auth && targetDevice && targetDevice.userId === auth.user.id && targetName
       ? { userId: auth.user.id, serviceAddress: currentServiceAddress, query: targetName }
       : null;
     setPendingDeviceReauthenticationSearch(recoverySearch);
     const opened = await reauthenticateDeviceConnection(
-      async () => { await signOut(true, true); },
-      () => requestLogin("My Devices"),
+      async () => { await signOut(true, !oneTimeCodeSession); },
+      () => requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession),
     );
     if (!opened) setPendingDeviceReauthenticationSearch(null);
     return opened;
@@ -853,7 +853,7 @@ export function App() {
         {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
-        {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{leaveControlFullscreen();setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection");}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
+        {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{leaveControlFullscreen();setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection");}} onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
         {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{leaveControlFullscreen();const query=targetDevice.note.trim()||targetDevice.deviceName.trim();setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={()=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim())}/>}
@@ -1205,9 +1205,11 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         const httpStatus = err instanceof SignalingHttpError ? err.status : undefined;
         const invalidOneTimeCode = Boolean(joinCode) && httpStatus === 404;
         setJoinServiceSettingsAvailable(!sessionRef.current && (invalidOneTimeCode || authErrorSuggestsServiceSettings("signin", err)));
-        const reauthenticationAvailable = canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: Boolean(joinCode) });
+        const reauthenticationAvailable = joinCode
+          ? canOfferOneTimeCodeReauthentication({ httpStatus })
+          : canOfferDeviceReauthentication({ httpStatus, oneTimeCodeSession: false });
         setDeviceReauthenticationAvailable(reauthenticationAvailable);
-        setError(invalidOneTimeCode?"操控码无效、已过期或已经使用，也可能是两端服务地址不一致。请检查服务地址；若无误，请让对方重新生成操控码。":reauthenticationAvailable?"同账号设备连接请求未通过认证，可退出并重新登录后再试。":friendlyError(err));
+        setError(invalidOneTimeCode?"操控码无效、已过期或已经使用，也可能是两端服务地址不一致。请检查服务地址；若无误，请让对方重新生成操控码。":reauthenticationAvailable&&joinCode?"登录状态已失效。重新登录后，请让对方生成新操控码；旧码不会自动重试。":reauthenticationAvailable?"同账号设备连接请求未通过认证，可退出并重新登录后再试。":friendlyError(err));
         disconnect("failed", generation);
       });
     }
@@ -1364,7 +1366,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {qualityNotice&&<p className="field-hint" role="status">{qualityNotice}</p>}
       {!session&&!busy&&(joinCode
-        ? <div className="hero-actions"><button type="button" className="primary-action" onClick={onBack}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}</div>
+        ? <div className="hero-actions"><button type="button" className="primary-action" onClick={onBack}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
           ? <div className="hero-actions"><button className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
