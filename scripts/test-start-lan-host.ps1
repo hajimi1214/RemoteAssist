@@ -1,9 +1,84 @@
+param([switch]$NetworkProfileOnly)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $sourceScript = Join-Path $PSScriptRoot "start-lan-host.ps1"
 if (!(Test-Path -LiteralPath $sourceScript -PathType Leaf)) { throw "The LAN host entry point is missing." }
+
+if ($NetworkProfileOnly) {
+  $profileSource = Get-Content -LiteralPath $sourceScript -Raw
+  $boundary = $profileSource.IndexOf('$localRoot = Join-Path $root ".local"', [StringComparison]::Ordinal)
+  if ($boundary -lt 0 -or !$profileSource.Contains('Get-NetConnectionProfile -InterfaceIndex')) { throw "The LAN network-profile preflight boundary changed." }
+  $profileSource = $profileSource.Substring(0, $boundary)
+  if (!$profileSource.Contains('$probe.Start()')) { throw "The TCP preflight instrumentation anchor changed." }
+  $profileSource = $profileSource.Replace('$probe.Start()', 'Write-LanProfileCall "port" $CandidatePort') + '`nWrite-LanProfileCall "complete" 0'.Replace('`n', [Environment]::NewLine)
+  $parseTokens = $null
+  $parseErrors = $null
+  $profileAst = [System.Management.Automation.Language.Parser]::ParseInput($profileSource, [ref]$parseTokens, [ref]$parseErrors)
+  if ($parseErrors.Count) { throw "The isolated LAN profile preflight did not parse." }
+  $mutationCommands = @($profileAst.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -match '^(New|Set|Enable|Disable|Remove)-Net'
+  }, $true))
+  if ($mutationCommands.Count) { throw "The LAN profile preflight must not mutate network or firewall settings." }
+
+  $profileRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-start-lan-profile-test-" + [Guid]::NewGuid().ToString("N"))
+  $profileScripts = Join-Path $profileRoot "scripts"
+  $profileScript = Join-Path $profileScripts "start-lan-host.ps1"
+  try {
+    New-Item -ItemType Directory -Path $profileScripts -Force | Out-Null
+    [System.IO.File]::WriteAllText($profileScript, $profileSource, [System.Text.UTF8Encoding]::new($false))
+    foreach ($scenario in @("private", "public", "query-failure")) {
+      $result = & {
+        param([string]$Scenario, [string]$FixtureScript)
+        $calls = [System.Collections.Generic.List[object]]::new()
+        $output = [System.Collections.Generic.List[string]]::new()
+        function Write-LanProfileCall([string]$Kind, [int]$Value) { $calls.Add([pscustomobject]@{ kind = $Kind; value = $Value }) }
+        function Get-NetIPAddress {
+          [CmdletBinding()] param([string]$AddressFamily, [string]$IPAddress)
+          if ($AddressFamily -cne "IPv4" -or $IPAddress -cne "192.168.50.21") { throw "Profile fixture queried an unexpected address." }
+          Write-LanProfileCall "address" 0
+          [pscustomobject]@{ IPAddress = $IPAddress; InterfaceIndex = 54321; InterfaceAlias = "Synthetic Wi-Fi" }
+        }
+        function Get-NetConnectionProfile {
+          [CmdletBinding()] param([int]$InterfaceIndex)
+          Write-LanProfileCall "profile" $InterfaceIndex
+          if ($InterfaceIndex -ne 54321) { throw "Profile fixture queried an unrelated interface." }
+          if ($Scenario -ceq "query-failure") { throw "synthetic profile query failure" }
+          [pscustomobject]@{ InterfaceIndex = $InterfaceIndex; InterfaceAlias = "Synthetic Wi-Fi"; NetworkCategory = $(if ($Scenario -ceq "public") { "Public" } else { "Private" }) }
+        }
+        $failure = $null
+        try { & $FixtureScript -Address "192.168.50.21" -Port 49121 -DownloadPort 49122 *>&1 | ForEach-Object { $output.Add([string]$_) } } catch { $failure = $_.Exception.Message }
+        @{ Calls = $calls.ToArray(); Output = ($output -join "`n"); Failure = $failure }
+      } $scenario $profileScript
+      $expectedCalls = if ($scenario -ceq "private") { "address,port,port,profile,complete" } else { "address,port,port,profile" }
+      if ((($result.Calls | ForEach-Object kind) -join ",") -cne $expectedCalls -or $result.Calls[1].value -ne 49121 -or $result.Calls[2].value -ne 49122 -or $result.Calls[3].value -ne 54321) {
+        throw "Profile scenario $scenario changed selected-interface binding or TCP preflight order: $($result.Calls | ConvertTo-Json -Compress)"
+      }
+      if (Test-Path -LiteralPath (Join-Path $profileRoot ".local")) { throw "Profile preflight created local output for $scenario." }
+      switch ($scenario) {
+        "private" {
+          if ($result.Failure -or !$result.Output.Contains("Selected LAN interface: Synthetic Wi-Fi (network category: Private).")) { throw "Private profile output failed: $($result.Failure) $($result.Output)" }
+        }
+        "public" {
+          if ($result.Failure -notlike "*category is Public*" -or !$result.Output.Contains("Selected LAN interface: Synthetic Wi-Fi (network category: Public).") -or $result.Output -notmatch "Do not create or allow firewall rules for Public networks" -or $result.Output -notmatch "Switch to a trusted Private network or contact your administrator") { throw "Public profile guidance failed: $($result.Failure) $($result.Output)" }
+        }
+        "query-failure" {
+          if ($result.Failure -notlike "*Could not determine the selected LAN network category*" -or $result.Output -notmatch "check-lan-host\.ps1.*read-only diagnostics" -or $result.Output -notmatch "startup is stopped") { throw "Profile query failure guidance failed: $($result.Failure) $($result.Output)" }
+        }
+      }
+      Write-Host "PASS network-profile ${scenario}: selected interface, port order, guidance, and no network/firewall changes"
+    }
+  } finally {
+    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    $fullProfileRoot = [System.IO.Path]::GetFullPath($profileRoot)
+    if ($fullProfileRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and $fullProfileRoot.Contains("remoteassist-start-lan-profile-test-")) {
+      Remove-Item -LiteralPath $fullProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  return
+}
 
 $privateAddresses = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
   $parsed = $null
@@ -33,6 +108,7 @@ $addressListLogName = "REMOTEASSIST_START_LAN_HOST_ADDRESS_LIST_LOG"
 $previousAddressListScenario = [Environment]::GetEnvironmentVariable($addressListScenarioName, "Process")
 $previousAddressListLog = [Environment]::GetEnvironmentVariable($addressListLogName, "Process")
 $oldGetNetIPAddress = Get-Item Function:\global:Get-NetIPAddress -ErrorAction SilentlyContinue
+$oldGetNetConnectionProfile = Get-Item Function:\global:Get-NetConnectionProfile -ErrorAction SilentlyContinue
 $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
 $listener = $null
 
@@ -159,6 +235,12 @@ try {
   Assert-LanFixture (!(Test-Path -LiteralPath (Join-Path $fixtureRoot ".local"))) "Empty address preview created local output."
   Write-Host "PASS address preview prints a fixed no-address message and exits normally without startup side effects"
   Restore-AddressListMock
+  # Existing startup-preflight cases depend on assigned addresses/ports, not the host's actual network policy.
+  function global:Get-NetConnectionProfile {
+    [CmdletBinding()]
+    param([int]$InterfaceIndex)
+    [pscustomobject]@{ InterfaceIndex = $InterfaceIndex; NetworkCategory = "Private" }
+  }
 
   $landingPagePath = Join-Path $PSScriptRoot "lan-host-index.html"
   Assert-LanFixture (Test-Path -LiteralPath $landingPagePath -PathType Leaf) "The LAN download landing-page template is missing."
@@ -277,6 +359,11 @@ try {
   }
 } finally {
   Restore-AddressListMock
+  if ($oldGetNetConnectionProfile) {
+    Set-Item Function:\global:Get-NetConnectionProfile -Value $oldGetNetConnectionProfile.ScriptBlock
+  } else {
+    Remove-Item Function:\global:Get-NetConnectionProfile -ErrorAction SilentlyContinue
+  }
   if ($listener) { $listener.Stop() }
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_START_LAN_HOST_PRECREATE", $previousPrecreate, "Process")
   $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference

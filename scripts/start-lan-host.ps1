@@ -60,7 +60,8 @@ $isRfc1918 = $bytes[0] -eq 10 -or
   ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
   ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
 if (!$isRfc1918) { throw "Address must be an RFC1918 private IPv4 address assigned to this computer." }
-if (!(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Address -ErrorAction SilentlyContinue | Where-Object IPAddress -CEQ $Address)) {
+$assignedAddressRecords = @(Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Address -ErrorAction SilentlyContinue | Where-Object IPAddress -CEQ $Address | Select-Object -Property IPAddress, InterfaceIndex, InterfaceAlias)
+if (!$assignedAddressRecords.Count) {
   throw "Address is not assigned to this computer."
 }
 if ($Port -eq $DownloadPort) { throw "HTTPS signaling port and LAN download port must differ." }
@@ -78,6 +79,41 @@ function Assert-TcpPortAvailable([Net.IPAddress]$BindAddress, [int]$CandidatePor
 
 Assert-TcpPortAvailable $parsedAddress $Port
 Assert-TcpPortAvailable $parsedAddress $DownloadPort
+
+$interfaceIndexes = @($assignedAddressRecords | ForEach-Object { [int]$_.InterfaceIndex } | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+if ($interfaceIndexes.Count -ne 1) {
+  Write-Warning "Could not determine the selected LAN interface's network category. Run .\scripts\check-lan-host.ps1 -HttpsPort $Port -DownloadPort $DownloadPort for read-only diagnostics. Firewall and network settings will not be changed; startup is stopped."
+  throw "Selected LAN interface is missing or ambiguous. No local files or services were started."
+}
+
+$selectedInterface = $assignedAddressRecords | Where-Object { [int]$_.InterfaceIndex -eq $interfaceIndexes[0] } | Select-Object -First 1
+try {
+  $selectedNetworkProfiles = @(Get-NetConnectionProfile -InterfaceIndex $interfaceIndexes[0] -ErrorAction Stop)
+} catch {
+  Write-Warning "Could not read the selected LAN interface's network category. Run .\scripts\check-lan-host.ps1 -HttpsPort $Port -DownloadPort $DownloadPort for read-only diagnostics. Firewall and network settings will not be changed; startup is stopped."
+  throw "Could not determine the selected LAN network category. No local files or services were started."
+}
+
+if ($selectedNetworkProfiles.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$selectedNetworkProfiles[0].NetworkCategory)) {
+  Write-Warning "Could not determine the selected LAN interface's network category. Run .\scripts\check-lan-host.ps1 -HttpsPort $Port -DownloadPort $DownloadPort for read-only diagnostics. Firewall and network settings will not be changed; startup is stopped."
+  throw "Could not determine the selected LAN network category. No local files or services were started."
+}
+
+$selectedNetworkCategory = [string]$selectedNetworkProfiles[0].NetworkCategory
+$selectedInterfaceAlias = [string]$selectedInterface.InterfaceAlias
+if ([string]::IsNullOrWhiteSpace($selectedInterfaceAlias)) { $selectedInterfaceAlias = [string]$selectedNetworkProfiles[0].InterfaceAlias }
+if ([string]::IsNullOrWhiteSpace($selectedInterfaceAlias)) { $selectedInterfaceAlias = "interface $($interfaceIndexes[0])" }
+Write-Host ("Selected LAN interface: {0} (network category: {1})." -f $selectedInterfaceAlias, $selectedNetworkCategory)
+
+if ($selectedNetworkCategory -eq "Public") {
+  Write-Warning "The selected interface is on a Public network. Do not create or allow firewall rules for Public networks. Switch to a trusted Private network or contact your administrator; this script will not change network or firewall settings."
+  throw "LAN startup stopped because the selected network category is Public. No local files or services were started."
+}
+
+if ($selectedNetworkCategory -notin @("Private", "DomainAuthenticated", "Domain")) {
+  Write-Warning "The selected LAN network category is not recognized. Run .\scripts\check-lan-host.ps1 -HttpsPort $Port -DownloadPort $DownloadPort for read-only diagnostics. Firewall and network settings will not be changed; startup is stopped."
+  throw "LAN startup stopped because the selected network category could not be safely classified. No local files or services were started."
+}
 
 $localRoot = Join-Path $root ".local"
 $runId = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([Guid]::NewGuid().ToString("N").Substring(0, 8))

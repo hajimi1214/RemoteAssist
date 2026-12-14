@@ -40,6 +40,12 @@ From the repository root, start the LAN host with the RFC1918 IPv4 address selec
 .\scripts\start-lan-host.ps1 -Address $LanHostAddress -DownloadPort $LanDownloadPort
 ```
 
+After validating the selected address and checking both TCP ports, the script reads the selected interface's `NetworkCategory`. Only `Private` or `Domain` (`DomainAuthenticated`) allows startup to continue. A `Public`, unknown, missing or unreadable category stops startup before local files are created, the client is built or services start. Run the read-only diagnostic below if startup stops at this check; review the selected interface and contact your administrator when needed. The startup script does not change network categories or firewall settings.
+
+```powershell
+.\scripts\check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $LanDownloadPort
+```
+
 The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL, the CA SHA-256 fingerprint, and the installer SHA-256. The HTTP download server and the certificate's CRL URL use `-DownloadPort` (default `8090`); choose a different value if that port is occupied. The download port must differ from the HTTPS signaling `-Port`. For example, use `-DownloadPort 8091` to move the download server and certificate CRL endpoint together. `-Port` selects the HTTPS signaling port, and `-CertificateDays` selects certificate lifetime (one to seven days).
 
 After the host starts, open the printed HTTP download URL on the controller to find the installer and public certificate downloads with the setup steps. The HTTP endpoint serves this entry page and only the installer, its checksum, `ca.cert.cer`, the public manifest, and `lan-ca.crl`; it does not carry signaling, credentials, or screen/input data.
