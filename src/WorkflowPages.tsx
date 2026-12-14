@@ -4,6 +4,7 @@ import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
 import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
 import { copyAssistCode } from "./assistCodeClipboard";
+import { formatAssistInvite } from "./assistInvite";
 import { normalizeAssistCodePaste } from "./assistCodeInput";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
@@ -129,7 +130,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   onRecord: (record: SessionSummary) => void;
   onRegisterHostTeardown: (stop: () => Promise<void>) => void;
 }) {
-  const { address: currentServiceAddress } = readServiceAddress(signaling);
+  const { address: currentServiceAddress, profile: currentServiceProfile } = readServiceAddress(signaling);
   const [enteredCode, setEnteredCode] = useState("");
   const [showNewAssistCodePrompt, setShowNewAssistCodePrompt] = useState(promptForNewAssistCode);
   const codeInputRef = useRef<HTMLInputElement>(null);
@@ -149,6 +150,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const [pasteError, setPasteError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteCopyFailed, setInviteCopyFailed] = useState(false);
   const copyStateRef = useRef<{ codeId: string | null; consumed: boolean; expired: boolean }>({ codeId: null, consumed: false, expired: false });
   const host = useCodeAssistHost(
     auth,
@@ -178,6 +181,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   useEffect(() => {
     setCopied(false);
     setCopyFailed(false);
+    setInviteCopied(false);
+    setInviteCopyFailed(false);
   }, [host?.code?.id]);
   const remainingLabel = remainingSeconds === null
     ? ""
@@ -213,6 +218,36 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
+  };
+  const copyInvite = async () => {
+    const code = host?.code;
+    if (!code || !codeVisible) return;
+
+    const text = formatAssistInvite({
+      serviceAddress: currentServiceAddress,
+      serviceProfile: currentServiceProfile,
+      code: code.code,
+      expiresAt: code.expiresAt,
+      consumed: codeConsumed,
+    });
+    if (!text) return;
+
+    setInviteCopied(false);
+    setInviteCopyFailed(false);
+    const codeId = code.id;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (copyStateRef.current.codeId === codeId && !copyStateRef.current.consumed && !copyStateRef.current.expired) {
+        setInviteCopyFailed(true);
+      }
+      return;
+    }
+
+    const currentCopyState = copyStateRef.current;
+    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired) return;
+    setInviteCopied(true);
+    window.setTimeout(() => setInviteCopied(false), 1600);
   };
   const renewExpiredCode = () => {
     if (!codeExpired || codeConsumed || hostActionInFlight.current) return;
@@ -256,8 +291,9 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         : !host?.code && host?.error === "无法安全释放远程输入，请重试结束本次远程协助。" ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
         : host?.waitingForReady ? <div className="share-active"><p role="status">正在等待信令服务就绪，请稍候…</p><button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>取消生成操控码</button></div>
         : renewingExpiredCode && !host?.code ? <p role="status">正在重新生成操控码…</p>
-        : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button></div>
+        : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button>{codeVisible&&formatAssistInvite({serviceAddress:currentServiceAddress,serviceProfile:currentServiceProfile,code:host.code.code,expiresAt:host.code.expiresAt,consumed:codeConsumed,nowMs:clockMs})&&<button type="button" className="secondary-action" onClick={()=>void copyInvite()}><Icon name="copy"/>{inviteCopied?"已复制协助信息":"复制协助信息"}</button>}</div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
+          {inviteCopyFailed&&codeVisible&&<p role="alert" className="field-hint">复制协助信息失败，请重试或手动分享服务地址和操控码。</p>}
           {codeConsumed
             ? <><p>{host.controllerName}</p><p role="status">{codeAssistHostRecoveryNotice(host.controllerName)}</p></>
             : codeExpired
