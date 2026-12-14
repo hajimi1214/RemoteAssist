@@ -8,7 +8,8 @@ param(
   [scriptblock]$InstallerLauncher,
   [scriptblock]$LanHostInvoker,
   [scriptblock]$LanDiagnosticsInvoker,
-  [scriptblock]$LanDownloadInvoker
+  [scriptblock]$LanDownloadInvoker,
+  [scriptblock]$LanCaTrustCheckInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -543,6 +544,46 @@ function Invoke-KitLanDownload {
   }
 }
 
+function Invoke-KitLanCaTrustCheck {
+  $trustCheckScript = Join-Path $kitRoot "scripts\check-lan-client-trust.ps1"
+  if (!(Test-Path -LiteralPath $trustCheckScript -PathType Leaf)) {
+    throw "The packaged LAN CA trust-check entry is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. No certificate trust check was run."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ([string]$manifest.packageKind -cne "windows-starter") {
+    throw "The package manifest does not describe a Windows Starter ZIP."
+  }
+  $trustCheckRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/check-lan-client-trust.ps1" })
+  if ($trustCheckRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN CA trust-check helper."
+  }
+
+  Write-Host "This is a read-only check for the current Windows user's trust store. It will not import or remove certificates."
+  Write-Host "Enter the expected CA SHA-256 received through an independent trusted channel; do not copy it from the HTTP page, its manifest, or same-origin checksum file."
+  $certificatePath = (Read-KitInput "Downloaded public CA certificate path (blank cancels)").Trim()
+  if ([string]::IsNullOrWhiteSpace($certificatePath)) {
+    Write-Host "LAN CA trust check cancelled. No certificate settings were changed."
+    return
+  }
+
+  $expectedSha256 = (Read-KitInput "Independently verified CA SHA-256 (exactly 64 hexadecimal characters)").Trim()
+  if ($expectedSha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+    throw "The independently supplied CA SHA-256 must contain exactly 64 hexadecimal characters. No trust check was run."
+  }
+
+  $arguments = @("-CertificatePath", $certificatePath, "-ExpectedSha256", $expectedSha256)
+  Write-Host "Checking the CA fingerprint, validity, and current-user trust status only; no trust changes will be made."
+  if ($null -ne $LanCaTrustCheckInvoker) {
+    & $LanCaTrustCheckInvoker $trustCheckScript $arguments | Out-Host
+  } else {
+    & $trustCheckScript @arguments | Out-Host
+  }
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -566,8 +607,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
     "8" { Start-KitLanHost | Out-Host }
     "9" { Invoke-KitLanDiagnostics }
     "10" { Invoke-KitLanDownload }
+    "11" { Invoke-KitLanCaTrustCheck }
     "0" { return $false }
-    default { Write-Host "Choose 0 through 10." }
+    default { Write-Host "Choose 0 through 11." }
   }
   return $true
 }
@@ -595,6 +637,7 @@ switch ($Action) {
       Write-Host "8. Start a LAN test host (explicit; validates the package, asks for a listed private IP, and runs until Ctrl+C)"
       Write-Host "9. Check LAN network and firewall status (read-only; does not start or stop services)"
       Write-Host "10. Download and verify a LAN installer and public CA (no install or trust changes)"
+      Write-Host "11. Check the downloaded LAN CA fingerprint and current-user trust (read-only; no trust changes)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

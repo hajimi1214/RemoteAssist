@@ -435,6 +435,54 @@ try {
     [void](& $entryScript -Action Menu -InputProvider $exitDownloadInput -LanDownloadInvoker $exitDownloadInvoker *>&1)
     Assert-True ($exitDownloadState.Calls -eq 0) "ordinary menu exit never invokes the LAN download helper"
 
+    $syntheticCaPath = Write-SyntheticFile "client\ca.cert.cer" "synthetic public CA certificate`n"
+    $expectedCaHash = "c" * 64
+    $trustCheckState = @{
+      Inputs = @("11", $syntheticCaPath, $expectedCaHash, "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+    }
+    $trustCheckInput = {
+      $trustCheckState.InputIndex++
+      return $trustCheckState.Inputs[$trustCheckState.InputIndex - 1]
+    }.GetNewClosure()
+    $trustCheckInvoker = {
+      param($path, $arguments)
+      $trustCheckState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($arguments | ForEach-Object { [string]$_ })
+      })
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $trustCheckInput -LanCaTrustCheckInvoker $trustCheckInvoker *>&1)
+    Assert-True ($trustCheckState.Calls.Count -eq 1) "explicit menu selection 11 invokes the read-only LAN CA trust checker once"
+    Assert-True ($trustCheckState.Calls.Count -eq 1 -and [string]::Equals($trustCheckState.Calls[0].Path, (Get-SyntheticPath "scripts\check-lan-client-trust.ps1"), [StringComparison]::OrdinalIgnoreCase)) "CA trust check invokes the exact packaged helper"
+    $expectedTrustCheckArguments = @("-CertificatePath", $syntheticCaPath, "-ExpectedSha256", $expectedCaHash)
+    Assert-True ($trustCheckState.Calls.Count -eq 1 -and ($trustCheckState.Calls[0].Arguments -join "|") -ceq ($expectedTrustCheckArguments -join "|")) "CA trust helper receives the selected certificate and independent SHA-256 without apply or mutation flags"
+
+    $invalidTrustHashState = @{ Inputs = @("11", $syntheticCaPath, "not-a-sha256", "0"); InputIndex = 0; Calls = 0 }
+    $invalidTrustHashInput = {
+      $invalidTrustHashState.InputIndex++
+      return $invalidTrustHashState.Inputs[$invalidTrustHashState.InputIndex - 1]
+    }.GetNewClosure()
+    $invalidTrustHashInvoker = {
+      param($path, $arguments)
+      $invalidTrustHashState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $invalidTrustHashInput -LanCaTrustCheckInvoker $invalidTrustHashInvoker *>&1)
+    Assert-True ($invalidTrustHashState.Calls -eq 0) "malformed CA SHA-256 is rejected before running the trust checker"
+
+    $exitTrustCheckState = @{ Inputs = @("0"); InputIndex = 0; Calls = 0 }
+    $exitTrustCheckInput = {
+      $exitTrustCheckState.InputIndex++
+      return $exitTrustCheckState.Inputs[$exitTrustCheckState.InputIndex - 1]
+    }.GetNewClosure()
+    $exitTrustCheckInvoker = {
+      param($path, $arguments)
+      $exitTrustCheckState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitTrustCheckInput -LanCaTrustCheckInvoker $exitTrustCheckInvoker *>&1)
+    Assert-True ($exitTrustCheckState.Calls -eq 0) "ordinary menu exit never invokes the CA trust checker"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)
