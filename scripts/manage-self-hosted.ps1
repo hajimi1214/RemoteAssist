@@ -168,6 +168,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
         PublicDomain = $publicDomain
         TurnExternalIp = $turnExternalIp
       }
+      Write-Host "Configuration created. Next choose Validate, then Start. No services were started."
     }
     "Validate" {
       Invoke-ManageSelfHostedScript "verify-deploy-config" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }

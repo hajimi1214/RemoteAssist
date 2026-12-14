@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -108,6 +108,23 @@ try {
     Assert-ManageFixture ($missingText.Contains("Client address could not be copied.") -and $missingAddress.RemainingResponses -eq 0) "A missing address did not show fixed guidance and return to the menu."
     Assert-ManageFixture ($missingAddress.Calls.Count -eq 0) "A missing address invoked a deployment command."
     Write-Host "PASS missing and invalid HTTPS addresses leave the clipboard unchanged and return to the menu"
+    return
+  }
+
+  if ($ConfigureNextStepOnly) {
+    $publicDomain = "ra.example.test"
+    $turnExternalIp = "203.0.113.10"
+    $configured = Invoke-ManageFixture @("1", $publicDomain, $turnExternalIp, "0")
+    Assert-ManageFixture ($null -eq $configured.Failure) "Configure did not return to the menu cleanly: $($configured.Failure.Exception.Message)"
+    Assert-ManageFixture ($configured.Calls.Count -eq 1 -and $configured.Calls[0].script -ceq "new-self-hosted-env") "Configure did not delegate exactly once to new-self-hosted-env. Calls=$($configured.Calls.script -join ',')"
+    Assert-ManageFixture ($configured.Calls[0].arguments.OutputFile -ceq [System.IO.Path]::GetFullPath($envFile)) "Configure did not target the selected environment file."
+    Assert-ManageFixture ($configured.Calls[0].arguments.PublicDomain -ceq $publicDomain -and $configured.Calls[0].arguments.TurnExternalIp -ceq $turnExternalIp) "Configure did not forward the supplied public endpoint values."
+    Assert-ManageFixture (@($configured.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("verify-deploy-config", "start-self-hosted") }).Count -eq 0) "Configure automatically validated or started the deployment."
+    Assert-ManageFixture ($configured.RemainingResponses -eq 0) "Configure did not consume exactly the two endpoint values and exit selection."
+    $configuredText = [string]::Join("`n", [string[]]@($configured.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($configuredText.Contains("Configuration created. Next choose Validate, then Start. No services were started.")) "Configure did not show the fixed next-step guidance."
+    Assert-ManageFixture (!$configuredText.Contains($secretMarker) -and !$configuredText.Contains("Synthetic delegated failure")) "Configure exposed the delegated secret or raw error text."
+    Write-Host "PASS Configure creates one environment and tells the operator to Validate before Start without mutating services"
     return
   }
 
