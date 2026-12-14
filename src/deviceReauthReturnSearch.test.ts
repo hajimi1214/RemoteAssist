@@ -21,7 +21,7 @@ function functionSource(signature: string, nextSignature: string): string {
 }
 
 const reauthenticateSource = functionSource(
-  "async function reauthenticateAfterDeviceRejection()",
+  "async function reauthenticateAfterDeviceRejection(oneTimeCodeSession = false)",
   "function openServiceSettingsFromLoginError(",
 );
 const handleAuthSource = functionSource(
@@ -106,7 +106,7 @@ test("direct-device reauthentication carries a trimmed target bound to the curre
   assert.deepEqual(events.slice(1), [
     ["clearCredentials"],
     ["signOut", true, true],
-    ["requestLogin", "My Devices"],
+    ["requestLogin", "My Devices", false, false],
   ]);
 });
 
@@ -147,16 +147,26 @@ test("failed credential clearing or cancelled login clears the temporary target 
   assert.ok(loginStart >= 0 && closeStart > loginStart, "the login dialog has a close handler");
   const open = source.indexOf("{", closeStart);
   const expression = extractBlock(source, open).slice(1, -1);
-  const close = new Function(
-    "setPendingDeviceReauthenticationSearch", "setLoginTarget", "setLoginError", "setPendingAuthDialogDraft", "setRestoredAuthDialogDraft",
+  const closeHandler = new Function(
+    "loginTarget", "setPendingDeviceReauthenticationSearch", "setLoginTarget", "setLoginError", "setPendingAuthDialogDraft", "setRestoredAuthDialogDraft",
+    "setAssistCode", "setPromptForNewAssistCode", "setView", "setNotice", "ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE", "setServiceSwitchLoginPrompt",
     `return (${expression});`,
-  )(
+  ) as (...args: unknown[]) => () => void;
+  const makeClose = (loginTarget: unknown) => closeHandler(
+    loginTarget,
     (value: unknown) => events.push(["pendingIntent", value]),
     (value: unknown) => events.push(["loginTarget", value]),
     (value: unknown) => events.push(["loginError", value]),
     (value: unknown) => events.push(["pendingAuthDraft", value]),
     (value: unknown) => events.push(["restoredAuthDraft", value]),
+    (value: unknown) => events.push(["assistCode", value]),
+    (value: unknown) => events.push(["newAssistCodePrompt", value]),
+    (value: unknown) => events.push(["view", value]),
+    (value: unknown) => events.push(["notice", value]),
+    "重新登录已取消。旧操控码已丢弃，不会自动重试；请重新登录后让对方生成新码，再手动输入。",
+    (value: unknown) => events.push(["serviceSwitchLoginPrompt", value]),
   ) as () => void;
+  const close = makeClose({ view: "My Devices" });
   close();
   assert.deepEqual(events.slice(-5), [
     ["pendingIntent", null],
@@ -165,6 +175,23 @@ test("failed credential clearing or cancelled login clears the temporary target 
     ["pendingAuthDraft", null],
     ["restoredAuthDraft", null],
   ]);
+
+  events.length = 0;
+  makeClose({ view: "Remote Assist", newAssistCode: true, oneTimeCodeReauthentication: true })();
+  assert.deepEqual(events, [
+    ["pendingIntent", null],
+    ["loginTarget", null],
+    ["loginError", ""],
+    ["pendingAuthDraft", null],
+    ["restoredAuthDraft", null],
+    ["assistCode", null],
+    ["newAssistCodePrompt", true],
+    ["view", "Remote Assist"],
+    ["notice", "重新登录已取消。旧操控码已丢弃，不会自动重试；请重新登录后让对方生成新码，再手动输入。"],
+    ["serviceSwitchLoginPrompt", false],
+  ]);
+  assert.equal(events.some(([name]) => name === "connect" || name === "onJoin"), false, "cancelling must not retry or connect");
+  assert.match(source, /notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled=\{!authLoaded\} onClick=\{\(\)=>requestLogin\("Remote Assist", true\)\}>\{authLoaded\?"重新登录并输入新码"/);
 });
 
 test("successful sign-in restores the search only for the same user and service", async () => {
@@ -183,9 +210,9 @@ test("successful sign-in restores the search only for the same user and service"
   }
 });
 
-test("only direct-device ControlComputer receives the reauthentication callback", () => {
+test("direct-device and one-time-code ControlComputer receive explicit reauthentication callbacks", () => {
   const direct = source.match(/targetDevice && <ControlComputer[\s\S]*?\/>/)?.[0];
   const oneTimeCode = source.match(/assistCode && <ControlComputer[\s\S]*?\/>/)?.[0];
   assert.ok(direct && direct.includes("onReauthenticate={reauthenticateAfterDeviceRejection}"));
-  assert.ok(oneTimeCode && !oneTimeCode.includes("onReauthenticate="));
+  assert.ok(oneTimeCode && oneTimeCode.includes("onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)}"));
 });

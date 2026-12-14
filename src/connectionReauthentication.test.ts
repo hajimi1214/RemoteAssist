@@ -79,7 +79,7 @@ test("App wires the re-login action only to same-account authentication rejectio
 
   const reauthFlow = app.match(/async function reauthenticateAfterDeviceRejection\(oneTimeCodeSession = false\) \{([\s\S]*?)\n\s*\}/);
   assert.ok(reauthFlow, "find the app-level credential clear and login continuation");
-  assert.ok(reauthFlow[1]!.includes('requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession)'));
+  assert.ok(reauthFlow[1]!.includes('requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession, oneTimeCodeSession)'));
   const handler = app.match(/async function reauthenticateAfterRejection\(\) \{([\s\S]*?)\n\s*\}/);
   assert.ok(handler, "find the actual reauthentication button handler");
   assert.ok(handler[1]!.includes("const opened = await onReauthenticate().catch(() => false)"));

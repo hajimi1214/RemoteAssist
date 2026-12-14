@@ -84,14 +84,15 @@ const signaling = new SignalingClient();
 const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
 const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = "服务地址已切换。请登录当前服务，与对方核对服务地址后，再输入对方重新生成的操控码。旧操控码不会自动重试。";
+const ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE = "重新登录已取消。旧操控码已丢弃，不会自动重试；请重新登录后让对方生成新码，再手动输入。";
 const GUEST_SERVICE_SWITCH_NOTICE = "服务地址已切换。请登录当前服务后继续远程协助。健康检查仅确认服务可响应，尚未验证远程桌面连接。";
 
 export function App() {
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
   const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
-  const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean; newAssistCode?: boolean } | null>(null);
-  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean; newAssistCode?: boolean }) | null>(null);
+  const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean; newAssistCode?: boolean; oneTimeCodeReauthentication?: boolean } | null>(null);
+  const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean; newAssistCode?: boolean; oneTimeCodeReauthentication?: boolean }) | null>(null);
   const [pendingAuthDialogDraft, setPendingAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [restoredAuthDialogDraft, setRestoredAuthDialogDraft] = useState<AuthDialogDraft | null>(null);
   const [resumedLoginContinuation, setResumedLoginContinuation] = useState<LoginContinuation | null>(null);
@@ -283,17 +284,17 @@ export function App() {
   function updateActivity(owner: symbol, active: boolean) { setSessionActivity(current => updateOwnedActivity(current, owner, active)); }
   function updateAssistHostActivity(owner: symbol, active: boolean) { setAssistHostActivity(current => updateOwnedActivity(current, owner, active)); }
   function guard(action: () => void) { action(); }
-  function requestLogin(next: View = view, newAssistCode = false) {
+  function requestLogin(next: View = view, newAssistCode = false, oneTimeCodeReauthentication = false) {
     if (needsServiceConfiguration(signaling)) {
       if (newAssistCode) pendingGuestServiceContinuationReason.current = "one_time_code_service_check";
-      setPendingLoginContinuation({ view: next, mode: "signin", newAssistCode });
+      setPendingLoginContinuation({ view: next, mode: "signin", newAssistCode, oneTimeCodeReauthentication });
       setServerOpen(true);
       return;
     }
     if (!authLoaded) { setNotice("正在恢复登录，请稍候再试。"); return; }
     setLoginError("");
     setAuthMode("signin");
-    setLoginTarget({ view: next, newAssistCode });
+    setLoginTarget({ view: next, newAssistCode, oneTimeCodeReauthentication });
   }
   async function reauthenticateAfterDeviceRejection(oneTimeCodeSession = false) {
     const targetName = targetDevice?.note.trim() || targetDevice?.deviceName.trim() || "";
@@ -303,7 +304,7 @@ export function App() {
     setPendingDeviceReauthenticationSearch(recoverySearch);
     const opened = await reauthenticateDeviceConnection(
       async () => { await signOut(true, !oneTimeCodeSession); },
-      () => requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession),
+      () => requestLogin(oneTimeCodeSession ? "Remote Assist" : "My Devices", oneTimeCodeSession, oneTimeCodeSession),
     );
     if (!opened) setPendingDeviceReauthenticationSearch(null);
     return opened;
@@ -331,7 +332,7 @@ export function App() {
       setRestoredAuthDialogDraft(returnDraft);
       setAuthMode(returnToLogin.mode);
       setLoginError("");
-      setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember, newAssistCode: returnToLogin.newAssistCode });
+      setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember, newAssistCode: returnToLogin.newAssistCode, oneTimeCodeReauthentication: returnToLogin.oneTimeCodeReauthentication });
     } else setPendingDeviceReauthenticationSearch(null);
   }
   async function enterControlFullscreen() {
@@ -843,7 +844,7 @@ export function App() {
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
-        {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
+        {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}{notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", true)}>{authLoaded?"重新登录并输入新码":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
           <span className="empty-icon large-empty"><Icon name="devices"/></span>
           <h2>{devicePreparationState === "failed" ? "这台设备尚未准备就绪" : "正在准备这台设备"}</h2>
@@ -867,7 +868,7 @@ export function App() {
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
       {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer} onHealthCheckSuccess={!signedIn && view === "Remote Assist" ? setGuestHealthConfirmation : undefined}/>}
-      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { setPendingDeviceReauthenticationSearch(null); setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
+      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { const cancelledOneTimeCodeReauthentication = loginTarget.oneTimeCodeReauthentication; setPendingDeviceReauthenticationSearch(null); setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); if (cancelledOneTimeCodeReauthentication) { setAssistCode(null); setPromptForNewAssistCode(true); setView("Remote Assist"); setNotice(ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
   );
