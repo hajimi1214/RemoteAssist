@@ -27,6 +27,7 @@ import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
+import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
@@ -879,6 +880,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
   const recorder=useRef<ReturnType<typeof createSessionRecorder>|null>(null);
   const latestAuth=useRef(auth);latestAuth.current=auth;
   const [status, setStatus] = useState("Idle");
+  const [statusEpoch, setStatusEpoch] = useState(0);
   const [frameReadySessionId, setFrameReadySessionId] = useState<string | null>(null);
   const [relay, setRelay] = useState<"P2P" | "TURN Relay" | "Unknown">("Unknown");
   const [latency, setLatency] = useState<number | null>(null);
@@ -915,6 +917,24 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
   const targetName = target ? target.note || target.deviceName : "一次性远程协助";
   const frameReady = isRemoteFrameReady(status, session?.id, frameReadySessionId);
   const displayedConnectionStatus = remoteConnectionLabel(status, frameReady);
+  const currentFirstFrameWaitKey = firstFrameWaitAttemptKey(session?.id, generationRef.current, statusEpoch);
+  const [expiredFirstFrameWaitKey, setExpiredFirstFrameWaitKey] = useState<string | null>(null);
+  useEffect(() => {
+    setExpiredFirstFrameWaitKey(null);
+    if (status !== "connected" || !currentFirstFrameWaitKey || frameReady) return;
+    const attemptKey = currentFirstFrameWaitKey;
+    const timer = window.setTimeout(() => setExpiredFirstFrameWaitKey(attemptKey), FIRST_FRAME_WAIT_NOTICE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, currentFirstFrameWaitKey, frameReady]);
+  const showFirstFrameWaitNotice = shouldShowFirstFrameWaitNotice(
+    {
+      status,
+      sessionId: session?.id,
+      frameReady,
+      attemptKey: currentFirstFrameWaitKey,
+      expiredAttemptKey: expiredFirstFrameWaitKey,
+    },
+  );
 
   function clearFirstFrameCallback() {
     const current = firstFrameCallbackRef.current;
@@ -977,6 +997,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       firstFrameTimingRef.current = bindFirstFrameTiming(firstFrameTimingRef.current, joined.id);
       setSession({ id: joined.id, controllerToken: joined.controllerToken });
       setBusy(false);
+      setStatusEpoch(epoch => epoch + 1);
       setStatus("Waiting for device");
       const ws = new WebSocket(signaling.wsURL(joined.id, "controller"));
       wsRef.current = ws;
@@ -1012,6 +1033,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
         }),
         onConnectionStatus: status => forCurrentGeneration(() => {
           if (status === "connected") resumeAttempted = false;
+          setStatusEpoch(epoch => epoch + 1);
           setStatus(status);
           if (status !== "connected") setFrameReadySessionId(null);
           if (status === "connected") {
@@ -1247,7 +1269,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
     gameInputSupportedRef.current=false;setGameInputSupported(false);
     setInputNotice("");
     setRelay("Unknown");
-    if(reason!=="Closed")setStatus(reason);
+    if(reason!=="Closed") { setStatusEpoch(epoch => epoch + 1);setStatus(reason); }
     setSession(null);
     const owner = activityOwner.current;
     activityOwner.current = null;
@@ -1331,6 +1353,7 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button></div>}
       {busy&&<p role="status">正在连接设备…</p>}
+      {showFirstFrameWaitNotice&&<div className="notice-banner" role="status" aria-live="polite"><span>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</span>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>结束连接并打开诊断</button>}</div>}
       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack();}} />
       <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       <ConnectionDiagnostics sample={telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={serviceVersion} />
