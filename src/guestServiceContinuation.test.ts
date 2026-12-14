@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   clearGuestServiceContinuation,
@@ -138,4 +139,52 @@ test("session storage failures fail safely without blocking page navigation", ()
   assert.equal(rememberGuestServiceContinuation("Remote Assist", "https://assist.example.test", () => unavailableStorage), false);
   assert.equal(consumeGuestServiceContinuation("https://assist.example.test", () => unavailableStorage), null);
   assert.doesNotThrow(() => clearGuestServiceContinuation(() => unavailableStorage));
+});
+
+test("fresh guest service health evidence is carried once for the matching service", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://assist.example.test";
+  const healthCheck = { address: serviceAddress, checkedAt: Date.now(), elapsedMs: 42 };
+
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "guest_service_settings", healthCheck), true);
+  assert.deepEqual(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), {
+    view: "Remote Assist",
+    reason: "guest_service_settings",
+    healthCheck,
+  });
+  assert.equal(consumeGuestServiceContinuationDetails(serviceAddress, () => storage), null);
+});
+
+test("health evidence is discarded when stale, mismatched, malformed, or from an untested address", () => {
+  const serviceAddress = "https://assist.example.test";
+  for (const healthCheck of [
+    { address: serviceAddress, checkedAt: Date.now() - 31_000, elapsedMs: 42 },
+    { address: "https://other.example.test", checkedAt: Date.now(), elapsedMs: 42 },
+    { address: serviceAddress, checkedAt: Date.now(), elapsedMs: -1 },
+  ]) {
+    const storage = createStorage();
+    assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, "guest_service_settings", healthCheck), true);
+    const continuation = consumeGuestServiceContinuationDetails(serviceAddress, () => storage);
+    assert.deepEqual(continuation, { view: "Remote Assist", reason: "guest_service_settings" });
+  }
+});
+
+test("guest continuation health evidence stores only non-sensitive health fields", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://assist.example.test";
+  assert.equal(rememberGuestServiceContinuation("Remote Assist", serviceAddress, () => storage, null, {
+    address: serviceAddress, checkedAt: Date.now(), elapsedMs: 9,
+  }), true);
+  const raw = storage.values.get("remoteassist.guestServiceContinuation");
+  assert.ok(raw);
+  assert.deepEqual(Object.keys(JSON.parse(raw)).sort(), ["healthCheck", "serviceAddress", "view"]);
+});
+
+test("App restores a guest health confirmation only from the matching service continuation", () => {
+  const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+  assert.match(source, /guestContinuation\.healthCheck/);
+  assert.match(source, /setGuestHealthConfirmation\(\{/);
+  assert.match(source, /guestHealthConfirmation\?\.address === url[\s\S]*?isServiceHealthCheckFresh\(guestHealthConfirmation, url\)/);
+  assert.match(source, /rememberGuestServiceContinuation\(guestContinuationView, url, undefined, guestContinuationReason, confirmedGuestHealth\)/);
+  assert.match(source, /onHealthCheckSuccess=\{!signedIn && view === "Remote Assist" \? setGuestHealthConfirmation : undefined\}/);
 });

@@ -43,6 +43,7 @@ import { canOfferDeviceReauthentication, reauthenticateDeviceConnection } from "
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
+import { isServiceHealthCheckFresh } from "./serviceHealthCheckStatus.ts";
 import { DeviceListRefreshNotice } from "./DeviceListRefreshNotice";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { DeviceRefreshGate } from "./deviceRefreshGate";
@@ -163,6 +164,13 @@ export function App() {
     const guestContinuation = consumeGuestServiceContinuationDetails(currentServiceAddress);
     if (guestContinuation) {
       setView(guestContinuation.view);
+      if (!auth && guestContinuation.view === "Remote Assist" && guestContinuation.healthCheck) {
+        setGuestHealthConfirmation({
+          address: guestContinuation.healthCheck.address,
+          checkedAt: guestContinuation.healthCheck.checkedAt,
+          elapsedMs: guestContinuation.healthCheck.elapsedMs,
+        });
+      }
       if (guestContinuation.reason === "one_time_code_service_check") {
         setNotice(ONE_TIME_CODE_SERVICE_CHECK_NOTICE);
         setServiceSwitchLoginPrompt(true);
@@ -746,6 +754,8 @@ export function App() {
     const loginContinuation = pendingLoginContinuation;
     // Switching services clears auth, so continue supported workspace routes as a guest.
     const guestContinuationView = viewRef.current;
+    const confirmedGuestHealth = !signedIn && guestHealthConfirmation?.address === url &&
+      isServiceHealthCheckFresh(guestHealthConfirmation, url) ? guestHealthConfirmation : undefined;
     const pendingGuestContinuationReason = pendingGuestServiceContinuationReason.current;
     const guestContinuationReason = pendingGuestContinuationReason === "guest_service_settings" && previousServiceAddress === url
       ? null
@@ -767,7 +777,7 @@ export function App() {
         clearLoginContinuation();
         clearGuestServiceContinuation();
         if (loginContinuation) rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode, undefined, loginContinuation.newAssistCode);
-        else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url, undefined, guestContinuationReason);
+        else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url, undefined, guestContinuationReason, confirmedGuestHealth);
         pendingGuestServiceContinuationReason.current = null;
         window.location.reload();
       },

@@ -292,7 +292,7 @@ test("a fresh health check of the current service can return without saving", as
   assert.equal(harness.healthChecks, 1);
   assert.equal(harness.closeCalls, 1, "the return action closes the settings dialog once");
   assert.equal(saveCalls, 0, "the current service is not saved or switched");
-  assert.equal(harness.healthSuccesses.length, 1, "the explicitly selected current-service return reports its checked health result once");
+  assert.equal(harness.healthSuccesses.length, 1, "a successful explicit health check reports its result once");
   assert.equal(harness.healthSuccesses[0]!.address, "https://old-service.example.test");
   assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
   assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
@@ -315,5 +315,16 @@ test("closing settings after a successful current-service test does not report a
 
   assert.equal(harness.healthChecks, 1);
   assert.equal(harness.closeCalls, 1, "ordinary dialog dismissal still closes settings");
-  assert.equal(harness.healthSuccesses.length, 0, "only the explicit use-current-service action reports the successful check");
+  assert.equal(harness.healthSuccesses.length, 1, "the successful health check remains available when the settings dialog closes");
+});
+
+test("a successful candidate-service health check reports only its tested address and timing", async () => {
+  const harness = createHarness(async () => {});
+  await prepareHealthCheckedForm(harness);
+
+  assert.equal(harness.healthChecks, 1);
+  assert.equal(harness.healthSuccesses.length, 1);
+  assert.equal(harness.healthSuccesses[0]!.address, "https://new-service.example.test");
+  assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
+  assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
 });

@@ -203,7 +203,6 @@ export function ServerDialog({ signaling, onSave, onClose, onHealthCheckSuccess 
 
   function returnToCurrentService() {
     if (saveInFlight.current || !sameAsCurrent || !candidateTested || !testResult?.ok || !normalizedCandidate || testedAt === null) return;
-    onHealthCheckSuccess?.({ address: normalizedCandidate, elapsedMs: testResult.elapsedMs, checkedAt: testedAt });
     dismiss();
   }
 
@@ -243,6 +242,7 @@ export function ServerDialog({ signaling, onSave, onClose, onHealthCheckSuccess 
       setTestedAddress(candidate);
       setTestedAt(checkedAt);
       setTestResult({ ok: true, elapsedMs, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
+      onHealthCheckSuccess?.({ address: candidate, elapsedMs, checkedAt });
     } catch (checkError: unknown) {
       if (!isCurrent()) return;
       setTestedAddress(null);
