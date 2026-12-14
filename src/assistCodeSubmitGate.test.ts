@@ -213,6 +213,7 @@ test("assist code input preserves malformed manual values and keeps join disable
 
     const enteredTree = harness.render();
     assert.equal(findCodeInput(enteredTree).props.value, value, `manual value ${JSON.stringify(value)} should remain visible`);
+    assert.equal("maxLength" in findCodeInput(enteredTree).props, false, "the browser must not silently truncate manual input before validation");
     const joinButton = elements(findJoinForm(enteredTree)).find(element => element.type === "button");
     assert.ok(joinButton, "the join button remains available for validation feedback");
     assert.equal(joinButton.props.disabled, true, `manual value ${JSON.stringify(value)} must not enable joining`);
@@ -299,6 +300,114 @@ test("late clipboard success is ignored after the current assist code is consume
   assert.ok(afterCopyButton, "the consumed session remains visible for explicit cleanup");
   assert.notEqual(textContent(afterCopyButton), "已复制", "a consumed code cannot be reported as newly copied");
   assert.match(textContent(consumedTree), /本码已使用/);
+});
+
+test("same-code copy is single-flight and stale feedback timers cannot overwrite newer results", async () => {
+  const priorNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const priorSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  const priorClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  let nextTimerId = 1;
+  const timers = new Map<number, { callback: () => void; cleared: boolean }>();
+  const clipboardValues: string[] = [];
+  Object.defineProperty(globalThis, "setTimeout", {
+    configurable: true,
+    value: (callback: () => void) => {
+      const id = nextTimerId++;
+      timers.set(id, { callback, cleared: false });
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "clearTimeout", {
+    configurable: true,
+    value: (id?: number) => {
+      const timer = id === undefined ? undefined : timers.get(id);
+      if (timer) timer.cleared = true;
+    },
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { async writeText(value: string) { clipboardValues.push(value); } } },
+  });
+
+  try {
+    const harness = createHarness();
+    harness.host.code = {
+      id: "synthetic-session",
+      code: "24681357",
+      hostToken: "synthetic-invalid-host",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const pendingResults: Array<(result: "copied" | "unavailable" | "failed") => void> = [];
+    harness.setCopyAssistImplementation((...args) => new Promise(resolve => {
+      const writeText = args[3] as (text: string) => Promise<void>;
+      const value = String(args[0]);
+      pendingResults.push(result => {
+        if (result === "copied") {
+          void writeText(value).then(() => resolve("copied"), () => resolve("failed"));
+        } else {
+          resolve(result);
+        }
+      });
+    }));
+
+    const findCopyButton = (tree: unknown) => {
+      const button = elements(tree).find(element => element.type === "button" && ["复制操控码", "已复制"].includes(textContent(element)));
+      assert.ok(button, "a visible copy-code action should exist for the active code");
+      return button;
+    };
+
+    const initialCopyButton = findCopyButton(harness.render());
+    initialCopyButton.props.onClick();
+    initialCopyButton.props.onClick();
+    assert.equal(pendingResults.length, 1, "repeated clicks during one same-code copy only start one clipboard operation");
+    assert.deepEqual(clipboardValues, [], "the deferred clipboard write has not completed yet");
+
+    pendingResults[0]!("copied");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(clipboardValues, ["24681357"], "single-flight writes the code exactly once");
+    let currentTree = harness.render();
+    assert.equal(textContent(findCopyButton(currentTree)), "已复制", "the first completed copy shows success feedback");
+    assert.equal(timers.size, 1, "success feedback should schedule exactly one expiry timer");
+    const firstTimerId = Math.min(...timers.keys());
+    const staleFirstTimer = timers.get(firstTimerId)!.callback;
+
+    const secondCopyButton = findCopyButton(currentTree);
+    secondCopyButton.props.onClick();
+    assert.equal(pendingResults.length, 2, "a later deliberate copy can start after the first settles");
+    pendingResults[1]!("copied");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    currentTree = harness.render();
+    assert.equal(textContent(findCopyButton(currentTree)), "已复制", "the newer copy displays success");
+    const latestTimerId = Math.max(...timers.keys());
+    assert.ok(latestTimerId > firstTimerId, "each successful feedback uses a new timer");
+
+    staleFirstTimer();
+    currentTree = harness.render();
+    assert.equal(textContent(findCopyButton(currentTree)), "已复制", "a stale timeout from an older attempt cannot clear newer success");
+    assert.equal(elements(currentTree).some(element => element.props.role === "alert" && textContent(element).includes("复制失败")), false,
+      "a successful current copy cannot simultaneously show an older failure");
+
+    findCopyButton(currentTree).props.onClick();
+    assert.equal(pendingResults.length, 3);
+    pendingResults[2]!("failed");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    currentTree = harness.render();
+    assert.equal(textContent(findCopyButton(currentTree)), "复制操控码", "a failed new attempt clears stale success feedback");
+    assert.equal(elements(currentTree).some(element => element.props.role === "alert" && textContent(element).includes("复制失败")), true,
+      "a failed new attempt shows its own error feedback");
+    assert.deepEqual(clipboardValues, ["24681357", "24681357"], "failed clipboard attempts are not counted as successful writes");
+
+    timers.get(latestTimerId)!.callback();
+    currentTree = harness.render();
+    assert.equal(textContent(findCopyButton(currentTree)), "复制操控码", "a stale success timer cannot clear or replace a newer failure");
+    assert.equal(elements(currentTree).some(element => element.props.role === "alert" && textContent(element).includes("复制失败")), true,
+      "the current failed result remains visible after stale timer callbacks");
+  } finally {
+    if (priorNavigator) Object.defineProperty(globalThis, "navigator", priorNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+    if (priorSetTimeout) Object.defineProperty(globalThis, "setTimeout", priorSetTimeout);
+    if (priorClearTimeout) Object.defineProperty(globalThis, "clearTimeout", priorClearTimeout);
+  }
 });
 
 test("signed-in health errors open service settings without joining a session", () => {

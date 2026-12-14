@@ -152,7 +152,10 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const [copyFailed, setCopyFailed] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [inviteCopyFailed, setInviteCopyFailed] = useState(false);
-  const copyStateRef = useRef<{ codeId: string | null; consumed: boolean; expired: boolean }>({ codeId: null, consumed: false, expired: false });
+  const copyStateRef = useRef<{ codeId: string | null; expiresAt: string | null; consumed: boolean; expired: boolean }>({ codeId: null, expiresAt: null, consumed: false, expired: false });
+  const copyInFlightCodeIdsRef = useRef(new Set<string>());
+  const copyFeedbackGenerationRef = useRef(0);
+  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const host = useCodeAssistHost(
     auth,
     device,
@@ -178,13 +181,21 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const expiryUnavailable = !codeConsumed && !!host?.code && remainingSeconds === null;
   const hostCleanupRetryRequired = host?.error === "无法安全释放远程输入，请重试结束本次远程协助。";
   const codeVisible = !!host?.code && shouldRevealAssistCode(codeConsumed, remainingSeconds);
-  copyStateRef.current = { codeId: host?.code?.id ?? null, consumed: codeConsumed, expired: codeExpired };
+  copyStateRef.current = { codeId: host?.code?.id ?? null, expiresAt: host?.code?.expiresAt ?? null, consumed: codeConsumed, expired: codeExpired };
   useEffect(() => {
+    copyFeedbackGenerationRef.current++;
+    clearTimeout(copyFeedbackTimerRef.current);
+    copyFeedbackTimerRef.current = undefined;
     setCopied(false);
     setCopyFailed(false);
     setInviteCopied(false);
     setInviteCopyFailed(false);
-  }, [host?.code?.id]);
+    return () => {
+      copyFeedbackGenerationRef.current++;
+      clearTimeout(copyFeedbackTimerRef.current);
+      copyFeedbackTimerRef.current = undefined;
+    };
+  }, [host?.code?.id, codeConsumed, codeExpired]);
   const remainingLabel = remainingSeconds === null
     ? ""
     : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
@@ -202,23 +213,45 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const copyCode = async () => {
     if (!host?.code) return;
     const codeId = host.code.id;
+    if (copyInFlightCodeIdsRef.current.has(codeId)) return;
+    const startingState = copyStateRef.current;
+    if (startingState.codeId !== codeId || startingState.consumed || startingState.expired ||
+      !startingState.expiresAt || !shouldRevealAssistCode(false, remainingAssistCodeSeconds(startingState.expiresAt, Date.now()))) return;
+
+    copyInFlightCodeIdsRef.current.add(codeId);
+    const generation = ++copyFeedbackGenerationRef.current;
+    clearTimeout(copyFeedbackTimerRef.current);
+    copyFeedbackTimerRef.current = undefined;
     setCopied(false);
     setCopyFailed(false);
-    const result = await copyAssistCode(
-      host.code.code,
-      host.code.expiresAt,
-      codeConsumed,
-      text => navigator.clipboard.writeText(text),
-    );
-    const currentCopyState = copyStateRef.current;
-    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired) return;
-    if (result === "unavailable") return;
-    if (result === "failed") {
-      setCopyFailed(true);
-      return;
+    try {
+      const result = await copyAssistCode(
+        host.code.code,
+        host.code.expiresAt,
+        codeConsumed,
+        text => navigator.clipboard.writeText(text),
+      );
+      const currentCopyState = copyStateRef.current;
+      const codeStillCopyable = currentCopyState.codeId === codeId && !currentCopyState.consumed &&
+        !currentCopyState.expired && !!currentCopyState.expiresAt &&
+        shouldRevealAssistCode(false, remainingAssistCodeSeconds(currentCopyState.expiresAt, Date.now()));
+      if (generation !== copyFeedbackGenerationRef.current || !codeStillCopyable || result === "unavailable") return;
+      if (result === "failed") {
+        setCopied(false);
+        setCopyFailed(true);
+        return;
+      }
+
+      setCopyFailed(false);
+      setCopied(true);
+      copyFeedbackTimerRef.current = setTimeout(() => {
+        if (generation !== copyFeedbackGenerationRef.current || copyStateRef.current.codeId !== codeId) return;
+        setCopied(false);
+        copyFeedbackTimerRef.current = undefined;
+      }, 1600);
+    } finally {
+      copyInFlightCodeIdsRef.current.delete(codeId);
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
   };
   const copyInvite = async () => {
     const code = host?.code;
