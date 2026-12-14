@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-14 current Windows first-use combination package
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Distribute the current self-hosted service kit with a validated Windows client | **AUTOMATED — `scripts/test-windows-starter-kit.ps1` 39/39 PASS; ZIP sidecar PASS** | `RemoteAssist-Start-Windows-x64.zip` is 6,240,367 bytes with SHA-256 `ec59a64fa6d27b2ba7fb9d14202533212f2909f8da96f5732a1f92ad2a9702e2`; its adjacent sidecar matches. The package was assembled from source HEAD `547b75784b07ea8aa001220d107300949d727489` using existing client binaries, and contains the current Configure→Validate→Start→Status/Copy client address documentation and scripts, portable and installer client sidecars, and read-only package/menu checks. The client artifacts are unsigned, were not installed or launched, and Docker, DNS/TLS, two-PC reachability, and real client/service behavior remain **NOT VERIFIED**. |
+
 ## 2026-12-14 host cleanup retry recovery
 
 | Area | Status | Evidence and limits |
