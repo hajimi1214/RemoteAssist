@@ -28,6 +28,7 @@ import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
+import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
 import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
@@ -935,6 +936,21 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
       expiredAttemptKey: expiredFirstFrameWaitKey,
     },
   );
+  const currentPeerReadyWaitKey = peerReadyWaitAttemptKey(session?.id, generationRef.current, statusEpoch);
+  const [expiredPeerReadyWaitKey, setExpiredPeerReadyWaitKey] = useState<string | null>(null);
+  useEffect(() => {
+    setExpiredPeerReadyWaitKey(null);
+    if (status !== "Waiting for device" || !currentPeerReadyWaitKey) return;
+    const attemptKey = currentPeerReadyWaitKey;
+    const timer = window.setTimeout(() => setExpiredPeerReadyWaitKey(attemptKey), PEER_READY_WAIT_NOTICE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, currentPeerReadyWaitKey]);
+  const showPeerReadyWaitNotice = shouldShowPeerReadyWaitNotice({
+    status,
+    sessionId: session?.id,
+    attemptKey: currentPeerReadyWaitKey,
+    expiredAttemptKey: expiredPeerReadyWaitKey,
+  });
 
   function clearFirstFrameCallback() {
     const current = firstFrameCallbackRef.current;
@@ -1353,6 +1369,9 @@ function ControlComputer({ auth, target, controller, joinCode, serviceProfile, s
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button></div>}
       {busy&&<p role="status">正在连接设备…</p>}
+      {showPeerReadyWaitNotice&&<p className="field-hint" role="status" aria-live="polite">{joinCode
+        ? "仍在等待对方电脑响应。请让对方保持远程协助页面打开；如果返回后再次连接，请让对方生成新操控码。"
+        : "仍在等待这台电脑就绪。请确认目标电脑在线、RemoteAssist 客户端正在运行且已登录；可返回设备列表后手动重试。"}</p>}
       {showFirstFrameWaitNotice&&<div className="notice-banner" role="status" aria-live="polite"><span>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</span>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>结束连接并打开诊断</button>}</div>}
       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack();}} />
       <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
