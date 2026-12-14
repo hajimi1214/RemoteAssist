@@ -52,6 +52,7 @@ type Props = {
   user: User | null; device: Device | null; version: string; serviceStatus: string;
   preferences: ReturnType<typeof usePreferences>; auth: AuthResult | null; signaling: SignalingClient;
   initialSection?: Section;
+  initialDiagnosticsExpanded?: boolean;
   onLogin: () => void; onChangeServer: () => void; onNavigate: (view: View) => void; onFeedback: () => void;
 };
 
@@ -66,7 +67,7 @@ function Note({ children }: { children: ReactNode }) {
   return <div className="settings-note"><Icon name="info"/><span>{children}</span></div>;
 }
 
-export function SettingsPage({ user, device, version, serviceStatus, preferences, auth, signaling, initialSection = "general", onLogin, onChangeServer, onNavigate, onFeedback }: Props) {
+export function SettingsPage({ user, device, version, serviceStatus, preferences, auth, signaling, initialSection = "general", initialDiagnosticsExpanded = false, onLogin, onChangeServer, onNavigate, onFeedback }: Props) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const pendingFocus = useRef<string | null>(null);
@@ -84,7 +85,7 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
   const [resetNotice, setResetNotice] = useState("");
   const [serviceCopyNotice, setServiceCopyNotice] = useState("");
   const [serviceDiagnosticCopyNotice, setServiceDiagnosticCopyNotice] = useState<{ ok: boolean; message: string } | null>(null);
-  const [serviceDiagnosticExpanded, setServiceDiagnosticExpanded] = useState(false);
+  const [serviceDiagnosticExpanded, setServiceDiagnosticExpanded] = useState(initialDiagnosticsExpanded);
   const serviceDiagnosticDetails = useRef<HTMLDetailsElement>(null);
   const serviceDiagnosticTextarea = useRef<HTMLTextAreaElement>(null);
   const [serviceHealthCheckPending, setServiceHealthCheckPending] = useState(false);
