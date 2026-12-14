@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([switch]$NextStepOnly)
+param(
+  [switch]$NextStepOnly,
+  [switch]$HumanReadableOnly
+)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -39,6 +42,7 @@ function Invoke-LanPeerCase(
   [string]$ServerUrl = "https://10.20.30.40:8443",
   [string]$DownloadUrl = "",
   [switch]$BindDownloadUrl,
+  [switch]$HumanReadable,
   [int]$TimeoutSeconds = 30,
   [int]$OuterTimeoutMilliseconds = 15000
 ) {
@@ -61,6 +65,7 @@ function Invoke-LanPeerCase(
   $startInfo.EnvironmentVariables["REMOTEASSIST_LAN_PEER_DOWNLOAD_URL"] = $DownloadUrl
   $startInfo.EnvironmentVariables["REMOTEASSIST_LAN_PEER_HAS_DOWNLOAD"] = if ($BindDownloadUrl) { "1" } else { "0" }
   $startInfo.EnvironmentVariables["REMOTEASSIST_LAN_PEER_TIMEOUT"] = [string]$TimeoutSeconds
+  $startInfo.EnvironmentVariables["REMOTEASSIST_LAN_PEER_JSON"] = if ($HumanReadable) { "0" } else { "1" }
 
   $process = New-Object System.Diagnostics.Process
   $process.StartInfo = $startInfo
@@ -102,6 +107,21 @@ function Assert-LanPeerNextStep($Result, [string]$CaseName, [string]$ExpectedSta
   Assert-LanPeerFixture (![string]::IsNullOrWhiteSpace([string]$document.nextStep)) "${CaseName}: nextStep was empty."
   Assert-LanPeerFixture ($Result.Stdout -notmatch "raw-diagnostic-marker|fixture-secret-marker|https://10\.20\.30\.40|http://192\.168\.1\.8|203\.0\.113|Exception") "${CaseName}: URL, response body, raw diagnostics, or exception text leaked into output."
   return $document
+}
+
+function Assert-LanPeerHumanResult($Result, [string]$CaseName, [int]$ExpectedExitCode, [string]$ExpectedStatus, [string]$ExpectedSignaling, [string]$ExpectedDownload, [string]$ExpectedChecks, [string]$ExpectedNextStep) {
+  Assert-LanPeerFixture (!$Result.TimedOut) "${CaseName}: human-readable harness exceeded its outer time bound."
+  Assert-LanPeerFixture ($Result.ExitCode -eq $ExpectedExitCode) "${CaseName}: unexpected human-readable exit code $($Result.ExitCode)."
+  Assert-LanPeerFixture ([string]::IsNullOrEmpty($Result.Stderr)) "${CaseName}: unexpected human-readable stderr: $($Result.Stderr)"
+  $output = [string]$Result.Stdout
+  $normalized = ($output -replace '\s+', ' ').Trim()
+  Assert-LanPeerFixture ($normalized -match 'LAN peer preflight \(read-only\)') "${CaseName}: missing human-readable header."
+  Assert-LanPeerFixture ($normalized -match ('Status: ' + [regex]::Escape($ExpectedStatus))) "${CaseName}: missing status line."
+  Assert-LanPeerFixture ($normalized -match ('Signaling: ' + [regex]::Escape($ExpectedSignaling))) "${CaseName}: missing signaling line."
+  Assert-LanPeerFixture ($normalized -match ('Download: ' + [regex]::Escape($ExpectedDownload))) "${CaseName}: missing download line."
+  Assert-LanPeerFixture ($normalized -match ('Checks completed: ' + [regex]::Escape($ExpectedChecks))) "${CaseName}: missing check count line."
+  Assert-LanPeerFixture ($normalized -match ('Next step: ' + [regex]::Escape($ExpectedNextStep))) "${CaseName}: missing next-step line."
+  Assert-LanPeerFixture ($output -notmatch 'raw-diagnostic-marker|fixture-secret-marker|https://10\.20\.30\.40|http://192\.168\.1\.8|203\.0\.113|Exception') "${CaseName}: URL, response body, raw diagnostics, or exception text leaked into human-readable output."
 }
 
 function Assert-LanPeerRequests([string]$CaseName, [int]$ExpectedCount, [int]$MinimumCount = $ExpectedCount) {
@@ -168,10 +188,19 @@ function Invoke-WebRequest {
 $invokeParameters = @{
   ServerUrl = $env:REMOTEASSIST_LAN_PEER_SERVER_URL
   TimeoutSeconds = [int]$env:REMOTEASSIST_LAN_PEER_TIMEOUT
-  Json = $true
 }
 if ($env:REMOTEASSIST_LAN_PEER_HAS_DOWNLOAD -ceq "1") {
   $invokeParameters.DownloadUrl = $env:REMOTEASSIST_LAN_PEER_DOWNLOAD_URL
+}
+$useJson = $env:REMOTEASSIST_LAN_PEER_JSON -ne "0"
+if ($useJson) { $invokeParameters.Json = $true }
+$source = $env:REMOTEASSIST_LAN_PEER_SOURCE
+if (!$useJson) {
+  $humanOutput = @(& $source @invokeParameters 2>&1 | ForEach-Object { [string]$_ })
+  $humanOutput | ForEach-Object { Write-Output $_ }
+  $humanStatus = @($humanOutput | Where-Object { $_ -match '^Status: (HEALTHY|DEGRADED|ERROR)$' } | Select-Object -Last 1)
+  if ($humanStatus.Count -eq 1 -and $humanStatus[0] -ceq 'Status: HEALTHY') { exit 0 }
+  exit 1
 }
 $resultOutput = @(. $env:REMOTEASSIST_LAN_PEER_SOURCE @invokeParameters)
 $resultOutput | ForEach-Object { Write-Output $_ }
@@ -209,6 +238,21 @@ exit 0
     Write-Host "PASS timeout maps to the fixed network next step"
 
     Write-Host ("PASS {0} LAN peer next-step cases" -f $passCount)
+    return
+  }
+
+  $humanHealthy = Invoke-LanPeerCase "next-step-success" -HumanReadable -OuterTimeoutMilliseconds 60000
+  Assert-LanPeerHumanResult $humanHealthy "human-readable-success" 0 "HEALTHY" "HEALTHY" "SKIPPED" "1/1" "可继续执行登录或下载预检。"
+  $passCount++
+  Write-Host "PASS human-readable healthy result includes status, counts and next step"
+
+  $humanTls = Invoke-LanPeerCase "tls-failure" -HumanReadable -OuterTimeoutMilliseconds 60000
+  Assert-LanPeerHumanResult $humanTls "human-readable-tls-failure" 1 "ERROR" "ERROR" "SKIPPED" "0/1" "先运行 check-lan-client-trust.ps1 检查 CA 指纹和当前用户信任状态。"
+  $passCount++
+  Write-Host "PASS human-readable TLS failure includes a safe CA trust next step"
+
+  if ($HumanReadableOnly) {
+    Write-Host ("PASS {0} human-readable LAN peer cases" -f 2)
     return
   }
 

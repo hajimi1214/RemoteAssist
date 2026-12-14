@@ -750,7 +750,6 @@ function Invoke-KitMenuChoice([string]$Selection) {
       Start-KitInstaller
       Write-Host "The selected Windows installer was started."
     }
-    "8" { Start-KitLanHost | Out-Host }
     "9" { Invoke-KitLanDiagnostics }
     "10" { Invoke-KitLanDownload }
     "11" { Invoke-KitLanCaTrustCheck }
@@ -792,6 +791,10 @@ switch ($Action) {
 
       $selection = (Read-KitInput "Select an action").Trim()
       try {
+        if ($selection -ceq "8") {
+          Start-KitLanHost | Out-Host
+          continue
+        }
         if (!(Invoke-KitMenuChoice $selection)) { break }
       } catch {
         $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
