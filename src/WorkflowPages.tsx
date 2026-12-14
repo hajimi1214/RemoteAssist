@@ -359,6 +359,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         : host?.code ? <div className="share-active"><div className="code-row">{codeVisible && <span className="code-box" aria-label={`操控码 ${host.code.code}`}>{host.code.code}</span>}<button className="secondary-action" disabled={!codeVisible} onClick={()=>void copyCode()}><Icon name="copy"/>{copied?"已复制":"复制操控码"}</button>{codeVisible&&formatAssistInvite({serviceAddress:currentServiceAddress,serviceProfile:currentServiceProfile,code:host.code.code,expiresAt:host.code.expiresAt,consumed:codeConsumed,nowMs:clockMs})&&<button type="button" className="secondary-action" onClick={()=>void copyInvite()}><Icon name="copy"/>{inviteCopied?"已复制协助信息":"复制协助信息"}</button>}</div>
           {copyFailed && codeVisible && <p role="alert" className="field-hint">复制失败，请手动选择并复制上方操控码。</p>}
           {inviteCopyFailed&&codeVisible&&<p role="alert" className="field-hint">复制协助信息失败，请重试或手动分享服务地址和操控码。</p>}
+          {!codeConsumed&&!codeExpired&&!expiryUnavailable&&<p className="field-hint" role="status" aria-live="polite">操控码已就绪，等待协助者输入。连接尚未建立；你可以随时结束本次远程协助。</p>}
           {codeConsumed
             ? <><div className="field-hint" role="status" aria-live="polite"><strong>协助状态</strong><span>{host?.controllerName}</span></div>{hostRecoveryNotice && <p className="field-hint">{hostRecoveryNotice}</p>}</>
             : codeExpired
