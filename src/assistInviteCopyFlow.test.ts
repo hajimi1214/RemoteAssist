@@ -176,7 +176,7 @@ test("host can copy a valid assist invitation manually without starting or joini
   assert.equal(copiedTexts.length, 1, "only the explicit click writes one invitation to clipboard");
   assert.match(copiedTexts[0]!, /服务地址：https:\/\/assist\.example\.test/);
   assert.match(copiedTexts[0]!, /一次性操控码：01230456/);
-  assert.match(copiedTexts[0]!, /剩余有效时间：/);
+  assert.match(copiedTexts[0]!, /复制时剩余有效时间：/);
   assert.match(copiedTexts[0]!, /手动输入此码/);
   assert.deepEqual(harness.joins, [], "copying the invite does not join a session");
   assert.equal(harness.hostStarts, 0, "copying the invite does not generate or restart a host code");

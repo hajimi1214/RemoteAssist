@@ -46,7 +46,7 @@ export function formatAssistInvite({
     "RemoteAssist 远程协助邀请",
     `服务地址：${serviceOrigin}`,
     `一次性操控码：${code}`,
-    `剩余有效时间：${remainingLabel}`,
+    `复制时剩余有效时间：${remainingLabel}`,
     `到期时间（UTC）：${expiryLabel}`,
     "",
     "请在客户端打开“远程协助”→“我来协助别人”，核对服务地址后手动输入此码并点击“连接电脑”。不会自动连接；请只交给你信任的人。",

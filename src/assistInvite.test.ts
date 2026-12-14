@@ -4,7 +4,7 @@ import { formatAssistInvite } from "./assistInvite.ts";
 
 const nowMs = Date.parse("2026-12-14T04:05:00.000Z");
 
-test("formats a valid invite with the code, remaining lifetime, UTC expiry, and manual connection guidance", () => {
+test("formats a valid invite with the code, copy-time lifetime snapshot, UTC expiry, and manual connection guidance", () => {
   const invite = formatAssistInvite({
     serviceAddress: "https://assist.example.com/",
     serviceProfile: "self-hosted",
@@ -17,7 +17,7 @@ test("formats a valid invite with the code, remaining lifetime, UTC expiry, and 
   assert.ok(invite);
   assert.match(invite, /服务地址：https:\/\/assist\.example\.com/);
   assert.match(invite, /一次性操控码：01230456/);
-  assert.match(invite, /剩余有效时间：05:05/);
+  assert.match(invite, /复制时剩余有效时间：05:05/);
   assert.match(invite, /到期时间（UTC）：2026-12-14T04:10:05\.000Z/);
   assert.match(invite, /手动输入此码/);
 });
