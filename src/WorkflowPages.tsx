@@ -322,7 +322,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         {showNewAssistCodePrompt && <p className="field-hint" role="status" aria-live="polite">请让对方重新生成操控码，再输入新码。旧操控码不会自动重试。</p>}
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
-          <div><input ref={codeInputRef} id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value.replace(/\D/g,"").slice(0,8));setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
+          <div><input ref={codeInputRef} id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value);setPasteError("");}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
           {pasteError && <small className="field-hint" role="alert">{pasteError}</small>}
           <small>连接前请与对方核对两端显示的服务地址一致；连接失败后请对方重新生成操控码，不要重用旧码。</small>
         </form>

@@ -30,7 +30,6 @@ const stubs = new Map<string, string>([
   ["./assistCodeExpiry", "export const remainingAssistCodeSeconds = (expiresAt, now = Date.now()) => { const expiry = Date.parse(expiresAt); return Number.isFinite(expiry) && Number.isFinite(now) ? Math.max(0, Math.ceil((expiry - now) / 1000)) : null; }; export const shouldRevealAssistCode = (consumed, remaining) => !consumed && remaining !== null && remaining > 0;"],
   ["./assistCodeClipboard", `const current = () => globalThis[Symbol.for("remoteassist.assistCodeSubmitGate.test")].current;
     export const copyAssistCode = (...args) => current().copyAssistCode(...args);`],
-  ["./assistCodeInput", "export const normalizeAssistCodePaste = () => null;"],
   ["./platform", "export const nativeDesktop = true;"],
   ["./MobileHome", "export const GuestServiceHealthCheck = () => null;"],
   ["./serviceProfile", `export const readServiceAddress = () => ({ address: "https://assist.example.test", profile: "public-https" });
@@ -205,6 +204,54 @@ test("an invalid assist code never invokes the join callback", () => {
 
   assert.deepEqual(harness.joins, [], "a code shorter than eight digits must not be joined");
   assert.equal(findCodeInput(afterInvalidSubmit).props.disabled, false, "invalid input must not lock the form");
+});
+
+test("assist code input preserves malformed manual values and keeps join disabled", () => {
+  for (const value of ["2468135", "246813579", "24x81357"]) {
+    const harness = createHarness();
+    findCodeInput(harness.render()).props.onChange({ target: { value } });
+
+    const enteredTree = harness.render();
+    assert.equal(findCodeInput(enteredTree).props.value, value, `manual value ${JSON.stringify(value)} should remain visible`);
+    const joinButton = elements(findJoinForm(enteredTree)).find(element => element.type === "button");
+    assert.ok(joinButton, "the join button remains available for validation feedback");
+    assert.equal(joinButton.props.disabled, true, `manual value ${JSON.stringify(value)} must not enable joining`);
+
+    findJoinForm(enteredTree).props.onSubmit({ preventDefault() {} });
+    assert.deepEqual(harness.joins, [], `manual value ${JSON.stringify(value)} must never reach onJoin`);
+  }
+});
+
+test("assist code input keeps leading zeroes and joins only after explicit submit", () => {
+  const harness = createHarness();
+  findCodeInput(harness.render()).props.onChange({ target: { value: "01234567" } });
+
+  const enteredTree = harness.render();
+  assert.equal(findCodeInput(enteredTree).props.value, "01234567", "valid manual input preserves its leading zero");
+  assert.deepEqual(harness.joins, [], "typing a valid code alone must not start a session");
+  const joinButton = elements(findJoinForm(enteredTree)).find(element => element.type === "button");
+  assert.ok(joinButton);
+  assert.equal(joinButton.props.disabled, false, "a valid eight-digit code enables the explicit join action");
+
+  findJoinForm(enteredTree).props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(harness.joins, ["01234567"], "explicit submit joins with the exact code, including its leading zero");
+});
+
+test("assist code input still normalizes a valid separated paste without auto-joining", () => {
+  const harness = createHarness();
+  let prevented = 0;
+  findCodeInput(harness.render()).props.onPaste({
+    preventDefault() { prevented++; },
+    clipboardData: { getData: (type: string) => type === "text" ? "0123 4567" : "" },
+  });
+
+  const pastedTree = harness.render();
+  assert.equal(prevented, 1, "the component handles the paste before the browser truncates it");
+  assert.equal(findCodeInput(pastedTree).props.value, "01234567", "separated paste normalizes to the original eight digits");
+  assert.deepEqual(harness.joins, [], "pasting a valid code never auto-submits it");
+  const joinButton = elements(findJoinForm(pastedTree)).find(element => element.type === "button");
+  assert.ok(joinButton);
+  assert.equal(joinButton.props.disabled, false);
 });
 
 test("service recovery asks for a new code, focuses the empty input, and never auto-joins", () => {
