@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+
+function balanced(text: string, open: number): string {
+  let depth = 0;
+  for (let index = open; index < text.length; index++) {
+    if (text[index] === "{") depth++;
+    if (text[index] === "}" && --depth === 0) return text.slice(open, index + 1);
+  }
+  throw new Error("Could not find the end of the App expression");
+}
+
+function route(sourceText: string, marker: string): string {
+  const start = sourceText.indexOf(marker);
+  assert.ok(start >= 0, `find App route: ${marker}`);
+  const end = sourceText.indexOf("/>}", start);
+  assert.ok(end > start, `find end of App route: ${marker}`);
+  return sourceText.slice(start, end + 3);
+}
+
+function blockHandler(sourceText: string, marker: string): string {
+  const start = sourceText.indexOf(marker);
+  assert.ok(start >= 0, `find handler: ${marker}`);
+  const open = sourceText.indexOf("{", start);
+  assert.ok(open >= start, `find handler body: ${marker}`);
+  return balanced(sourceText, open).slice(1, -1);
+}
+
+function settingsRoute(): string {
+  const marker = '{view === "Settings" && <>';
+  const start = source.indexOf(marker);
+  assert.ok(start >= 0, "find the Settings route");
+  const end = source.indexOf("\n        {signedIn && device", start);
+  assert.ok(end > start, "find the end of the Settings route");
+  return source.slice(start, end);
+}
+
+const oneTimeCodeRoute = route(
+  source,
+  '{view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer',
+);
+const directDeviceRoute = route(
+  source,
+  '{view === "Remote Assist" && auth && device && targetDevice && <ControlComputer',
+);
+
+test("only one-time-code diagnostics create the Remote Assist return intent", () => {
+  const codeDiagnostics = blockHandler(oneTimeCodeRoute, "onOpenConnectionDiagnostics=");
+  const deviceDiagnostics = blockHandler(directDeviceRoute, "onOpenConnectionDiagnostics=");
+
+  assert.match(codeDiagnostics, /setAssistCodeDiagnosticReturn\(/);
+  assert.match(codeDiagnostics, /navigate\("Settings",\s*"connection"\)/);
+  assert.doesNotMatch(deviceDiagnostics, /setAssistCodeDiagnosticReturn\(/);
+  assert.match(deviceDiagnostics, /setDeviceDiagnosticReturn\(/);
+});
+
+test("Settings exposes the one-time-code return action only for its diagnostic intent", () => {
+  const route = settingsRoute();
+  const returnLabel = "返回远程协助";
+  const labelAt = route.indexOf(returnLabel);
+  assert.ok(labelAt >= 0, "Settings has a return-to-Remote-Assist action");
+  assert.match(route, /showAssistCodeDiagnosticReturn/);
+  assert.match(route, /showDeviceDiagnosticReturn/);
+  assert.match(route, /返回设备列表查找这台电脑/);
+});
+
+test("returning clears the old code, requests a fresh one, and does not connect", () => {
+  const route = settingsRoute();
+  const returnLabel = "返回远程协助";
+  const labelAt = route.indexOf(returnLabel);
+  assert.ok(labelAt >= 0, "find the Remote Assist return button");
+  const buttonStart = route.lastIndexOf("<button", labelAt);
+  const buttonEnd = route.indexOf("</button>", labelAt);
+  assert.ok(buttonStart >= 0 && buttonEnd > labelAt, "the return action is a button");
+  const button = route.slice(buttonStart, buttonEnd);
+  const handler = blockHandler(button, "onClick=");
+
+  assert.match(handler, /setAssistCode\(null\)/);
+  assert.match(handler, /setPromptForNewAssistCode\(true\)/);
+  assert.match(handler, /navigate\("Remote Assist"/);
+  assert.match(handler, /setAssistCodeDiagnosticReturn\(null\)/);
+  assert.doesNotMatch(handler, /onJoin|connectDevice|connect\s*\(|submit/i);
+});
+
+test("the existing device-diagnostic return remains a separate search-only action", () => {
+  assert.match(source, /showDeviceDiagnosticReturn/);
+  assert.match(source, /返回设备列表查找这台电脑/);
+  const route = settingsRoute();
+  const deviceButtonAt = route.indexOf("onClick={()=>{const query=deviceDiagnosticReturn.query;");
+  assert.ok(deviceButtonAt >= 0, "the existing device diagnostic return handler remains present");
+  const handler = blockHandler(route, "onClick={()=>{const query=deviceDiagnosticReturn.query;");
+  assert.match(handler, /setPendingDeviceSearch\(query\)/);
+  assert.match(handler, /navigate\("My Devices"\)/);
+  assert.doesNotMatch(handler, /setAssistCodeDiagnosticReturn|setAssistCode\(/);
+});
