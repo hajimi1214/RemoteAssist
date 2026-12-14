@@ -7,7 +7,8 @@ param(
   [scriptblock]$ClientLauncher,
   [scriptblock]$InstallerLauncher,
   [scriptblock]$LanHostInvoker,
-  [scriptblock]$LanDiagnosticsInvoker
+  [scriptblock]$LanDiagnosticsInvoker,
+  [scriptblock]$LanDownloadInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -457,6 +458,91 @@ function Invoke-KitLanDiagnostics {
   }
 }
 
+function Invoke-KitLanDownload {
+  $downloadScript = Join-Path $kitRoot "scripts\download-lan-client.ps1"
+  if (!(Test-Path -LiteralPath $downloadScript -PathType Leaf)) {
+    throw "The packaged LAN download helper is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. No files were downloaded."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ([string]$manifest.packageKind -cne "windows-starter" -or [string]::IsNullOrWhiteSpace([string]$manifest.applicationVersion)) {
+    throw "The package manifest does not describe a versioned Windows Starter ZIP."
+  }
+  $downloadRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/download-lan-client.ps1" })
+  if ($downloadRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN download helper."
+  }
+
+  $expectedInstallerName = "RemoteAssist_{0}_x64-setup.exe" -f [string]$manifest.applicationVersion
+  if ($expectedInstallerName -cnotmatch '\ARemoteAssist_[A-Za-z0-9][A-Za-z0-9.+-]*_x64-setup\.exe\z') {
+    throw "The packaged client version cannot form a safe installer filename."
+  }
+
+  Write-Host "Enter values provided by the LAN host operator through an independent trusted channel. Do not take fingerprints from the HTTP page, its manifest, or same-origin checksum file."
+  $address = (Read-KitInput "Current host RFC1918 IPv4 address").Trim()
+  if ([string]::IsNullOrWhiteSpace($address)) {
+    Write-Host "LAN download cancelled; no files were downloaded."
+    return
+  }
+  $parsedAddress = $null
+  if (![Net.IPAddress]::TryParse($address, [ref]$parsedAddress) -or
+      $parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+      $parsedAddress.ToString() -cne $address) {
+    throw "Enter a canonical RFC1918 IPv4 address. No files were downloaded."
+  }
+  $addressBytes = $parsedAddress.GetAddressBytes()
+  $isPrivateAddress = $addressBytes[0] -eq 10 -or
+    ($addressBytes[0] -eq 172 -and $addressBytes[1] -ge 16 -and $addressBytes[1] -le 31) -or
+    ($addressBytes[0] -eq 192 -and $addressBytes[1] -eq 168)
+  if (!$isPrivateAddress) { throw "Enter an RFC1918 private IPv4 address. No files were downloaded." }
+
+  $portText = (Read-KitInput "Host HTTP download port (1024-65535; default 8090)").Trim()
+  if ([string]::IsNullOrWhiteSpace($portText)) { $portText = "8090" }
+  $port = 0
+  if (![int]::TryParse($portText, [ref]$port) -or $port -lt 1024 -or $port -gt 65535 -or $portText -cne [string]$port) {
+    throw "Enter a canonical TCP port from 1024 through 65535. No files were downloaded."
+  }
+
+  $installerName = (Read-KitInput "Installer filename (expected: $expectedInstallerName)").Trim()
+  if ([string]::IsNullOrWhiteSpace($installerName)) { $installerName = $expectedInstallerName }
+  if ($installerName -cnotmatch '\ARemoteAssist_[A-Za-z0-9][A-Za-z0-9.+-]*_x64-setup\.exe\z' -or
+      $installerName -cne $expectedInstallerName) {
+    throw "Installer filename must exactly match this package version ($expectedInstallerName). No files were downloaded."
+  }
+
+  $installerHash = (Read-KitInput "Installer SHA-256 from a separate trusted channel (64 hex characters)").Trim()
+  if ($installerHash -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+    throw "The independently supplied installer SHA-256 must contain exactly 64 hexadecimal characters. No files were downloaded."
+  }
+  $certificateHash = (Read-KitInput "Public CA SHA-256 from a separate trusted channel (64 hex characters)").Trim()
+  if ($certificateHash -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+    throw "The independently supplied CA SHA-256 must contain exactly 64 hexadecimal characters. No files were downloaded."
+  }
+
+  $defaultOutputDirectory = Join-Path (Get-Location).Path "RemoteAssist-LAN-download"
+  $outputDirectory = (Read-KitInput "Output directory (default: $defaultOutputDirectory)").Trim()
+  if ([string]::IsNullOrWhiteSpace($outputDirectory)) { $outputDirectory = $defaultOutputDirectory }
+  $downloadUrl = "http://${address}:$port/"
+  $arguments = @(
+    "-DownloadUrl", $downloadUrl,
+    "-InstallerName", $installerName,
+    "-InstallerSha256", $installerHash,
+    "-CertificateName", "ca.cert.cer",
+    "-CertificateSha256", $certificateHash,
+    "-OutputDirectory", $outputDirectory
+  )
+
+  Write-Host "The helper fetches only the installer and public CA, checks both independent SHA-256 values, and never installs the client or trusts the certificate. Existing destination files are not overwritten."
+  if ($null -ne $LanDownloadInvoker) {
+    & $LanDownloadInvoker $downloadScript $arguments | Out-Host
+  } else {
+    & $downloadScript @arguments | Out-Host
+  }
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -479,8 +565,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
     }
     "8" { Start-KitLanHost | Out-Host }
     "9" { Invoke-KitLanDiagnostics }
+    "10" { Invoke-KitLanDownload }
     "0" { return $false }
-    default { Write-Host "Choose 0 through 9." }
+    default { Write-Host "Choose 0 through 10." }
   }
   return $true
 }
@@ -507,6 +594,7 @@ switch ($Action) {
       Write-Host "7. Install the Windows client (interactive; select this option to open the installer)"
       Write-Host "8. Start a LAN test host (explicit; validates the package, asks for a listed private IP, and runs until Ctrl+C)"
       Write-Host "9. Check LAN network and firewall status (read-only; does not start or stop services)"
+      Write-Host "10. Download and verify a LAN installer and public CA (no install or trust changes)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

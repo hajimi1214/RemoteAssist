@@ -366,6 +366,75 @@ try {
     [void](& $entryScript -Action Menu -InputProvider $declinedFollowupInput -LanDiagnosticsInvoker $declinedFollowupDiagnostics -LanHostInvoker $declinedFollowupHost *>&1)
     Assert-True ($declinedFollowupState.HostCalls -eq 0) "declining the diagnostics follow-up leaves the LAN host stopped"
 
+    $downloadInstallerName = "RemoteAssist_0.15.1-alpha_x64-setup.exe"
+    $downloadInstallerHash = "a" * 64
+    $downloadCertificateHash = "b" * 64
+    $downloadOutputDirectory = Join-Path (Get-Location).Path "RemoteAssist-LAN-download"
+    $downloadState = @{
+      Inputs = @("10", "192.168.10.24", "8090", "", $downloadInstallerHash, $downloadCertificateHash, "", "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+    }
+    $downloadInput = {
+      $downloadState.InputIndex++
+      return $downloadState.Inputs[$downloadState.InputIndex - 1]
+    }.GetNewClosure()
+    $downloadInvoker = {
+      param($path, $arguments)
+      $downloadState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($arguments | ForEach-Object { [string]$_ })
+      })
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $downloadInput -LanDownloadInvoker $downloadInvoker *>&1)
+    Assert-True ($downloadState.Calls.Count -eq 1) "explicit menu selection 10 invokes the LAN download helper once"
+    Assert-True ($downloadState.Calls.Count -eq 1 -and [string]::Equals($downloadState.Calls[0].Path, (Get-SyntheticPath "scripts\download-lan-client.ps1"), [StringComparison]::OrdinalIgnoreCase)) "LAN download invokes the exact packaged helper"
+    $expectedDownloadArguments = @(
+      "-DownloadUrl", "http://192.168.10.24:8090/",
+      "-InstallerName", $downloadInstallerName,
+      "-InstallerSha256", $downloadInstallerHash,
+      "-CertificateName", "ca.cert.cer",
+      "-CertificateSha256", $downloadCertificateHash,
+      "-OutputDirectory", $downloadOutputDirectory
+    )
+    Assert-True ($downloadState.Calls.Count -eq 1 -and ($downloadState.Calls[0].Arguments -join "|") -ceq ($expectedDownloadArguments -join "|")) "download helper receives the selected private host, versioned installer, independent hashes, public CA name, and output directory"
+
+    $invalidDownloadAddressState = @{ Inputs = @("10", "203.0.113.7", "0"); InputIndex = 0; Calls = 0 }
+    $invalidDownloadAddressInput = {
+      $invalidDownloadAddressState.InputIndex++
+      return $invalidDownloadAddressState.Inputs[$invalidDownloadAddressState.InputIndex - 1]
+    }.GetNewClosure()
+    $invalidDownloadAddressInvoker = {
+      param($path, $arguments)
+      $invalidDownloadAddressState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $invalidDownloadAddressInput -LanDownloadInvoker $invalidDownloadAddressInvoker *>&1)
+    Assert-True ($invalidDownloadAddressState.Calls -eq 0) "a public or non-RFC1918 address is rejected before downloading"
+
+    $invalidDownloadHashState = @{ Inputs = @("10", "192.168.10.24", "8090", $downloadInstallerName, "not-a-sha256", "0"); InputIndex = 0; Calls = 0 }
+    $invalidDownloadHashInput = {
+      $invalidDownloadHashState.InputIndex++
+      return $invalidDownloadHashState.Inputs[$invalidDownloadHashState.InputIndex - 1]
+    }.GetNewClosure()
+    $invalidDownloadHashInvoker = {
+      param($path, $arguments)
+      $invalidDownloadHashState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $invalidDownloadHashInput -LanDownloadInvoker $invalidDownloadHashInvoker *>&1)
+    Assert-True ($invalidDownloadHashState.Calls -eq 0) "a malformed independently supplied SHA-256 is rejected before downloading"
+
+    $exitDownloadState = @{ Inputs = @("0"); InputIndex = 0; Calls = 0 }
+    $exitDownloadInput = {
+      $exitDownloadState.InputIndex++
+      return $exitDownloadState.Inputs[$exitDownloadState.InputIndex - 1]
+    }.GetNewClosure()
+    $exitDownloadInvoker = {
+      param($path, $arguments)
+      $exitDownloadState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitDownloadInput -LanDownloadInvoker $exitDownloadInvoker *>&1)
+    Assert-True ($exitDownloadState.Calls -eq 0) "ordinary menu exit never invokes the LAN download helper"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)
