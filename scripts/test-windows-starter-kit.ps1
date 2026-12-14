@@ -308,6 +308,64 @@ try {
     Assert-True ($diagnosticsState.Calls.Count -eq 1 -and ($diagnosticsState.Calls[0].Arguments -join "|") -ceq "-HttpsPort|8443|-DownloadPort|8090") "menu option 9 checks the starter flow's HTTPS and download ports in read-only mode"
     Assert-True ($diagnosticsState.HostCalls -eq 0) "LAN diagnostics never invokes the LAN host start routine"
 
+    $healthyFollowupState = @{ Inputs = @("9", "Y", "192.168.10.24", "0"); InputIndex = 0; DiagnosticCalls = 0; HostCalls = [System.Collections.Generic.List[object]]::new() }
+    $healthyFollowupInput = {
+      $healthyFollowupState.InputIndex++
+      return $healthyFollowupState.Inputs[$healthyFollowupState.InputIndex - 1]
+    }.GetNewClosure()
+    $healthyFollowupDiagnostics = {
+      param($path, $arguments)
+      $healthyFollowupState.DiagnosticCalls++
+      return @(
+        "LAN host diagnostics (read-only)",
+        "HTTPS signaling TCP port: 8443",
+        "Optional download TCP port: 8090",
+        "HTTPS signaling port 8443: NO LISTENER (service may not be running or may use another port).",
+        "This report reflects this computer only; verify actual LAN reachability from a second device."
+      )
+    }.GetNewClosure()
+    $healthyFollowupHost = {
+      param($path, $arguments)
+      $arguments = @($arguments | ForEach-Object { [string]$_ })
+      $healthyFollowupState.HostCalls.Add([pscustomobject]@{ Path = [string]$path; Arguments = $arguments })
+      if ($arguments.Count -eq 1 -and $arguments[0] -ceq "-ListAddresses") { return @("Ethernet: 192.168.10.24/24") }
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $healthyFollowupInput -LanDiagnosticsInvoker $healthyFollowupDiagnostics -LanHostInvoker $healthyFollowupHost *>&1)
+    Assert-True ($healthyFollowupState.DiagnosticCalls -eq 1) "successful complete LAN diagnostics produce one explicit follow-up"
+    Assert-True ($healthyFollowupState.HostCalls.Count -eq 2 -and $healthyFollowupState.HostCalls[1].Arguments -join "|" -eq ("-Address|192.168.10.24|-InstallerPath|{0}" -f $expectedInstallerPath)) "only an explicit yes after diagnostics starts the host with the chosen address and checked installer"
+
+    $warningFollowupState = @{ Inputs = @("9", "Y", "0"); InputIndex = 0; HostCalls = 0 }
+    $warningFollowupInput = {
+      $warningFollowupState.InputIndex++
+      return $warningFollowupState.Inputs[$warningFollowupState.InputIndex - 1]
+    }.GetNewClosure()
+    $warningFollowupDiagnostics = {
+      param($path, $arguments)
+      return @("HTTPS signaling port 8443: NO LISTENER", "WARNING: selected interface is Public.", "This report reflects this computer only; verify actual LAN reachability from a second device.")
+    }.GetNewClosure()
+    $warningFollowupHost = {
+      param($path, $arguments)
+      $warningFollowupState.HostCalls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $warningFollowupInput -LanDiagnosticsInvoker $warningFollowupDiagnostics -LanHostInvoker $warningFollowupHost *>&1)
+    Assert-True ($warningFollowupState.HostCalls -eq 0) "warning diagnostics never starts the LAN host even when input includes yes"
+
+    $declinedFollowupState = @{ Inputs = @("9", "N", "0"); InputIndex = 0; HostCalls = 0 }
+    $declinedFollowupInput = {
+      $declinedFollowupState.InputIndex++
+      return $declinedFollowupState.Inputs[$declinedFollowupState.InputIndex - 1]
+    }.GetNewClosure()
+    $declinedFollowupDiagnostics = {
+      param($path, $arguments)
+      return @("LAN host diagnostics (read-only)", "This report reflects this computer only; verify actual LAN reachability from a second device.")
+    }.GetNewClosure()
+    $declinedFollowupHost = {
+      param($path, $arguments)
+      $declinedFollowupState.HostCalls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $declinedFollowupInput -LanDiagnosticsInvoker $declinedFollowupDiagnostics -LanHostInvoker $declinedFollowupHost *>&1)
+    Assert-True ($declinedFollowupState.HostCalls -eq 0) "declining the diagnostics follow-up leaves the LAN host stopped"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)

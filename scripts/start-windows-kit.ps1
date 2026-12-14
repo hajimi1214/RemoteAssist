@@ -424,11 +424,37 @@ function Invoke-KitLanDiagnostics {
 
   Write-Host "Running read-only local LAN diagnostics for HTTPS port 8443 and download port 8090. No settings will be changed."
   if ($null -ne $LanDiagnosticsInvoker) {
-    & $LanDiagnosticsInvoker $diagnosticsScript @("-HttpsPort", "8443", "-DownloadPort", "8090")
+    & $LanDiagnosticsInvoker $diagnosticsScript @("-HttpsPort", "8443", "-DownloadPort", "8090") |
+      Tee-Object -Variable diagnosticsOutput | Out-Host
   } else {
-    & $diagnosticsScript -HttpsPort 8443 -DownloadPort 8090
+    & $diagnosticsScript -HttpsPort 8443 -DownloadPort 8090 |
+      Tee-Object -Variable diagnosticsOutput | Out-Host
   }
   Write-Host "This local report does not prove reachability from another device."
+
+  $completionMarker = "This report reflects this computer only; verify actual LAN reachability from a second device."
+  $diagnosticLines = @($diagnosticsOutput | ForEach-Object { [string]$_ })
+  $hasCompletedReport = $diagnosticLines -contains $completionMarker
+  $hasUnsafeProfile = @($diagnosticLines | ForEach-Object {
+    if ($_ -match '^\s*[^:]+:\s*(?<category>[^()\s]+)\s+\(IPv4:') {
+      $Matches.category -notin @("Private", "Domain", "DomainAuthenticated")
+    }
+  } | Where-Object { $_ -eq $true }).Count -gt 0
+  $hasWarnings = @($diagnosticLines | Where-Object {
+    $_ -match '\bWARNING:|No active network profile was returned\.|No firewall profile was returned\.'
+  }).Count -gt 0
+  if (!$hasCompletedReport -or $hasWarnings -or $hasUnsafeProfile) {
+    Write-Host "Review the LAN diagnostic findings before starting. No host was started. You can choose option 8 later."
+    return
+  }
+
+  Write-Host "Review the diagnostics above. A missing listener can be expected before startup; continue only if you are ready to start the LAN test host."
+  $startHost = (Read-KitInput "After reviewing the diagnostics, start the LAN test host now? Enter Y to continue; any other answer returns to the menu").Trim()
+  if ($startHost -ceq "Y" -or $startHost -ceq "y") {
+    Start-KitLanHost | Out-Host
+  } else {
+    Write-Host "LAN host was not started. You can choose option 8 later."
+  }
 }
 
 function Invoke-KitMenuChoice([string]$Selection) {
@@ -452,7 +478,7 @@ function Invoke-KitMenuChoice([string]$Selection) {
       Write-Host "The selected Windows installer was started."
     }
     "8" { Start-KitLanHost | Out-Host }
-    "9" { Invoke-KitLanDiagnostics | Out-Host }
+    "9" { Invoke-KitLanDiagnostics }
     "0" { return $false }
     default { Write-Host "Choose 0 through 9." }
   }
