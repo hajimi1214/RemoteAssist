@@ -211,3 +211,102 @@ test("slow clipboard write does not report an invite copied after the code expir
   assert.equal(harness.hostStarts, 0);
   assert.equal(harness.hostStops, 0);
 });
+
+test("an already queued old invite timer cannot clear feedback for a new code", async () => {
+  copiedTexts = [];
+  const timers = new Map<number, () => void>();
+  const clearedTimers = new Set<number>();
+  let nextTimerId = 0;
+  const originalClearTimeout = globalThis.clearTimeout;
+  Object.defineProperty(globalThis, "clearTimeout", {
+    configurable: true,
+    value: (timerId: number | undefined) => {
+      if (timerId !== undefined) clearedTimers.add(timerId);
+    },
+  });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText: async (text: string) => { copiedTexts.push(text); } } },
+  });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { setTimeout: (callback: () => void) => {
+      const timerId = ++nextTimerId;
+      timers.set(timerId, callback);
+      return timerId;
+    } },
+  });
+
+  try {
+    const harness = createHarness();
+    const copy = async () => {
+      const tree = harness.render();
+      const button = elements(tree).find(element => element.type === "button" &&
+        ["复制协助信息", "已复制协助信息"].includes(textContent(element)));
+      assert.ok(button, "a valid current invite has an explicit copy action");
+      await button.props.onClick();
+      return harness.render();
+    };
+
+    await copy();
+    assert.equal(timers.size, 1, "copying the first code schedules its feedback expiry");
+    const oldTimer = [...timers.values()][0]!;
+    harness.host.code = {
+      ...harness.host.code!,
+      id: "replacement-invite-session",
+      code: "87654321",
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    };
+    const newTree = await copy();
+    assert.ok(clearedTimers.size > 0, "starting the replacement invite cancels pending feedback expiry");
+    assert.ok(elements(newTree).some(element => element.type === "button" && textContent(element) === "已复制协助信息"));
+
+    oldTimer(); // Model a timer callback that was already queued when clearTimeout ran.
+    assert.ok(elements(harness.render()).some(element => element.type === "button" && textContent(element) === "已复制协助信息"),
+      "an old timer callback must not clear the new code's success feedback");
+  } finally {
+    Object.defineProperty(globalThis, "clearTimeout", { configurable: true, value: originalClearTimeout });
+  }
+});
+
+test("a slow old invite clipboard completion cannot replace new-code success feedback", async () => {
+  copiedTexts = [];
+  const writes: { text: string; resolve: () => void }[] = [];
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText: (text: string) => new Promise<void>(resolve => {
+      copiedTexts.push(text);
+      writes.push({ text, resolve });
+    }) } },
+  });
+
+  const harness = createHarness();
+  const startCopy = () => {
+    const tree = harness.render();
+    const button = elements(tree).find(element => element.type === "button" &&
+      ["复制协助信息", "已复制协助信息"].includes(textContent(element)));
+    assert.ok(button, "a valid current invite has an explicit copy action");
+    return button.props.onClick() as Promise<void>;
+  };
+  const oldCopy = startCopy();
+  assert.equal(writes.length, 1);
+
+  harness.host.code = {
+    ...harness.host.code!,
+    id: "replacement-invite-session",
+    code: "87654321",
+    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  };
+  harness.render();
+  const newCopy = startCopy();
+  assert.equal(writes.length, 2);
+  writes[1]!.resolve();
+  await newCopy;
+  assert.ok(elements(harness.render()).some(element => element.type === "button" && textContent(element) === "已复制协助信息"),
+    "the new code's completed copy reports success");
+
+  writes[0]!.resolve();
+  await oldCopy;
+  assert.ok(elements(harness.render()).some(element => element.type === "button" && textContent(element) === "已复制协助信息"),
+    "a late copy completion for the prior code cannot replace or clear new-code feedback");
+});

@@ -156,6 +156,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const copyInFlightCodeIdsRef = useRef(new Set<string>());
   const copyFeedbackGenerationRef = useRef(0);
   const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const inviteCopyGenerationRef = useRef(0);
+  const inviteCopyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const host = useCodeAssistHost(
     auth,
     device,
@@ -189,6 +191,9 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     copyFeedbackGenerationRef.current++;
     clearTimeout(copyFeedbackTimerRef.current);
     copyFeedbackTimerRef.current = undefined;
+    inviteCopyGenerationRef.current++;
+    clearTimeout(inviteCopyTimerRef.current);
+    inviteCopyTimerRef.current = undefined;
     setCopied(false);
     setCopyFailed(false);
     setInviteCopied(false);
@@ -197,8 +202,11 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
       copyFeedbackGenerationRef.current++;
       clearTimeout(copyFeedbackTimerRef.current);
       copyFeedbackTimerRef.current = undefined;
+      inviteCopyGenerationRef.current++;
+      clearTimeout(inviteCopyTimerRef.current);
+      inviteCopyTimerRef.current = undefined;
     };
-  }, [host?.code?.id, codeConsumed, codeExpired]);
+  }, [host?.code?.id, codeConsumed, codeExpired, currentServiceAddress, currentServiceProfile]);
   const remainingLabel = remainingSeconds === null
     ? ""
     : `${String(Math.floor(remainingSeconds / 60)).padStart(2, "0")}:${String(remainingSeconds % 60).padStart(2, "0")}`;
@@ -269,13 +277,19 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     });
     if (!text) return;
 
+    const codeId = code.id;
+    const serviceAddress = currentServiceAddress;
+    const generation = ++inviteCopyGenerationRef.current;
+    clearTimeout(inviteCopyTimerRef.current);
+    inviteCopyTimerRef.current = undefined;
     setInviteCopied(false);
     setInviteCopyFailed(false);
-    const codeId = code.id;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      if (copyStateRef.current.codeId === codeId && !copyStateRef.current.consumed && !copyStateRef.current.expired) {
+      if (generation === inviteCopyGenerationRef.current &&
+        copyStateRef.current.codeId === codeId && !copyStateRef.current.consumed && !copyStateRef.current.expired &&
+        readServiceAddress(signaling).address === serviceAddress) {
         setInviteCopyFailed(true);
       }
       return;
@@ -291,10 +305,14 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
       consumed: currentCopyState.consumed,
       nowMs: Date.now(),
     }) !== null;
-    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired ||
-      currentService.address !== currentServiceAddress || !inviteStillValid) return;
+    if (generation !== inviteCopyGenerationRef.current || currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired ||
+      currentService.address !== serviceAddress || !inviteStillValid) return;
     setInviteCopied(true);
-    window.setTimeout(() => setInviteCopied(false), 1600);
+    inviteCopyTimerRef.current = window.setTimeout(() => {
+      if (generation !== inviteCopyGenerationRef.current || copyStateRef.current.codeId !== codeId) return;
+      setInviteCopied(false);
+      inviteCopyTimerRef.current = undefined;
+    }, 1600);
   };
   const renewExpiredCode = () => {
     if (!codeExpired || codeConsumed || hostActionInFlight.current) return;
