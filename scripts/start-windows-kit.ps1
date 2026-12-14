@@ -10,7 +10,8 @@ param(
   [scriptblock]$LanDiagnosticsInvoker,
   [scriptblock]$LanDownloadInvoker,
   [scriptblock]$LanCaTrustCheckInvoker,
-  [scriptblock]$LanPeerCheckInvoker
+  [scriptblock]$LanPeerCheckInvoker,
+  [scriptblock]$LanDownloadedInstallerInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -656,6 +657,79 @@ function Invoke-KitLanPeerCheck {
   }
 }
 
+function Invoke-KitLanDownloadedInstallerVerification {
+  $downloadScript = Join-Path $kitRoot "scripts\download-lan-client.ps1"
+  if (!(Test-Path -LiteralPath $downloadScript -PathType Leaf)) {
+    throw "The packaged LAN download helper is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. No installer was started."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ([string]$manifest.packageKind -cne "windows-starter" -or [string]::IsNullOrWhiteSpace([string]$manifest.applicationVersion)) {
+    throw "The package manifest does not describe a versioned Windows Starter ZIP."
+  }
+  $downloadRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/download-lan-client.ps1" })
+  if ($downloadRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN download helper."
+  }
+
+  $expectedInstallerName = "RemoteAssist_{0}_x64-setup.exe" -f [string]$manifest.applicationVersion
+  if ($expectedInstallerName -cnotmatch '\ARemoteAssist_[A-Za-z0-9][A-Za-z0-9.+-]*_x64-setup\.exe\z') {
+    throw "The packaged client version cannot form a safe installer filename."
+  }
+
+  $installerInput = (Read-KitInput "Downloaded installer full path (blank cancels)").Trim()
+  if ([string]::IsNullOrWhiteSpace($installerInput)) {
+    Write-Host "Installer verification cancelled. The installer was not started."
+    return
+  }
+  if (![System.IO.Path]::IsPathRooted($installerInput) -or
+    @([regex]::Matches($installerInput, '(?i)(^|[\\/])\.\.(?:[\\/]|$)')).Count -gt 0) {
+    throw "Enter a rooted installer path without directory traversal. The installer was not started."
+  }
+  try {
+    $installerPath = [System.IO.Path]::GetFullPath($installerInput)
+  } catch {
+    throw "The installer path is invalid. The installer was not started."
+  }
+  if ([System.IO.Path]::GetFileName($installerPath) -cne $expectedInstallerName) {
+    throw "The installer filename must exactly match the current package version ($expectedInstallerName). The installer was not started."
+  }
+  if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+    throw "The downloaded installer was not found. The installer was not started."
+  }
+
+  $expectedSha256 = (Read-KitInput "Installer SHA-256 from a separate trusted channel (64 hex characters)").Trim()
+  if ($expectedSha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+    throw "The independently supplied installer SHA-256 must contain exactly 64 hexadecimal characters. The installer was not started."
+  }
+  try {
+    $actualSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+  } catch {
+    throw "The downloaded installer could not be hashed. The installer was not started."
+  }
+  if (![string]::Equals($actualSha256, $expectedSha256, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "The downloaded installer SHA-256 does not match the independently supplied value. The installer was not started."
+  }
+
+  Write-Host ("Installer SHA-256 matched: {0}" -f $actualSha256)
+  Write-Host ("Verified installer path: {0}" -f $installerPath)
+  $runConfirmation = (Read-KitInput "Type RUN to open this installer interactively; any other answer cancels").Trim()
+  if ($runConfirmation -cne "RUN") {
+    Write-Host "Installer launch cancelled. The verified installer was not started."
+    return
+  }
+
+  if ($null -ne $LanDownloadedInstallerInvoker) {
+    & $LanDownloadedInstallerInvoker $installerPath
+  } else {
+    Start-Process -FilePath $installerPath
+  }
+  Write-Host "The verified installer was opened interactively. No silent installation or certificate trust change was requested."
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -681,8 +755,9 @@ function Invoke-KitMenuChoice([string]$Selection) {
     "10" { Invoke-KitLanDownload }
     "11" { Invoke-KitLanCaTrustCheck }
     "12" { Invoke-KitLanPeerCheck }
+    "13" { Invoke-KitLanDownloadedInstallerVerification }
     "0" { return $false }
-    default { Write-Host "Choose 0 through 12." }
+    default { Write-Host "Choose 0 through 13." }
   }
   return $true
 }
@@ -712,6 +787,7 @@ switch ($Action) {
       Write-Host "10. Download and verify a LAN installer and public CA (no install or trust changes)"
       Write-Host "11. Check the downloaded LAN CA fingerprint and current-user trust (read-only; no trust changes)"
       Write-Host "12. Check a LAN peer's HTTPS health and optional download page (read-only; no downloads or trust changes)"
+      Write-Host "13. Recheck a downloaded LAN installer SHA-256, then explicitly open it for interactive installation"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()

@@ -578,6 +578,84 @@ try {
     [void](& $entryScript -Action Menu -InputProvider $exitPeerInput -LanPeerCheckInvoker $exitPeerInvoker *>&1)
     Assert-True ($exitPeerState.Calls -eq 0) "ordinary menu exit never invokes the LAN peer helper"
 
+    $downloadedInstallerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $installerVerifyState = @{
+      Inputs = @("13", $expectedInstallerPath, $downloadedInstallerHash, "RUN", "0")
+      InputIndex = 0
+      Calls = [System.Collections.Generic.List[object]]::new()
+    }
+    $installerVerifyInput = {
+      param($prompt)
+      $installerVerifyState.InputIndex++
+      return $installerVerifyState.Inputs[$installerVerifyState.InputIndex - 1]
+    }.GetNewClosure()
+    $installerVerifyInvoker = {
+      param($path)
+      $installerVerifyState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($args | ForEach-Object { [string]$_ })
+      })
+    }.GetNewClosure()
+    $installerVerifyOutput = @(& $entryScript -Action Menu -InputProvider $installerVerifyInput -LanDownloadedInstallerInvoker $installerVerifyInvoker *>&1 | ForEach-Object { [string]$_ })
+    Assert-True ($installerVerifyState.Calls.Count -eq 1) "menu option 13 launches the installer only after a matching SHA-256 and explicit RUN"
+    Assert-True ($installerVerifyState.Calls.Count -eq 1 -and [string]::Equals($installerVerifyState.Calls[0].Path, $expectedInstallerPath, [StringComparison]::OrdinalIgnoreCase)) "installer verification invoker receives the exact verified downloaded installer path"
+    Assert-True ($installerVerifyState.Calls.Count -eq 1 -and $installerVerifyState.Calls[0].Arguments.Count -eq 0) "installer verification never passes silent-install or trust-changing arguments"
+    Assert-True (($installerVerifyOutput -join "`n") -match "Installer SHA-256 matched:") "matching installer SHA-256 is explicitly shown before the RUN confirmation"
+
+    $mismatchedInstallerState = @{ Inputs = @("13", $expectedInstallerPath, ("0" * 64), "0"); InputIndex = 0; Calls = 0 }
+    $mismatchedInstallerInput = {
+      param($prompt)
+      $mismatchedInstallerState.InputIndex++
+      return $mismatchedInstallerState.Inputs[$mismatchedInstallerState.InputIndex - 1]
+    }.GetNewClosure()
+    $mismatchedInstallerInvoker = {
+      param($path, $arguments)
+      $mismatchedInstallerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $mismatchedInstallerInput -LanDownloadedInstallerInvoker $mismatchedInstallerInvoker *>&1)
+    Assert-True ($mismatchedInstallerState.Calls -eq 0) "mismatched installer SHA-256 never invokes the installer"
+
+    $wrongVersionInstallerPath = Join-Path $tempRoot "RemoteAssist_0.15.0-alpha_x64-setup.exe"
+    [System.IO.File]::WriteAllText($wrongVersionInstallerPath, "synthetic wrong-version installer payload`n", [System.Text.UTF8Encoding]::new($false))
+    $wrongVersionInstallerState = @{ Inputs = @("13", $wrongVersionInstallerPath, (Get-FileHash -LiteralPath $wrongVersionInstallerPath -Algorithm SHA256).Hash, "0"); InputIndex = 0; Calls = 0 }
+    $wrongVersionInstallerInput = {
+      param($prompt)
+      $wrongVersionInstallerState.InputIndex++
+      return $wrongVersionInstallerState.Inputs[$wrongVersionInstallerState.InputIndex - 1]
+    }.GetNewClosure()
+    $wrongVersionInstallerInvoker = {
+      param($path, $arguments)
+      $wrongVersionInstallerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $wrongVersionInstallerInput -LanDownloadedInstallerInvoker $wrongVersionInstallerInvoker *>&1)
+    Assert-True ($wrongVersionInstallerState.Calls -eq 0) "installer from a different package version is rejected before launch"
+
+    $cancelInstallerState = @{ Inputs = @("13", "", "0"); InputIndex = 0; Calls = 0 }
+    $cancelInstallerInput = {
+      param($prompt)
+      $cancelInstallerState.InputIndex++
+      return $cancelInstallerState.Inputs[$cancelInstallerState.InputIndex - 1]
+    }.GetNewClosure()
+    $cancelInstallerInvoker = {
+      param($path, $arguments)
+      $cancelInstallerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $cancelInstallerInput -LanDownloadedInstallerInvoker $cancelInstallerInvoker *>&1)
+    Assert-True ($cancelInstallerState.Calls -eq 0) "blank installer path cancels verification without launching"
+
+    $exitInstallerState = @{ Inputs = @("0"); InputIndex = 0; Calls = 0 }
+    $exitInstallerInput = {
+      param($prompt)
+      $exitInstallerState.InputIndex++
+      return $exitInstallerState.Inputs[$exitInstallerState.InputIndex - 1]
+    }.GetNewClosure()
+    $exitInstallerInvoker = {
+      param($path, $arguments)
+      $exitInstallerState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitInstallerInput -LanDownloadedInstallerInvoker $exitInstallerInvoker *>&1)
+    Assert-True ($exitInstallerState.Calls -eq 0) "ordinary menu exit never invokes downloaded-installer verification"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)
