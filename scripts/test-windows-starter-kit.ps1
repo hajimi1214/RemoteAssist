@@ -78,7 +78,7 @@ function Write-SyntheticStarterManifest {
     "Start-RemoteAssist.cmd", "scripts\start-windows-kit.ps1", "START-HERE.txt",
     "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
     "scripts\status-self-hosted.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
-    "server\Dockerfile", "scripts\start-lan-host.ps1"
+    "server\Dockerfile", "scripts\start-lan-host.ps1", "scripts\check-lan-host.ps1"
   )
   foreach ($relativePath in $requiredPaths) {
     if (!(Test-Path -LiteralPath (Get-SyntheticPath $relativePath) -PathType Leaf)) {
@@ -284,6 +284,29 @@ try {
     Assert-True (($lanState.Events -join "|") -ceq "list|prompt|start") "LAN flow lists available addresses, prompts, then starts the host in order"
     Assert-True ($lanState.Calls.Count -ge 2 -and ($lanState.Calls[1].Arguments -join "|") -ceq ("-Address|192.168.10.24|-InstallerPath|{0}" -f $expectedInstallerPath)) "LAN host receives the selected listed address and exact bundled installer path"
 
+    $diagnosticsState = @{ Inputs = @("9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new(); HostCalls = 0 }
+    $diagnosticsInput = {
+      $diagnosticsState.InputIndex++
+      return $diagnosticsState.Inputs[$diagnosticsState.InputIndex - 1]
+    }.GetNewClosure()
+    $diagnosticsInvoker = {
+      param($path, $arguments)
+      $diagnosticsState.Calls.Add([pscustomobject]@{
+        Path = [string]$path
+        Arguments = @($arguments | ForEach-Object { [string]$_ })
+      })
+      Write-Output "synthetic read-only LAN diagnostic"
+    }.GetNewClosure()
+    $diagnosticsHostInvoker = {
+      param($path, $arguments)
+      $diagnosticsState.HostCalls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $diagnosticsInput -LanDiagnosticsInvoker $diagnosticsInvoker -LanHostInvoker $diagnosticsHostInvoker *>&1)
+    Assert-True ($diagnosticsState.Calls.Count -eq 1) "explicit menu selection 9 invokes the LAN diagnostics checker once"
+    Assert-True ($diagnosticsState.Calls.Count -eq 1 -and [string]::Equals($diagnosticsState.Calls[0].Path, (Get-SyntheticPath "scripts\check-lan-host.ps1"), [StringComparison]::OrdinalIgnoreCase)) "menu option 9 invokes the exact packaged LAN host diagnostics script"
+    Assert-True ($diagnosticsState.Calls.Count -eq 1 -and ($diagnosticsState.Calls[0].Arguments -join "|") -ceq "-HttpsPort|8443|-DownloadPort|8090") "menu option 9 checks the starter flow's HTTPS and download ports in read-only mode"
+    Assert-True ($diagnosticsState.HostCalls -eq 0) "LAN diagnostics never invokes the LAN host start routine"
+
     $invalidLanState = @{ Inputs = @("8", "203.0.113.9", "0"); InputIndex = 0; Calls = [System.Collections.Generic.List[object]]::new() }
     $invalidLanInput = {
       param($prompt)
@@ -309,8 +332,14 @@ try {
       param($path)
       $exitLanState.Calls.Add([string]$path)
     }.GetNewClosure()
-    [void](& $entryScript -Action Menu -InputProvider $exitLanInput -LanHostInvoker $exitLanInvoker *>&1)
+    $exitDiagnosticsState = @{ Calls = 0 }
+    $exitDiagnosticsInvoker = {
+      param($path, $arguments)
+      $exitDiagnosticsState.Calls++
+    }.GetNewClosure()
+    [void](& $entryScript -Action Menu -InputProvider $exitLanInput -LanHostInvoker $exitLanInvoker -LanDiagnosticsInvoker $exitDiagnosticsInvoker *>&1)
     Assert-True ($exitLanState.Calls.Count -eq 0) "ordinary menu exit never queries or starts the LAN host"
+    Assert-True ($exitDiagnosticsState.Calls -eq 0) "ordinary menu exit never runs LAN diagnostics"
 
     $installerSidecarPath = "$installerPath.sha256"
     Remove-Item -LiteralPath $installerSidecarPath -Force

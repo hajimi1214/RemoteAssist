@@ -6,7 +6,8 @@ param(
   [scriptblock]$ManageInvoker,
   [scriptblock]$ClientLauncher,
   [scriptblock]$InstallerLauncher,
-  [scriptblock]$LanHostInvoker
+  [scriptblock]$LanHostInvoker,
+  [scriptblock]$LanDiagnosticsInvoker
 )
 
 $ErrorActionPreference = "Stop"
@@ -382,6 +383,30 @@ function Start-KitLanHost {
   Write-Host "The LAN host has stopped. No client was installed and no certificate trust was changed by the starter menu."
 }
 
+function Invoke-KitLanDiagnostics {
+  $diagnosticsScript = Join-Path $kitRoot "scripts\check-lan-host.ps1"
+  if (!(Test-Path -LiteralPath $diagnosticsScript -PathType Leaf)) {
+    throw "The packaged LAN diagnostics entry is missing. Check the Starter ZIP contents before continuing."
+  }
+  if (!(Test-KitPackage)) {
+    throw "The Starter ZIP failed its read-only integrity check. LAN diagnostics were not run."
+  }
+
+  $manifest = Get-Content -LiteralPath (Join-Path $kitRoot "PACKAGE-MANIFEST.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+  $diagnosticsRecord = @($manifest.serviceBaseline | Where-Object { [string]$_.path -ceq "scripts/check-lan-host.ps1" })
+  if ($diagnosticsRecord.Count -ne 1) {
+    throw "The package manifest does not identify exactly one LAN diagnostics entry point."
+  }
+
+  Write-Host "Running read-only local LAN diagnostics for HTTPS port 8443 and download port 8090. No settings will be changed."
+  if ($null -ne $LanDiagnosticsInvoker) {
+    & $LanDiagnosticsInvoker $diagnosticsScript @("-HttpsPort", "8443", "-DownloadPort", "8090")
+  } else {
+    & $diagnosticsScript -HttpsPort 8443 -DownloadPort 8090
+  }
+  Write-Host "This local report does not prove reachability from another device."
+}
+
 function Invoke-KitMenuChoice([string]$Selection) {
   switch -CaseSensitive ($Selection) {
     "1" {
@@ -402,9 +427,10 @@ function Invoke-KitMenuChoice([string]$Selection) {
       Start-KitInstaller
       Write-Host "The selected Windows installer was started."
     }
-    "8" { Start-KitLanHost }
+    "8" { Start-KitLanHost | Out-Host }
+    "9" { Invoke-KitLanDiagnostics | Out-Host }
     "0" { return $false }
-    default { Write-Host "Choose 0 through 8." }
+    default { Write-Host "Choose 0 through 9." }
   }
   return $true
 }
@@ -430,6 +456,7 @@ switch ($Action) {
       Write-Host "6. Copy the configured client HTTPS address to the clipboard"
       Write-Host "7. Install the Windows client (interactive; select this option to open the installer)"
       Write-Host "8. Start a LAN test host (explicit; validates the package, asks for a listed private IP, and runs until Ctrl+C)"
+      Write-Host "9. Check LAN network and firewall status (read-only; does not start or stop services)"
       Write-Host "0. Exit"
 
       $selection = (Read-KitInput "Select an action").Trim()
