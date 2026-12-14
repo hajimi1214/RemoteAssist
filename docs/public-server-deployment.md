@@ -17,6 +17,22 @@ if (!(Test-Path -LiteralPath $envFile)) {
 
 The initializer derives the HTTPS base URL, TURN realm and UDP/TCP TURN URLs from that hostname, and creates distinct random credentials without printing them. It refuses to overwrite an existing environment file. If this deployment needs other settings, edit `$envFile` before continuing; for an existing deployment, keep its current file and credentials.
 
+### Interactive first run
+
+If you prefer the management menu, run:
+
+```powershell
+.\scripts\manage-self-hosted.ps1
+```
+
+Use the menu in this order for a new deployment:
+
+1. **Configure** creates `deploy/.env` from the entered public DNS hostname and TURN IPv4 address. It does not start services or print generated secrets. After it returns to the menu, continue with **Validate**.
+2. **Validate** performs the read-only configuration check. It must pass before **Start**; a successful check does not change services.
+3. **Start** runs the normal startup sequence. After it succeeds, choose **Status** to confirm health or **Copy client address** to obtain the validated HTTPS root address for users. The menu does not run either action automatically.
+
+If startup fails, the menu reports that some services may already be running and does not retry or roll back automatically. Use **Diagnose deployment** to run read-only Status followed by Logs; if Status cannot complete, the menu still attempts Logs. Status and Logs do not start or stop services. Real Docker, DNS, TLS and client connectivity still require verification in the target environment.
+
 After configuration is ready:
 
 ```powershell
