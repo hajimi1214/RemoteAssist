@@ -1,4 +1,4 @@
-param([switch]$NetworkProfileOnly)
+param([switch]$NetworkProfileOnly, [switch]$ExistingInstallerOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
@@ -75,6 +75,123 @@ if ($NetworkProfileOnly) {
     $fullProfileRoot = [System.IO.Path]::GetFullPath($profileRoot)
     if ($fullProfileRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and $fullProfileRoot.Contains("remoteassist-start-lan-profile-test-")) {
       Remove-Item -LiteralPath $fullProfileRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  return
+}
+
+if ($ExistingInstallerOnly) {
+  $source = Get-Content -LiteralPath $sourceScript -Raw
+  $certificateBoundary = $source.IndexOf('$certificateGenerator =', [StringComparison]::Ordinal)
+  $copyStart = $source.IndexOf('  $installerHash = if ($reuseInstaller)', [StringComparison]::Ordinal)
+  $copyEnd = $source.IndexOf('  $indexTemplatePath =', [StringComparison]::Ordinal)
+  if ($certificateBoundary -lt 0 -or $copyStart -lt 0 -or $copyEnd -le $copyStart -or !$source.Contains('[string]$InstallerPath')) {
+    throw "The existing-installer fixture boundaries changed."
+  }
+  $fixtureSource = $source.Substring(0, $certificateBoundary).Replace('$probe.Start()', 'Write-ExistingInstallerCall "port" $CandidatePort')
+  $fixtureSource = $fixtureSource.Replace('& $pythonCommand.Source', 'Invoke-ExistingInstallerPython').Replace('& $python ', 'Invoke-ExistingInstallerPython ')
+  $fixtureSource += [Environment]::NewLine + 'Write-ExistingInstallerCall "validated" $selectedInstallerPath' + [Environment]::NewLine
+  $fixtureSource += 'New-Item -ItemType Directory -Path $shareDirectory -Force | Out-Null' + [Environment]::NewLine
+  $fixtureSource += $source.Substring($copyStart, $copyEnd - $copyStart)
+  $fixtureSource = $fixtureSource.Replace(
+    'if ($sharedInstallerHash -cne $installerHash) { throw "The shared Windows installer SHA-256 does not match the validated source." }',
+    'Write-ExistingInstallerCall "hash-pair" ($installerHash + "|" + $sharedInstallerHash); if ($sharedInstallerHash -cne $installerHash) { throw "The shared Windows installer SHA-256 does not match the validated source." }'
+  )
+  $fixtureSource += [Environment]::NewLine + 'Write-ExistingInstallerCall "published" (Join-Path $shareDirectory $installerName)'
+  $installerRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("remoteassist-existing-installer-test-" + [Guid]::NewGuid().ToString("N"))
+  $version = "0.15.1-alpha"
+  $installerName = "RemoteAssist_${version}_x64-setup.exe"
+  try {
+    foreach ($scenario in @("valid", "missing-installer", "missing-sidecar", "wrong-sidecar-name", "wrong-hash", "wrong-version", "tampered-copy", "default-build")) {
+      $scenarioRoot = Join-Path $installerRoot $scenario
+      $scripts = Join-Path $scenarioRoot "scripts"
+      $inputs = Join-Path $scenarioRoot "input"
+      New-Item -ItemType Directory -Path $scripts, $inputs, (Join-Path $scenarioRoot "src-tauri") -Force | Out-Null
+      [System.IO.File]::WriteAllText((Join-Path $scenarioRoot "src-tauri\tauri.conf.json"), ('{"version":"' + $version + '"}'))
+      $fixture = Join-Path $scripts "start-lan-host.ps1"
+      [System.IO.File]::WriteAllText($fixture, $fixtureSource, [System.Text.UTF8Encoding]::new($false))
+      $selectedName = if ($scenario -ceq "wrong-version") { "RemoteAssist_0.0.0_x64-setup.exe" } else { $installerName }
+      $selectedInstaller = Join-Path $inputs $selectedName
+      if ($scenario -cne "missing-installer") { [System.IO.File]::WriteAllText($selectedInstaller, "synthetic installer; never executable") }
+      $expectedHash = if (Test-Path -LiteralPath $selectedInstaller) { (Get-FileHash -LiteralPath $selectedInstaller -Algorithm SHA256).Hash.ToLowerInvariant() } else { "0" * 64 }
+      $sidecarName = if ($scenario -ceq "wrong-sidecar-name") { "unrelated.exe" } else { $selectedName }
+      $sidecarHash = if ($scenario -ceq "wrong-hash") { "0" * 64 } else { $expectedHash }
+      if ($scenario -cne "missing-sidecar") { [System.IO.File]::WriteAllText("$selectedInstaller.sha256", "$sidecarHash  $sidecarName`n") }
+      [System.IO.File]::WriteAllText((Join-Path $scripts "package-windows.ps1"), @'
+param([string]$SignalingUrl)
+Write-ExistingInstallerCall "build" $SignalingUrl
+$output = Join-Path (Split-Path -Parent $PSScriptRoot) "src-tauri\target\release\bundle\nsis"
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+$artifact = Join-Path $output "RemoteAssist_0.15.1-alpha_x64-setup.exe"
+[System.IO.File]::WriteAllText($artifact, "synthetic built installer")
+$hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText("$artifact.sha256", "$hash  $([System.IO.Path]::GetFileName($artifact))`n")
+$global:LASTEXITCODE = 0
+'@)
+      $result = & {
+        param([string]$Scenario, [string]$Fixture, [string]$SelectedInstaller)
+        $calls = [System.Collections.Generic.List[object]]::new()
+        $output = [System.Collections.Generic.List[string]]::new()
+        function Write-ExistingInstallerCall([string]$Kind, [object]$Value) { $calls.Add([pscustomobject]@{ kind = $Kind; value = [string]$Value }) }
+        function Get-NetIPAddress { [CmdletBinding()] param([string]$AddressFamily, [string]$IPAddress) [pscustomobject]@{ IPAddress = $IPAddress; InterfaceIndex = 54321; InterfaceAlias = "Synthetic Wi-Fi" } }
+        function Get-NetConnectionProfile { [CmdletBinding()] param([int]$InterfaceIndex) [pscustomobject]@{ InterfaceIndex = $InterfaceIndex; NetworkCategory = "Private" } }
+        function Get-Command {
+          [CmdletBinding()] param([Parameter(Position = 0)][string]$Name, [object]$CommandType)
+          Write-ExistingInstallerCall "tool" $Name
+          if ($Scenario -cne "default-build" -and $Name -in @("node.exe", "npm.cmd", "cargo.exe")) { throw "Reuse mode queried a client build tool: $Name" }
+          [pscustomobject]@{ Source = "synthetic-python"; Name = $Name }
+        }
+        function Test-Path {
+          [CmdletBinding(DefaultParameterSetName = "Path")] param([Parameter(Position = 0, ParameterSetName = "Path")][string]$Path, [Parameter(ParameterSetName = "Literal")][string]$LiteralPath, [object]$PathType)
+          $candidate = if ($PSCmdlet.ParameterSetName -eq "Literal") { $LiteralPath } else { $Path }
+          if ($candidate -like "*\lan-cert-venv\Scripts\python.exe") { return $true }
+          if ($candidate -like "*\.cargo\bin\cargo.exe") { Write-ExistingInstallerCall "tool" "cargo.exe"; return $true }
+          $parameters = @{ LiteralPath = $candidate }
+          if ($null -ne $PathType) { $parameters.PathType = $PathType }
+          Microsoft.PowerShell.Management\Test-Path @parameters
+        }
+        function Invoke-ExistingInstallerPython { Write-ExistingInstallerCall "python" ($args -join " "); $global:LASTEXITCODE = 0 }
+        function Copy-Item {
+          [CmdletBinding()] param([string]$LiteralPath, [string]$Destination)
+          Write-ExistingInstallerCall "copy-source" $LiteralPath
+          Write-ExistingInstallerCall "copy-destination" $Destination
+          Microsoft.PowerShell.Management\Copy-Item -LiteralPath $LiteralPath -Destination $Destination
+          if ($Scenario -ceq "tampered-copy") { [System.IO.File]::AppendAllText($Destination, "changed in copy") }
+          Write-ExistingInstallerCall "copy-hash" (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $failure = $null
+        try {
+          $arguments = @{ Address = "192.168.50.21"; Port = 49121; DownloadPort = 49122 }
+          if ($Scenario -cne "default-build") { $arguments.InstallerPath = $SelectedInstaller }
+          & $Fixture @arguments *>&1 | ForEach-Object { $output.Add([string]$_) }
+        } catch { $failure = $_.Exception.Message }
+        @{ Calls = $calls.ToArray(); Output = $output -join "`n"; Failure = $failure }
+      } $scenario $fixture $selectedInstaller
+      $toolCalls = @($result.Calls | Where-Object kind -CEQ "tool" | ForEach-Object value)
+      $validated = @($result.Calls | Where-Object kind -CEQ "validated")
+      $published = @($result.Calls | Where-Object kind -CEQ "published")
+      if ($scenario -in @("valid", "default-build")) {
+        if ($result.Failure -or $validated.Count -ne 1 -or $published.Count -ne 1) { throw "Installer $scenario did not complete validation/publication: $($result.Failure) $($result.Output) calls=$($result.Calls | ConvertTo-Json -Compress)" }
+        if ($toolCalls -notcontains "python.exe" -or $toolCalls -notcontains "go.exe") { throw "Installer $scenario skipped required Python or Go tooling." }
+        $buildCalls = @($result.Calls | Where-Object kind -CEQ "build")
+        if ($scenario -ceq "valid" -and ($buildCalls.Count -ne 0 -or @($toolCalls | Where-Object { $_ -in @("node.exe", "npm.cmd", "cargo.exe") }).Count)) { throw "Existing installer reuse did not skip client build tooling." }
+        if ($scenario -ceq "default-build" -and ($buildCalls.Count -ne 1 -or $toolCalls -notcontains "node.exe" -or $toolCalls -notcontains "npm.cmd" -or $toolCalls -notcontains "cargo.exe")) { throw "Default installer path no longer builds the client." }
+        if ((Get-FileHash -LiteralPath $validated[0].value -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $published[0].value -Algorithm SHA256).Hash) { throw "Published installer did not preserve the checked source bytes." }
+      } elseif ($scenario -ceq "tampered-copy") {
+        if (!$result.Failure -or $validated.Count -ne 1 -or $published.Count -ne 0) { throw "A corrupt published copy was not rejected: $($result.Failure)" }
+      } else {
+        if (!$result.Failure -or $validated.Count -or $published.Count -or $toolCalls.Count -or (Test-Path -LiteralPath (Join-Path $scenarioRoot ".local"))) { throw "Invalid installer $scenario was not rejected before service preparation: $($result.Failure) $($result.Calls | ConvertTo-Json -Compress)" }
+        if (Test-Path -LiteralPath $selectedInstaller) {
+          if ((Get-FileHash -LiteralPath $selectedInstaller -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedHash) { throw "Rejected installer $scenario was changed." }
+        }
+      }
+      Write-Host "PASS existing-installer ${scenario}: integrity, build routing, and pre-service boundaries"
+    }
+  } finally {
+    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    $fullInstallerRoot = [System.IO.Path]::GetFullPath($installerRoot)
+    if ($fullInstallerRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and $fullInstallerRoot.Contains("remoteassist-existing-installer-test-")) {
+      Remove-Item -LiteralPath $fullInstallerRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
   return

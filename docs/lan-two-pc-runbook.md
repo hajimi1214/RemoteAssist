@@ -40,13 +40,25 @@ From the repository root, start the LAN host with the RFC1918 IPv4 address selec
 .\scripts\start-lan-host.ps1 -Address $LanHostAddress -DownloadPort $LanDownloadPort
 ```
 
+To reuse a trusted NSIS installer for the repository's current version instead of rebuilding the Windows client, add `-InstallerPath`. Keep its matching `<installer filename>.sha256` file beside it; the checksum record must name that exact installer basename as well as contain its SHA-256. For an installer retained in the normal build output directory:
+
+```powershell
+$LanClientVersion = (Get-Content -LiteralPath .\src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+$LanInstallerPath = Join-Path $PWD ("src-tauri\target\release\bundle\nsis\RemoteAssist_{0}_x64-setup.exe" -f $LanClientVersion)
+.\scripts\start-lan-host.ps1 -Address $LanHostAddress -DownloadPort $LanDownloadPort -InstallerPath $LanInstallerPath
+```
+
+If the trusted installer and its sidecar are elsewhere, set `$LanInstallerPath` to that installer's path. This mode checks the existing installer and its basename-bound checksum, skips client packaging and the Rust/Cargo, Node.js and npm build-tool checks, and still requires Python 3 and Go on the host. Python prepares the temporary certificate and download server; Go runs the local signaling service. A matching sidecar detects file corruption or mismatch; it does not authenticate the publisher. Obtain the installer and sidecar from a source you already trust.
+
 After validating the selected address and checking both TCP ports, the script reads the selected interface's `NetworkCategory`. Only `Private` or `Domain` (`DomainAuthenticated`) allows startup to continue. A `Public`, unknown, missing or unreadable category stops startup before local files are created, the client is built or services start. Run the read-only diagnostic below if startup stops at this check; review the selected interface and contact your administrator when needed. The startup script does not change network categories or firewall settings.
 
 ```powershell
 .\scripts\check-lan-host.ps1 -HttpsPort 8443 -DownloadPort $LanDownloadPort
 ```
 
-The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL, the CA SHA-256 fingerprint, and the installer SHA-256. The HTTP download server and the certificate's CRL URL use `-DownloadPort` (default `8090`); choose a different value if that port is occupied. The download port must differ from the HTTPS signaling `-Port`. For example, use `-DownloadPort 8091` to move the download server and certificate CRL endpoint together. `-Port` selects the HTTPS signaling port, and `-CertificateDays` selects certificate lifetime (one to seven days).
+The script prepares the certificate helper's isolated Python environment, builds a normal Windows client configured for `https://<host-address>:8443` or reuses the installer supplied with `-InstallerPath`, creates a short-lived IP-specific certificate, and serves the installer and public certificate materials from a unique directory under `.local`. It prints the HTTPS signaling URL, the HTTP download URL, the CA SHA-256 fingerprint, and the installer SHA-256. The HTTP download server and the certificate's CRL URL use `-DownloadPort` (default `8090`); choose a different value if that port is occupied. The download port must differ from the HTTPS signaling `-Port`. For example, use `-DownloadPort 8091` to move the download server and certificate CRL endpoint together. `-Port` selects the HTTPS signaling port, and `-CertificateDays` selects certificate lifetime (one to seven days).
+
+Reusing an installer does not change its embedded service address or a user's saved settings. On **both PCs**, open Settings → Connection service and manually set the exact HTTPS signaling URL printed by the host, including its selected port, before signing in. The startup script does not run the installer or install certificate trust; follow the manual installation and CA checks below.
 
 After the host starts, open the printed HTTP download URL on the controller to find the installer and public certificate downloads with the setup steps. The HTTP endpoint serves this entry page and only the installer, its checksum, `ca.cert.cer`, the public manifest, and `lan-ca.crl`; it does not carry signaling, credentials, or screen/input data.
 
@@ -332,7 +344,7 @@ The command sends an anonymous GET to `/healthz` and relies on Windows' existing
 
 The request timeout defaults to 10 seconds. If the LAN host is slow to respond, set `-TimeoutSeconds` to a value from 1 through 60; the same limit applies to the HTTP request operation.
 
-On both PCs, install the normal Windows client interactively. It embeds the selected HTTPS service URL. The app uses the Windows certificate store to validate the generated LAN certificate. If a different saved service URL is present, open Settings → Connection service and set `https://<host-address>:8443`.
+On both PCs, install the normal Windows client interactively. A client built for this run embeds the selected HTTPS service URL; an installer reused with `-InstallerPath` may contain a different address. The app uses the Windows certificate store to validate the generated LAN certificate. On each PC, open Settings → Connection service and confirm the exact HTTPS signaling URL printed by the host (`https://<host-address>:8443` with the default port); manually set it when reusing an installer or when a different saved address is present.
 
 On the second PC:
 

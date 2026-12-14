@@ -12,7 +12,9 @@ param(
   [int]$DownloadPort = 8090,
   [Parameter(ParameterSetName = "Start")]
   [ValidateRange(1, 7)]
-  [int]$CertificateDays = 2
+  [int]$CertificateDays = 2,
+  [Parameter(ParameterSetName = "Start")]
+  [string]$InstallerPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -115,6 +117,32 @@ if ($selectedNetworkCategory -notin @("Private", "DomainAuthenticated", "Domain"
   throw "LAN startup stopped because the selected network category could not be safely classified. No local files or services were started."
 }
 
+$reuseInstaller = $PSBoundParameters.ContainsKey("InstallerPath")
+$verifiedInstallerHash = $null
+if ($reuseInstaller) {
+  if ([string]::IsNullOrWhiteSpace($InstallerPath)) { throw "InstallerPath must identify an existing Windows installer." }
+  $selectedInstallerPath = if ([System.IO.Path]::IsPathRooted($InstallerPath)) { $InstallerPath } else { Join-Path $root $InstallerPath }
+  $selectedInstallerPath = [System.IO.Path]::GetFullPath($selectedInstallerPath)
+  $tauriConfig = Get-Content -LiteralPath (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+  $installerName = "RemoteAssist_{0}_x64-setup.exe" -f $tauriConfig.version
+  if ([System.IO.Path]::GetFileName($selectedInstallerPath) -cne $installerName) {
+    throw "InstallerPath must use the current application version filename: $installerName"
+  }
+  if (!(Test-Path -LiteralPath $selectedInstallerPath -PathType Leaf)) { throw "The selected Windows installer is missing." }
+  $installerSidecarPath = "$selectedInstallerPath.sha256"
+  if (!(Test-Path -LiteralPath $installerSidecarPath -PathType Leaf)) { throw "The selected Windows installer SHA-256 sidecar is missing." }
+  $installerSidecarText = [System.IO.File]::ReadAllText($installerSidecarPath).TrimEnd([char[]]@("`r", "`n"))
+  $installerSidecarMatch = [regex]::Match($installerSidecarText, '\A(?<hash>[0-9a-fA-F]{64})  (?<basename>[^\\/:]+)\z')
+  if (!$installerSidecarMatch.Success -or $installerSidecarMatch.Groups["basename"].Value -cne $installerName) {
+    throw "The selected Windows installer SHA-256 sidecar is malformed or names a different file."
+  }
+  $verifiedInstallerHash = (Get-FileHash -LiteralPath $selectedInstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($verifiedInstallerHash -cne $installerSidecarMatch.Groups["hash"].Value.ToLowerInvariant()) {
+    throw "The selected Windows installer SHA-256 does not match its sidecar."
+  }
+  Write-Host "Reusing the selected Windows installer without rebuilding it. Use only a trusted source; the SHA-256 sidecar checks integrity, not publisher identity."
+}
+
 $localRoot = Join-Path $root ".local"
 $runId = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([Guid]::NewGuid().ToString("N").Substring(0, 8))
 $certificateRoot = Join-Path $localRoot "lan-certs\$Address"
@@ -130,13 +158,16 @@ if (Test-Path -LiteralPath $shareDirectory) {
 
 $pythonCommand = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$pythonCommand) { throw "Python was not found on PATH. Install Python 3, then run this script again." }
-foreach ($tool in @("node.exe", "npm.cmd", "go.exe")) {
+$requiredTools = if ($reuseInstaller) { @("go.exe") } else { @("node.exe", "npm.cmd", "go.exe") }
+foreach ($tool in $requiredTools) {
   if (!(Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
     throw "$tool was not found on PATH. Install the Windows build and runtime tools before starting the LAN host."
   }
 }
-$cargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
-if (!(Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Rust/Cargo was not found in the current user's .cargo\bin directory." }
+if (!$reuseInstaller) {
+  $cargo = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
+  if (!(Test-Path -LiteralPath $cargo -PathType Leaf)) { throw "Rust/Cargo was not found in the current user's .cargo\bin directory." }
+}
 
 $virtualEnvironment = Join-Path $localRoot "lan-cert-venv"
 $python = Join-Path $virtualEnvironment "Scripts\python.exe"
@@ -152,13 +183,15 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $serviceUrl = "https://${Address}:$Port"
-& (Join-Path $PSScriptRoot "package-windows.ps1") -SignalingUrl $serviceUrl
-if ($LASTEXITCODE -ne 0) { throw "Normal HTTPS Windows client packaging failed." }
+if (!$reuseInstaller) {
+  & (Join-Path $PSScriptRoot "package-windows.ps1") -SignalingUrl $serviceUrl
+  if ($LASTEXITCODE -ne 0) { throw "Normal HTTPS Windows client packaging failed." }
 
-$tauriConfig = Get-Content -LiteralPath (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
-$installerName = "RemoteAssist_{0}_x64-setup.exe" -f $tauriConfig.version
-$installerPath = Join-Path $root ("src-tauri\target\release\bundle\nsis\{0}" -f $installerName)
-if (!(Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw "The normal Windows installer was not produced." }
+  $tauriConfig = Get-Content -LiteralPath (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json
+  $installerName = "RemoteAssist_{0}_x64-setup.exe" -f $tauriConfig.version
+  $selectedInstallerPath = Join-Path $root ("src-tauri\target\release\bundle\nsis\{0}" -f $installerName)
+  if (!(Test-Path -LiteralPath $selectedInstallerPath -PathType Leaf)) { throw "The normal Windows installer was not produced." }
+}
 
 $certificateGenerator = Join-Path $PSScriptRoot "new-lan-test-cert.py"
 & $python $certificateGenerator $Address --out $certificateDirectory --days $CertificateDays --crl-port $DownloadPort
@@ -189,8 +222,10 @@ try {
   foreach ($name in $certificatePublicFiles) {
     Copy-Item -LiteralPath (Join-Path $certificateDirectory $name) -Destination (Join-Path $shareDirectory $name)
   }
-  Copy-Item -LiteralPath $installerPath -Destination (Join-Path $shareDirectory $installerName)
-  $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $installerHash = if ($reuseInstaller) { $verifiedInstallerHash } else { (Get-FileHash -LiteralPath $selectedInstallerPath -Algorithm SHA256).Hash.ToLowerInvariant() }
+  Copy-Item -LiteralPath $selectedInstallerPath -Destination (Join-Path $shareDirectory $installerName)
+  $sharedInstallerHash = (Get-FileHash -LiteralPath (Join-Path $shareDirectory $installerName) -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($sharedInstallerHash -cne $installerHash) { throw "The shared Windows installer SHA-256 does not match the validated source." }
   [System.IO.File]::WriteAllText((Join-Path $shareDirectory "$installerName.sha256"), $installerHash, [System.Text.Encoding]::ASCII)
 
   $indexTemplatePath = Join-Path $PSScriptRoot "lan-host-index.html"
@@ -248,6 +283,7 @@ try {
   if (!$downloadReady) { throw "The public LAN download server did not start on TCP port $DownloadPort." }
 
   Write-Host "Client service URL: $serviceUrl"
+  if ($reuseInstaller) { Write-Host "The reused installer may have a different default service. In each client, manually set and verify this service URL before signing in: $serviceUrl" }
   Write-Host "Public installer: http://${Address}:$DownloadPort/$installerName"
   Write-Host "Installer SHA-256 (share separately over a trusted channel): $installerHash"
   Write-Host "Public CA fingerprint: $($manifest.caSha256)"
