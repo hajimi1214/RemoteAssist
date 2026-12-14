@@ -15,6 +15,23 @@ $outputZip = Join-Path $tempRoot "RemoteAssist-Start-Windows-x64.zip"
 $sidecarPath = "$outputZip.sha256"
 $assertionCount = 0
 $failedAssertions = [System.Collections.Generic.List[string]]::new()
+$windowsLanAssets = @(
+  "scripts\start-lan-host.ps1",
+  "scripts\dev-lan.ps1",
+  "scripts\new-lan-test-cert.py",
+  "scripts\requirements-lan-cert.txt",
+  "scripts\lan-host-index.html",
+  "scripts\check-lan-client-trust.ps1",
+  "scripts\check-lan-download.ps1",
+  "scripts\check-lan-endpoint.ps1",
+  "scripts\check-lan-host.ps1",
+  "scripts\check-lan-peer.ps1",
+  "scripts\download-lan-client.ps1",
+  "scripts\install-lan-client-ca.ps1",
+  "scripts\remove-lan-test-ca.ps1",
+  "docs\lan-two-pc-runbook.md",
+  "src-tauri\tauri.conf.json"
+)
 
 function Assert-True([bool]$Condition, [string]$Message) {
   if (!$Condition) {
@@ -248,6 +265,9 @@ try {
   )) {
     [void](Write-SyntheticFile $relativePath "synthetic fixture: $relativePath`n")
   }
+  foreach ($relativePath in $windowsLanAssets) {
+    [void](Write-SyntheticFile $relativePath "synthetic fixture: $relativePath`n")
+  }
 
   foreach ($serverRelativePath in @(
     "server\Dockerfile", "server\go.mod", "server\go.sum", "server\cmd\signaling\main.go",
@@ -258,7 +278,9 @@ try {
     [void](Write-SyntheticFile $serverRelativePath "synthetic server input: $serverRelativePath`n")
   }
   [void](Write-SyntheticFile "server\internal\database\migrations\local.dump" "must not enter bundle")
-  [void](Write-SyntheticFile "src-tauri\tauri.conf.json" '{"version":"0.15.1-alpha"}')
+  [void](Write-SyntheticFile ".local\lan-certs\synthetic\server.key.pem" "private synthetic LAN signing key must not enter bundle")
+  [void](Write-SyntheticFile "scripts\lan-certs\ca.key.pem" "private synthetic CA key must not enter bundle")
+  [System.IO.File]::WriteAllText((Get-SyntheticPath "src-tauri\tauri.conf.json"), '{"version":"0.15.1-alpha"}', [System.Text.UTF8Encoding]::new($false))
 
   if (!(Test-Path -LiteralPath $sourceEntry -PathType Leaf) -or !(Test-Path -LiteralPath $sourceCmd -PathType Leaf) -or !(Test-Path -LiteralPath $sourceGuide -PathType Leaf)) {
     throw "Windows starter entry or first-run guide is not available yet; refusing to test a placeholder implementation."
@@ -300,6 +322,10 @@ try {
     )) {
       Assert-True $entries.Contains($requiredEntry) "combined archive contains $requiredEntry"
     }
+    foreach ($relativePath in $windowsLanAssets) {
+      $archivePath = $relativePath -replace '\\', '/'
+      Assert-True $entries.Contains($archivePath) "combined archive contains LAN workflow asset $archivePath"
+    }
     Assert-True ($starterGuide.Contains("已过期但尚未使用的码，可直接在本页选择") -and $starterGuide.Contains("重新生成操控码")) "START-HERE guides direct renewal of an expired unused code"
     Assert-True ($starterGuide.Contains("已使用的码不可复用，结束当前协助后再生成新码。")) "START-HERE requires ending used-code assistance before creating a new code"
     Assert-True (
@@ -315,6 +341,11 @@ try {
     Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
     Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
     Assert-True (!$entries.Contains("server/internal/database/migrations/local.dump")) "combined archive excludes synthetic local dump"
+    Assert-True (@($archive.Entries | Where-Object {
+      $_.FullName -match '(^|/)\.local(/|$)' -or
+      $_.FullName -match '(^|/)lan-certs(/|$)' -or
+      $_.FullName -match '(^|/)[^/]*(?:\.key|private)[^/]*$'
+    }).Count -eq 0) "combined archive excludes local LAN output and private certificate keys"
 
     $packageManifest = Get-ZipEntryText $archive "PACKAGE-MANIFEST.json"
     try {
@@ -324,6 +355,7 @@ try {
     }
     Assert-True ([int]$manifestObject.manifestVersion -eq 1) "combined manifest uses version 1"
     Assert-True ([string]$manifestObject.packageKind -ceq "windows-starter") "combined manifest identifies a Windows starter package"
+    Assert-True ([string]$manifestObject.applicationVersion -ceq "0.15.1-alpha") "combined manifest exposes the packaged Tauri version for version-matched installer use"
     Assert-True (@($manifestObject.clientArtifacts).Count -eq 2) "combined manifest records portable and installer artifacts"
     Assert-True (@($manifestObject.clientArtifacts | Where-Object { [string]$_.kind -ceq "portable" }).Count -eq 1) "combined manifest records one portable artifact"
     Assert-True (@($manifestObject.clientArtifacts | Where-Object { [string]$_.kind -ceq "installer" }).Count -eq 1) "combined manifest records one installer artifact"
@@ -334,6 +366,10 @@ try {
       "deploy/docker-compose.yml",
       "SERVER-GUIDE.md"
     )) {
+      Assert-True (@($manifestObject.serviceBaseline | Where-Object { [string]$_.path -ceq $baselinePath }).Count -eq 1) "combined manifest records baseline $baselinePath"
+    }
+    foreach ($relativePath in $windowsLanAssets) {
+      $baselinePath = $relativePath -replace '\\', '/'
       Assert-True (@($manifestObject.serviceBaseline | Where-Object { [string]$_.path -ceq $baselinePath }).Count -eq 1) "combined manifest records baseline $baselinePath"
     }
     Assert-True ([string]$manifestObject.integrity.signatureStatus -ceq "unsigned" -and [bool]$manifestObject.integrity.identityEstablished -eq $false) "combined manifest states the unsigned integrity boundary"
@@ -374,6 +410,14 @@ try {
   [System.IO.File]::WriteAllText("$clientPath.sha256", ("0" * 64) + "  remoteassist.exe`n", [System.Text.UTF8Encoding]::new($false))
   Invoke-PackagerExpectFailure "a client checksum mismatch"
   [System.IO.File]::WriteAllText("$clientPath.sha256", $goodClientSidecar, [System.Text.UTF8Encoding]::new($false))
+
+  foreach ($missingLanAsset in @("scripts\start-lan-host.ps1", "scripts\check-lan-client-trust.ps1")) {
+    $lanSourcePath = Get-SyntheticPath $missingLanAsset
+    $lanSourceBytes = [System.IO.File]::ReadAllBytes($lanSourcePath)
+    Remove-Item -LiteralPath $lanSourcePath -Force
+    Invoke-PackagerExpectFailure "missing required LAN asset $missingLanAsset"
+    [System.IO.File]::WriteAllBytes($lanSourcePath, $lanSourceBytes)
+  }
 
   New-Item -ItemType Directory -Path $extractRoot -ErrorAction Stop | Out-Null
   [System.IO.Compression.ZipFile]::ExtractToDirectory($outputZip, $extractRoot)

@@ -118,6 +118,10 @@ if ($selectedNetworkCategory -notin @("Private", "DomainAuthenticated", "Domain"
 }
 
 $reuseInstaller = $PSBoundParameters.ContainsKey("InstallerPath")
+$packageWindowsScript = Join-Path $PSScriptRoot "package-windows.ps1"
+if (!$reuseInstaller -and !(Test-Path -LiteralPath $packageWindowsScript -PathType Leaf)) {
+  throw "This bundle does not include the source-build tools. Pass -InstallerPath to reuse the included, checksum-verified Windows installer."
+}
 $verifiedInstallerHash = $null
 if ($reuseInstaller) {
   if ([string]::IsNullOrWhiteSpace($InstallerPath)) { throw "InstallerPath must identify an existing Windows installer." }
@@ -184,7 +188,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $serviceUrl = "https://${Address}:$Port"
 if (!$reuseInstaller) {
-  & (Join-Path $PSScriptRoot "package-windows.ps1") -SignalingUrl $serviceUrl
+  & $packageWindowsScript -SignalingUrl $serviceUrl
   if ($LASTEXITCODE -ne 0) { throw "Normal HTTPS Windows client packaging failed." }
 
   $tauriConfig = Get-Content -LiteralPath (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json

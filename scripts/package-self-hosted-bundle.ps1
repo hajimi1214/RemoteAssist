@@ -155,6 +155,31 @@ try {
     Copy-BundleFile "scripts\start-windows-kit.ps1" "scripts\start-windows-kit.ps1"
     Copy-BundleFile "docs\windows-first-run.zh-CN.txt" "docs\windows-first-run.zh-CN.txt"
     Copy-BundleFile "docs\windows-first-run.zh-CN.txt" "START-HERE.txt"
+
+    # The packaged LAN path reuses the signed/versioned installer already in this
+    # bundle. Include only the LAN scripts and support files used by that flow;
+    # source-build entry points and test/private runtime files stay out.
+    $windowsLanAssetPaths = @(
+      "scripts\start-lan-host.ps1",
+      "scripts\dev-lan.ps1",
+      "scripts\new-lan-test-cert.py",
+      "scripts\requirements-lan-cert.txt",
+      "scripts\lan-host-index.html",
+      "scripts\check-lan-client-trust.ps1",
+      "scripts\check-lan-download.ps1",
+      "scripts\check-lan-endpoint.ps1",
+      "scripts\check-lan-host.ps1",
+      "scripts\check-lan-peer.ps1",
+      "scripts\download-lan-client.ps1",
+      "scripts\install-lan-client-ca.ps1",
+      "scripts\remove-lan-test-ca.ps1",
+      "docs\lan-two-pc-runbook.md",
+      "src-tauri\tauri.conf.json"
+    )
+    foreach ($relativePath in $windowsLanAssetPaths) {
+      Copy-BundleFile $relativePath
+    }
+
     Copy-VerifiedWindowsClientFile "src-tauri\target\release\remoteassist.exe" "client\remoteassist.exe"
     $installerRelativePath = "src-tauri\target\release\bundle\nsis\RemoteAssist_${clientVersion}_x64-setup.exe"
     Copy-VerifiedWindowsClientFile $installerRelativePath "client\RemoteAssist_${clientVersion}_x64-setup.exe"
@@ -194,6 +219,7 @@ try {
   )
   $clientRecords = @()
   if ($IncludeWindowsClient) {
+    $baselinePaths += $windowsLanAssetPaths
     $portableRecord = Get-StagedManifestRecord "client/remoteassist.exe"
     $installerName = (Get-ChildItem -LiteralPath (Join-Path $stagingRoot "client") -Filter "RemoteAssist_*_x64-setup.exe" -File | Select-Object -First 1).Name
     if ([string]::IsNullOrWhiteSpace($installerName)) {

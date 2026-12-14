@@ -34,6 +34,8 @@ $LanDownloadPort = 8090
 
 ### Windows host quick start
 
+The packaged Starter ZIP supports this flow by reusing its bundled installer with `-InstallerPath`; follow `docs/windows-first-run.zh-CN.txt` and use the installer under `client`. The `package-windows.ps1` and `package-windows-lan.ps1` commands in this runbook require a full repository checkout and cannot run from the ZIP.
+
 From the repository root, start the LAN host with the RFC1918 IPv4 address selected from the preview above:
 
 ```powershell
@@ -202,7 +204,7 @@ In JSON mode, `nextStep` is a fixed, redacted action hint for the reported categ
 
 The aggregate uses a 30-second total deadline by default; pass `-TimeoutSeconds 1..300` to choose another bound. A timeout is reported as a fixed error category and never installs trust, changes firewall rules, downloads files, starts a client, or creates a session.
 
-The standalone download check follows; run it when you want its detailed independent result. If the second PC has no checkout, provide `scripts/check-lan-download.ps1` through a separate trusted channel; the installer and HTTP download page do not provide or authenticate this script:
+The standalone download check follows; run it when you want its detailed independent result. If you have extracted the Starter ZIP, run its bundled `scripts/check-lan-download.ps1`; otherwise use this helper from a trusted repository checkout or provide it through a separate trusted channel. The installer and HTTP download page do not authenticate the helper:
 
 ```powershell
 $LanHostAddress = Read-Host "Enter the host's current private IPv4 address"
@@ -215,7 +217,7 @@ $LanDownloadPort = [int](Read-Host "Enter the HTTP download port printed by the 
 
 The preflight makes one bounded request for the page and bounded `HEAD` requests for its five listed public files; it does not download the installer or certificate files, install a certificate, change the trust store or firewall, or follow redirects. The optional `-Json` output has `status` (`HEALTHY` or `ERROR`), `healthy`, `checksCount`, `expectedChecksCount` (6: the page and five files), `error` (`null` on success or a fixed, sanitized failure category), and `nextStep`, a fixed action hint for the result. For `invalid_url`, `non_private_address`, or `invalid_port`, the hint directs you to use the current private IPv4 address and an explicit download port; it does not repeat the submitted address or port. Other hints suggest checking the download service and required files for `invalid_page`, the host address, port, network and firewall for connection failures, or the service response for HTTP errors and redirects. On success it reminds you to compare the installer and CA SHA-256 values received through a separate trusted channel. The hint never includes the URL, response body, raw exception or credentials. Failures return a nonzero exit status. A successful result proves only that the HTTP endpoint and listed files were reachable from this PC. It does not verify HTTPS, certificate trust, file contents or publisher authenticity, or a RemoteAssist connection. Before trusting the CA or running the installer, compare the actual files with the CA and installer SHA-256 values received from the host through a separate trusted channel.
 
-On the second PC, use the repository's download helper from a trusted checkout. If that PC has no checkout, deliver `scripts/download-lan-client.ps1` through a separate trusted channel; the HTTP page, manifest, and files served by the host cannot authenticate the helper. Get both expected SHA-256 values from the host through a separate trusted channel, then download and verify the installer and public CA together:
+On the second PC, if you have extracted the Starter ZIP, use its bundled `scripts/download-lan-client.ps1`; otherwise use this helper from a trusted repository checkout or deliver it through a separate trusted channel. In either case, get both expected SHA-256 values from the host through a separate trusted channel; the HTTP page, manifest, and files served by the host do not authenticate the helper, installer, or CA. Then download and verify the installer and public CA together:
 
 ```powershell
 $LanHostAddress = Read-Host "Enter the host's current private IPv4 address"

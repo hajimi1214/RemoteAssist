@@ -55,6 +55,30 @@ Compose v2 和运行中的 Docker Engine。当前服务配置使用可解析的�
 没有这些条件时，仍可核对包内容、查看指南及打开客户端查看配置入口；
 不能声称已经部署成功、能够登录或能够远程操控。
 
+仅在同一受信任局域网试用：可改用包内 LAN 入口，无需 Docker 或公网域名。
+宿主机仍需自行安装 Python 3 和 Go，并确保 python.exe、go 可从 PATH 调用。
+在完整解压的包根目录打开 PowerShell，先列出本机私有 IPv4，再输入第二台
+电脑可访问的那个地址；不要照抄以前的 IP。下面复用包内安装器，不重新构建客户端：
+
+```powershell
+.\scripts\start-lan-host.ps1 -ListAddresses
+$LanHostAddress = Read-Host "输入上面列出的、第二台电脑可访问的本机私有 IPv4"
+$LanClientVersion = (Get-Content -LiteralPath .\src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+$LanInstallerPath = Join-Path $PWD ("client\RemoteAssist_{0}_x64-setup.exe" -f $LanClientVersion)
+.\scripts\start-lan-host.ps1 -Address $LanHostAddress -InstallerPath $LanInstallerPath
+```
+
+保留安装器旁的同名 .sha256 文件；脚本会检查文件名与哈希。首次运行会准备
+Python 证书依赖，宿主机需要能获取这些依赖。脚本生成短期 TLS 证书并显示服务
+地址、下载地址、CA 指纹和安装器哈希，不会自动安装客户端或修改证书信任。
+运行安装器或信任 CA 前，按 docs/lan-two-pc-runbook.md，通过独立可信渠道
+核对 CA 指纹与安装器哈希，再由每台测试电脑的使用者手动确认并信任该临时
+CA；不要忽略证书错误。测试结束后按同一指南移除临时信任。
+两端客户端都需手动填写脚本显示的完整 HTTPS 地址（默认端口 8443）；复用
+安装器不会改写其内置地址或已有设置。保持宿主机窗口打开，Ctrl+C 停止服务。
+LAN 服务将账号、设备和会话保存在内存中，停止后不保留；准备完成后从第三步
+继续。本段不表示双机登录、画面或输入已经验证通过。
+
 二、自托管：配置 → 校验 → 启动 → 状态
 
 在首次使用菜单选择 1（服务管理），进入已有的自托管菜单。
