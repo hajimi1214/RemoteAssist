@@ -107,6 +107,7 @@ export function App() {
   const [pendingDeviceReauthenticationSearch, setPendingDeviceReauthenticationSearch] = useState<{ userId: string; serviceAddress: string; query: string } | null>(null);
   const [deviceDiagnosticReturn, setDeviceDiagnosticReturn] = useState<{ userId: string; serviceAddress: string; query: string } | null>(null);
   const [assistCodeDiagnosticReturn, setAssistCodeDiagnosticReturn] = useState<{ userId: string; serviceAddress: string } | null>(null);
+  const [relayDiagnosticReturn, setRelayDiagnosticReturn] = useState<{ userId: string; serviceAddress: string } | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
   const [serviceStatus, setServiceStatus] = useState("Disconnected");
@@ -149,6 +150,8 @@ export function App() {
     auth.user.id === deviceDiagnosticReturn.userId && currentServiceAddress === deviceDiagnosticReturn.serviceAddress;
   const showAssistCodeDiagnosticReturn = view === "Settings" && !!auth && !!assistCodeDiagnosticReturn &&
     auth.user.id === assistCodeDiagnosticReturn.userId && currentServiceAddress === assistCodeDiagnosticReturn.serviceAddress;
+  const showRelayDiagnosticReturn = view === "Settings" && !!auth && !!relayDiagnosticReturn &&
+    auth.user.id === relayDiagnosticReturn.userId && currentServiceAddress === relayDiagnosticReturn.serviceAddress;
 
   useEffect(() => {
     const continuation = consumeLoginContinuation(currentServiceAddress);
@@ -196,7 +199,7 @@ export function App() {
     return () => { cancelled = true; };
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
-  function clearAccountData() { setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
+  function clearAccountData() { setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null);setRelayDiagnosticReturn(null); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
     const initialAuth = authRef.current;
     if (!initialAuth) return null;
@@ -497,6 +500,7 @@ export function App() {
     if (next === viewRef.current) return;
     if (next !== "My Devices") setPendingDeviceSearch(undefined);
     if (next !== "Settings") setDeviceDiagnosticReturn(null);
+    if (next !== "Settings") setRelayDiagnosticReturn(null);
     guard(() => { if(next === "Settings") setSettingsInitialSection(initialSettingsSection); if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);setPromptForNewAssistCode(false);}else{setNotice("");}setView(next); });
   }
   useEffect(() => { headingRef.current?.focus({ preventScroll:true }); }, [view]);
@@ -512,6 +516,12 @@ export function App() {
       setAssistCodeDiagnosticReturn(null);
     }
   }, [assistCodeDiagnosticReturn, auth?.user.id, currentServiceAddress, view]);
+  useEffect(() => {
+    if (!relayDiagnosticReturn) return;
+    if (view !== "Settings" || !auth || auth.user.id !== relayDiagnosticReturn.userId || currentServiceAddress !== relayDiagnosticReturn.serviceAddress) {
+      setRelayDiagnosticReturn(null);
+    }
+  }, [auth?.user.id, currentServiceAddress, relayDiagnosticReturn, view]);
   useEffect(() => {
     if (pendingDeviceReauthenticationSearch && currentServiceAddress !== pendingDeviceReauthenticationSearch.serviceAddress) {
       setPendingDeviceReauthenticationSearch(null);
@@ -831,12 +841,12 @@ export function App() {
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection");}} onBack={()=>{leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onOpenConnectionDiagnostics={()=>navigate("Settings", "connection")} onJoin={code=>{setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection");}} onJoin={code=>{setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "guest_service_settings";setServerOpen(true);}} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={()=>{const query=targetDevice.note.trim()||targetDevice.deviceName.trim();setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={()=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim())}/>}
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onDelete={journal.remove} onRetryStorage={journal.retryStorage} onStart={()=>startRemoteAssist(navigate)} onDevices={searchTerm=>{setPendingDeviceSearch(searchTerm?.trim()||undefined);navigate("My Devices");}} />}
-        {view === "Settings" && <>{showAssistCodeDiagnosticReturn && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showDeviceDiagnosticReturn && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
+        {view === "Settings" && <>{showAssistCodeDiagnosticReturn && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
