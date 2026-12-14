@@ -255,6 +255,31 @@ test("assist code input still normalizes a valid separated paste without auto-jo
   assert.equal(joinButton.props.disabled, false);
 });
 
+test("a rejected invite paste clears an earlier code and cannot join it", () => {
+  for (const text of [
+    "这不是有效的协助邀请",
+    "服务地址：https://other.example.test/\n一次性操控码：76543210",
+  ]) {
+    const harness = createHarness();
+    findCodeInput(harness.render()).props.onChange({ target: { value: "24681357" } });
+
+    let prevented = 0;
+    findCodeInput(harness.render()).props.onPaste({
+      preventDefault() { prevented++; },
+      clipboardData: { getData: (type: string) => type === "text" ? text : "" },
+    });
+
+    const afterRejectedPaste = harness.render();
+    assert.equal(prevented, 1, "the component handles the rejected paste");
+    assert.equal(findCodeInput(afterRejectedPaste).props.value, "", "a rejected paste must discard any previously entered code");
+    assert.equal(findCodeInput(afterRejectedPaste).props.disabled, false, "the user can enter a fresh code after a rejected paste");
+    assert.ok(elements(afterRejectedPaste).some(element => element.props.role === "alert"), "the paste failure remains visible");
+
+    findJoinForm(afterRejectedPaste).props.onSubmit({ preventDefault() {} });
+    assert.deepEqual(harness.joins, [], "a rejected paste must never submit the earlier code");
+  }
+});
+
 test("service recovery asks for a new code, focuses the empty input, and never auto-joins", () => {
   const harness = createHarness();
   let focused = 0;
