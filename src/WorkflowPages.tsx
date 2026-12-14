@@ -245,7 +245,17 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     }
 
     const currentCopyState = copyStateRef.current;
-    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired) return;
+    const currentService = readServiceAddress(signaling);
+    const inviteStillValid = formatAssistInvite({
+      serviceAddress: currentServiceAddress,
+      serviceProfile: currentServiceProfile,
+      code: code.code,
+      expiresAt: code.expiresAt,
+      consumed: currentCopyState.consumed,
+      nowMs: Date.now(),
+    }) !== null;
+    if (currentCopyState.codeId !== codeId || currentCopyState.consumed || currentCopyState.expired ||
+      currentService.address !== currentServiceAddress || !inviteStillValid) return;
     setInviteCopied(true);
     window.setTimeout(() => setInviteCopied(false), 1600);
   };
