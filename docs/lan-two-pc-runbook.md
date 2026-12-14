@@ -239,6 +239,8 @@ $ControllerCaFile = Join-Path $DownloadDirectory "ca.cert.cer"
 .\scripts\check-lan-client-trust.ps1 -CertificatePath $ControllerCaFile -ExpectedSha256 $ExpectedLanCaSha256
 ```
 
+If you are using the extracted Windows Starter ZIP, complete one more local check before opening the installer. In the Starter menu choose **13. Recheck a downloaded LAN installer SHA-256**, enter the absolute path to the downloaded `RemoteAssist_<version>_x64-setup.exe`, and enter the installer SHA-256 received from the host through the separate trusted channel. The menu recomputes the local file hash and displays the match; it rejects a different package version or a mismatched hash. Type the exact `RUN` confirmation only after reviewing the result. This opens the normal interactive installer window, where the current user chooses whether to continue; it does not pass silent-install arguments, install the client automatically, or import the CA. Use menu 11 and the manual preview/`-Apply` procedure above for CA trust.
+
 Continue with the manual CA trust procedure above. Run the downloaded installer from `$DownloadDirectory` only after its hash has been verified and the CA has been reviewed and imported as needed.
 
 If Windows Firewall asks, allow the foreground Go signaling process and optional Python download server on the trusted **Private** network only. Do not disable the firewall or create a router port-forward.
