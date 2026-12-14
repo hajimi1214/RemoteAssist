@@ -5,7 +5,7 @@ import { useCodeAssistHost } from "./useCodeAssistHost";
 import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
 import { copyAssistCode } from "./assistCodeClipboard";
 import { formatAssistInvite } from "./assistInvite";
-import { normalizeAssistCodePaste } from "./assistCodeInput";
+import { parseAssistInvitePaste } from "./assistInvitePaste";
 import type { SessionSummary } from "./sessionJournal";
 import { nativeDesktop } from "./platform";
 import { GuestServiceHealthCheck } from "./MobileHome";
@@ -213,12 +213,19 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const validCode = /^\d{8}$/.test(enteredCode);
   const handleCodePaste = (event: ClipboardEvent<HTMLInputElement>) => {
     event.preventDefault();
-    const pastedCode = normalizeAssistCodePaste(event.clipboardData.getData("text"));
-    if (!pastedCode) {
+    const result = parseAssistInvitePaste({
+      text: event.clipboardData.getData("text"),
+      configuredServiceAddress: currentServiceAddress,
+    });
+    if (result.kind === "mismatch") {
+      setPasteError("两端服务地址不一致，请核对当前服务地址后再粘贴。");
+      return;
+    }
+    if (result.kind === "invalid") {
       setPasteError("粘贴内容必须是 8 位数字，可用空格或短横线分隔。");
       return;
     }
-    setEnteredCode(pastedCode);
+    setEnteredCode(result.code);
     setPasteError("");
   };
   const copyCode = async () => {
