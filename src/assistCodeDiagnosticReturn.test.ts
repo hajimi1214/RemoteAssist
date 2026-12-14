@@ -57,6 +57,22 @@ test("only one-time-code diagnostics create the Remote Assist return intent", ()
   assert.match(deviceDiagnostics, /setDeviceDiagnosticReturn\(/);
 });
 
+test("both control diagnostic routes leave app-entered fullscreen before navigating and preserve manual return intent", () => {
+  const codeDiagnostics = blockHandler(oneTimeCodeRoute, "onOpenConnectionDiagnostics=");
+  const deviceDiagnostics = blockHandler(directDeviceRoute, "onOpenConnectionDiagnostics=");
+
+  for (const [name, handler] of [["one-time assist", codeDiagnostics], ["direct device", deviceDiagnostics]] as const) {
+    const leaveFullscreenAt = handler.indexOf("leaveControlFullscreen()");
+    const navigateAt = handler.indexOf('navigate("Settings", "connection")');
+    assert.ok(leaveFullscreenAt >= 0, `${name} diagnostics restore the prior window mode`);
+    assert.ok(navigateAt > leaveFullscreenAt, `${name} diagnostics navigate after the window mode is restored`);
+    assert.doesNotMatch(handler, /connectDevice|onJoin|connect\s*\(/i, `${name} diagnostics do not reconnect automatically`);
+  }
+
+  assert.match(codeDiagnostics, /setAssistCodeDiagnosticReturn\(/, "the one-time-code manual return intent remains intact");
+  assert.match(deviceDiagnostics, /setDeviceDiagnosticReturn\(/, "the direct-device search return intent remains intact");
+});
+
 test("Settings exposes the one-time-code return action only for its diagnostic intent", () => {
   const route = settingsRoute();
   const returnLabel = "返回远程协助";
