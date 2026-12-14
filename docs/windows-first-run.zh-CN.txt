@@ -1,6 +1,23 @@
 RemoteAssist Windows 首次使用包
 
-先完整解压 ZIP，再双击根目录的 Start-RemoteAssist.cmd。
+下载 ZIP 后先在 PowerShell 中核对旁边的 `.sha256` sidecar。以下示例假设
+ZIP 和 sidecar 都在“下载”目录：
+
+```powershell
+$zip = Join-Path $HOME "Downloads\RemoteAssist-Start-Windows-x64.zip"
+Get-Content -LiteralPath "$zip.sha256"
+Get-FileHash -LiteralPath $zip -Algorithm SHA256
+```
+
+确认 sidecar 中记录的文件名是 `RemoteAssist-Start-Windows-x64.zip`，并将记录的
+64 位哈希与 `Get-FileHash` 输出的 `Hash` 完全比对；不匹配或 sidecar 缺失时，
+不要解压或运行，重新从可信来源获取完整文件。若要确认发布者身份，必须把
+实际哈希与通过独立可信渠道取得的预期值比较。与 ZIP 一起下载的 sidecar 只能
+帮助发现传输或存储损坏，不能证明包来自谁。
+
+校验通过后再完整解压 ZIP，双击根目录的 `Start-RemoteAssist.cmd`，并先在菜单
+选择 4 核验包内 `PACKAGE-MANIFEST.json`、服务脚本、便携客户端和安装器的哈希。
+包内清单及客户端 sidecar 用于检查文件完整性，不证明发布者身份。
 首次建议选 4 核验包内文件和两个客户端哈希。菜单选项 1 打开服务管理，
 选项 2 在校验便携程序后打开客户端，选项 3 显示本指南。服务配置后，
 可选 5 查看客户端 HTTPS 地址，或选 6 将地址复制到剪贴板；选项 7 在校验安装程序后启动安装器，安装仍需你确认。
