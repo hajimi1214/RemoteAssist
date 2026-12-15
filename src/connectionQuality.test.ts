@@ -235,3 +235,56 @@ test("very low available bandwidth and severe encoder pressure use an emergency 
   const queue=new AdaptiveVideoPolicy("Sharp");
   assert.equal(queue.observe({sendQueueMs:500}),"Constrained");
 });
+
+test("fresh native capture and render-submit P95 pressure adapt quality with recovery hysteresis",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  const pressure=(captureTimingRevision:number)=>({captureTimingRevision,captureReplyP95Ms:35,renderSubmitP95Ms:8});
+  assert.equal(policy.observe(pressure(1)),"Sharp");
+  assert.equal(policy.observe(pressure(2)),"Balanced");
+  assert.equal(policy.observe(pressure(3)),"Balanced");
+  assert.equal(policy.observe(pressure(4)),"Constrained");
+  const recovered=(captureTimingRevision:number)=>({captureTimingRevision,captureReplyP95Ms:5,renderSubmitP95Ms:3,availableOutgoingBitrate:8_000_000,rttMs:40});
+  assert.equal(policy.observe(recovered(5)),"Constrained");
+  assert.equal(policy.observe(recovered(6)),"Constrained");
+  assert.equal(policy.observe(recovered(7)),"Balanced");
+});
+
+test("a repeated capture timing report cannot compound pressure or break hysteresis",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  const severe={captureTimingRevision:1,captureReplyP95Ms:75};
+  assert.equal(policy.observe(severe),"Constrained");
+  assert.equal(policy.observe(severe),"Constrained");
+  assert.equal(policy.observe({...severe,captureTimingRevision:2}),"Economy");
+  assert.equal(policy.observe({...severe,captureTimingRevision:2}),"Economy");
+
+  const mildPolicy=new AdaptiveVideoPolicy("Sharp");
+  const mild={captureReplyP95Ms:35,renderSubmitP95Ms:8};
+  assert.equal(mildPolicy.observe({...mild,captureTimingRevision:1}),"Sharp");
+  assert.equal(mildPolicy.observe({...mild,captureTimingRevision:1}),"Sharp");
+  assert.equal(mildPolicy.observe({...mild,captureTimingRevision:2}),"Balanced");
+  assert.equal(mildPolicy.observe({...mild,captureTimingRevision:2}),"Balanced");
+});
+
+test("severe native capture or WebView submission pressure drops two levels immediately",()=>{
+  for (const sample of [
+    {captureReplyP95Ms:75},
+    {renderSubmitP95Ms:50},
+  ]) {
+    const policy=new AdaptiveVideoPolicy("Sharp");
+    assert.equal(policy.observe(sample),"Constrained");
+  }
+});
+
+test("unavailable or invalid capture timing cannot change the quality ceiling",()=>{
+  const withoutTiming = new AdaptiveVideoPolicy("Sharp");
+  const withInvalidTiming = new AdaptiveVideoPolicy("Sharp");
+  for (const sample of [
+    {},
+    {captureReplyP95Ms:Number.NaN,renderSubmitP95Ms:Number.POSITIVE_INFINITY},
+    {captureReplyP95Ms:-1,renderSubmitP95Ms:-1},
+    {captureTimingRevision:Number.NaN,captureReplyP95Ms:100,renderSubmitP95Ms:100},
+  ]) {
+    assert.equal(withInvalidTiming.observe(sample), withoutTiming.observe({}));
+    assert.equal(withInvalidTiming.current, "Sharp");
+  }
+});

@@ -11,6 +11,9 @@ export interface ConnectionSample {
   // Mean RTP packetizer-to-socket delay from consecutive sender samples.
   sendQueueMs?: number;
   encodeMs?: number;
+  captureTimingRevision?: number;
+  captureReplyP95Ms?: number;
+  renderSubmitP95Ms?: number;
   qualityLimitationReason?: "none" | "cpu" | "bandwidth" | "other";
 }
 
@@ -23,6 +26,10 @@ export const videoProfiles = {
 
 const qualityLevels: VideoQuality[] = ["Economy", "Constrained", "Balanced", "Sharp"];
 const qualityRank: Record<VideoQuality, number> = { Economy: 0, Constrained: 1, Balanced: 2, Sharp: 3 };
+const captureReplyPressureThresholdMs = 25;
+const captureReplySevereThresholdMs = 75;
+const renderSubmitPressureThresholdMs = 16;
+const renderSubmitSevereThresholdMs = 50;
 
 export function videoEncoding(quality: VideoQuality, preference: VideoPreference, source: VideoSourceSize = {}) {
   const profile = { ...videoProfiles[quality] };
@@ -48,6 +55,7 @@ export class AdaptiveVideoPolicy {
   current: VideoQuality;
   private candidate?: VideoQuality;
   private samples = 0;
+  private lastCaptureTimingRevision?: number;
 
   constructor(initial: VideoQuality = "Balanced") { this.current = initial; }
 
@@ -57,28 +65,46 @@ export class AdaptiveVideoPolicy {
     const sendQueue = finiteNonnegative(sample.sendQueueMs);
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
+    const hasCaptureTimingRevision = sample.captureTimingRevision !== undefined;
+    const captureTimingRevision = sample.captureTimingRevision;
+    const validCaptureTimingRevision = typeof captureTimingRevision === "number" && Number.isSafeInteger(captureTimingRevision) && captureTimingRevision >= 0;
+    const newCaptureTiming = !hasCaptureTimingRevision || (validCaptureTimingRevision &&
+      (this.lastCaptureTimingRevision === undefined || captureTimingRevision > this.lastCaptureTimingRevision));
+    if (hasCaptureTimingRevision && validCaptureTimingRevision && newCaptureTiming) {
+      this.lastCaptureTimingRevision = captureTimingRevision;
+    }
+    const captureReplyP95 = newCaptureTiming ? finiteNonnegative(sample.captureReplyP95Ms) : undefined;
+    const renderSubmitP95 = newCaptureTiming ? finiteNonnegative(sample.renderSubmitP95Ms) : undefined;
+    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || encodeMs != null || constrained;
+    if (hasCaptureTimingRevision && validCaptureTimingRevision && !newCaptureTiming && !hasNetworkSignal) return this.current;
     // Severe sender-side pressure is a latency event, not a cosmetic quality
     // preference: lower the ceiling immediately instead of waiting for the
     // normal hysteresis window. Recovery still uses the regular good-sample gate.
     const severeBandwidth = bandwidth != null && bandwidth < 300_000;
     const severeQueue = sendQueue != null && sendQueue >= 250;
     const severeCpu = sample.qualityLimitationReason === "cpu" && encodeMs != null && encodeMs >= 120;
-    if (severeBandwidth || severeQueue || severeCpu) {
+    const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
+      (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs);
+    if (severeBandwidth || severeQueue || severeCpu || severeCapture) {
       const currentRank = qualityRank[this.current];
-      const steps = severeBandwidth || (sendQueue != null && sendQueue >= 500) || severeCpu ? 2 : 1;
+      const steps = severeBandwidth || (sendQueue != null && sendQueue >= 500) || severeCpu || severeCapture ? 2 : 1;
       this.current = qualityLevels[Math.max(0, currentRank - steps)];
       this.candidate = undefined;
       this.samples = 0;
       return this.current;
     }
-    if (bandwidth == null && rtt == null && sendQueue == null && !constrained) {
+    if (bandwidth == null && rtt == null && sendQueue == null && encodeMs == null &&
+      captureReplyP95 == null && renderSubmitP95 == null && !constrained) {
       this.candidate = undefined;
       this.samples = 0;
       return this.current;
     }
 
     let desired = this.current;
-    if ((bandwidth != null && bandwidth < 900_000) || (rtt != null && rtt > 500) || (sendQueue != null && sendQueue > 120)) {
+    const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThresholdMs) ||
+      (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThresholdMs);
+    if ((bandwidth != null && bandwidth < 900_000) || (rtt != null && rtt > 500) ||
+      (sendQueue != null && sendQueue > 120) || capturePressure) {
       desired = "Economy";
     } else if (constrained || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
       desired = "Constrained";

@@ -427,6 +427,7 @@ export class HostPeer extends SessionPeer {
   private qualityMode:QualityMode="auto";
   private captureTiming?:CaptureTimingSummary;
   private captureTimingAt=0;
+  private captureTimingRevision=0;
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
 
@@ -450,6 +451,7 @@ export class HostPeer extends SessionPeer {
   setCaptureTiming(summary: CaptureTimingSummary) {
     this.captureTiming=summary;
     this.captureTimingAt=performance.now();
+    this.captureTimingRevision++;
   }
   async start(stream:MediaStream,gate:InputEventGate):Promise<void>{
     if(this.closed||this.pc)return;
@@ -696,7 +698,15 @@ export class HostPeer extends SessionPeer {
           telemetry.qualityMode=this.qualityMode;
           telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
           this.callbacks.onTelemetry?.(telemetry);
-          this.policy.observe({...connectionSample(stats),sendQueueMs:telemetry.sendQueueMs,encodeMs:telemetry.encodeMs});
+          const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
+          this.policy.observe({
+            ...connectionSample(stats),
+            sendQueueMs:telemetry.sendQueueMs,
+            encodeMs:telemetry.encodeMs,
+            captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
+            captureReplyP95Ms:captureTiming?.replyP95Ms,
+            renderSubmitP95Ms:captureTiming?.renderSubmitP95Ms,
+          });
           await this.applyVideoProfile();
         }
       }catch{
