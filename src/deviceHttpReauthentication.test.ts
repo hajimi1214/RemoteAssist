@@ -35,7 +35,13 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
-  const window = { clearTimeout() {}, setTimeout: () => 1, addEventListener() {}, removeEventListener() {} };
+  const window = {
+    clearTimeout() {},
+    setTimeout(callback, delay) { if (delay === 0) queueMicrotask(callback); return 1; },
+    addEventListener() {}, removeEventListener() {},
+  };
+  const setTimeout = window.setTimeout;
+  const clearTimeout = window.clearTimeout;
   const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;
 
@@ -83,6 +89,13 @@ function createHarness(failure: Error, oneTimeCodeSession = false) {
     get reauthenticationCalls() { return reauthenticationCalls; },
     props: {
       auth: { accessToken: "synthetic-invalid-access-token" },
+      signaling: {
+        connectDevice: () => harness.connect(),
+        joinCodeSession: () => harness.connect(),
+        wsURL: () => "wss://unused.invalid",
+        disconnect: async () => { harness.calls.push("disconnect"); },
+        iceServers: async () => [],
+      },
       controller: { id: "synthetic-controller" },
       target: oneTimeCodeSession ? undefined : { id: "synthetic-device", note: "", deviceName: "Synthetic device" },
       joinCode: oneTimeCodeSession ? "31415926" : undefined,
@@ -108,7 +121,7 @@ function createHarness(failure: Error, oneTimeCodeSession = false) {
     async mount() {
       this.render();
       effects.forEach(effect => effect());
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => globalThis.setTimeout(resolve, 10));
       return this.render();
     },
   };

@@ -189,7 +189,7 @@ export function App() {
   useEffect(() => {
     if (!authLoaded || !resumedLoginContinuation) return;
     setAuthMode(resumedLoginContinuation.mode);
-    setLoginTarget({ view: resumedLoginContinuation.view, newAssistCode: resumedLoginContinuation.newAssistCode, oneTimeCodeReauthentication: resumedLoginContinuation.oneTimeCodeReauthentication });
+    setLoginTarget({ view: resumedLoginContinuation.view, remember: resumedLoginContinuation.remember === true, newAssistCode: resumedLoginContinuation.newAssistCode, oneTimeCodeReauthentication: resumedLoginContinuation.oneTimeCodeReauthentication });
     setResumedLoginContinuation(null);
   }, [authLoaded, resumedLoginContinuation]);
 
@@ -783,7 +783,7 @@ export function App() {
         clearGuestServiceContinuation();
         let continuationSaveFailed = false;
         if (loginContinuation) {
-          continuationSaveFailed = !rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode, undefined, loginContinuation.newAssistCode, loginContinuation.oneTimeCodeReauthentication);
+          continuationSaveFailed = !rememberLoginContinuation(loginContinuation.view, url, loginContinuation.mode, undefined, loginContinuation.newAssistCode, loginContinuation.oneTimeCodeReauthentication, loginContinuation.remember);
         } else if (guestContinuationView) rememberGuestServiceContinuation(guestContinuationView, url, undefined, guestContinuationReason, confirmedGuestHealth);
         pendingGuestServiceContinuationReason.current = null;
         if (continuationSaveFailed) {
@@ -1373,7 +1373,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   return (
     <section className="panel control-panel" id="control-panel" aria-label="远程桌面连接">
-      <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack();}}>{joinCode?"返回远程协助":"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
+      <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack();}}>{joinCode?(busy?"取消连接并返回":"返回远程协助"):"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {qualityNotice&&<p className="field-hint" role="status">{qualityNotice}</p>}
