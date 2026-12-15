@@ -288,17 +288,110 @@ test("guest service-switch login action does not connect or submit a code", () =
   assert.equal(codeSubmissions, 0);
 });
 
-test("failed login-continuation storage keeps a fixed manual recovery action", () => {
-  let settingsOpened = 0;
+test("continuation-storage failure exposes a manual route back to the original login form", () => {
+  const transitions: Array<[string, unknown]> = [];
+  const originalLoginTarget = { view: "Remote Assist", newAssistCode: true, oneTimeCodeReauthentication: true };
+  const originalDraft = { login: "alice", username: "alice", email: "alice@example.test", registerStep: 0 as const };
+  let pendingLoginContinuation: Record<string, unknown> | null = null;
+  let pendingAuthDialogDraft: typeof originalDraft | null = null;
+  let restoreLoginAfterServerClose = false;
+  let loginTarget: typeof originalLoginTarget | null = originalLoginTarget;
+  let authMode = "signin";
+  let restoredAuthDialogDraft: typeof originalDraft | null = null;
+  let notice = "";
+  let serviceSwitchLoginPrompt = false;
+  let serverOpen = true;
+  let selectedService = "";
+  const clears: string[] = [];
+
+  openLoginSettingsFromError({
+    loginTarget,
+    authMode,
+    draft: originalDraft,
+    remember: true,
+    setPendingAuthDialogDraft: value => { pendingAuthDialogDraft = value; },
+    setPendingLoginContinuation: value => { pendingLoginContinuation = value; },
+    setRestoreLoginAfterServerClose: value => { restoreLoginAfterServerClose = value; },
+    setLoginTarget: value => { loginTarget = value; },
+    setLoginError: value => { transitions.push(["loginError", value]); },
+    setServerOpen: value => { serverOpen = value; },
+  });
+  assert.equal(serverOpen, true, "the original login form can open service settings after an auth error");
+  assert.equal(loginTarget, null, "the dialog is suspended while service settings are open");
+  assert.deepEqual(pendingLoginContinuation, {
+    ...originalLoginTarget,
+    mode: "signin",
+    remember: true,
+  });
+  assert.deepEqual(pendingAuthDialogDraft, originalDraft, "the original non-secret login draft is held in memory");
+
+  class SelectedServiceClient {
+    constructor(private readonly url: string) { selectedService = url; }
+    serviceURL() { return this.url; }
+  }
+  const switchResult = applyContinuationStorageFailure({
+    url: "https://selected.example.test",
+    SignalingClient: SelectedServiceClient,
+    setSignaling: client => { transitions.push(["signaling", client.serviceURL()]); },
+    setNotice: value => { notice = value; },
+    setServiceSwitchLoginPrompt: value => { serviceSwitchLoginPrompt = value; },
+    setRestoreLoginAfterServerClose: value => { restoreLoginAfterServerClose = value; },
+    setServerOpen: value => { serverOpen = value; },
+  });
+  assert.equal(switchResult, undefined, "a continuation-storage failure stops the reload without surfacing a second settings error");
+  assert.equal(selectedService, "https://selected.example.test", "the live signaling client follows the address the user selected");
+  assert.equal(serverOpen, false, "the failure notice appears after the settings dialog is closed by the app");
+  assert.equal(restoreLoginAfterServerClose, true);
+  assert.equal(notice, loginContinuationStorageFailureNotice);
+  assert.equal(serviceSwitchLoginPrompt, true);
+
+  const loginSubmissions: string[] = [];
+  let connections = 0;
+  let codeSubmissions = 0;
   const tree = renderNotice({
-    notice: loginContinuationStorageFailureNotice,
-    serviceSwitchLoginPrompt: true,
-    closeServerSettings: () => { settingsOpened++; },
+    notice,
+    serviceSwitchLoginPrompt,
+    closeServerSettings: () => closeSettingsAndRestoreLogin({
+      restoreLoginAfterServerClose,
+      pendingLoginContinuation,
+      pendingAuthDialogDraft,
+      clearLoginContinuation: () => clears.push("login"),
+      clearGuestServiceContinuation: () => clears.push("guest"),
+      pendingGuestServiceContinuationReason: { current: null },
+      setPendingLoginContinuation: value => { pendingLoginContinuation = value; },
+      setPendingAuthDialogDraft: value => { pendingAuthDialogDraft = value; },
+      setRestoreLoginAfterServerClose: value => { restoreLoginAfterServerClose = value; },
+      setServerOpen: value => { serverOpen = value; },
+      setRestoredAuthDialogDraft: value => { restoredAuthDialogDraft = value; },
+      setAuthMode: value => { authMode = value; },
+      setLoginError: value => { transitions.push(["loginError", value]); },
+      setLoginTarget: value => { loginTarget = value; },
+      setPendingDeviceReauthenticationSearch: value => { transitions.push(["reauthSearch", value]); },
+    }),
+    requestLogin: (...args: unknown[]) => { loginSubmissions.push(args.join(":")); },
+    connect: () => { connections++; },
+    submitCode: () => { codeSubmissions++; },
   });
   const continueLogin = button(tree, "继续登录");
-  assert.ok(continueLogin, "the failed continuation notice exposes a fixed recovery action");
-  continueLogin.props.onClick();
-  assert.equal(settingsOpened, 1, "the recovery action reopens service settings for manual recovery");
+  assert.ok(continueLogin, "the failure notice exposes the manual recovery CTA");
+  clickButton(continueLogin);
+
+  assert.equal(serverOpen, false);
+  assert.equal(authMode, "signin", "the original login mode is restored");
+  assert.deepEqual(loginTarget, {
+    view: "Remote Assist",
+    remember: true,
+    newAssistCode: true,
+    oneTimeCodeReauthentication: true,
+  }, "the original destination, remember choice, and new-code reauthentication intent are restored");
+  assert.deepEqual(restoredAuthDialogDraft, originalDraft, "the original login draft is restored");
+  assert.equal(restoreLoginAfterServerClose, false);
+  assert.equal(pendingLoginContinuation, null);
+  assert.equal(pendingAuthDialogDraft, null);
+  assert.deepEqual(clears, ["login", "guest"]);
+  assert.deepEqual(loginSubmissions, [], "showing the login entry does not submit credentials");
+  assert.equal(connections, 0, "the recovery CTA does not connect");
+  assert.equal(codeSubmissions, 0, "the recovery CTA does not submit a code");
 });
 test("service-switch login stays unavailable while local authentication is restoring", () => {
   const calls: string[] = [];
