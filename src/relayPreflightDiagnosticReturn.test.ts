@@ -82,7 +82,7 @@ const server = await createServer({
         export function invalidateReturn(view, auth, currentServiceAddress, relayDiagnosticReturn, setRelayDiagnosticReturn) {
           ${invalidation}
         }
-        export function openOneTimeCodeDiagnostics(setAssistCodeDiagnosticReturn, auth, currentServiceAddress, navigate) {
+        export function openOneTimeCodeDiagnostics(setAssistCodeDiagnosticReturn, setAssistCode, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, navigate) {
           const handler = ${codeCallback}; handler();
         }
         export const relayEntryIsSignedInWorkspace = ${workspaceRoute.includes("signedIn && auth && device && !targetDevice && !assistCode")};
@@ -121,13 +121,13 @@ test("TURN diagnostics save a one-time user and service intent from the signed-i
   const auth = { user: { id: "user-a" } };
   const service = "https://assist.example.test";
   let intent: unknown = null;
-  const navigation: string[][] = [];
+  const navigation: unknown[][] = [];
   openRelayDiagnostics(auth, service, value => { intent = value; }, (...args) => navigation.push(args));
 
   assert.equal(relayEntryIsSignedInWorkspace, true);
   assert.equal(guestRouteHasRelayReturnIntent, false, "guest health-check route cannot set the signed-in relay return intent");
   assert.deepEqual(intent, { userId: "user-a", serviceAddress: service });
-  assert.deepEqual(navigation, [["Settings", "connection"]]);
+  assert.deepEqual(navigation, [["Settings", "connection", true]]);
   assert.equal(shouldShowReturn("Settings", auth, intent as { userId: string; serviceAddress: string }, service), true);
 });
 
@@ -161,9 +161,15 @@ test("leaving Settings or changing identity or service clears only the relay int
   }
 
   let codeIntent: unknown = null;
-  const codeNavigation: string[][] = [];
-  openOneTimeCodeDiagnostics(value => { codeIntent = value; }, auth, intent.serviceAddress, (...args) => codeNavigation.push(args));
+  const codeNavigation: unknown[][] = [];
+  let currentAssistCode: string | null = "31415926";
+  let promptForNewCode = false;
+  let fullscreenExitCount = 0;
+  openOneTimeCodeDiagnostics(value => { codeIntent = value; }, value => { currentAssistCode = value; }, value => { promptForNewCode = value; }, () => { fullscreenExitCount++; }, auth, intent.serviceAddress, (...args) => codeNavigation.push(args));
   assert.deepEqual(codeIntent, { userId: "user-a", serviceAddress: intent.serviceAddress });
+  assert.equal(currentAssistCode, null);
+  assert.equal(promptForNewCode, true);
+  assert.equal(fullscreenExitCount, 1);
   assert.deepEqual(codeNavigation, [["Settings", "connection"]]);
   assert.equal(relayAndCodeIntentsAreSeparate, true, "one-time-code diagnostics keep their existing independent intent");
 });

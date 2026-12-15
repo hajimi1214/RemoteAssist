@@ -97,7 +97,7 @@ test("App passes recovery search only to the device query, without connecting", 
   assert.doesNotMatch(sessionsRoute, /localStorage|sessionStorage/);
   assert.match(workspaceRoute, /initialSearchQuery=\{[^}]+\}/);
   assert.ok(connectButton, "find the explicit per-device connect button");
-  assert.match(connectButton, /disabled=\{!readyToConnect\(item,currentDevice\)\}/);
+  assert.match(connectButton, /disabled=\{!readyToConnect\(item,currentDevice\)\s*\|\|\s*recoverySearchActive\s*&&\s*target\?\.id\s*!==\s*item\.id\}/);
   assert.match(connectButton, /onClick=\{\(\)=>onConnect\(item\)\}/);
 });
 

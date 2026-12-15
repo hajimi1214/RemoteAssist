@@ -23,9 +23,11 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel,
     connectionCloseNotice, connectionResumeFailureNotice, transportFailure, shouldOfferConnectionDiagnostics } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
-  import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
+  import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+  import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
+  import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
-  import { canOfferDeviceReauthentication } from "./connectionReauthentication.ts";
+  import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
   const current = () => globalThis[Symbol.for("remoteassist.connectionFailureDiagnostics.test")].current;
   const pendingGuestServiceContinuationReason = { current: null };
@@ -47,7 +49,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
-  const window = { clearTimeout() {}, setTimeout: () => 1 };
+  const window = { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout: () => 1 };
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({
@@ -74,9 +77,10 @@ const server = await createServer({
       assert.equal(callers.length, 2, "exercise both actual App controller call sites");
       return prefix + source.slice(start, end) + `
         export { ControlComputer };
-        export function controlEntries({ view, signedIn, auth, device, assistCode, targetDevice,
+        export function controlEntries({ view, signedIn, auth, device, assistCode, targetDevice, currentServiceAddress,
           serviceProfile, currentServiceVersion, updateActivity, journal, leaveControlFullscreen,
-          setServerOpen, setAssistCode, setView, setPromptForNewAssistCode, returnToDevices, reauthenticateAfterDeviceRejection, navigate }) {
+          setServerOpen, setAssistCode, setAssistCodeDiagnosticReturn, setDeviceDiagnosticReturn, setView,
+          setPromptForNewAssistCode, returnToDevices, reauthenticateAfterDeviceRejection, navigate }) {
           return [${callers.join(",")}].filter(Boolean);
         }`;
     },
@@ -103,7 +107,12 @@ function createHarness(oneTimeCode = true, failure?: Error) {
     assistCode: "31415926",
     targetDevice: { id: "test-device", deviceName: "Test device", note: "" },
     serviceProfile: "self-hosted", currentServiceVersion: null,
-    updateActivity() {}, journal: { add() {} }, setServerOpen() {}, setAssistCode() {}, setView() {},
+    currentServiceAddress: "https://assist.example.test",
+    updateActivity() {}, journal: { add() {} }, setServerOpen() {},
+    setAssistCode(value: string | null) { calls.push(value === null ? "assist-code-cleared" : "assist-code-set"); },
+    setAssistCodeDiagnosticReturn(value: unknown) { calls.push(value ? "code-return-intent" : "code-return-intent-cleared"); },
+    setDeviceDiagnosticReturn(value: unknown) { calls.push(value ? "device-return-intent" : "device-return-intent-cleared"); },
+    setView() {},
     returnToDevices() {}, reauthenticateAfterDeviceRejection: async () => false,
     setPromptForNewAssistCode(value: boolean) { calls.push(`prompt-new-code:${value}`); },
     leaveControlFullscreen() { calls.push("exit-fullscreen"); },
@@ -130,7 +139,7 @@ function createHarness(oneTimeCode = true, failure?: Error) {
     render() { cursor = 0; bridge.current = harness; return ControlComputer(entry.props); },
     async mount() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 5));
       return this.render();
     },
@@ -186,11 +195,20 @@ for (const oneTimeCode of [true, false]) {
         assert.ok(button(ended, "返回输入新操控码"), "a consumed code can only return to a new-code flow");
         assert.equal(button(ended, "重新连接"), undefined, "the consumed one-time code is not retried");
       }
-      const beforeClick = [...harness.calls];
+      const connectCallsBefore = harness.calls.filter(call => call === "connect").length;
+      const disconnectCallsBefore = harness.calls.filter(call => call === "http.disconnect").length;
       action.props.onClick();
       assert.deepEqual(harness.navigations, [["Settings", "connection"]], "the actual App callback targets connection diagnostics");
-      assert.deepEqual(harness.calls, oneTimeCode ? [...beforeClick, "prompt-new-code:true"] : beforeClick, "navigation does not join, retry or disconnect again");
-      assert.equal(harness.calls.filter(call => call === "connect").length, 1);
+      assert.ok(harness.calls.includes("exit-fullscreen"), "the App exits the controller fullscreen view before diagnostics");
+      if (oneTimeCode) {
+        assert.ok(harness.calls.includes("code-return-intent"), "the App records a service-bound manual return path");
+        assert.ok(harness.calls.includes("assist-code-cleared"), "the consumed code is cleared before diagnostics");
+        assert.ok(harness.calls.includes("prompt-new-code:true"), "the return path requires a newly generated code");
+      } else {
+        assert.ok(harness.calls.includes("device-return-intent"), "the App records the selected-device search return path");
+      }
+      assert.equal(harness.calls.filter(call => call === "connect").length, connectCallsBefore, "diagnostics navigation does not reconnect");
+      assert.equal(harness.calls.filter(call => call === "http.disconnect").length, disconnectCallsBefore, "diagnostics navigation does not trigger another disconnect");
     });
   }
 }

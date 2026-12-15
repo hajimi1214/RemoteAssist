@@ -70,7 +70,7 @@ const server = await createServer({
       return `export function openDirectDeviceDiagnostics(targetDevice, auth, currentServiceAddress, setDeviceDiagnosticReturn, leaveControlFullscreen, navigate) {
           const handler = ${directCallback}; handler();
         }
-        export function openOneTimeCodeDiagnostics(navigate, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, setAssistCodeDiagnosticReturn) {
+        export function openOneTimeCodeDiagnostics(navigate, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, setAssistCodeDiagnosticReturn, setAssistCode) {
           const handler = ${codeCallback}; handler();
         }
         export function shouldShowReturn(view, auth, deviceDiagnosticReturn, currentServiceAddress) {
@@ -92,7 +92,7 @@ after(async () => { await server.close(); });
 const { openDirectDeviceDiagnostics, openOneTimeCodeDiagnostics, shouldShowReturn, returnToDevices, invalidateReturn, deviceWorkspaceUsesInitialSearchOnly } =
   await server.ssrLoadModule("/src/App.tsx") as {
     openDirectDeviceDiagnostics: (target: { note: string; deviceName: string }, auth: { user: { id: string } }, service: string, setTarget: (value: unknown) => void, navigate: (...args: unknown[]) => void) => void;
-    openOneTimeCodeDiagnostics: (navigate: (...args: unknown[]) => void, setPrompt: (value: boolean) => void) => void;
+    openOneTimeCodeDiagnostics: (navigate: (...args: unknown[]) => void, setPrompt: (value: boolean) => void, leaveControlFullscreen: () => void, auth: { user: { id: string } }, service: string, setIntent: (value: unknown) => void, setAssistCode: (value: string | null) => void) => void;
     shouldShowReturn: (view: string, auth: { user: { id: string } } | null, intent: { userId: string; serviceAddress: string; query: string } | null, service: string) => boolean;
     returnToDevices: (intent: { query: string } | null, setIntent: (value: unknown) => void, setSearch: (value: string) => void, navigate: (...args: unknown[]) => void) => void;
     invalidateReturn: (view: string, auth: { user: { id: string } } | null, service: string, intent: { userId: string; serviceAddress: string; query: string }, setIntent: (value: unknown) => void) => void;
@@ -138,11 +138,13 @@ test("missing names do not expose a device-return action and code recovery remai
   }
 
   let promptForCode = false;
+  let assistCode: string | null = "31415926";
   const actions: string[] = [];
   const navigation: unknown[][] = [];
   let codeReturnIntent: unknown = null;
-  openOneTimeCodeDiagnostics((...args) => { actions.push("navigate-settings"); navigation.push(args); }, value => { promptForCode = value; }, () => actions.push("leave-fullscreen"), identity, service, value => { codeReturnIntent = value; });
-  assert.equal(promptForCode, false, "opening diagnostics does not prompt for a new code until the user chooses the return action");
+  openOneTimeCodeDiagnostics((...args) => { actions.push("navigate-settings"); navigation.push(args); }, value => { promptForCode = value; }, () => actions.push("leave-fullscreen"), identity, service, value => { codeReturnIntent = value; }, value => { assistCode = value; });
+  assert.equal(promptForCode, true, "opening diagnostics marks the manual return path as requiring a new code");
+  assert.equal(assistCode, null, "the consumed code is cleared before leaving the session");
   assert.deepEqual(codeReturnIntent, { userId: "user-a", serviceAddress: service });
   assert.deepEqual(actions, ["leave-fullscreen", "navigate-settings"]);
   assert.deepEqual(navigation, [["Settings", "connection"]]);

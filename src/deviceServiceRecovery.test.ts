@@ -20,10 +20,13 @@ const testSessionToken = "invalid-test-session-token";
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
-  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice } from "./ux.ts";
+  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, shouldOfferConnectionDiagnostics } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
-  import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
+  import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+  import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
+  import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
+  import { canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
   const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
   const pendingGuestServiceContinuationReason = { current: null };
@@ -68,6 +71,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
   const window = {
+    addEventListener() {},
+    removeEventListener() {},
     clearTimeout(id) { current().windowTimers.delete(id); },
     setTimeout(callback, delay) {
       const harness = current();
@@ -76,6 +81,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
       return id;
     },
   };
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({
@@ -127,6 +133,17 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
   let cursor = 0;
   const props = {
     auth: { accessToken: "invalid-test-access" },
+    signaling: {
+      connectDevice: () => harness.connect(),
+      joinCodeSession: () => harness.connect(),
+      wsURL: () => "wss://unused.invalid",
+      disconnect: async (sessionId: string, sessionToken: string) => {
+        harness.calls.push("disconnect");
+        harness.events.push({ action: "http.disconnect", sessionId, sessionToken });
+        if (harness.httpDisconnectFails) throw new Error("synthetic_http_disconnect_failure");
+      },
+      iceServers: async () => [],
+    },
     controller: { id: "test-controller" },
     target: options.oneTimeCode ? undefined : { id: "test-target", note: "", deviceName: "Test device" },
     joinCode: options.oneTimeCode ? "31415926" : undefined,
@@ -163,13 +180,13 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     render() { cursor = 0; bridge.current = harness; return ControlComputer(props); },
     async connectAndFail() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 5));
       return this.render();
     },
     async connectAndWaitForReady() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 5));
       assert.ok(this.socket, "the real connect flow creates a signaling socket");
       return this.render();
@@ -185,7 +202,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     },
     async connectAndReady() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 5));
       assert.ok(this.socket, "the real connect flow creates a signaling socket");
       this.socket!.open();
@@ -194,7 +211,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     },
     async close(code: number) {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 5));
       assert.equal(typeof this.socket?.onclose, "function", "the real connect flow installs a socket close handler");
       this.socket!.onclose!({ code });
