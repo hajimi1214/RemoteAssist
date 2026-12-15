@@ -48,11 +48,11 @@ Once the join request accepts the one-time code, that code is consumed for the s
 - `src/loginContinuation.ts` preserves the destination, new-code/reauthentication flags, and optional remember-login boolean for the selected service address without storing credentials or the one-time code.
 - `src/assistInvitePaste.ts` defines the accepted formatted invite and code parsing rules.
 
-The original implementation checkpoint was `3beff73`. The first aggregate test runs used the local worktree rooted at `2944211bf421e017e92f32e1f59a04d42302658f`, with uncommitted continuation, test, and stylesheet changes. The docs-only runbook/checklist commit `c65fa0964a90506f72cf7468f4ea26c4a9d6adea` was then pushed. The focused rerun and build below ran afterward with `c65fa09` as HEAD plus the current uncommitted source/test changes; no tested source tree has a standalone commit SHA.
+The original implementation checkpoint was `3beff73`. The first aggregate test runs used the local worktree rooted at `2944211bf421e017e92f32e1f59a04d42302658f`, with uncommitted continuation, test, and stylesheet changes. The docs-only runbook/checklist commit `c65fa0964a90506f72cf7468f4ea26c4a9d6adea` was then pushed. The focused rerun and build covered the TypeScript/test changes now committed as `51ba4dcb29466155571c7faae6edb832d1f9c165`; the working tree also contained a separate uncommitted `src/mobile.css` cleanup. Tests do not render CSS, while the production build included that stylesheet cleanup.
 
 ## Verification record
 
-Automated and real-device evidence are separate. The earlier focused/full-suite counts below are from 2026-12-15 before the test-harness repair; a later focused rerun covers the repaired harness and remember-choice mapping. All source/test edits remain local and uncommitted; `c65fa09` contains documentation only.
+Automated and real-device evidence are separate. The earlier focused/full-suite counts below are from 2026-12-15 before the test-harness repair; a later focused rerun covers the repaired harness and remember-choice mapping. The source/test changes are committed and pushed in `51ba4dc`; the separate `src/mobile.css` cleanup remains uncommitted and was not included in that commit.
 
 | Check | Result | Evidence to add |
 |---|---|---|
@@ -68,4 +68,4 @@ Automated and real-device evidence are separate. The earlier focused/full-suite 
 
 ## G1 status
 
-This increment documents a manual, user-authorized recovery loop and adds test-harness/default-preservation fixes. The focused regression set passes 39/39 and the production build passes; the full frontend suite has not been rerun after the focused repair. G1 remains **IN PROGRESS**. Source changes remain uncommitted; two-Windows LAN/TLS/WSS acceptance, browser observation, and packaged WebView evidence remain **NOT VERIFIED**.
+This increment documents a manual, user-authorized recovery loop and adds test-harness/default-preservation fixes. The focused regression set passes 39/39 and the production build passes; the full frontend suite has not been rerun after the focused repair. Source/test changes are committed and pushed in `51ba4dc`; the unrelated stylesheet cleanup remains uncommitted. G1 remains **IN PROGRESS**. Two-Windows LAN/TLS/WSS acceptance, browser observation, and packaged WebView evidence remain **NOT VERIFIED**.
