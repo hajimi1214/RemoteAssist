@@ -52,6 +52,14 @@ const server = await createServer({
       assert.ok(changeServerStart >= 0 && continuationSaveStart > changeServerStart && reloadStart > continuationSaveStart, "the server-switch continuation save is ordered before reload");
       const continuationSaveBlock = source.slice(continuationSaveStart, reloadStart);
       assert.match(continuationSaveBlock, /if \(continuationSaveFailed\)/, "a failed login continuation save has an explicit recovery branch");
+      const loginContinuationStart = continuationSaveBlock.indexOf("if (loginContinuation) {");
+      assert.ok(loginContinuationStart >= 0, "the server switch saves the suspended login continuation before checking storage failure");
+      const loginContinuationOpenBrace = continuationSaveBlock.indexOf("{", loginContinuationStart);
+      const loginContinuationBlock = extractBalancedBlock(continuationSaveBlock, loginContinuationOpenBrace);
+      const continuationAttempt = loginContinuationBlock.match(/continuationSaveFailed = !rememberLoginContinuation\(([^;]+)\);/);
+      assert.ok(continuationAttempt, "the login recovery path derives its failure state from rememberLoginContinuation");
+      const injectedContinuationAttempt = continuationAttempt[0].replace(", undefined,", ", getStorage,");
+      assert.notEqual(injectedContinuationAttempt, continuationAttempt[0], "the test injects only the storage provider into the production continuation writer");
       const failureConditionStart = continuationSaveBlock.indexOf("if (continuationSaveFailed)");
       const failureOpenBrace = continuationSaveBlock.indexOf("{", failureConditionStart);
       const failureBranch = continuationSaveBlock.slice(failureConditionStart, failureOpenBrace) + extractBalancedBlock(continuationSaveBlock, failureOpenBrace);
@@ -98,6 +106,7 @@ const server = await createServer({
       const handleAuthBody = source.slice(handleAuthStart, handleAuthEnd);
 
       return `import { jsx, jsxs, Fragment } from "react/jsx-runtime";
+        import { rememberLoginContinuation } from "./loginContinuation";
         const ONE_TIME_CODE_SERVICE_CHECK_NOTICE = ${noticeConstant[1]};
         export const serviceCheckNotice = ONE_TIME_CODE_SERVICE_CHECK_NOTICE;
         const GUEST_SERVICE_SWITCH_NOTICE = ${guestSettingsNoticeConstant[1]};
@@ -111,8 +120,9 @@ const server = await createServer({
         export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch }) {
           ${closeSettingsBody}
         }
-        export function applyContinuationStorageFailure({ url, SignalingClient, setSignaling, setNotice, setServiceSwitchLoginPrompt, setRestoreLoginAfterServerClose, setServerOpen }) {
-          const continuationSaveFailed = true;
+        export function applyContinuationStorageFailure({ loginContinuation, url, getStorage, SignalingClient, setSignaling, setNotice, setServiceSwitchLoginPrompt, setRestoreLoginAfterServerClose, setServerOpen }) {
+          let continuationSaveFailed = false;
+          ${loginContinuationBlock.replace(continuationAttempt[0], injectedContinuationAttempt)}
           return (() => { ${failureBranch} return "reload"; })();
         }
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
@@ -303,6 +313,7 @@ test("continuation-storage failure exposes a manual route back to the original l
   let serverOpen = true;
   let selectedService = "";
   const clears: string[] = [];
+  const continuationWrites: Array<[string, string]> = [];
 
   openLoginSettingsFromError({
     loginTarget,
@@ -330,7 +341,16 @@ test("continuation-storage failure exposes a manual route back to the original l
     serviceURL() { return this.url; }
   }
   const switchResult = applyContinuationStorageFailure({
+    loginContinuation: pendingLoginContinuation,
     url: "https://selected.example.test",
+    getStorage: () => ({
+      getItem: () => null,
+      setItem: (key: string, value: string) => {
+        continuationWrites.push([key, value]);
+        throw new Error("session_storage_unavailable");
+      },
+      removeItem: () => undefined,
+    }),
     SignalingClient: SelectedServiceClient,
     setSignaling: client => { transitions.push(["signaling", client.serviceURL()]); },
     setNotice: value => { notice = value; },
@@ -339,6 +359,14 @@ test("continuation-storage failure exposes a manual route back to the original l
     setServerOpen: value => { serverOpen = value; },
   });
   assert.equal(switchResult, undefined, "a continuation-storage failure stops the reload without surfacing a second settings error");
+  assert.deepEqual(continuationWrites, [["remoteassist.loginContinuation", JSON.stringify({
+    view: "Remote Assist",
+    serviceAddress: "https://selected.example.test",
+    mode: "signin",
+    remember: true,
+    newAssistCode: true,
+    oneTimeCodeReauthentication: true,
+  })]], "the production continuation writer attempts to persist the original login route and receives the storage failure");
   assert.equal(selectedService, "https://selected.example.test", "the live signaling client follows the address the user selected");
   assert.equal(serverOpen, false, "the failure notice appears after the settings dialog is closed by the app");
   assert.equal(restoreLoginAfterServerClose, true);

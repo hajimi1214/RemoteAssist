@@ -1,5 +1,15 @@
 # Verification Matrix
 
+## 2026-12-15 manual one-time-code join and recovery
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Enter and validate a one-time assistance code | **AUTOMATED — focused entry/recovery set PASS** | Invite parser, paste, code-input, submit-gate and recovery component tests pass in the current 39/39 focused set. Malformed/incomplete paste clears the current value; a service mismatch offers settings without changing the configured address; paste does not submit. Browser UI, live signaling and packaged WebView behavior remain **NOT VERIFIED**. |
+| Recover a failed one-time-code join through explicit reauthentication | **AUTOMATED — focused tests PASS; real UI NOT VERIFIED** | The client uses its existing access-token refresh/replay first; the visible reauthentication action is available only when the final one-time-code request still returns HTTP 401. The 10 `assistJoinRecovery.test.ts` cases now pass after fixing their harness to pass the fake `signaling` prop to `ControlComputer`; no production connection path was changed for that correction. The four-file focused regression command passes 39/39. Browser/WebView interaction and real service behavior remain **NOT VERIFIED**. |
+| Preserve the manual recovery intent across a service switch | **AUTOMATED — focused tests PASS** | The service-bound continuation includes the Remote Assist destination, new-code/reauthentication flags and an optional boolean remember-login choice. Restoring an older continuation preserves an unspecified value so the secure-storage platform default remains effective; explicit true/false choices are preserved. The continuation contains no credential or one-time code. Manual service-address selection and connection remain required. |
+| Full frontend suite and production build | **NOT VERIFIED after focused repair; previous full run 766/805 PASS, build PASS** | The earlier full suite had 39 failures: 10 `assistJoinRecovery` harness failures now corrected; 29 other cases across `connectionFailureDiagnostics`, `deviceDiagnosticsReturn`, `deviceServiceRecovery`, `relayPreflightDiagnosticReturn`, and `sessionHistoryRecovery` were not rerun after the repair. `npm run build` passed `tsc` and Vite after the code change. Exact commands and limits are recorded in the [progress report](g1-manual-join-recovery-progress-2026-12-15.md); automation does not verify browser UI, packaged WebView or physical endpoints. |
+| Two-Windows LAN acceptance, peer CA trust, LAN TLS/WSS, and media/input recovery | **NOT VERIFIED** | No automated frontend result, packaged-WebView result, or source-level assertion establishes two physical Windows endpoints, peer trust of the LAN CA, HTTPS/WSS reachability, video, mouse/keyboard input, disconnect cleanup, or recovery. Record these separately after a real run. |
+
 ## 2026-12-14 current Windows first-use combination package
 
 | Area | Status | Evidence and limits |

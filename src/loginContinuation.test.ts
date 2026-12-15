@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   clearLoginContinuation,
   consumeLoginContinuation,
+  loginTargetFromContinuation,
   rememberLoginContinuation,
   type LoginContinuationStorage,
 } from "./loginContinuation.ts";
@@ -65,12 +66,55 @@ test("one-time-code reauthentication intent survives a service switch without st
   });
 });
 
+test("the explicit remember-login choice survives a service switch as a boolean only", () => {
+  const serviceAddress = "https://new.example.invalid";
+
+  for (const remember of [true, false]) {
+    const storage = createStorage();
+
+    assert.equal(rememberLoginContinuation("Remote Assist", serviceAddress, "signin", () => storage, false, false, remember), true);
+    assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), {
+      view: "Remote Assist", serviceAddress, mode: "signin", remember,
+    });
+    assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), {
+      view: "Remote Assist", mode: "signin", remember,
+    });
+  }
+});
+
 test("legacy continuations without a mode default to sign-in", () => {
   const serviceAddress = "https://new.example.invalid";
   const storage = createStorage(JSON.stringify({ view: "My Devices", serviceAddress }));
 
   assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "My Devices", mode: "signin" });
   assert.equal(storage.values.has(continuationKey), false);
+});
+
+test("legacy or malformed remember values are omitted when consuming a continuation", () => {
+  const serviceAddress = "https://new.example.invalid";
+  for (const raw of [
+    JSON.stringify({ view: "My Devices", serviceAddress }),
+    JSON.stringify({ view: "My Devices", serviceAddress, remember: "yes" }),
+  ]) {
+    const storage = createStorage(raw);
+
+    assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "My Devices", mode: "signin" });
+  }
+});
+
+test("resumed login keeps an omitted remember choice unspecified", () => {
+  assert.deepEqual(loginTargetFromContinuation({ view: "Remote Assist", mode: "signin" }), {
+    view: "Remote Assist",
+  });
+});
+
+test("resumed login preserves an explicit remember choice", () => {
+  for (const remember of [true, false]) {
+    assert.deepEqual(loginTargetFromContinuation({ view: "Remote Assist", mode: "signin", remember }), {
+      view: "Remote Assist",
+      remember,
+    });
+  }
 });
 
 test("continuations with invalid modes are discarded", () => {

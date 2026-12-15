@@ -31,7 +31,7 @@ import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowF
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
 import { stopNativeSessionsForServerSwitch, switchServerAfterAuthClear } from "./serverSwitch";
 import { rememberServerAddress, verifyServerAddressWritable } from "./serverAddressStorage";
-import { clearLoginContinuation, consumeLoginContinuation, rememberLoginContinuation } from "./loginContinuation";
+import { clearLoginContinuation, consumeLoginContinuation, loginTargetFromContinuation, rememberLoginContinuation } from "./loginContinuation";
 import type { AuthMode, LoginContinuation } from "./loginContinuation";
 import { clearGuestServiceContinuation, consumeGuestServiceContinuationDetails, rememberGuestServiceContinuation } from "./guestServiceContinuation";
 import type { GuestServiceContinuationReason } from "./guestServiceContinuation";
@@ -189,7 +189,7 @@ export function App() {
   useEffect(() => {
     if (!authLoaded || !resumedLoginContinuation) return;
     setAuthMode(resumedLoginContinuation.mode);
-    setLoginTarget({ view: resumedLoginContinuation.view, remember: resumedLoginContinuation.remember === true, newAssistCode: resumedLoginContinuation.newAssistCode, oneTimeCodeReauthentication: resumedLoginContinuation.oneTimeCodeReauthentication });
+    setLoginTarget(loginTargetFromContinuation(resumedLoginContinuation));
     setResumedLoginContinuation(null);
   }, [authLoaded, resumedLoginContinuation]);
 

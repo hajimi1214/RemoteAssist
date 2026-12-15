@@ -76,6 +76,13 @@ function createHarness(failure: Error, joinCode: string | null = "00000000") {
   let reauthentications = 0;
   const props = {
     auth: { accessToken: "synthetic-invalid-access-token" },
+    signaling: {
+      connectDevice: () => harness.join(),
+      joinCodeSession: () => harness.join(),
+      wsURL: () => "wss://unused.invalid",
+      disconnect: async () => undefined,
+      iceServers: async () => [],
+    },
     controller: { id: "invalid-controller" },
     joinCode: joinCode ?? undefined,
     target: joinCode ? undefined : { id: "invalid-device", note: "", deviceName: "Test device" },
