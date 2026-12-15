@@ -54,9 +54,12 @@ export type StoredAuthPayloadResolution<T> =
 export function isCurrentCredentialRead(
   startedGeneration: number,
   currentGeneration: number,
-  cancelled: boolean
+  cancelled: boolean,
+  readAttempt?: number,
+  currentReadAttempt?: number
 ): boolean {
-  return !cancelled && startedGeneration === currentGeneration;
+  return !cancelled && startedGeneration === currentGeneration &&
+    (readAttempt === undefined || readAttempt === currentReadAttempt);
 }
 
 export function chooseStoredAuthPayload<T>(

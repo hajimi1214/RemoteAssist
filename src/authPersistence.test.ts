@@ -436,6 +436,8 @@ test("a native credential read rejection arriving after login cannot overwrite c
   assert.equal(isCurrentCredentialRead(0, 1, false), false);
   assert.equal(isCurrentCredentialRead(0, 0, true), false);
   assert.equal(isCurrentCredentialRead(0, 0, false), true);
+  assert.equal(isCurrentCredentialRead(0, 0, false, 1, 2), false);
+  assert.equal(isCurrentCredentialRead(0, 0, false, 2, 2), true);
 });
 
 test("starting a new credential operation clears the old issue and ignores a late failure", async () => {

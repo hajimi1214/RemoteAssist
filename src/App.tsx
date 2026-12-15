@@ -90,7 +90,7 @@ const LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE = "服务地址已切换，但�
 export function App() {
   const [signaling, setSignaling] = useState(() => new SignalingClient());
   const { address: currentServiceAddress, profile: serviceProfile } = readServiceAddress(signaling);
-  const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef] = useStoredAuth();
+  const [auth, setAuth, authLoaded, credentialRestoreError, credentialPersistenceIssue, retryCredentialPersistence, authRef, retryCredentialRestore, credentialRestoreRetrying] = useStoredAuth();
   const [serviceVersionResult, setServiceVersionResult] = useState<BoundServiceVersion | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ view: View; remember?: boolean; newAssistCode?: boolean; oneTimeCodeReauthentication?: boolean } | null>(null);
   const [pendingLoginContinuation, setPendingLoginContinuation] = useState<(LoginContinuation & { remember?: boolean; newAssistCode?: boolean; oneTimeCodeReauthentication?: boolean }) | null>(null);
@@ -851,7 +851,7 @@ export function App() {
           {signedIn && device && <span className="device-badge"><i />{device.deviceName}</span>}
         </div>
         {signedIn && serviceStatus === "Disconnected" && <div className="connection-banner" role="status"><span>{SERVICE_DISCONNECTED_BANNER_MESSAGE}</span><button className="secondary-action" onClick={()=>setRetry((v)=>v+1)}>重新连接服务</button><button className="secondary-action" onClick={()=>guard(()=>setServerOpen(true))}>检查服务地址</button></div>}
-        {!signedIn && credentialRestoreError && <StatusMessage error>{credentialRestoreError}</StatusMessage>}
+        {!signedIn && (credentialRestoreError || credentialRestoreRetrying) && <StatusMessage error>{credentialRestoreError ?? "正在重试读取本机保存的登录凭据…"}{credentialRestoreError && <button className="secondary-action" disabled={credentialRestoreRetrying} onClick={() => { void retryCredentialRestore(); }}>{credentialRestoreRetrying ? "正在读取…" : "重试读取凭据"}</button>}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
@@ -1404,17 +1404,21 @@ function useStoredAuth(): [
   string | null,
   string | null,
   () => Promise<boolean>,
-  AuthStateGuard<StoredAuth>
+  AuthStateGuard<StoredAuth>,
+  () => Promise<void>,
+  boolean
 ] {
   const [auth, setAuthState] = useState<StoredAuth | null>(null);
   const authRef = useRef(new AuthStateGuard<StoredAuth>(null)).current;
   const [loaded, setLoaded] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreRetrying, setRestoreRetrying] = useState(false);
   const [persistenceIssue, setPersistenceIssue] = useState<string | null>(null);
   const rememberRef = useRef(true);
   const generation = useRef(0);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
   const latestAction = useRef<CredentialPersistenceAction | null>(null);
+  const credentialReadAttempt = useRef(0);
 
   function enqueueAction(action: CredentialPersistenceAction, shouldRun: () => boolean = () => true, onSuccess: () => void = () => {}) {
     latestAction.current = action;
@@ -1446,49 +1450,64 @@ function useStoredAuth(): [
     );
   }
 
+  async function restoreStoredAuth(cancelled: () => boolean) {
+    const started = generation.current;
+    const attempt = ++credentialReadAttempt.current;
+    const isCurrent = () => isCurrentCredentialRead(started, generation.current, cancelled(), attempt, credentialReadAttempt.current);
+    setRestoreError(null);
+    try {
+      const raw = await invoke<string | null>("read_stored_auth");
+      if (!isCurrent()) return;
+      let resolution: ReturnType<typeof chooseStoredAuthPayload<StoredAuth>>;
+      try {
+        resolution = chooseStoredAuthPayload<StoredAuth>(raw, () => localStorage.getItem("remoteassist.auth"));
+      } catch {
+        setRestoreError("无法读取此设备上旧版保存的登录状态。请检查本机存储，或主动重新登录。");
+        return;
+      }
+
+      if (resolution.kind === "none") return;
+      if (resolution.kind === "invalid") {
+        if (resolution.warn) {
+          setRestoreError(resolution.source === "native"
+            ? "无法恢复此设备上保存的登录状态。请主动重新登录。"
+            : "此设备上旧版保存的登录状态无效。请主动重新登录。");
+        }
+        const action: CredentialPersistenceAction = { kind: "remove-legacy" };
+        const pending = enqueueAction(action, isCurrent);
+        await settleAction(action, () => pending, isCurrent);
+        return;
+      }
+
+      if (authRef.current !== null) return;
+      rememberRef.current = true;
+      authRef.commit(authRef.begin(resolution.auth), resolution.auth);
+      setAuthState(resolution.auth);
+      const action: CredentialPersistenceAction = resolution.source === "legacy"
+        ? { kind: "migrate", authState: JSON.stringify(resolution.auth) }
+        : { kind: "remove-legacy" };
+      const pending = enqueueAction(action, isCurrent);
+      await settleAction(action, () => pending, isCurrent);
+    } catch {
+      if (isCurrent()) setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
+    } finally {
+      if (!cancelled() && attempt === credentialReadAttempt.current) {
+        setLoaded(true);
+        setRestoreRetrying(false);
+      }
+    }
+  }
+
+  async function retryCredentialRestore() {
+    if (!secureCredentialStorage || authRef.current !== null || restoreRetrying || !restoreError) return;
+    setRestoreRetrying(true);
+    await restoreStoredAuth(() => false);
+  }
+
   useEffect(() => {
     if (!secureCredentialStorage) { setLoaded(true); return; }
     let cancelled = false;
-    const started = generation.current;
-    void invoke<string | null>("read_stored_auth")
-      .then(async raw => {
-        if (!isCurrentCredentialRead(started, generation.current, cancelled)) return;
-        let resolution: ReturnType<typeof chooseStoredAuthPayload<StoredAuth>>;
-        try {
-          resolution = chooseStoredAuthPayload<StoredAuth>(raw, () => localStorage.getItem("remoteassist.auth"));
-        } catch {
-          setRestoreError("无法读取此设备上旧版保存的登录状态。请检查本机存储，或主动重新登录。");
-          return;
-        }
-
-        if (resolution.kind === "none") return;
-        if (resolution.kind === "invalid") {
-          if (resolution.warn) {
-            setRestoreError(resolution.source === "native"
-              ? "无法恢复此设备上保存的登录状态。请主动重新登录。"
-              : "此设备上旧版保存的登录状态无效。请主动重新登录。");
-          }
-          const action: CredentialPersistenceAction = { kind: "remove-legacy" };
-          const pending = enqueueAction(action, () => !cancelled && generation.current === started);
-          await settleAction(action, () => pending, () => !cancelled && generation.current === started);
-          return;
-        }
-
-        rememberRef.current = true;
-        authRef.commit(authRef.begin(resolution.auth), resolution.auth);
-        setAuthState(resolution.auth);
-        const action: CredentialPersistenceAction = resolution.source === "legacy"
-          ? { kind: "migrate", authState: JSON.stringify(resolution.auth) }
-          : { kind: "remove-legacy" };
-        const pending = enqueueAction(action, () => !cancelled && generation.current === started);
-        await settleAction(action, () => pending, () => !cancelled && generation.current === started);
-      })
-      .catch(() => {
-        if (isCurrentCredentialRead(started, generation.current, cancelled)) {
-          setRestoreError("无法恢复此设备上保存的登录状态。请检查 Windows 凭据管理器，或主动重新登录。");
-        }
-      })
-      .finally(() => { if (!cancelled) setLoaded(true); });
+    void restoreStoredAuth(() => cancelled);
     return () => { cancelled = true; };
   }, []);
   async function setAuth(next: StoredAuth | null, remember?: boolean, requirePersistedStorageSuccess = false) {
@@ -1539,7 +1558,7 @@ function useStoredAuth(): [
       () => generation.current === request
     );
   }
-  return [auth, setAuth, loaded, restoreError, persistenceIssue, retryCredentialPersistence, authRef];
+  return [auth, setAuth, loaded, restoreError, persistenceIssue, retryCredentialPersistence, authRef, retryCredentialRestore, restoreRetrying];
 }
 
 async function localDeviceInfo() {
