@@ -52,7 +52,7 @@ The original implementation checkpoint was `3beff73`. The first aggregate test r
 
 ## Verification record
 
-Automated and real-device evidence are separate. The earlier focused/full-suite counts below are from 2026-12-15 before the test-harness repair; a later focused rerun covers the repaired harness and remember-choice mapping. The source/test changes are committed and pushed in `51ba4dc`; the separate `src/mobile.css` cleanup remains uncommitted and was not included in that commit.
+Automated and real-device evidence are separate. The earlier focused/full-suite counts below are from 2026-12-15 before the test-harness repair; later focused reruns cover the repaired harness and remember-choice mapping. The source/test changes are committed and pushed in `51ba4dc` and `c431f67`; the separate `src/mobile.css` cleanup remains uncommitted and was not included in those commits.
 
 | Check | Result | Evidence to add |
 |---|---|---|
@@ -69,4 +69,4 @@ Automated and real-device evidence are separate. The earlier focused/full-suite 
 
 ## G1 status
 
-This increment documents a manual, user-authorized recovery loop and adds test-harness/default-preservation fixes. The focused regression set passes 39/39 and the production build passes; the full frontend suite has not been rerun after the focused repair. Source/test changes are committed and pushed in `51ba4dc`; the unrelated stylesheet cleanup remains uncommitted. G1 remains **IN PROGRESS**. Two-Windows LAN/TLS/WSS acceptance, browser observation, and packaged WebView evidence remain **NOT VERIFIED**.
+This increment documents a manual, user-authorized recovery loop and adds test-harness/default-preservation fixes. The focused regression set passes 39/39, the five-file recovery repair set passes 38/38, and the production build passes; the full frontend suite has not been rerun after the targeted repairs. Source/test changes are committed and pushed in `51ba4dc` and `c431f67`; the unrelated stylesheet cleanup remains uncommitted. G1 remains **IN PROGRESS**. Two-Windows LAN/TLS/WSS acceptance, browser observation, and packaged WebView evidence remain **NOT VERIFIED**.
