@@ -389,6 +389,14 @@ That path transmits credentials and tokens without transport encryption. Do not 
 5. Repeat the same mouse, keyboard, text, stop and release checks as Flow A.
 6. Try an invalid, expired, and already-used code. Each must fail closed and leave capture/input inactive.
 
+### Flow B recovery and invite-entry checks
+
+Run these checks on two Windows PCs. On each PC, manually confirm the configured service address; do not change it as part of recovery. Paste a supported-format invite on the controller and confirm it only fills the invite fields: it must not connect automatically. If the invite's service does not match, confirm the UI only offers a Settings entry and does not change the address.
+
+Click **Connect** manually once and confirm that this explicit action initiates one connection attempt. Allow the client's normal access-token refresh and protected-request replay to finish; only if the final response is still HTTP 401 should the helper use the visible **退出并重新登录** action. This is not a retry after the host accepted and consumed the code. Confirm successful sign-in returns to **Remote Assist** with the previous code discarded; have the host generate a new code, then manually enter and submit it on the controller. If re-login is cancelled, confirm the old code is not retried; continue only through a visible manual sign-in action and a newly generated, manually entered code.
+
+Do not alter tokens, credentials, system time, service addresses, or server data to produce a 401, and do not reuse expired or consumed codes. Mark each check **PASS**, **FAIL**, or **NOT VERIFIED**, identifying whether evidence is manual-only or from physical two-PC testing. Do not record invite codes, account details, screen contents, or other secrets. Run the 401 recovery branch only when a 401 occurs naturally; otherwise mark it **NOT VERIFIED**. An unobserved 401 branch does not block the other checks.
+
 ## Measurements
 
 For each flow, record client/host model and GPU, Windows version, app build, display resolution/refresh, selected route, and the following:
