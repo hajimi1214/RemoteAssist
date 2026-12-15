@@ -52,6 +52,19 @@ test("new assist-code login intent is preserved without storing a code", () => {
   assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), { view: "Remote Assist", mode: "signin", newAssistCode: true });
 });
 
+test("one-time-code reauthentication intent survives a service switch without storing a code", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://new.example.invalid";
+
+  assert.equal(rememberLoginContinuation("Remote Assist", serviceAddress, "signin", () => storage, true, true), true);
+  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), {
+    view: "Remote Assist", serviceAddress, mode: "signin", newAssistCode: true, oneTimeCodeReauthentication: true,
+  });
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), {
+    view: "Remote Assist", mode: "signin", newAssistCode: true, oneTimeCodeReauthentication: true,
+  });
+});
+
 test("legacy continuations without a mode default to sign-in", () => {
   const serviceAddress = "https://new.example.invalid";
   const storage = createStorage(JSON.stringify({ view: "My Devices", serviceAddress }));

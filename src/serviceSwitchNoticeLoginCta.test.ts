@@ -42,6 +42,30 @@ const server = await createServer({
       assert.ok(noticeConstant, "the app defines the one-time-code service-check notice");
       const guestSettingsNoticeConstant = source.match(/const GUEST_SERVICE_SWITCH_NOTICE = ("(?:[^"\\]|\\.)*");/);
       assert.ok(guestSettingsNoticeConstant, "the app defines the guest service-settings notice");
+      const continuationFailureNoticeConstant = source.match(/const LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE = ("(?:[^"\\]|\\.)*");/);
+      const reauthCancelledNoticeConstant = source.match(/const ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE = ("(?:[^"\\]|\\.)*");/);
+      assert.ok(reauthCancelledNoticeConstant, "the app defines the one-time-code reauthentication cancellation notice");
+      assert.ok(continuationFailureNoticeConstant, "the app defines the login-continuation storage failure notice");
+      const changeServerStart = source.indexOf("async function changeServer(");
+      const continuationSaveStart = source.indexOf("let continuationSaveFailed = false;", changeServerStart);
+      const reloadStart = source.indexOf("window.location.reload();", continuationSaveStart);
+      assert.ok(changeServerStart >= 0 && continuationSaveStart > changeServerStart && reloadStart > continuationSaveStart, "the server-switch continuation save is ordered before reload");
+      const continuationSaveBlock = source.slice(continuationSaveStart, reloadStart);
+      assert.match(continuationSaveBlock, /if \(continuationSaveFailed\)/, "a failed login continuation save has an explicit recovery branch");
+      const failureConditionStart = continuationSaveBlock.indexOf("if (continuationSaveFailed)");
+      const failureOpenBrace = continuationSaveBlock.indexOf("{", failureConditionStart);
+      const failureBranch = continuationSaveBlock.slice(failureConditionStart, failureOpenBrace) + extractBalancedBlock(continuationSaveBlock, failureOpenBrace);
+      assert.match(failureBranch, /setSignaling\(new SignalingClient\(url\)\)/, "the selected service remains active when continuation storage prevents reload");
+      assert.match(failureBranch, /setRestoreLoginAfterServerClose\(true\)/, "the failed switch preserves the original login route for the recovery action");
+      assert.match(failureBranch, /setServerOpen\(false\)/, "the failure prompt becomes reachable without asking the user to dismiss service settings");
+      assert.match(failureBranch, /return;/, "the failed switch stops before the reload path without turning recovery into a save error");
+
+      const openLoginSettingsStart = source.indexOf("function openServiceSettingsFromLoginError(");
+      const openLoginSettingsOpenBrace = source.indexOf("{", openLoginSettingsStart);
+      const openLoginSettingsBody = extractBalancedBlock(source, openLoginSettingsOpenBrace).slice(1, -1);
+      const closeSettingsStart = source.indexOf("function closeServerSettings()");
+      const closeSettingsOpenBrace = source.indexOf("{", closeSettingsStart);
+      const closeSettingsBody = extractBalancedBlock(source, closeSettingsOpenBrace).slice(1, -1);
       const noticeStart = source.indexOf("{notice && <div className=\"notice-banner\"");
       assert.ok(noticeStart >= 0, "the app renders its actual notice banner");
       const noticeEndMarker = "</div>}";
@@ -78,6 +102,19 @@ const server = await createServer({
         export const serviceCheckNotice = ONE_TIME_CODE_SERVICE_CHECK_NOTICE;
         const GUEST_SERVICE_SWITCH_NOTICE = ${guestSettingsNoticeConstant[1]};
         export const guestSettingsNotice = GUEST_SERVICE_SWITCH_NOTICE;
+        const LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE = ${continuationFailureNoticeConstant[1]};
+        export const loginContinuationStorageFailureNotice = LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE;
+        const ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE = ${reauthCancelledNoticeConstant[1]};
+        export function openLoginSettingsFromError({ loginTarget, authMode, draft, remember, setPendingAuthDialogDraft, setPendingLoginContinuation, setRestoreLoginAfterServerClose, setLoginTarget, setLoginError, setServerOpen }) {
+          ${openLoginSettingsBody}
+        }
+        export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch }) {
+          ${closeSettingsBody}
+        }
+        export function applyContinuationStorageFailure({ url, SignalingClient, setSignaling, setNotice, setServiceSwitchLoginPrompt, setRestoreLoginAfterServerClose, setServerOpen }) {
+          const continuationSaveFailed = true;
+          return (() => { ${failureBranch} return "reload"; })();
+        }
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
           ${continuationCondition}
         }
@@ -89,7 +126,7 @@ const server = await createServer({
           ${switchReasonDeclaration}
           return guestContinuationReason;
         }
-        export function renderNotice({ notice, serviceSwitchLoginPrompt, authLoaded = true, requestLogin, setNotice, setServiceSwitchLoginPrompt }) {
+        export function renderNotice({ notice, serviceSwitchLoginPrompt, authLoaded = true, requestLogin, closeServerSettings = () => {}, setNotice = () => {}, setServiceSwitchLoginPrompt = () => {} }) {
           return ${noticeExpression};
         }
         export const authSuccessClearsPrompt = ${/setServiceSwitchLoginPrompt\(false\)/.test(handleAuthBody)};
@@ -99,14 +136,18 @@ const server = await createServer({
 });
 after(async () => { await server.close(); });
 
-const { applyGuestContinuation, authSuccessClearsPrompt, openSignedInAssistServiceSettings, resolveGuestContinuationReason, renderNotice, serviceCheckNotice, guestSettingsNotice } = await server.ssrLoadModule("/src/App.tsx") as {
+const { applyGuestContinuation, authSuccessClearsPrompt, openLoginSettingsFromError, closeSettingsAndRestoreLogin, applyContinuationStorageFailure, openSignedInAssistServiceSettings, resolveGuestContinuationReason, renderNotice, serviceCheckNotice, guestSettingsNotice, loginContinuationStorageFailureNotice } = await server.ssrLoadModule("/src/App.tsx") as {
   applyGuestContinuation: (continuation: { view?: string; reason: string | null }, setNotice: (notice: string) => void, setPrompt: (show: boolean) => void) => void;
   authSuccessClearsPrompt: boolean;
+  openLoginSettingsFromError: (input: Record<string, any>) => void;
+  closeSettingsAndRestoreLogin: (input: Record<string, any>) => void;
+  applyContinuationStorageFailure: (input: Record<string, any>) => unknown;
   openSignedInAssistServiceSettings: (pendingReason: { current: string | null }, setServerOpen: (open: boolean) => void) => void;
   resolveGuestContinuationReason: (previousServiceAddress: string, url: string, pendingReason: string | null) => string | null;
   renderNotice: (props: Record<string, unknown>) => ElementNode | false | "";
   serviceCheckNotice: string;
   guestSettingsNotice: string;
+  loginContinuationStorageFailureNotice: string;
 };
 
 function elements(node: unknown): ElementNode[] {
@@ -247,6 +288,18 @@ test("guest service-switch login action does not connect or submit a code", () =
   assert.equal(codeSubmissions, 0);
 });
 
+test("failed login-continuation storage keeps a fixed manual recovery action", () => {
+  let settingsOpened = 0;
+  const tree = renderNotice({
+    notice: loginContinuationStorageFailureNotice,
+    serviceSwitchLoginPrompt: true,
+    closeServerSettings: () => { settingsOpened++; },
+  });
+  const continueLogin = button(tree, "继续登录");
+  assert.ok(continueLogin, "the failed continuation notice exposes a fixed recovery action");
+  continueLogin.props.onClick();
+  assert.equal(settingsOpened, 1, "the recovery action reopens service settings for manual recovery");
+});
 test("service-switch login stays unavailable while local authentication is restoring", () => {
   const calls: string[] = [];
   const tree = renderNotice({

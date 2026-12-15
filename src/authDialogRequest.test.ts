@@ -232,12 +232,15 @@ test("the request cannot be cancelled after credential persistence starts", asyn
   const harness = createHarness();
   submit(harness.enterCredentials());
   const request = harness.requests[0]!;
-  const staleCancel = findCancelButton(harness.render())!;
+  const pending = harness.render();
+  assert.equal(pending.props.closeDisabled, true, "dialog close should be disabled while credentials are submitted");
+  const staleCancel = findCancelButton(pending)!;
   request.response.resolve(authResult("invalid-current-refresh"));
   await harness.authStarted.promise;
 
   const persisting = harness.render();
   assert.equal(findForm(persisting).props["aria-busy"], true);
+  assert.equal(persisting.props.closeDisabled, true, "dialog close should stay disabled while credentials are saved");
   assert.equal(findCancelButton(persisting), undefined);
   assert.ok(elements(persisting).some(element => textContent(element.props.children).includes("正在保存登录")));
   staleCancel.props.onClick();

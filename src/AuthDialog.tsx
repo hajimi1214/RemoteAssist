@@ -100,7 +100,7 @@ export function AuthDialog({ mode, error, onError, onMode, onAuth, signaling, on
   }
   function changeMode() { onError(""); setShowServiceSettings(false); setFieldErrors({}); setRegisterStep(0); setShowPassword(false); setFocusField(mode === "signin" ? "username" : "login"); setForm({...form,password:"",confirm:""}); onMode(mode === "signin" ? "register" : "signin"); }
   const passwordStep = mode === "signin" || registerStep === 1;
-  return <ModalFrame title={mode === "signin" ? "欢迎回来" : registerStep === 0 ? "创建你的账号" : "设置独立密码"} onClose={dismiss} className="login-dialog" closeLabel="关闭登录弹窗">
+  return <ModalFrame title={mode === "signin" ? "欢迎回来" : registerStep === 0 ? "创建你的账号" : "设置独立密码"} onClose={dismiss} className="login-dialog" closeLabel="关闭登录弹窗" closeDisabled={busy}>
     <div className="login-emblem"><BrandMark/><span>RemoteAssist</span></div>
     <div className="login-heading"><span className="eyebrow">{mode === "signin" ? "连接，从这里开始" : `第 ${registerStep + 1} 步，共 2 步 · 所有字段均需填写`}</span><h2 id="login-title">{mode === "signin" ? "欢迎回来" : registerStep === 0 ? "创建你的账号" : "设置独立密码"}</h2><p>{purpose}</p></div>
     <div className="auth-panel">
