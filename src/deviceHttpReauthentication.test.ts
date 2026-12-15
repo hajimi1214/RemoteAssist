@@ -18,11 +18,13 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
-  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, transportFailure } from "./ux.ts";
+  import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
-  import { beginFirstFrameTiming, bindFirstFrameTiming } from "./firstFrameTiming.ts";
+  import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+  import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
+  import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
-  import { canOfferDeviceReauthentication } from "./connectionReauthentication.ts";
+  import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
   import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery.ts";
   const current = () => globalThis[Symbol.for("remoteassist.deviceHttpReauthentication.test")].current;
   const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(), wsURL: () => "wss://unused.invalid",
@@ -33,7 +35,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
-  const window = { clearTimeout() {}, setTimeout: () => 1 };
+  const window = { clearTimeout() {}, setTimeout: () => 1, addEventListener() {}, removeEventListener() {} };
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({
@@ -104,7 +107,7 @@ function createHarness(failure: Error, oneTimeCodeSession = false) {
     render() { cursor = 0; bridge.current = harness; return ControlComputer(harness.props); },
     async mount() {
       this.render();
-      effects[0]!();
+      effects.forEach(effect => effect());
       await new Promise(resolve => setTimeout(resolve, 10));
       return this.render();
     },
@@ -153,11 +156,15 @@ test("same-account HTTP 401 offers explicit reauthentication and failed credenti
   assert.deepEqual(harness.calls, ["connect"]);
 });
 
-test("one-time-code HTTP 401 does not offer device reauthentication", async () => {
+test("one-time-code HTTP 401 offers reauthentication without retrying the used code", async () => {
   const harness = createHarness(new SignalingHttpError(401, "synthetic unauthorized"), true);
   const tree = await harness.mount();
 
-  assert.equal(reauthenticateButton(tree), undefined);
+  const action = reauthenticateButton(tree);
+  assert.ok(action, "one-time-code HTTP 401 should show the explicit re-login action");
+  action.props.onClick();
+  await settle();
+  assert.equal(harness.reauthenticationCalls, 1);
   assert.deepEqual(harness.calls, ["connect"]);
 });
 
