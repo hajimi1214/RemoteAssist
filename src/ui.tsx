@@ -10,6 +10,7 @@ import type { VideoPreference } from "./connectionQuality";
 import { appendTrend, connectionHealth, trendSegments } from "./connectionHealth";
 import type { TrendPoint } from "./connectionHealth";
 import { RelativeMouseAccumulator, shouldForwardRemoteKey } from "./gameInput";
+import { LatestFrame } from "./pointerMoveFrame.ts";
 import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
@@ -187,6 +188,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const [gameMouseNotice,setGameMouseNotice]=useState("");
   const [gameSensitivity,setGameSensitivity]=useState(()=>{const v=Number(readPreference("remoteassist.gameSensitivity"));return Number.isFinite(v)&&v>=.25&&v<=4?v:1;});
   const gameMouse = useRef(new RelativeMouseAccumulator());
+  const pointerMoves=useRef<LatestFrame<{clientX:number;clientY:number;button:number;sessionKey?:string}>|null>(null);
   const readinessRef=useRef<ReturnType<typeof createVideoReadiness>|null>(null);
   const stopFrameWatcherRef=useRef<(() => void)|undefined>(undefined);
   const [touchMode,setTouchMode]=useState<TouchMode>("direct");
@@ -196,7 +198,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const [backgroundPaused, setBackgroundPaused] = useState(false);
   const helpId = useId();
   const onFrameReadyRef=useRef(onFrameReady);onFrameReadyRef.current=onFrameReady;
-  const releaseRef = useRef(onRelease); releaseRef.current = ()=>{gameMouse.current.reset();onRelease();};
+  const releaseRef = useRef(onRelease); releaseRef.current = ()=>{pointerMoves.current?.discard();gameMouse.current.reset();onRelease();};
   const wheelRef = useRef(onWheel); wheelRef.current = onWheel;
   const currentReadiness=frameReadiness.connected&&frameReadiness.sessionKey===sessionKey;
   const frameReady=currentReadiness&&frameReadiness.state==="ready";
@@ -206,6 +208,13 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const controlEnabled=inputEnabled&&hasVideo;
   const inputActive=controlEnabled&&!toolsOpen;
   const inputRef = useRef(false); inputRef.current = inputActive;
+  const pointerHandler=useRef(onPointer); pointerHandler.current=onPointer;
+  const pointerSessionKey=useRef(sessionKey); pointerSessionKey.current=sessionKey;
+  if(!pointerMoves.current)pointerMoves.current=new LatestFrame(({clientX,clientY,button,sessionKey:queuedSessionKey})=>{
+    if(inputRef.current&&pointerSessionKey.current===queuedSessionKey)pointerHandler.current("mouse_move",{clientX,clientY,button} as PointerEvent<HTMLVideoElement>);
+  });
+  useLayoutEffect(()=>{pointerMoves.current?.discard();},[sessionKey,inputActive]);
+  useEffect(()=>()=>pointerMoves.current?.discard(),[]);
   const live = useRef({connected,manualPaused,source,frameReady}); live.current={connected,manualPaused,source,frameReady};
   const immersive = fullscreen || expanded;
   useEffect(()=>{gameMouse.current.reset();},[gameSensitivity,inputEnabled,gamePointerLocked,connected,toolsOpen]);
@@ -274,7 +283,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
 
   useEffect(() => {
     const video=videoRef.current;
-    const wheel=(event:WheelEvent)=>{if(inputRef.current){event.preventDefault();wheelRef.current(event);}};
+    const wheel=(event:WheelEvent)=>{if(inputRef.current){event.preventDefault();pointerMoves.current?.flush();wheelRef.current(event);}};
     video?.addEventListener("wheel",wheel,{passive:false});
     return()=>video?.removeEventListener("wheel",wheel);
   },[videoRef]);
@@ -378,7 +387,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     const escape=(event:globalThis.KeyboardEvent)=>{if(event.key!=="Escape"||!live.current.connected)return;if(document.pointerLockElement===videoRef.current){event.preventDefault();event.stopPropagation();document.exitPointerLock();return;}event.preventDefault();event.stopPropagation();releaseRef.current();setInputEnabled(false);setManualPaused(true);setExpanded(false);setTool("input");setToolsOpen(true);toolToggle.current?.focus({preventScroll:true});onExitFullscreen?.();if(document.fullscreenElement===surface.current)void document.exitFullscreen().catch(()=>{});};
     document.addEventListener("keydown",escape,true);return()=>document.removeEventListener("keydown",escape,true);
   },[]);
-  function key(type:"key_down"|"key_up",event:KeyboardEvent<HTMLVideoElement>){if(event.key!=="Escape"&&inputActive){if(!shouldForwardRemoteKey(type,event.repeat,gamePointerLocked)){event.preventDefault();return;}onKey(type,event);}}
+  function key(type:"key_down"|"key_up",event:KeyboardEvent<HTMLVideoElement>){if(event.key!=="Escape"&&inputActive){if(!shouldForwardRemoteKey(type,event.repeat,gamePointerLocked)){event.preventDefault();return;}pointerMoves.current?.flush();onKey(type,event);}}
   function gameButton(type:"mouse_down"|"mouse_up",event:PointerEvent<HTMLVideoElement>){gameMouse.current.reset();onGameMouse({type,payload:{button:event.button,relative:true}});}
   function selectToolWithKey(event:KeyboardEvent<HTMLButtonElement>,index:number){
     const count=screenTools.length;
@@ -411,9 +420,9 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
       <div className="video-space" style={hasVideo?{width:mode==="fill"?size.width:Math.max(size.width,layout.width),height:mode==="fill"?size.height:Math.max(size.height,layout.height)}:undefined}>
         <video ref={videoRef} autoPlay playsInline tabIndex={hasVideo&&!toolsOpen?0:-1} aria-label="远程桌面画面" aria-describedby={helpId}
           style={hasVideo?{width:layout.width,height:layout.height}:{width:"100%",height:"100%"}}
-          onPointerMove={event=>{if(inputActive&&gamePointerLocked){const sample=gameMouse.current.sample(event.movementX,event.movementY,gameSensitivity);if(sample)onGameMouse(sample);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_move",event);}}
-          onPointerDown={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_down",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_down",event);}}
-          onPointerUp={event=>{if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
+          onPointerMove={event=>{if(inputActive&&gamePointerLocked){pointerMoves.current?.discard();const sample=gameMouse.current.sample(event.movementX,event.movementY,gameSensitivity);if(sample)onGameMouse(sample);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen"){pointerMoves.current?.push({clientX:event.clientX,clientY:event.clientY,button:event.button,sessionKey});}}}
+          onPointerDown={event=>{pointerMoves.current?.discard();if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_down",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_down",event);}}
+          onPointerUp={event=>{pointerMoves.current?.discard();if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
           onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputActive)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
       </div>
       {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{firstFrameActions.retryPlayback&&<div className="screen-actions" style={{pointerEvents:"auto"}}><button type="button" className="secondary-action" onClick={retryVideoPlayback}>重试播放</button>{firstFrameActions.disconnect&&<button type="button" className="secondary-action" onClick={()=>disconnectAfterReleasingInput(onRelease,onDisconnect)}>断开并返回</button>}</div>}</div>}

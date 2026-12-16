@@ -1,0 +1,56 @@
+type FrameScheduler = (callback: () => void) => number;
+
+export class LatestFrame<T> {
+  private pending: { value: T } | undefined;
+  private frameId: number | undefined;
+  private generation = 0;
+  private closed = false;
+
+  constructor(
+    private readonly send: (value: T) => void,
+    private readonly schedule: FrameScheduler = callback => window.requestAnimationFrame(callback),
+    private readonly cancel: (frameId: number) => void = frameId => window.cancelAnimationFrame(frameId)
+  ) {}
+
+  push(value: T): void {
+    if (this.closed) return;
+    this.pending = { value };
+    if (this.frameId !== undefined) return;
+
+    const generation = ++this.generation;
+    this.frameId = this.schedule(() => {
+      if (this.closed || generation !== this.generation) return;
+      this.frameId = undefined;
+      this.deliver();
+    });
+  }
+
+  flush(): void {
+    if (this.closed) return;
+    this.cancelScheduledFrame();
+    this.deliver();
+  }
+
+  discard(): void {
+    this.cancelScheduledFrame();
+    this.pending = undefined;
+  }
+
+  close(): void {
+    this.discard();
+    this.closed = true;
+  }
+
+  private deliver(): void {
+    const pending = this.pending;
+    this.pending = undefined;
+    if (pending) this.send(pending.value);
+  }
+
+  private cancelScheduledFrame(): void {
+    this.generation++;
+    if (this.frameId === undefined) return;
+    this.cancel(this.frameId);
+    this.frameId = undefined;
+  }
+}
