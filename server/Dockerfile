@@ -1,4 +1,4 @@
-FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM golang:1.26.12-alpine@sha256:426fae1bef2c468880e78a07e6d4ebf66488d516850a135b8fa2e8abdf45f3dd AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party/libpq/ ./third_party/libpq/

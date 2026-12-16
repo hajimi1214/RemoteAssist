@@ -17,7 +17,7 @@ The staged roadmap and acceptance boundaries are in [`PLANS.md`](PLANS.md). G0 w
 
 ## Development setup
 
-Supported development versions are Node.js 24, Go 1.26.11, and stable Rust for Windows.
+Supported development versions are Node.js 24, Go 1.26.12, and stable Rust for Windows.
 
 ```powershell
 npm ci

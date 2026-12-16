@@ -145,7 +145,7 @@ for (const line of goModules.trim().split(/\r?\n/)) {
 if (!foundPatchedPQ) throw new Error("The reviewed local lib/pq replacement was not inventoried.");
 
 const containerImageMetadata = new Map([
-  ["golang:1.26.11-alpine", { scope: "build stage", use: "Go build toolchain and Alpine userland" }],
+  ["golang:1.26.12-alpine", { scope: "build stage", use: "Go build toolchain and Alpine userland" }],
   ["alpine:3.22", { scope: "runtime stage", use: "Minimal runtime plus ca-certificates and wget packages" }],
   ["postgres:16-alpine", { scope: "runtime service", use: "PostgreSQL database and Alpine packages" }],
   ["coturn/coturn:4.6.3", { scope: "runtime service", use: "TURN relay daemon and its image packages" }],
@@ -154,6 +154,10 @@ const containerImageMetadata = new Map([
 
 const containerImageRows = [];
 const discoveredContainerImages = new Set();
+const sbomImageTags = new Set(readFileSync(resolve(repositoryRoot, "docs/container-image-sbom/summary.csv"), "utf8")
+  .split(/\r?\n/)
+  .map(line => /^"([^\"]+)"/.exec(line)?.[1]?.replace(/^library\//, ""))
+  .filter(Boolean));
 const imageReferences = [
   {
     path: resolve(repositoryRoot, "server/Dockerfile"),
@@ -188,7 +192,7 @@ for (const source of imageReferences) {
       containerImageRows,
       "container image",
       tag,
-      `${digest} (multi-platform OCI index; linux/amd64 SBOM child manifest is in docs/container-image-sbom/summary.csv)`,
+      `${digest} (multi-platform OCI index; linux/amd64 SBOM ${sbomImageTags.has(tag) ? "child manifest is in docs/container-image-sbom/summary.csv" : "refresh pending"})`,
       metadata.scope,
       "MIXED",
       metadata.use,

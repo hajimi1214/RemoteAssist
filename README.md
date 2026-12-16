@@ -97,7 +97,7 @@ The seed bootstrap is accepted only for a numeric loopback listener with in-memo
 
 ### Build the Windows client
 
-There is no published installer yet. A Windows x64 development build requires Node.js 24, Go 1.26.11 and the stable Rust MSVC toolchain. Point it at an HTTPS signaling service you control:
+There is no published installer yet. A Windows x64 development build requires Node.js 24, Go 1.26.12 and the stable Rust MSVC toolchain. Point it at an HTTPS signaling service you control:
 
 ```powershell
 .\scripts\package-windows.ps1 -SignalingUrl https://remoteassist.example.com

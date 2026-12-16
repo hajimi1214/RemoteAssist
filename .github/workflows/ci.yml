@@ -34,7 +34,7 @@ jobs:
           node-version: 24
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
           cache-dependency-path: server/go.sum
       - name: Verify local pq source and run its hermetic cancellation race tests
@@ -55,7 +55,7 @@ jobs:
           node-version: 24
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: server/go.sum
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-27
       - run: npm run licenses:check
@@ -262,7 +262,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
           cache-dependency-path: server/go.sum
       - run: docker compose version

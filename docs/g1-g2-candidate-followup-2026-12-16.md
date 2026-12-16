@@ -1,6 +1,6 @@
-# G1 deployment and pre-stage capture candidates — 2026-12-16
+# G1 deployment and G2 engineering candidates — 2026-12-16
 
-Status: **G1 remains IN PROGRESS. Formal G2 remains NOT STARTED.** The commits below are implementation and automated-test candidates, not production deployment, physical-device acceptance, or measured performance evidence.
+Status: **G1 remains IN PROGRESS. G2 substantive engineering is ACTIVE; physical-endpoint performance acceptance is NOT VERIFIED.** The commits below are implementation and automated-test candidates, not production deployment, physical-device acceptance, measured performance, or a measured speedup.
 
 ## Published commit groups
 
@@ -14,14 +14,15 @@ These commits are present on `codex/g1-lan-self-hosting-continuation`. This repo
 
 - The `NoEnumerate` deployment-parameter compatibility fix passed the reported checks in PowerShell 7.7 and Windows PowerShell 5.1. The baseline `ca08b96` passed the reported PowerShell 7.7 check but failed in Windows PowerShell 5.1 at `ConvertFrom-Json`; this is compatibility evidence, not a full deployment pass.
 - GitHub Actions run `49734697887` for `ca08b96` failed `server: go test -race ./...`, `deployment-validation: test-deploy-config.ps1`, and `compose: verify existing PostgreSQL volume role upgrade`. That run predates `71dfe11`; a new Actions result for the candidate commits is **NOT VERIFIED**. The exact failed job logs were unavailable in the supplied handoff.
+- The Go standard-library advisory [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) affects Go versions before 1.26.12. The Go toolchain pins now align at 1.26.12 across the server module, Docker build image, CI, and nested cancellation runner. `npm run licenses:check` passes for the regenerated 557-entry inventory. The image SBOM remains the historical 1.26.11 scan; a refreshed scan/review, server build and fresh CI result are **NOT VERIFIED**.
 - The Compose fixture now revokes connections before dropping the old role. Real Docker/Compose execution and PostgreSQL existing-volume upgrade remain **NOT VERIFIED** because Docker was unavailable.
 - The WebSocket lifecycle fixture waits for `peer_ready`. The Go race test remains **NOT VERIFIED** because CGO was disabled and no compiler was available; a prior focused non-race test passed. No production database was used.
 
-## Capture and pointer candidate evidence
+## G2 engineering evidence
 
 - The native BGRA8 copy-span change has prior reported evidence of 42 Rust tests passing and review approval. No physical capture/performance smoke was run, so throughput or latency improvement is **NOT VERIFIED**.
 - Pointer moves retain the latest animation-frame sample, snapshot primitive coordinates, flush before key/wheel/button transitions, and discard queued work on release or session end. The reported focused tests pass 3/3 and the production build passes. No physical-endpoint latency benchmark was run.
-- These are pre-stage G2 candidates only. The staged roadmap still requires G1 acceptance before formal G2 work; repeatable physical-endpoint capture-to-display and input latency measurements remain outstanding.
+- The capture-copy and pointer changes are G2 engineering work that can proceed alongside G1 fixes. Repeatable physical-endpoint capture-to-display and input-latency measurements remain **NOT VERIFIED**; these implementation and test results establish neither G2 acceptance nor a measured speedup.
 
 ## Acceptance boundaries
 

@@ -1,6 +1,6 @@
 # Container Image SBOM Snapshot
 
-This directory records SPDX 2.3 JSON software bills of materials for the five Linux/amd64 image references used in `deploy/docker-compose.yml` and `server/Dockerfile`. The snapshot was scanned on 2026-11-27 with Syft 1.57.2 against the platform-specific manifest digests in [`summary.csv`](summary.csv). The official Windows amd64 Syft archive checksum was verified as `0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a`.
+This directory records SPDX 2.3 JSON software bills of materials for five Linux/amd64 image references scanned on 2026-11-27 with Syft 1.57.2 against the platform-specific manifest digests in [`summary.csv`](summary.csv). The Go build image was subsequently upgraded from `golang:1.26.11-alpine` to `golang:1.26.12-alpine`; its 1.26.11 SBOM and license crosswalk are historical and do not describe the currently pinned build image. A refreshed Go image scan and review are pending. The official Windows amd64 Syft archive checksum was verified as `0a10e03ffd124c304fd7e7491262dba2e5f68eb12378b106d7525146675b2e3a`.
 
 The SPDX files are tied to the exact linux/amd64 platform manifest digests in the summary. `server/Dockerfile` and `deploy/docker-compose.yml` pin their upstream images by the corresponding multi-platform OCI index digest. The amd64 SBOM digest differs from the pinned index digest because it identifies one platform child manifest. All five Docker Hub index digests were queried again on 2026-11-28 and matched the pinned values.
 

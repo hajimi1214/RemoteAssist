@@ -2,7 +2,7 @@ module remoteassist/server
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 // Preserve pq compatibility while applying the audited, bounded cancel hook.
 replace github.com/lib/pq => ./third_party/libpq

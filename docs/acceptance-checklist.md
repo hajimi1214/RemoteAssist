@@ -1,6 +1,6 @@
 # Acceptance Checklist
 
-Status snapshot: 2026-12-08, G1 continuation branch. `AUTOMATED` means tests or a synthetic/local integration cover the behavior; it does not prove operation between independent physical computers. `VERIFIED` applies only to the stated runtime and scope. See the [verification matrix](verification-matrix.md) for detailed evidence and limits.
+Status snapshot: 2026-12-16, G1 continuation branch. `AUTOMATED` means tests or a synthetic/local integration cover the behavior; it does not prove operation between independent physical computers. `VERIFIED` applies only to the stated runtime and scope. See the [verification matrix](verification-matrix.md) for detailed evidence and limits.
 
 ## Stage status
 
@@ -8,7 +8,9 @@ Status snapshot: 2026-12-08, G1 continuation branch. `AUTOMATED` means tests or 
 |---|---|---|
 | G0 — source audit and open-source foundations | **PASS — accepted** | [Current-source review](g0-current-source-review-2026-11-30.md) |
 | G1 — trusted LAN use and self-hosting | **IN PROGRESS** | Deployment, database recovery and client hardening have automated and limited single-host evidence. The physical two-Windows gate and public-network evidence below remain open. See [roadmap](../PLANS.md) and [G1 progress](g1-progress-2026-11-30.md). |
-| G2 — end-to-end performance measurement and optimization | **NOT STARTED** | G1 has not passed its acceptance gate; see the [roadmap](../PLANS.md). |
+| G2 — end-to-end performance measurement and optimization | **ACTIVE — engineering; performance acceptance NOT VERIFIED** | G2 engineering may proceed alongside G1 fixes. Performance acceptance still requires repeatable measurements on documented physical endpoints and network conditions; see the [roadmap](../PLANS.md) and [candidate follow-up](g1-g2-candidate-followup-2026-12-16.md). |
+
+G1 and G2 have independent acceptance gates. Parallel G2 engineering does not complete G1 or establish G2 acceptance or a measured speedup.
 
 ## Evidence available
 
@@ -37,6 +39,7 @@ Status snapshot: 2026-12-08, G1 continuation branch. `AUTOMATED` means tests or 
 
 | Gate | Status | Evidence or next step |
 |---|---|---|
+| G2 — repeatable capture-to-display and input-latency measurements on documented physical endpoints and network conditions | **NOT VERIFIED** | Record the tested endpoints, build, network conditions, measurement method and results. Code changes, automated tests and local builds do not establish physical performance or a speedup. |
 | Install and launch the current Windows client on a second Windows 10/11 PC | **NOT VERIFIED** | Follow the [two-Windows LAN runbook](lan-two-pc-runbook.md); record the exact build and checksum. |
 | Peer-side CA trust and HTTPS/WSS reachability; two-PC authorization, video, mouse/keyboard, disconnect and recovery | **NOT VERIFIED** | Complete both same-account and one-time-code flows in the [runbook](lan-two-pc-runbook.md), including invite paste, manual Connect, and explicit re-authentication if a 401 occurs ([recovery and invite-entry checks](lan-two-pc-runbook.md#flow-b-recovery-and-invite-entry-checks)); record results against the [verification matrix](verification-matrix.md). |
 | Selected direct P2P route and public TURN relay on an external network | **NOT VERIFIED** | The client has automated route-label coverage, but public P2P/TURN operation needs operator-controlled external infrastructure. See [known limitations](known-limitations.md) and [public deployment guide](public-server-deployment.md). |
@@ -45,4 +48,4 @@ Status snapshot: 2026-12-08, G1 continuation branch. `AUTOMATED` means tests or 
 | Packaged WebView logout followed by restart | **NOT VERIFIED** | Follow [R2 in the packaged-auth runbook](packaged-auth-acceptance-runbook.md#r2-logout-followed-by-app-restart); verify guest state after a real restart without cleanup warnings. Record best-effort server logout separately; UI success or HTTP 200 does not prove a particular token revoked. Native deletion tests do not exercise this packaged flow or actual store failures. |
 | Packaged WebView service switching and auth cleanup | **NOT VERIFIED** | Follow [R3 in the packaged-auth runbook](packaged-auth-acceptance-runbook.md#r3-switch-a-to-b-reload-and-restart) with independent operator-controlled A/B stores: verify B/guest after reload/restart and B's independent login. Existing browser scenarios mock IPC and traffic; the no-session run does not prove active native/media teardown or zero cross-server token transfer. See the [auth race report](g1-auth-clear-switch-race-progress-2026-12-06.md). |
 
-Do not mark G1 complete or begin G2 until its documented gates are accepted. Do not infer real-device or public-network results from automated tests, local single-host checks, or isolated Compose runs.
+Do not mark G1 complete without accepting its documented gates. G2 engineering may proceed while G1 remains open, but G2 performance acceptance stays **NOT VERIFIED** until the repeatable physical-endpoint measurements above are recorded. Do not infer real-device or public-network results from automated tests, local single-host checks, or isolated Compose runs.

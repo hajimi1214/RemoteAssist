@@ -7,7 +7,7 @@ verifyLibpqProvenance();
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const result = spawnSync("go", ["test", "-race", "-json", "-run", "^TestCancelContext", "-count=1", "-timeout=120s", "."], {
   cwd: resolve(repositoryRoot, "server/third_party/libpq"),
-  env: { ...process.env, GOTOOLCHAIN: "go1.26.11" },
+  env: { ...process.env, GOTOOLCHAIN: "go1.26.12" },
   encoding: "utf8",
   maxBuffer: 16 * 1024 * 1024,
   timeout: 180_000,

@@ -37,7 +37,7 @@ RemoteAssist 不要求使用官方云服务。可以在可信局域网启动测�
 
 ## Windows 本地开发
 
-需要 Node.js 24、Go 1.26.11 和稳定版 Rust 工具链。首次安装前端依赖并运行测试：
+需要 Node.js 24、Go 1.26.12 和稳定版 Rust 工具链。首次安装前端依赖并运行测试：
 
 ```powershell
 npm ci
@@ -65,7 +65,7 @@ npm run build
 
 ### 从源码构建 Windows 客户端
 
-需要 Node.js 24、Go 1.26.11 和 Windows 稳定版 Rust 工具链。构建会生成 x64 NSIS 安装程序。你必须指定自己的 HTTPS 信令服务地址；构建产物不会默认连接作者的服务。
+需要 Node.js 24、Go 1.26.12 和 Windows 稳定版 Rust 工具链。构建会生成 x64 NSIS 安装程序。你必须指定自己的 HTTPS 信令服务地址；构建产物不会默认连接作者的服务。
 
 ```powershell
 npm ci
