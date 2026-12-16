@@ -816,6 +816,12 @@ try {
     ) "combined START-HERE contains a copyable sidecar parser, basename check, computed hash comparison, and mismatch failure"
     Assert-True ($starterGuide.Contains("独立可信渠道") -and $starterGuide.Contains("不能证明包来自谁")) "combined START-HERE requires an independent trusted channel to establish publisher identity"
     Assert-True ($firstRunGuide.Contains("校验通过后再完整解压 ZIP") -and $firstRunGuide.Contains('选择 4 核验包内 `PACKAGE-MANIFEST.json`')) "first-run guide requires ZIP validation before extraction and package manifest Check after extraction"
+    Assert-True (
+      $firstRunGuide.Contains('操控码加入提示登录状态失效（HTTP 401，自动刷新并重试后仍失败）') -and
+      $firstRunGuide.Contains('登录成功后回到“远程协助”') -and
+      $firstRunGuide.Contains('取消登录也不会重试旧码') -and
+      !$firstRunGuide.Contains('一次性操控码流程不提供此按钮')
+    ) "packaged first-run guide documents explicit one-time-code reauthentication and manual new-code recovery"
     Assert-True (!$entries.Contains("START-HERE.md")) "combined archive names the service-only guide SERVER-GUIDE.md"
     Assert-True (!$entries.Contains("server/internal/secret_test.go")) "combined archive excludes synthetic test source"
     Assert-True (!$entries.Contains("server/internal/database/migrations/local.dump")) "combined archive excludes synthetic local dump"
