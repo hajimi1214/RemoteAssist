@@ -151,6 +151,34 @@ mod tests {
     }
 
     #[test]
+    fn tight_bgra8_region_span_requires_full_width_and_exact_stride() {
+        let region = RECT {
+            left: 0,
+            top: 2,
+            right: 10,
+            bottom: 5,
+        };
+        assert_eq!(tight_bgra8_region_span(&region, 10, 8, 40), Some((80, 120)));
+        assert_eq!(
+            tight_bgra8_region_span(&RECT { left: 1, ..region }, 10, 8, 40,),
+            None
+        );
+        assert_eq!(tight_bgra8_region_span(&region, 10, 8, 48), None);
+        assert_eq!(
+            tight_bgra8_region_span(
+                &RECT {
+                    bottom: 9,
+                    ..region
+                },
+                10,
+                8,
+                40,
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn binary16_decoder_handles_zero_subnormal_normal_and_special_values() {
         assert_eq!(half_to_f32(0x0000), 0.0);
         assert_eq!(half_to_f32(0x8000), -0.0);
@@ -658,6 +686,38 @@ fn rect_fits(rect: &RECT, width: u32, height: u32) -> bool {
         && rect.bottom as u32 <= height
 }
 
+fn tight_bgra8_region_span(
+    region: &RECT,
+    width: u32,
+    height: u32,
+    row_pitch: usize,
+) -> Option<(usize, usize)> {
+    if width == 0
+        || height == 0
+        || width > i32::MAX as u32
+        || height > i32::MAX as u32
+        || !rect_fits(region, width, height)
+        || region.left != 0
+        || region.right != width as i32
+    {
+        return None;
+    }
+    let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
+    if row_pitch != row_bytes {
+        return None;
+    }
+    let top = usize::try_from(region.top).ok()?;
+    let bottom = usize::try_from(region.bottom).ok()?;
+    let region_height = bottom.checked_sub(top)?;
+    let offset = top.checked_mul(row_pitch)?;
+    let length = region_height.checked_mul(row_bytes)?;
+    let mapped_length = usize::try_from(height).ok()?.checked_mul(row_bytes)?;
+    if offset.checked_add(length)? > mapped_length {
+        return None;
+    }
+    Some((offset, length))
+}
+
 /// Plan non-overlapping patches of the current texture. A move changes its
 /// destination; any pixels repainted at its old position are in the dirty list.
 fn changed_regions(
@@ -1024,12 +1084,15 @@ impl Desktop {
             bytes.extend_from_slice(&(regions.len() as u32).to_le_bytes());
         }
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let source_row_bytes = usize::try_from(desc.Width)
+            .ok()
+            .and_then(|width| width.checked_mul(source_bytes_per_pixel))
+            .ok_or("capture_stride_invalid")?;
         self.context
             .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(|_| "capture_map_failed")?;
-        if mapped.pData.is_null()
-            || (mapped.RowPitch as usize) < desc.Width as usize * source_bytes_per_pixel
-        {
+        let row_pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || row_pitch < source_row_bytes {
             self.context.Unmap(staging, 0);
             return Err("capture_stride_invalid".into());
         }
@@ -1047,10 +1110,18 @@ impl Desktop {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
             }
+            if !hdr_sc_rgb {
+                if let Some((offset, length)) =
+                    tight_bgra8_region_span(region, desc.Width, desc.Height, row_pitch)
+                {
+                    let source = (mapped.pData as *const u8).add(offset);
+                    bytes.extend_from_slice(std::slice::from_raw_parts(source, length));
+                    continue;
+                }
+            }
             for y in region.top as usize..region.bottom as usize {
-                let source_row = (mapped.pData as *const u8).add(
-                    y * mapped.RowPitch as usize + region.left as usize * source_bytes_per_pixel,
-                );
+                let source_row = (mapped.pData as *const u8)
+                    .add(y * row_pitch + region.left as usize * source_bytes_per_pixel);
                 if hdr_sc_rgb {
                     for x in 0..region_width {
                         let pixel = source_row.add(x * 8) as *const u16;
