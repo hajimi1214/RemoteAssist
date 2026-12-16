@@ -66,6 +66,22 @@ test("one-time-code reauthentication intent survives a service switch without st
   });
 });
 
+test("device reauthentication intent survives a service switch without storing a target device", () => {
+  const storage = createStorage();
+  const serviceAddress = "https://new.example.invalid";
+
+  assert.equal(rememberLoginContinuation("My Devices", serviceAddress, "signin", () => storage, false, false, undefined, true), true);
+  assert.deepEqual(JSON.parse(storage.values.get(continuationKey)!), {
+    view: "My Devices", serviceAddress, mode: "signin", deviceReauthentication: true,
+  });
+  assert.deepEqual(consumeLoginContinuation(serviceAddress, () => storage), {
+    view: "My Devices", mode: "signin", deviceReauthentication: true,
+  });
+  assert.deepEqual(loginTargetFromContinuation({
+    view: "My Devices", mode: "signin", deviceReauthentication: true,
+  }), { view: "My Devices", deviceReauthentication: true });
+});
+
 test("the explicit remember-login choice survives a service switch as a boolean only", () => {
   const serviceAddress = "https://new.example.invalid";
 

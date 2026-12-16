@@ -106,7 +106,7 @@ test("direct-device reauthentication carries a trimmed target bound to the curre
   assert.deepEqual(events.slice(1), [
     ["clearCredentials"],
     ["signOut", true, true],
-    ["requestLogin", "My Devices", false, false],
+    ["requestLogin", "My Devices", false, false, true],
   ]);
 });
 
@@ -149,7 +149,7 @@ test("failed credential clearing or cancelled login clears the temporary target 
   const expression = extractBlock(source, open).slice(1, -1);
   const closeHandler = new Function(
     "loginTarget", "setPendingDeviceReauthenticationSearch", "setLoginTarget", "setLoginError", "setPendingAuthDialogDraft", "setRestoredAuthDialogDraft",
-    "setAssistCode", "setPromptForNewAssistCode", "setView", "setNotice", "ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE", "setServiceSwitchLoginPrompt",
+    "setTargetDevice", "setAssistCode", "setPromptForNewAssistCode", "setView", "setNotice", "ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE", "DEVICE_REAUTH_CANCELLED_NOTICE", "setServiceSwitchLoginPrompt",
     `return (${expression});`,
   ) as (...args: unknown[]) => () => void;
   const makeClose = (loginTarget: unknown) => closeHandler(
@@ -159,11 +159,13 @@ test("failed credential clearing or cancelled login clears the temporary target 
     (value: unknown) => events.push(["loginError", value]),
     (value: unknown) => events.push(["pendingAuthDraft", value]),
     (value: unknown) => events.push(["restoredAuthDraft", value]),
+    (value: unknown) => events.push(["targetDevice", value]),
     (value: unknown) => events.push(["assistCode", value]),
     (value: unknown) => events.push(["newAssistCodePrompt", value]),
     (value: unknown) => events.push(["view", value]),
     (value: unknown) => events.push(["notice", value]),
     "重新登录已取消。旧操控码已丢弃，不会自动重试；请重新登录后让对方生成新码，再手动输入。",
+    "重新登录已取消。当前未连接任何设备；请重新登录后从我的设备手动选择电脑，不会自动连接。",
     (value: unknown) => events.push(["serviceSwitchLoginPrompt", value]),
   ) as () => void;
   const close = makeClose({ view: "My Devices" });
@@ -192,6 +194,24 @@ test("failed credential clearing or cancelled login clears the temporary target 
   ]);
   assert.equal(events.some(([name]) => name === "connect" || name === "onJoin"), false, "cancelling must not retry or connect");
   assert.match(source, /notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled=\{!authLoaded\} onClick=\{\(\)=>requestLogin\("Remote Assist", true\)\}>\{authLoaded\?"重新登录并输入新码"/);
+
+  events.length = 0;
+  makeClose({ view: "My Devices", deviceReauthentication: true })();
+  assert.deepEqual(events, [
+    ["pendingIntent", null],
+    ["loginTarget", null],
+    ["loginError", ""],
+    ["pendingAuthDraft", null],
+    ["restoredAuthDraft", null],
+    ["targetDevice", null],
+    ["assistCode", null],
+    ["view", "My Devices"],
+    ["notice", "重新登录已取消。当前未连接任何设备；请重新登录后从我的设备手动选择电脑，不会自动连接。"],
+    ["serviceSwitchLoginPrompt", false],
+  ]);
+  assert.match(source, /notice === DEVICE_REAUTH_CANCELLED_NOTICE/);
+  assert.match(source, /重新登录并查找设备/);
+  assert.match(source, /onClick=\{\(\)=>requestLogin\("My Devices", false, false, true\)\}/, "the recovery action explicitly opens sign-in and carries only the reauthentication intent");
 });
 
 test("successful sign-in restores the search only for the same user and service", async () => {

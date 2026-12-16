@@ -45,6 +45,8 @@ const server = await createServer({
       const continuationFailureNoticeConstant = source.match(/const LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE = ("(?:[^"\\]|\\.)*");/);
       const reauthCancelledNoticeConstant = source.match(/const ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE = ("(?:[^"\\]|\\.)*");/);
       assert.ok(reauthCancelledNoticeConstant, "the app defines the one-time-code reauthentication cancellation notice");
+      const deviceReauthCancelledNoticeConstant = source.match(/const DEVICE_REAUTH_CANCELLED_NOTICE = ("(?:[^"\\]|\\.)*");/);
+      assert.ok(deviceReauthCancelledNoticeConstant, "the app defines the device reauthentication cancellation notice");
       assert.ok(continuationFailureNoticeConstant, "the app defines the login-continuation storage failure notice");
       const changeServerStart = source.indexOf("async function changeServer(");
       const continuationSaveStart = source.indexOf("let continuationSaveFailed = false;", changeServerStart);
@@ -114,6 +116,7 @@ const server = await createServer({
         const LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE = ${continuationFailureNoticeConstant[1]};
         export const loginContinuationStorageFailureNotice = LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE;
         const ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE = ${reauthCancelledNoticeConstant[1]};
+        const DEVICE_REAUTH_CANCELLED_NOTICE = ${deviceReauthCancelledNoticeConstant[1]};
         export function openLoginSettingsFromError({ loginTarget, authMode, draft, remember, setPendingAuthDialogDraft, setPendingLoginContinuation, setRestoreLoginAfterServerClose, setLoginTarget, setLoginError, setServerOpen }) {
           ${openLoginSettingsBody}
         }
@@ -435,6 +438,39 @@ test("service-switch login stays unavailable while local authentication is resto
   assert.equal(login.props.disabled, true, "the CTA cannot replace the service-switch guidance during restoration");
   clickButton(login);
   assert.deepEqual(calls, [], "a disabled CTA cannot start a login request");
+});
+
+test("closing service settings restores the device reauthentication cancellation intent", () => {
+  let loginTarget: Record<string, unknown> | null = null;
+  closeSettingsAndRestoreLogin({
+    restoreLoginAfterServerClose: true,
+    pendingLoginContinuation: {
+      view: "My Devices",
+      mode: "signin",
+      deviceReauthentication: true,
+    },
+    pendingAuthDialogDraft: null,
+    clearLoginContinuation() {},
+    clearGuestServiceContinuation() {},
+    pendingGuestServiceContinuationReason: { current: null },
+    setPendingLoginContinuation() {},
+    setPendingAuthDialogDraft() {},
+    setRestoreLoginAfterServerClose() {},
+    setServerOpen() {},
+    setRestoredAuthDialogDraft() {},
+    setAuthMode() {},
+    setLoginError() {},
+    setPendingDeviceReauthenticationSearch() {},
+    setLoginTarget: value => { loginTarget = value; },
+  });
+
+  assert.deepEqual(loginTarget, {
+    view: "My Devices",
+    remember: undefined,
+    newAssistCode: undefined,
+    oneTimeCodeReauthentication: undefined,
+    deviceReauthentication: true,
+  });
 });
 
 test("closing the notice clears its login prompt and successful login also resets the prompt", () => {
