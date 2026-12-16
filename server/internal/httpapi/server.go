@@ -382,6 +382,10 @@ func (s *Server) iceConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	iceServers := make([]config.ICEServer, len(s.cfg.ICEServers))
 	copy(iceServers, s.cfg.ICEServers)
+	response := struct {
+		ICEServers                []config.ICEServer `json:"iceServers"`
+		CredentialLifetimeSeconds int64              `json:"credentialLifetimeSeconds,omitempty"`
+	}{}
 	if len(s.cfg.TURNURLs) > 0 {
 		if len(s.cfg.TURNSecret) < 32 {
 			writeError(w, http.StatusServiceUnavailable, "turn_unavailable")
@@ -396,7 +400,9 @@ func (s *Server) iceConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "credential_generation_failed")
 			return
 		}
-		username := strconv.FormatInt(time.Now().Add(ttl).Unix(), 10) + ":" + base64.RawURLEncoding.EncodeToString(randomPart)
+		issuedAt := time.Now()
+		expiresAt := issuedAt.Add(ttl).Unix()
+		username := strconv.FormatInt(expiresAt, 10) + ":" + base64.RawURLEncoding.EncodeToString(randomPart)
 		mac := hmac.New(sha1.New, []byte(s.cfg.TURNSecret))
 		_, _ = mac.Write([]byte(username))
 		credential := base64.StdEncoding.EncodeToString(mac.Sum(nil))
@@ -405,8 +411,10 @@ func (s *Server) iceConfig(w http.ResponseWriter, r *http.Request) {
 			Username:   username,
 			Credential: credential,
 		})
+		response.CredentialLifetimeSeconds = int64(ttl / time.Second)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"iceServers": iceServers})
+	response.ICEServers = iceServers
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) createShareSession(w http.ResponseWriter, r *http.Request) {

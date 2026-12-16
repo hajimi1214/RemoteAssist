@@ -11,6 +11,8 @@ import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import { ControllerPeer, SignalMessage } from "./webrtc";
+import { canReusePreloadedIceConfiguration, canUseFreshIceConfiguration, preloadIceServers } from "./iceServerPreload";
+import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
@@ -919,6 +921,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const peerRef = useRef<ControllerPeer | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
+  const iceServerPreloadRef = useRef<{ abort(): void } | null>(null);
   const connectingRef = useRef(false);
   const readyTimer = useRef<number | undefined>(undefined);
   const generationRef = useRef(0);
@@ -1029,8 +1032,15 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       setBusy(false);
       setStatusEpoch(epoch => epoch + 1);
       setStatus("Waiting for device");
+      const iceServerPreload = preloadIceServers(async signal => {
+        const requestStartedAt = performance.now();
+        const configuration = await signaling.iceConfiguration(latestAuth.current.accessToken, signal);
+        return { configuration, requestStartedAt };
+      });
+      iceServerPreloadRef.current = iceServerPreload;
       const ws = new WebSocket(signaling.wsURL(joined.id, "controller"));
       wsRef.current = ws;
+      let initialIceServerLoad = true;
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], {
         onQualityControl: sample => forCurrentGeneration(() => {
           setQualityControl(sample.supported);
@@ -1091,7 +1101,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           setError(transportFailure(reason));
           disconnect("Connection lost", generation, false, reason);
         })
-      },{qualityMode,loadIceServers:()=>signaling.iceServers(latestAuth.current.accessToken)});
+      },{qualityMode,loadIceServers:async()=>{
+        let preloaded;
+        if(initialIceServerLoad){
+          initialIceServerLoad=false;
+          preloaded=await iceServerPreload.promise;
+          if(canReusePreloadedIceConfiguration(preloaded,performance.now(),NEGOTIATION_TIMEOUT_MS))return preloaded.configuration.iceServers;
+        }
+        preloaded=await iceServerPreload.refresh();
+        if(!canUseFreshIceConfiguration(preloaded,performance.now(),NEGOTIATION_TIMEOUT_MS))throw new Error("ice_credentials_expiring");
+        return preloaded.configuration.iceServers;
+      }});
       peerRef.current = peer;
       let activeSocket: WebSocket | null = null;
       let socketGeneration = 0;
@@ -1270,6 +1290,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false, transportFailureReason?: string) {
     if (generationRef.current !== expectedGeneration) return;
+    iceServerPreloadRef.current?.abort();
+    iceServerPreloadRef.current = null;
     generationRef.current++;
     connectingRef.current = false;
     setConnectionDiagnosticsAvailable(shouldOfferConnectionDiagnostics(transportFailureReason ?? ""));

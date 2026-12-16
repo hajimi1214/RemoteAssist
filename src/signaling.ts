@@ -15,6 +15,11 @@ export interface IceServer {
   credential?: string;
 }
 
+export interface IceConfiguration {
+  iceServers: IceServer[];
+  credentialLifetimeSeconds?: number;
+}
+
 export interface User {
   id: string;
   username: string;
@@ -198,8 +203,11 @@ export class SignalingClient {
   }
 
   async iceServers(accessToken: string, signal?: AbortSignal): Promise<IceServer[]> {
-    const body = await this.request<{ iceServers: IceServer[] }>("/api/v1/ice-config", { signal }, accessToken);
-    return body.iceServers;
+    return (await this.iceConfiguration(accessToken, signal)).iceServers;
+  }
+
+  async iceConfiguration(accessToken: string, signal?: AbortSignal): Promise<IceConfiguration> {
+    return this.request<IceConfiguration>("/api/v1/ice-config", { signal }, accessToken);
   }
 
   async testServerHealth(candidateBaseURL: string, signal?: AbortSignal): Promise<number> {

@@ -789,3 +789,29 @@ test("adminStatus forwards caller cancellation to fetch and rejects a stale body
     globalThis.fetch = originalFetch;
   }
 });
+
+test("ICE configuration exposes credential lifetime while the legacy server list stays available", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const configuration = {
+    iceServers: [{ urls: ["turn:relay.example.test"], username: "expiry:opaque", credential: "credential" }],
+    credentialLifetimeSeconds: 60,
+  };
+  const signals: AbortSignal[] = [];
+  globalThis.fetch = async (_input, init) => {
+    signals.push(init?.signal as AbortSignal);
+    return new Response(JSON.stringify(configuration), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  try {
+    const signaling = new SignalingClient("https://assist.example.test");
+    assert.deepEqual(await signaling.iceConfiguration("access-token", controller.signal), configuration);
+    assert.deepEqual(await signaling.iceServers("access-token"), configuration.iceServers);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[0].aborted, false);
+    assert.equal(signals[1].aborted, false);
+  } finally {
+    controller.abort();
+    globalThis.fetch = originalFetch;
+  }
+});

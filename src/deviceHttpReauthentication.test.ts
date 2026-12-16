@@ -16,6 +16,7 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
   export const Fragment = Symbol.for("device-http-reauthentication.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
 const prefix = `import { useState, useRef, useEffect } from "react";
+  import { preloadIceServers } from "./iceServerPreload.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";

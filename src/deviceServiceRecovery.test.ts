@@ -18,6 +18,7 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
 const testSessionId = "test-session";
 const testSessionToken = "invalid-test-session-token";
 const prefix = `import { useState, useRef, useEffect } from "react";
+  import { preloadIceServers } from "./iceServerPreload.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, shouldOfferConnectionDiagnostics } from "./ux.ts";

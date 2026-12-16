@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { canReusePreloadedIceConfiguration, canUseFreshIceConfiguration, preloadIceServers } from "./iceServerPreload.ts";
+
+const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+
+test("starts the authenticated preload after session creation and before WebSocket construction", () => {
+  const joined = appSource.indexOf("if (!joined) throw new Error(\"invalid_connection_target\")");
+  const superseded = appSource.indexOf("if (!connectingRef.current || generationRef.current !== generation)", joined);
+  const preload = appSource.indexOf("const iceServerPreload = preloadIceServers", superseded);
+  const websocket = appSource.indexOf("const ws = new WebSocket(signaling.wsURL(joined.id, \"controller\"))", preload);
+
+  assert.ok(joined >= 0);
+  assert.ok(superseded > joined);
+  assert.ok(preload > superseded);
+  assert.ok(websocket > preload);
+  assert.match(appSource, /signaling\.iceConfiguration\(latestAuth\.current\.accessToken, signal\)/);
+  assert.ok(/preloaded=await iceServerPreload\.promise/.test(appSource));
+  assert.ok(/preloaded=await iceServerPreload\.refresh\(\)/.test(appSource));
+});
+
+test("starts the request eagerly and shares its successful result", async () => {
+  const config = { servers: ["stun:relay.example.test"] };
+  let requestCount = 0;
+  let resolveRequest: (value: typeof config) => void = () => {
+    throw new Error("ICE config request was not initialized");
+  };
+  const preload = preloadIceServers(() => {
+    requestCount++;
+    return new Promise<typeof config>(resolve => {
+      resolveRequest = resolve;
+    });
+  });
+  const sharedPromise = preload.promise;
+
+  assert.equal(requestCount, 1);
+  assert.strictEqual(preload.promise, sharedPromise);
+  resolveRequest(config);
+  assert.strictEqual(await sharedPromise, config);
+  assert.equal(requestCount, 1);
+});
+
+test("preserves an early failure for the later ICE-config consumer", async () => {
+  const config = { servers: ["stun:relay.example.test"] };
+  let requestCount = 0;
+  const preload = preloadIceServers(async () => {
+    requestCount++;
+    if (requestCount === 1) throw new Error("ice_config_unavailable");
+    return config;
+  });
+  await assert.rejects(preload.promise, { message: "ice_config_unavailable" });
+  assert.strictEqual(await preload.promise, config);
+  assert.equal(requestCount, 2);
+});
+
+test("reuses a TURN preload only while credentials cover the negotiation timeout", () => {
+  const preload = {
+    configuration: { iceServers: [{ urls: ["turn:relay.example.test"] }], credentialLifetimeSeconds: 60 },
+    requestStartedAt: 1_000,
+  };
+
+  assert.equal(canReusePreloadedIceConfiguration(preload, 35_999, 25_000), true);
+  assert.equal(canReusePreloadedIceConfiguration(preload, 36_000, 25_000), false);
+  assert.equal(canReusePreloadedIceConfiguration({
+    configuration: { iceServers: [{ urls: ["turns:relay.example.test"] }] },
+    requestStartedAt: 1_000,
+  }, 2_000, 25_000), false);
+  assert.equal(canUseFreshIceConfiguration({
+    configuration: { iceServers: [{ urls: ["turns:relay.example.test"] }] },
+    requestStartedAt: 1_000,
+  }, 2_000, 25_000), true);
+  assert.equal(canReusePreloadedIceConfiguration({
+    configuration: { iceServers: [{ urls: ["stun:stun.example.test"] }] },
+    requestStartedAt: 1_000,
+  }, 86_400_000, 25_000), true);
+});
+
+test("coalesces explicit refresh reads and aborts the refreshed request on disconnect", async () => {
+  const signals: AbortSignal[] = [];
+  let resolveRefresh: ((value: string) => void) | undefined;
+  const preload = preloadIceServers(signal => {
+    signals.push(signal);
+    if (signals.length === 1) return Promise.resolve("initial");
+    return new Promise<string>(resolve => { resolveRefresh = resolve; });
+  });
+  await preload.promise;
+  const refresh = preload.refresh();
+  assert.strictEqual(preload.refresh(), refresh);
+  assert.equal(signals.length, 2);
+
+  preload.abort();
+  assert.equal(signals[1].aborted, true);
+  resolveRefresh?.("stale-after-abort");
+  assert.equal(await refresh, "stale-after-abort");
+  await assert.rejects(preload.promise, { name: "AbortError" });
+});
+
+test("aborts the preload when its owning connection is disconnected", () => {
+  let requestSignal: AbortSignal | undefined;
+  const preload = preloadIceServers(signal => {
+    requestSignal = signal;
+    return new Promise<never>(() => undefined);
+  });
+  const disconnectStart = appSource.indexOf("function disconnect(");
+  const disconnectEnd = appSource.indexOf("\n  function sendPointer", disconnectStart);
+  const disconnectSource = appSource.slice(disconnectStart, disconnectEnd);
+
+  assert.ok(requestSignal);
+  assert.match(disconnectSource, /iceServerPreloadRef\.current\?\.abort\(\)/);
+  preload.abort();
+  assert.equal(requestSignal.aborted, true);
+});
