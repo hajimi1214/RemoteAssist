@@ -24,10 +24,10 @@ function remainingLifetimeIsSufficient(
   const lifetimeSeconds = preload.configuration.credentialLifetimeSeconds;
   if (lifetimeSeconds === undefined) return false;
   const ageMs = now - preload.requestStartedAt;
-  return Number.isSafeInteger(lifetimeSeconds) && lifetimeSeconds! > 0 &&
+  return Number.isFinite(lifetimeSeconds) && lifetimeSeconds > 0 &&
     Number.isFinite(ageMs) && ageMs >= 0 &&
     Number.isFinite(negotiationWindowMs) && negotiationWindowMs >= 0 &&
-    ageMs + negotiationWindowMs < lifetimeSeconds! * 1000;
+    ageMs + negotiationWindowMs < lifetimeSeconds * 1000;
 }
 
 export function canReusePreloadedIceConfiguration(
@@ -47,6 +47,22 @@ export function canUseFreshIceConfiguration(
     server.urls.some(url => /^turns?:/i.test(url)));
   if (hasTurnServer && preload.configuration.credentialLifetimeSeconds === undefined) return true;
   return remainingLifetimeIsSufficient(preload, now, negotiationWindowMs);
+}
+
+export async function loadIceServersWithinNegotiationWindow(
+  preload: IceServerPreload<PreloadedIceConfiguration>,
+  negotiationWindowMs: number,
+  forceRefresh = false,
+): Promise<IceConfiguration["iceServers"]> {
+  let loaded = await (forceRefresh ? preload.refresh() : preload.promise);
+  if (!forceRefresh && canReusePreloadedIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
+    return loaded.configuration.iceServers;
+  }
+  if (!forceRefresh) loaded = await preload.refresh();
+  if (!canUseFreshIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
+    throw new Error("ice_credentials_expiring");
+  }
+  return loaded.configuration.iceServers;
 }
 
 export function preloadIceServers<T>(load: (signal: AbortSignal) => Promise<T>): IceServerPreload<T> {

@@ -384,7 +384,7 @@ func (s *Server) iceConfig(w http.ResponseWriter, r *http.Request) {
 	copy(iceServers, s.cfg.ICEServers)
 	response := struct {
 		ICEServers                []config.ICEServer `json:"iceServers"`
-		CredentialLifetimeSeconds int64              `json:"credentialLifetimeSeconds,omitempty"`
+		CredentialLifetimeSeconds float64            `json:"credentialLifetimeSeconds,omitempty"`
 	}{}
 	if len(s.cfg.TURNURLs) > 0 {
 		if len(s.cfg.TURNSecret) < 32 {
@@ -411,10 +411,14 @@ func (s *Server) iceConfig(w http.ResponseWriter, r *http.Request) {
 			Username:   username,
 			Credential: credential,
 		})
-		response.CredentialLifetimeSeconds = int64(ttl / time.Second)
+		response.CredentialLifetimeSeconds = turnCredentialLifetimeSeconds(issuedAt, expiresAt)
 	}
 	response.ICEServers = iceServers
 	writeJSON(w, http.StatusOK, response)
+}
+
+func turnCredentialLifetimeSeconds(issuedAt time.Time, expiresAt int64) float64 {
+	return time.Unix(expiresAt, 0).Sub(issuedAt).Seconds()
 }
 
 func (s *Server) createShareSession(w http.ResponseWriter, r *http.Request) {

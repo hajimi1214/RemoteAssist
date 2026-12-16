@@ -153,7 +153,7 @@ func TestICEConfigRequiresAuthAndReturnsEphemeralTURNCredentials(t *testing.T) {
 	}
 	var body struct {
 		ICEServers                []config.ICEServer `json:"iceServers"`
-		CredentialLifetimeSeconds int64              `json:"credentialLifetimeSeconds"`
+		CredentialLifetimeSeconds float64            `json:"credentialLifetimeSeconds"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -179,14 +179,22 @@ func TestICEConfigRequiresAuthAndReturnsEphemeralTURNCredentials(t *testing.T) {
 	if remaining := time.Until(time.Unix(expiresAt, 0)); remaining < 4*time.Minute || remaining > 6*time.Minute {
 		t.Fatalf("TURN credential remaining TTL=%s, want about 5 minutes", remaining)
 	}
-	if body.CredentialLifetimeSeconds != int64(cfg.TURNCredentialTTL/time.Second) {
-		t.Fatalf("credentialLifetimeSeconds=%d, want %d", body.CredentialLifetimeSeconds, int64(cfg.TURNCredentialTTL/time.Second))
+	if body.CredentialLifetimeSeconds <= 0 || body.CredentialLifetimeSeconds > cfg.TURNCredentialTTL.Seconds() {
+		t.Fatalf("credentialLifetimeSeconds=%f, want positive and no greater than configured %s", body.CredentialLifetimeSeconds, cfg.TURNCredentialTTL)
 	}
 	mac := hmac.New(sha1.New, []byte(cfg.TURNSecret))
 	_, _ = mac.Write([]byte(turn.Username))
 	wantCredential := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 	if turn.Credential != wantCredential {
 		t.Fatalf("TURN credential does not match REST HMAC for username")
+	}
+}
+
+func TestTURNCredentialLifetimeAccountsForUnixSecondRounding(t *testing.T) {
+	issuedAt := time.Date(2026, time.December, 16, 19, 0, 0, 900_000_000, time.UTC)
+	expiresAt := issuedAt.Add(time.Minute).Unix()
+	if got := turnCredentialLifetimeSeconds(issuedAt, expiresAt); got <= 59.09 || got >= 59.11 {
+		t.Fatalf("credential lifetime=%f seconds, want approximately 59.1 seconds after Unix-second rounding", got)
 	}
 }
 
@@ -203,7 +211,7 @@ func TestICEConfigReturnsEmptyArrayWhenNoServersAreConfigured(t *testing.T) {
 	}
 	var body struct {
 		ICEServers                []config.ICEServer `json:"iceServers"`
-		CredentialLifetimeSeconds int64              `json:"credentialLifetimeSeconds"`
+		CredentialLifetimeSeconds float64            `json:"credentialLifetimeSeconds"`
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -212,7 +220,7 @@ func TestICEConfigReturnsEmptyArrayWhenNoServersAreConfigured(t *testing.T) {
 		t.Fatalf("iceServers=%#v, want an empty array", body.ICEServers)
 	}
 	if body.CredentialLifetimeSeconds != 0 {
-		t.Fatalf("credentialLifetimeSeconds=%d, want omitted without ephemeral TURN credentials", body.CredentialLifetimeSeconds)
+		t.Fatalf("credentialLifetimeSeconds=%f, want omitted without ephemeral TURN credentials", body.CredentialLifetimeSeconds)
 	}
 }
 

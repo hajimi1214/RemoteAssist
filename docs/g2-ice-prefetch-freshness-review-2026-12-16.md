@@ -21,12 +21,12 @@ The most direct boundary case is a self-host configured with a one-minute TURN c
 
 ## Implementation and verification
 
-- `GET /api/v1/ice-config` now returns `credentialLifetimeSeconds` alongside the existing `iceServers` when it mints ephemeral TURN credentials. The lifetime is derived from the same configured TTL, rounded down to whole seconds. The browser measures age from before request start, conservatively including request transit, and requires the remainder to exceed the negotiation timeout.
+- `GET /api/v1/ice-config` now returns `credentialLifetimeSeconds` alongside the existing `iceServers` when it mints ephemeral TURN credentials. The value is the fractional duration from issuance to the actual Unix-second expiry embedded in the TURN username, so the server's expiry rounding is reflected instead of over-reporting the configured TTL. The browser measures age from before request start, conservatively including request transit, and requires the remaining lifetime to exceed the negotiation timeout.
 - The preload retains a shared request/result, retries a failed preload on consumption, coalesces concurrent refresh reads, and aborts active requests when the connection ends. Servers without the new metadata are refreshed at negotiation time before their TURN configuration is used.
 
-- `go test ./internal/httpapi` with Go 1.26.12 and `GOFLAGS=-mod=readonly` — **PASS**.
-- Focused ICE-preload, signaling, and connection-recovery set — **PASS**, 46/46.
-- Full serialized frontend suite, `node --experimental-transform-types --test --test-concurrency=1 src/*.test.ts` — **PASS**, 825/825.
+- `go test ./...` with Go 1.26.12 and `GOFLAGS=-mod=readonly` — **PASS** across all server packages, including the HTTP API expiry-rounding regression.
+- Focused ICE-preload, fractional credential lifetime, signaling, connection-recovery, and host activation set — **PASS**, 62/62.
+- Full serialized frontend suite, `node --experimental-transform-types --test --test-concurrency=1 src/*.test.ts` — **PASS**, 828/828 on the current shared worktree.
 - `npm run build` — **PASS**, with the existing >500 kB chunk-size warning.
 - TURN allocation, two-device, TLS/WSS, packaged WebView behavior and measured connection-time improvement remain **NOT VERIFIED**.
 
