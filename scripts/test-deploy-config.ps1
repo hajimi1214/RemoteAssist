@@ -653,7 +653,7 @@ try {
     $composeFile = Join-Path $projectRoot "deploy\docker-compose.yml"
     $renderedCompose = & docker compose --project-directory (Join-Path $projectRoot "deploy") --env-file $envFile -f $composeFile --profile maintenance config --format json 2>$null
     if ($LASTEXITCODE -ne 0) { throw "Could not render the synthetic server-version Compose configuration (exit $LASTEXITCODE)." }
-    $renderedConfig = ($renderedCompose -join "`n") | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    $renderedConfig = ($renderedCompose -join "`n") | ConvertFrom-Json -ErrorAction Stop
     foreach ($serviceName in @("signaling", "signaling-migrate")) {
       $buildArgs = $renderedConfig.services.$serviceName.build.args
       $versionArgument = $buildArgs.PSObject.Properties | Where-Object { $_.Name -ceq "REMOTEASSIST_VERSION" } | Select-Object -First 1

@@ -187,9 +187,11 @@ function Assert-ComposePostgresUrlOptions([Uri]$DatabaseUri, [string]$Setting) {
   # preserves them. Reject paths that would select different databases.
   $urlParts = [regex]::Match($DatabaseUri.OriginalString, '\A(?:postgres|postgresql)://[^/?#]*(?<path>[^?#]*)(?:\?(?<query>[^#]*))?\z')
   $rawPath = $urlParts.Groups["path"].Value
+  $decodedPath = if ($urlParts.Success) { [Uri]::UnescapeDataString($rawPath) } else { "" }
   if (!$urlParts.Success -or !$rawPath.StartsWith("/") -or $rawPath.StartsWith("//") -or
       $rawPath -match '%(?![0-9A-Fa-f]{2})' -or
-      [Uri]::UnescapeDataString($rawPath) -cne [Uri]::UnescapeDataString($DatabaseUri.AbsolutePath)) {
+      $decodedPath -match '(^|/)\.{1,2}(/|$)' -or
+      $decodedPath -cne [Uri]::UnescapeDataString($DatabaseUri.AbsolutePath)) {
     throw "$Setting must use a canonical PostgreSQL database URL path without fragments or multiple leading slashes."
   }
 

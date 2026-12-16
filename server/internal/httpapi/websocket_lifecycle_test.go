@@ -137,6 +137,9 @@ func TestAuthorizedControllerWebSocketPingGetsLocalPong(t *testing.T) {
 	}
 	host := dialSessionPeer(t, server.URL, created.ID, hostToken, "host")
 	controller := dialSessionPeer(t, server.URL, created.ID, controllerToken, "controller")
+	if arrival := readTestSignalRaw(t, host); arrival["type"] != "peer_ready" || arrival["sessionId"] != created.ID || arrival["peerConnected"] != true {
+		t.Fatal("host did not receive the controller arrival notification before the ping probe")
+	}
 	probeTimestamp := time.Now().UnixMilli()
 	if err := controller.WriteJSON(map[string]any{
 		"type": "ping", "sessionId": created.ID, "sessionToken": controllerToken,

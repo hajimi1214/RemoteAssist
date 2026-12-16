@@ -353,6 +353,7 @@ END
 $legacy$;
 DROP OWNED BY ra_app;
 DROP OWNED BY ra_migrator;
+REVOKE CONNECT ON DATABASE ra_acceptance FROM ra_app, ra_migrator;
 DROP ROLE ra_app;
 DROP ROLE ra_migrator;
 SQL

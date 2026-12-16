@@ -344,7 +344,7 @@ function Read-VerifiedComposeConfiguration([string]$DockerPath, [string[]]$Compo
   }
 
   try {
-    $configuration = $rendered | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    $configuration = $rendered | ConvertFrom-Json -ErrorAction Stop
     return ,$configuration
   } catch {
     throw "Could not read rendered Docker Compose configuration."
