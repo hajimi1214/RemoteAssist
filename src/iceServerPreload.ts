@@ -3,6 +3,7 @@ import type { IceConfiguration } from "./signaling";
 export interface IceServerPreload<T> {
   readonly promise: Promise<T>;
   refresh(): Promise<T>;
+  throwIfAborted(): void;
   abort(): void;
 }
 
@@ -67,18 +68,24 @@ export async function loadIceServersWithinNegotiationWindow(
   let loaded: PreloadedIceConfiguration;
   if (forceRefresh) {
     loaded = await preload.refresh();
+    preload.throwIfAborted();
   } else {
     try {
       loaded = await preload.promise;
+      preload.throwIfAborted();
     } catch (error) {
       if (error && typeof error === "object" && "name" in error && error.name === "AbortError") throw error;
       loaded = await preload.refresh();
+      preload.throwIfAborted();
     }
   }
   if (!forceRefresh && canReusePreloadedIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
     return loaded.configuration.iceServers;
   }
-  if (!forceRefresh) loaded = await preload.refresh();
+  if (!forceRefresh) {
+    loaded = await preload.refresh();
+    preload.throwIfAborted();
+  }
   if (!canUseFreshIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
     throw new Error("ice_credentials_expiring");
   }
@@ -86,15 +93,23 @@ export async function loadIceServersWithinNegotiationWindow(
 }
 
 export function preloadIceServers<T>(load: (signal: AbortSignal) => Promise<T>): IceServerPreload<T> {
-  let activeController: AbortController | null = null;
-  let inFlight: Promise<T> | null = null;
-  let lastPromise: Promise<T> | null = null;
-  let hasValue = false;
+  let initialFlight: Promise<T> | null = null;
+  let refreshFlight: Promise<T> | null = null;
+  let cachedValue: T | undefined;
+  let hasCachedValue = false;
+  let requestSequence = 0;
+  let cachedSequence = 0;
+  const activeControllers = new Set<AbortController>();
   let aborted = false;
 
-  const startLoad = (): Promise<T> => {
+  const abortError = () => new DOMException("ICE server preload was aborted", "AbortError");
+  const throwIfAborted = () => {
+    if (aborted) throw abortError();
+  };
+  const startLoad = (kind: "initial" | "refresh"): Promise<T> => {
     const controller = new AbortController();
-    activeController = controller;
+    const sequence = ++requestSequence;
+    activeControllers.add(controller);
     let request: Promise<T>;
     try {
       request = Promise.resolve(load(controller.signal));
@@ -102,35 +117,41 @@ export function preloadIceServers<T>(load: (signal: AbortSignal) => Promise<T>):
       request = Promise.reject(error);
     }
     const tracked = request.then(result => {
-      hasValue = !controller.signal.aborted;
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (sequence > cachedSequence) {
+        cachedSequence = sequence;
+        cachedValue = result;
+        hasCachedValue = true;
+      }
       return result;
-    }, error => {
-      hasValue = false;
-      throw error;
     }).finally(() => {
-      if (activeController === controller) activeController = null;
-      if (inFlight === tracked) inFlight = null;
+      activeControllers.delete(controller);
+      if (kind === "initial" && initialFlight === tracked) initialFlight = null;
+      if (kind === "refresh" && refreshFlight === tracked) refreshFlight = null;
     });
     void tracked.catch(() => undefined);
-    inFlight = tracked;
-    lastPromise = tracked;
+    if (kind === "initial") initialFlight = tracked;
+    else refreshFlight = tracked;
     return tracked;
   };
 
-  startLoad();
+  startLoad("initial");
   return {
     get promise() {
-      if (aborted) return Promise.reject(new DOMException("ICE server preload was aborted", "AbortError"));
-      return inFlight ?? (hasValue ? lastPromise! : startLoad());
+      if (aborted) return Promise.reject(abortError());
+      if (refreshFlight) return refreshFlight;
+      if (hasCachedValue) return Promise.resolve(cachedValue!);
+      return initialFlight ?? startLoad("initial");
     },
     refresh() {
-      if (aborted) return Promise.reject(new DOMException("ICE server preload was aborted", "AbortError"));
-      return inFlight ?? startLoad();
+      if (aborted) return Promise.reject(abortError());
+      return refreshFlight ?? startLoad("refresh");
     },
+    throwIfAborted,
     abort() {
       if (aborted) return;
       aborted = true;
-      activeController?.abort();
+      for (const controller of activeControllers) controller.abort();
     },
   };
 }

@@ -124,6 +124,45 @@ test("does not retry an ICE configuration request aborted by session teardown", 
   assert.equal(requestCount, 1);
 });
 
+test("a forced refresh starts independently and wins over a late initial preload", async () => {
+  const signals: AbortSignal[] = [];
+  const resolveRequests: ((value: string) => void)[] = [];
+  const preload = preloadIceServers(signal => {
+    signals.push(signal);
+    return new Promise<string>(resolve => { resolveRequests.push(resolve); });
+  });
+  const initial = preload.promise;
+  const refresh = preload.refresh();
+  assert.equal(signals.length, 2);
+  assert.notStrictEqual(refresh, initial);
+  assert.strictEqual(preload.refresh(), refresh);
+
+  resolveRequests[1]!("fresh");
+  assert.equal(await refresh, "fresh");
+  resolveRequests[0]!("stale");
+  assert.equal(await initial, "stale");
+  assert.equal(await preload.promise, "fresh");
+});
+
+test("abort cancels initial and refresh requests and discards late replies", async () => {
+  const signals: AbortSignal[] = [];
+  const resolveRequests: ((value: string) => void)[] = [];
+  const preload = preloadIceServers(signal => {
+    signals.push(signal);
+    return new Promise<string>(resolve => { resolveRequests.push(resolve); });
+  });
+  const initial = preload.promise;
+  const refresh = preload.refresh();
+
+  preload.abort();
+  assert.equal(signals.every(signal => signal.aborted), true);
+  resolveRequests[0]!("late initial");
+  resolveRequests[1]!("late refresh");
+  await assert.rejects(initial, { name: "AbortError" });
+  await assert.rejects(refresh, { name: "AbortError" });
+  await assert.rejects(preload.promise, { name: "AbortError" });
+});
+
 test("coalesces explicit refresh reads and aborts the refreshed request on disconnect", async () => {
   const signals: AbortSignal[] = [];
   let resolveRefresh: ((value: string) => void) | undefined;
@@ -140,7 +179,7 @@ test("coalesces explicit refresh reads and aborts the refreshed request on disco
   preload.abort();
   assert.equal(signals[1].aborted, true);
   resolveRefresh?.("stale-after-abort");
-  assert.equal(await refresh, "stale-after-abort");
+  await assert.rejects(refresh, { name: "AbortError" });
   await assert.rejects(preload.promise, { name: "AbortError" });
 });
 
