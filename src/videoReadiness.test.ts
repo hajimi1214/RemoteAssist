@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MS, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, watchForFirstVideoFrame } from "./videoReadiness.ts";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MS, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, requestVideoPlaybackWhenMetadata, watchForFirstVideoFrame } from "./videoReadiness.ts";
 
 test("reports a successful user-initiated playback request", async () => {
   let calls = 0;
@@ -12,6 +12,84 @@ test("reports a successful user-initiated playback request", async () => {
 test("turns a rejected playback request into a safe failure result", async () => {
   const video = { play: async () => { throw new DOMException("autoplay blocked", "NotAllowedError"); } };
   assert.equal(await requestVideoPlayback(video), false);
+});
+
+function mockPlaybackVideo(play: () => Promise<void>, readyState = 0) {
+  let metadataListener: EventListener | undefined;
+  let currentReadyState = readyState;
+  const video = {
+    srcObject: {} as MediaStream,
+    get readyState() { return currentReadyState; },
+    play,
+    addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => { metadataListener = listener as EventListener; },
+    removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+      if (metadataListener === listener) metadataListener = undefined;
+    }
+  } as unknown as HTMLVideoElement;
+  return {
+    video,
+    fireMetadata: () => {
+      currentReadyState = 1;
+      metadataListener?.(new Event("loadedmetadata"));
+    }
+  };
+}
+
+test("requests playback once when source metadata becomes available", async () => {
+  let calls = 0;
+  const mock = mockPlaybackVideo(async () => { calls += 1; });
+  const result = new Promise<boolean>(resolve => requestVideoPlaybackWhenMetadata(mock.video, resolve));
+  assert.equal(calls, 0);
+  mock.fireMetadata();
+  mock.fireMetadata();
+  assert.equal(await result, true);
+  assert.equal(calls, 1);
+});
+
+test("requests playback immediately when source metadata is already available", async () => {
+  let calls = 0;
+  const mock = mockPlaybackVideo(async () => { calls += 1; }, 1);
+  const result = new Promise<boolean>(resolve => requestVideoPlaybackWhenMetadata(mock.video, resolve));
+  assert.equal(await result, true);
+  assert.equal(calls, 1);
+});
+
+test("reports an early metadata-triggered playback rejection immediately", async () => {
+  const mock = mockPlaybackVideo(async () => { throw new DOMException("autoplay blocked", "NotAllowedError"); });
+  const result = new Promise<boolean>(resolve => requestVideoPlaybackWhenMetadata(mock.video, resolve));
+  mock.fireMetadata();
+  assert.equal(await result, false);
+});
+
+test("ignores metadata-triggered playback results after the watcher stops", async () => {
+  let settlePlayback!: () => void;
+  const mock = mockPlaybackVideo(() => new Promise<void>(resolve => { settlePlayback = resolve; }));
+  let results = 0;
+  const stop = requestVideoPlaybackWhenMetadata(mock.video, () => results++);
+  mock.fireMetadata();
+  stop();
+  settlePlayback();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(results, 0);
+});
+
+test("a stale initial playback rejection cannot replace a successful manual retry", async () => {
+  let rejectInitial!: (error: Error) => void;
+  let calls = 0;
+  const mock = mockPlaybackVideo(() => {
+    calls += 1;
+    return calls === 1
+      ? new Promise<void>((_resolve, reject) => { rejectInitial = reject; })
+      : Promise.resolve();
+  });
+  const results: boolean[] = [];
+  const stopInitial = requestVideoPlaybackWhenMetadata(mock.video, played => results.push(played));
+  mock.fireMetadata();
+  stopInitial();
+  assert.equal(await requestVideoPlayback(mock.video), true);
+  rejectInitial(new DOMException("stale autoplay rejection", "NotAllowedError"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, []);
 });
 
 function fakeClock() {

@@ -12,6 +12,24 @@ export async function requestVideoPlayback(video: Pick<HTMLMediaElement, "play">
   }
 }
 
+export function requestVideoPlaybackWhenMetadata(video: HTMLVideoElement, onResult: (played: boolean) => void): () => void {
+  let active = true;
+  let requested = false;
+  const requestPlayback = () => {
+    if (!active || requested || video.srcObject === null || video.readyState < 1) return;
+    requested = true;
+    void requestVideoPlayback(video).then(played => {
+      if (active) onResult(played);
+    });
+  };
+  video.addEventListener("loadedmetadata", requestPlayback);
+  requestPlayback();
+  return () => {
+    active = false;
+    video.removeEventListener("loadedmetadata", requestPlayback);
+  };
+}
+
 export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => void): () => void {
   const frameVideo = video as HTMLVideoElement & {
     requestVideoFrameCallback?: (callback: () => void) => number;

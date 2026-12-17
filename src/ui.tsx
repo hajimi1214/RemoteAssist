@@ -16,7 +16,7 @@ import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
 import { disconnectAfterReleasingInput, firstFrameRecoveryActions } from "./firstFrameTimeoutRecovery.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
-import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, watchForFirstVideoFrame } from "./videoReadiness.ts";
+import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, requestVideoPlaybackWhenMetadata, watchForFirstVideoFrame } from "./videoReadiness.ts";
 import type { VideoReadiness } from "./videoReadiness.ts";
 
 export function QualityPreference({value,onChange}: {value:VideoPreference;onChange:(value:VideoPreference)=>void}) {
@@ -191,6 +191,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const pointerMoves=useRef<LatestFrame<{clientX:number;clientY:number;button:number;sessionKey?:string}>|null>(null);
   const readinessRef=useRef<ReturnType<typeof createVideoReadiness>|null>(null);
   const stopFrameWatcherRef=useRef<(() => void)|undefined>(undefined);
+  const initialPlaybackProbeRef=useRef<(() => void)|undefined>(undefined);
   const [touchMode,setTouchMode]=useState<TouchMode>("direct");
   const [compact,setCompact]=useState(false),[autoCompact,setAutoCompact]=useState(true);
   const [inputEnabled, setInputEnabled] = useState(false);
@@ -252,9 +253,20 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     });
     readinessRef.current=readiness;
     const current=readiness.start();
-    stopFrameWatcherRef.current=videoRef.current?watchForFirstVideoFrame(videoRef.current,()=>readiness.markReady(current)):undefined;
+    const video=videoRef.current;
+    stopFrameWatcherRef.current=video?watchForFirstVideoFrame(video,()=>readiness.markReady(current)):undefined;
+    const requestedSessionKey=sessionKey;
+    const stopPlaybackRequest=video?requestVideoPlaybackWhenMetadata(video,played=>{
+      if(!played&&active&&readinessRef.current===readiness&&readiness.getState()!=="ready"&&
+        connected&&sessionKey===requestedSessionKey){
+        setPlaybackRetryError(true);
+      }
+    }):undefined;
+    initialPlaybackProbeRef.current=stopPlaybackRequest;
     return()=>{
       active=false;
+      stopPlaybackRequest?.();
+      if(initialPlaybackProbeRef.current===stopPlaybackRequest)initialPlaybackProbeRef.current=undefined;
       readiness.stop();
       if(readinessRef.current===readiness)readinessRef.current=null;
       stopFrameWatcherRef.current?.();
@@ -265,7 +277,9 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   function retryVideoPlayback(){
     const video=videoRef.current;
     const readiness=readinessRef.current;
-    if(!connected||!firstFrameTimedOut||!video||!readiness)return;
+    if(!connected||(!firstFrameTimedOut&&!playbackRetryError)||!video||!readiness)return;
+    initialPlaybackProbeRef.current?.();
+    initialPlaybackProbeRef.current=undefined;
     setPlaybackRetryError(false);
     stopFrameWatcherRef.current?.();
     const current=readiness.start();
