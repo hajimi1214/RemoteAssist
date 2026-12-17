@@ -94,6 +94,7 @@ try {
       "scripts/start-self-hosted.ps1",
       "scripts/start-selected-self-hosted.ps1",
       "scripts/restart-self-hosted.ps1",
+      "scripts/reconcile-postgres-roles.ps1",
       "scripts/upgrade-self-hosted.ps1",
       "scripts/status-self-hosted.ps1",
       "scripts/report-self-hosted-resources.ps1",
@@ -123,6 +124,7 @@ try {
       "scripts/manage-self-hosted.ps1",
       "scripts/start-self-hosted.ps1",
       "scripts/status-self-hosted.ps1",
+      "scripts/reconcile-postgres-roles.ps1",
       "deploy/docker-compose.yml",
       "START-HERE.md"
     )) {

@@ -77,7 +77,7 @@ function Write-SyntheticStarterManifest {
   $coreRequiredPaths = @(
     "Start-RemoteAssist.cmd", "scripts\start-windows-kit.ps1", "START-HERE.txt",
     "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
-    "scripts\status-self-hosted.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
+    "scripts\status-self-hosted.ps1", "scripts\reconcile-postgres-roles.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
     "server\Dockerfile"
   )
   $requiredPaths = @($coreRequiredPaths + $windowsLanAssets | Select-Object -Unique)
@@ -738,7 +738,7 @@ try {
     "scripts\report-self-hosted-resources.ps1", "scripts\check-public-server-dns.ps1", "scripts\compare-deploy-env.ps1",
     "scripts\check-self-hosted-image-drift.ps1", "scripts\check-self-hosted-storage.ps1", "scripts\check-postgres-backup-freshness.ps1",
     "scripts\logs-self-hosted.ps1", "scripts\stop-self-hosted.ps1", "scripts\backup-postgres.ps1",
-    "scripts\verify-postgres-backup.ps1", "scripts\restore-postgres.ps1", "scripts\upgrade-postgres-roles.ps1",
+    "scripts\verify-postgres-backup.ps1", "scripts\restore-postgres.ps1", "scripts\reconcile-postgres-roles.ps1", "scripts\upgrade-postgres-roles.ps1",
     "scripts\upgrade-self-hosted.ps1"
   )) {
     [void](Write-SyntheticFile $relativePath "synthetic fixture: $relativePath`n")
@@ -796,7 +796,8 @@ try {
       "PACKAGE-MANIFEST.json",
       "client/remoteassist.exe", "client/remoteassist.exe.sha256",
       "client/RemoteAssist_0.15.1-alpha_x64-setup.exe", "client/RemoteAssist_0.15.1-alpha_x64-setup.exe.sha256",
-      "deploy/.env.example", "deploy/docker-compose.yml", "server/Dockerfile", "server/cmd/signaling/main.go"
+      "deploy/.env.example", "deploy/docker-compose.yml", "server/Dockerfile", "server/cmd/signaling/main.go",
+      "scripts/reconcile-postgres-roles.ps1"
     )) {
       Assert-True $entries.Contains($requiredEntry) "combined archive contains $requiredEntry"
     }
@@ -847,6 +848,7 @@ try {
       "scripts/manage-self-hosted.ps1",
       "scripts/start-self-hosted.ps1",
       "scripts/status-self-hosted.ps1",
+      "scripts/reconcile-postgres-roles.ps1",
       "deploy/docker-compose.yml",
       "SERVER-GUIDE.md"
     )) {

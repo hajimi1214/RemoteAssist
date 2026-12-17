@@ -84,6 +84,7 @@ BEGIN
               'refresh_tokens_pkey', 'refresh_tokens_token_hash_key',
               'remote_sessions_pkey', 'audit_logs_pkey', 'schema_migrations_pkey',
               'idx_devices_user_id', 'idx_devices_last_seen_at', 'idx_refresh_tokens_user_id',
+              'idx_refresh_tokens_active_device',
               'idx_remote_sessions_host_device_id', 'idx_audit_logs_user_id',
               'idx_users_username_lower_unique', 'idx_users_email_lower_unique'
           )
