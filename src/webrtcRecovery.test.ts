@@ -201,11 +201,12 @@ function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["han
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
     onTelemetry,
+    onCaptureFrameRate,
   }, {
     inputSessionToken: token,
     loadIceServers: async () => [],
@@ -271,6 +272,7 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
     Object.defineProperty(performance, "now", { configurable: true, value: () => now });
     const pc = new FakePeerConnection({ iceServers: [] });
     const telemetry: VideoTelemetry[] = [];
+    const captureFrameRates: number[] = [];
     let timestamp = 1_000;
     let framesEncoded = 0;
     let totalEncodeTime = 0;
@@ -293,7 +295,7 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
       await settle();
     };
     try {
-      host = (await startedHost(pc, new FakeSocket(), [], sample => telemetry.push(sample))).host;
+      host = (await startedHost(pc, new FakeSocket(), [], sample => telemetry.push(sample), fps => captureFrameRates.push(fps))).host;
       assert.equal(pc.appliedVideoFramerates.at(-1), 60, "Balanced applies the 60 fps sender profile");
 
       await sample();
@@ -307,6 +309,7 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
       assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 50, "the second encode-time delta remains above the threshold");
       assert.equal(telemetry.at(-1)?.qualityLimitation, undefined, "the browser still provides no limitation reason");
       assert.equal(pc.appliedVideoFramerates.at(-1), 30, "sustained pressure applies the Constrained 30 fps sender profile");
+      assert.deepEqual([captureFrameRates[0], captureFrameRates.at(-1)], [60, 30], "capture receives the applied Balanced-to-Constrained frame-rate transition");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
