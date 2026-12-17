@@ -9,7 +9,7 @@ import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
 import type { QualityMode } from "./qualityMode.ts";
 import { clampGameDelta, validGameDelta } from "./gameInput.ts";
-import { receiveJitterBufferTarget } from "./receiveBuffer.ts";
+import { ReceiveBufferPolicy } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import { PeerRecoveryWindow } from "./peerRecovery.ts";
@@ -736,7 +736,7 @@ export class ControllerPeer extends SessionPeer {
   );
   private gameSupported=false;
   private videoReceiver?: RTCRtpReceiver;
-  private latestReceiveTelemetry?: VideoTelemetry;
+  private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private latestCaptureTiming?: CaptureTimingSummary;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
@@ -748,13 +748,10 @@ export class ControllerPeer extends SessionPeer {
     return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode}});
   }
 
-  private updateReceiveBuffer(game: boolean, telemetry?: VideoTelemetry) {
+  private updateReceiveBuffer(game: boolean) {
     const receiver=this.videoReceiver;
-    if(telemetry)this.latestReceiveTelemetry=telemetry;
     if(!receiver || !("jitterBufferTarget" in receiver)) return;
-    const sample=telemetry??this.latestReceiveTelemetry;
-    // This is an optional hint, not measured latency. Give uneven/lossy paths more headroom.
-    const target=receiveJitterBufferTarget(game,sample);
+    const target=this.receiveBufferPolicy.target(game);
     try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target; } catch {/* Older WebViews may reject it. */}
   }
 
@@ -903,7 +900,8 @@ export class ControllerPeer extends SessionPeer {
     this.pingTimer=undefined;
     this.heartbeat=undefined;
     this.latestCaptureTiming=undefined;
-    this.latestReceiveTelemetry=undefined;
+    this.receiveBufferPolicy.reset();
+    this.updateReceiveBuffer(this.confirmedGameVideo);
     this.callbacks.onRelayStatus?.("Unknown");
     this.callbacks.onLatency?.(null);
     this.callbacks.onTelemetry?.(null);
@@ -945,7 +943,8 @@ export class ControllerPeer extends SessionPeer {
           const stats=await this.pc.getStats();if(this.closed)return;
           const telemetry=this.statsSampler.sample(stats,"receive");
           telemetry.captureTiming=this.latestCaptureTiming;
-          this.updateReceiveBuffer(this.confirmedGameVideo,telemetry);
+          this.receiveBufferPolicy.observe(telemetry);
+          this.updateReceiveBuffer(this.confirmedGameVideo);
           this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
         }
       }catch{/* Statistics are best effort and cannot grant or resume input. */}
