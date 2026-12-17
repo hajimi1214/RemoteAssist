@@ -352,6 +352,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {
       Write-Host "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
+    } elseif ($SelectedAction -ceq "StartSelected") {
+      Write-Host "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
     } elseif ($SelectedAction -ceq "ClientAddress") {
       Write-Host "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."
     } elseif ($SelectedAction -ceq "CopyClientAddress") {

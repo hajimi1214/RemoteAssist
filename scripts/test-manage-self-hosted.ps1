@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -217,6 +217,23 @@ try {
       Write-Host "PASS $($case.Name) is rejected before command invocation"
     }
     Write-Host "PASS selected-service menu fixture"
+    return
+  }
+
+  if ($StartSelectedFailureOnly) {
+    $failedSelectedStart = Invoke-ManageFixture @("9", "signaling, caddy", "0") "Menu" "" "start-selected-self-hosted"
+    Assert-ManageFixture ($null -eq $failedSelectedStart.Failure) "A failed selected-service start should return to the menu for an explicit exit: $($failedSelectedStart.Failure.Exception.Message)"
+    Assert-ManageFixture ($failedSelectedStart.Calls.Count -eq 1 -and $failedSelectedStart.Calls[0].script -ceq "start-selected-self-hosted") "A selected-service startup failure retried or invoked another command. Calls=$($failedSelectedStart.Calls.script -join ',')"
+    Assert-ManageFixture ((@($failedSelectedStart.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy") "The failed start did not preserve the requested services."
+    Assert-ManageFixture ($failedSelectedStart.RemainingResponses -eq 0) "The failed selected-service flow did not return to the menu and consume the explicit exit selection."
+    $failedSelectedStartText = [string]::Join("`n", [string[]]@($failedSelectedStart.Output | ForEach-Object { [string]$_ }))
+    $selectedStartupGuidance = "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
+    Assert-ManageFixture ($failedSelectedStartText.Contains($selectedStartupGuidance)) "The failed selected-service start did not show its fixed safe recovery guidance."
+    Assert-ManageFixture ([regex]::Matches($failedSelectedStartText, [regex]::Escape($selectedStartupGuidance)).Count -eq 1) "The selected-service recovery guidance was not shown exactly once."
+    Assert-ManageFixture (!$failedSelectedStartText.Contains($secretMarker) -and !$failedSelectedStartText.Contains("Synthetic delegated failure")) "The failed selected-service start exposed raw delegated output."
+    $selectedStartMenuHeaderCount = [regex]::Matches($failedSelectedStartText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count
+    Assert-ManageFixture ($selectedStartMenuHeaderCount -eq 2) "The selected-service failure did not return to the menu before the exit selection."
+    Write-Host "PASS selected-service startup failure is safe, single-attempt, and returns to the menu for explicit exit"
     return
   }
 
