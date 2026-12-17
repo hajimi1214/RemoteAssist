@@ -171,6 +171,9 @@ try {
       Assert-ManageFixture ($call.arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $call.arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The Diagnose menu action changed or omitted the selected deployment paths."
     }
     Assert-ManageFixture ($menuDiagnose.RemainingResponses -eq 0) "The Diagnose menu action did not consume exactly the selection, health URL, and exit inputs."
+    $menuDiagnoseText = [string]::Join("`n", [string[]]@($menuDiagnose.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($menuDiagnoseText.Contains("Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health.")) "The Diagnose menu action did not report collection success without claiming service health."
+    Assert-ManageFixture ($menuDiagnoseText.Contains("explicitly choose Start or Start selected services to retry") -and $menuDiagnoseText.Contains("Diagnose made no service changes.")) "The Diagnose menu action did not provide an explicit, non-mutating recovery next step."
     Assert-ManageFixture (@($menuDiagnose.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("start-self-hosted", "stop-self-hosted", "restart-self-hosted", "upgrade-self-hosted") }).Count -eq 0) "The read-only Diagnose action invoked a service-mutating command."
     Write-Host "PASS menu Diagnose option runs Status then Logs with selected paths and one optional health URL"
 
@@ -179,6 +182,8 @@ try {
     Assert-ManageFixture ($directDiagnose.Calls.Count -eq 2 -and $directDiagnose.Calls[0].script -ceq "status-self-hosted" -and $directDiagnose.Calls[1].script -ceq "logs-self-hosted") "Direct -Action Diagnose did not invoke Status and then Logs exactly once."
     Assert-ManageFixture ($directDiagnose.Calls[0].arguments.HealthCheckUrl -ceq $healthCheckUrl -and $directDiagnose.Calls[1].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Direct -Action Diagnose did not scope the explicit health endpoint to Status only."
     Assert-ManageFixture ($directDiagnose.RemainingResponses -eq 0) "Direct -Action Diagnose unexpectedly prompted for input."
+    $directDiagnoseText = [string]::Join("`n", [string[]]@($directDiagnose.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($directDiagnoseText.Contains("Diagnosis collection: COMPLETE.")) "Direct -Action Diagnose did not expose its completed result state."
     Write-Host "PASS direct -Action Diagnose is noninteractive and keeps the endpoint scoped to Status"
 
     $failedStatus = Invoke-ManageFixture @("14", $healthCheckUrl, "0") "Menu" "" "status-self-hosted"
@@ -187,6 +192,7 @@ try {
     Assert-ManageFixture ($failedStatus.RemainingResponses -eq 0) "Diagnose did not return to the menu after Status failure."
     $failedStatusText = [string]::Join("`n", [string[]]@($failedStatus.Output | ForEach-Object { [string]$_ }))
     Assert-ManageFixture ($failedStatusText -notmatch [regex]::Escape($secretMarker)) "Diagnose exposed a raw delegated Status error."
+    Assert-ManageFixture ($failedStatusText.Contains("Diagnosis collection: INCOMPLETE.") -and $failedStatusText.Contains("check Docker Engine and the selected environment/Compose files")) "Status failure did not expose incomplete state and safe local recovery steps."
     Write-Host "PASS Diagnose continues to Logs after a Status failure without exposing raw error text"
 
     $failedLogs = Invoke-ManageFixture @("14", "", "0") "Menu" "" "logs-self-hosted"
@@ -195,6 +201,7 @@ try {
     Assert-ManageFixture ($failedLogs.RemainingResponses -eq 0) "The Logs failure case did not return to the menu for exit."
     $failedLogsText = [string]::Join("`n", [string[]]@($failedLogs.Output | ForEach-Object { [string]$_ }))
     Assert-ManageFixture ($failedLogsText -notmatch [regex]::Escape($secretMarker)) "Diagnose exposed a raw delegated Logs error."
+    Assert-ManageFixture ($failedLogsText.Contains("Diagnosis collection: INCOMPLETE.") -and $failedLogsText.Contains("run Diagnose again")) "Logs failure did not expose incomplete state and a safe retry path."
     Write-Host "PASS Diagnose safely returns to the menu after a Logs failure"
     Write-Host "PASS read-only Diagnose fixture"
     return
@@ -475,6 +482,7 @@ try {
     Assert-ManageFixture ($failedStart.Prompts -ccontains "Enter D to run read-only Diagnose now; any other input returns to the menu") "The failed startup did not offer the opt-in read-only Diagnose choice."
     Assert-ManageFixture (!$failedStartText.Contains($secretMarker) -and !$failedStartText.Contains("Synthetic delegated failure")) "The failed startup exposed the delegated error or synthetic secret marker."
     Assert-ManageFixture ($failedStartText.Contains("Safe fixture result from status-self-hosted.") -and $failedStartText.Contains("Safe fixture result from logs-self-hosted.")) "Read-only Diagnose did not return its safe Status and Logs results after startup failure."
+    Assert-ManageFixture ($failedStartText.Contains("Diagnosis collection: COMPLETE.") -and $failedStartText.Contains("explicitly choose Start or Start selected services to retry")) "The startup failure flow did not close with a clear diagnosis result and manual recovery path."
     Assert-ManageFixture ([regex]::Matches($failedStartText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "The diagnosed startup failure did not return to the menu."
     Write-Host "PASS failed startup offers opt-in read-only Diagnose, hides raw errors, and returns to the menu"
 

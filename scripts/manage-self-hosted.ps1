@@ -232,19 +232,29 @@ function Invoke-ManageAction([string]$SelectedAction) {
       if ($Action -eq "Menu") { $statusArguments.IncludeBackupFreshness = $true }
       if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $statusArguments.HealthCheckUrl = $selectedHealthCheckUrl }
 
-      $diagnosisFailed = $false
+      $statusCollected = $false
+      $logsCollected = $false
       try {
         Invoke-ManageSelfHostedScript "status-self-hosted" $statusArguments
+        $statusCollected = $true
       } catch {
-        $diagnosisFailed = $true
         Write-Host "Status could not be completed. Continuing with the read-only Logs check."
       }
 
       try {
         Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+        $logsCollected = $true
       } catch {
-        $diagnosisFailed = $true
         Write-Host "Logs could not be collected. No deployment changes were made."
+      }
+
+      $diagnosisFailed = !$statusCollected -or !$logsCollected
+      if ($diagnosisFailed) {
+        Write-Host "Diagnosis collection: INCOMPLETE. One or both read-only checks did not complete."
+        Write-Host "Next: check Docker Engine and the selected environment/Compose files, then run Diagnose again. No services were changed."
+      } else {
+        Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health."
+        Write-Host "Next: review the output, fix the reported cause, then explicitly choose Start or Start selected services to retry. Diagnose made no service changes."
       }
 
       if ($diagnosisFailed -and !$script:ManageMenuMode) {
