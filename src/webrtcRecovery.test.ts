@@ -39,6 +39,7 @@ class FakePeerConnection {
   readonly configuration: RTCConfiguration;
   answerCount = 0;
   closed = false;
+  failStats = false;
   rejectRestartOffer = false;
   deferredRestartOffer?: { promise: Promise<Description>; resolve: (value: Description) => void };
   deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
@@ -103,7 +104,7 @@ class FakePeerConnection {
     }
   }
   async addIceCandidate() { return undefined; }
-  async getStats() { return this.stats as unknown as RTCStatsReport; }
+  async getStats() { if (this.failStats) throw new Error("synthetic stats failure"); return this.stats as unknown as RTCStatsReport; }
   close() { this.closed = true; this.connectionState = "closed"; }
   emitState(state: RTCPeerConnectionState) {
     this.connectionState = state;
@@ -213,21 +214,45 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   return { host, delivered, input: pc.channels.find(channel => channel.label === "input")! };
 }
 
-test("host caps the active video sender below a fresh outgoing-bandwidth estimate", async () => {
+test("host adapts bitrate downward immediately, smooths recovery and clears stale limits after stats failure", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
     Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
     const pc = new FakePeerConnection({ iceServers: [] });
     pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
-    pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 500_000 });
-    const { host } = await startedHost(pc, new FakeSocket());
-    try {
+    const pair = { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 600_000 };
+    pc.stats.set("pair", pair);
+    let host: HostPeer | undefined;
+    const sample = async (bandwidth?: number, failStats = false, elapsed = 1_500) => {
+      now += elapsed;
+      if (bandwidth !== undefined) pair.availableOutgoingBitrate = bandwidth;
+      pc.failStats = failStats;
       fireTimeouts(1_500);
       await settle();
-      assert.ok(pc.appliedVideoBitrates.length > 0);
-      assert.ok(pc.appliedVideoBitrates.at(-1)! <= 400_000);
+    };
+    try {
+      host = (await startedHost(pc, new FakeSocket())).host;
+      await sample();
+      await sample();
+      await sample();
+      await sample();
+      assert.equal(pc.appliedVideoBitrates.at(-1), 480_000);
+      await sample(400_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "a lower bandwidth cap applies without the recovery hysteresis");
+      const updateCount = pc.appliedVideoBitrates.length;
+      await sample(500_000);
+      assert.equal(pc.appliedVideoBitrates.length, updateCount, `small upward changes do not churn sender parameters: ${pc.appliedVideoBitrates.join(",")}`);
+      await sample(0);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "zero bandwidth sets a zero-bps sender cap");
+      await sample(undefined, true, 6_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "an expired bandwidth cap is cleared when stats resume failing");
     } finally {
-      host.close();
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
     }
   });
 });

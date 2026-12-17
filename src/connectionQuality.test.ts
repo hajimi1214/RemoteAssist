@@ -4,9 +4,10 @@ import { AdaptiveVideoPolicy, capVideoBitrate, connectionRoute, connectionRouteD
 
 test("bitrate cap preserves profile maximum for unavailable or invalid estimates", () => {
   const profileMaxBitrate = 8_000_000;
-  for (const estimate of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  for (const estimate of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.equal(capVideoBitrate(profileMaxBitrate, estimate), profileMaxBitrate);
   }
+  assert.equal(capVideoBitrate(profileMaxBitrate, 0), 0);
   for (const invalidProfileMaxBitrate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     const result = capVideoBitrate(invalidProfileMaxBitrate, 2_000_000);
     if (Number.isNaN(invalidProfileMaxBitrate)) assert.ok(Number.isNaN(result));

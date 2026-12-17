@@ -430,7 +430,7 @@ export class HostPeer extends SessionPeer {
   private captureTimingAt=0;
   private captureTimingRevision=0;
   private availableOutgoingBitrate?:number;
-  private availableOutgoingBitrateAt=0;
+  private availableOutgoingBitrateAt?:number;
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
 
@@ -676,14 +676,16 @@ export class HostPeer extends SessionPeer {
     const quality=this.policy.current;
     const settings=this.videoTrack.getSettings();
     const now=performance.now();
-    const bandwidth=this.availableOutgoingBitrateAt>0&&now-this.availableOutgoingBitrateAt<=5_000?this.availableOutgoingBitrate:undefined;
+    this.clearStaleOutgoingBandwidth(now);
+    const bandwidth=this.availableOutgoingBitrate;
     const key=[quality,this.preference,this.qualityMode,settings.width,settings.height].join(":");
     try{
       const parameters=this.videoSender.getParameters();
       if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       encoding.maxBitrate=capVideoBitrate(encoding.maxBitrate,bandwidth);
-      if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&Math.abs(encoding.maxBitrate-this.appliedMaxBitrate)<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
+      if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
+        encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
       Object.assign(parameters.encodings[0],encoding);
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
       await this.videoSender.setParameters(parameters);
@@ -691,6 +693,12 @@ export class HostPeer extends SessionPeer {
       this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed)this.callbacks.onQuality?.("Browser managed");return false;}
+  }
+  private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
+    if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
+    this.availableOutgoingBitrate=undefined;
+    this.availableOutgoingBitrateAt=undefined;
+    return true;
   }
   private startQualityMonitor(){
     const sample=async()=>{
@@ -701,12 +709,10 @@ export class HostPeer extends SessionPeer {
           this.callbacks.onRelayStatus?.(connectionRoute(stats));
           const network=connectionSample(stats);
           const measuredBandwidth=network.availableOutgoingBitrate;
-          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>0){
+          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>=0){
             this.availableOutgoingBitrate=measuredBandwidth;
             this.availableOutgoingBitrateAt=performance.now();
-          }else if(performance.now()-this.availableOutgoingBitrateAt>5_000){
-            this.availableOutgoingBitrate=undefined;
-          }
+          }else this.clearStaleOutgoingBandwidth();
           const telemetry=this.statsSampler.sample(stats,"send");
           const target=sessionEncoding(this.qualityMode,this.policy.current,this.videoTrack?.getSettings(),this.preference);
           target.maxBitrate=capVideoBitrate(target.maxBitrate,this.availableOutgoingBitrate);
@@ -725,7 +731,10 @@ export class HostPeer extends SessionPeer {
           await this.applyVideoProfile();
         }
       }catch{
-        if(!this.closed)this.callbacks.onQuality?.("Browser managed");
+        if(!this.closed){
+          if(this.clearStaleOutgoingBandwidth())await this.applyVideoProfile();
+          if(!this.closed)this.callbacks.onQuality?.("Browser managed");
+        }
       }finally{
         if(!this.closed)this.qualityTimer=window.setTimeout(()=>void sample(),1_500);
       }

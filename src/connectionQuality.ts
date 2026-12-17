@@ -26,7 +26,7 @@ export const videoProfiles = {
 
 export function capVideoBitrate(profileMaxBitrate: number, availableOutgoingBitrate?: number): number {
   if (!Number.isFinite(profileMaxBitrate) || profileMaxBitrate <= 0 ||
-    typeof availableOutgoingBitrate !== "number" || !Number.isFinite(availableOutgoingBitrate) || availableOutgoingBitrate <= 0) return profileMaxBitrate;
+    typeof availableOutgoingBitrate !== "number" || !Number.isFinite(availableOutgoingBitrate) || availableOutgoingBitrate < 0) return profileMaxBitrate;
   return Math.min(profileMaxBitrate, Math.floor(availableOutgoingBitrate * 0.8));
 }
 
