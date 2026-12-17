@@ -351,7 +351,11 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
     } elseif ($SelectedAction -ceq "CheckDns") {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {
-      Write-Host "Startup failed. Some services may already be running after a partial startup. Choose Status and Logs to inspect the deployment before retrying. No automatic retry was performed."
+      Write-Host "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
+      $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; any other input returns to the menu"
+      if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Invoke-ManageAction "Diagnose"
+      }
     } elseif ($SelectedAction -ceq "StartSelected") {
       Write-Host "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
       $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; any other input returns to the menu"
