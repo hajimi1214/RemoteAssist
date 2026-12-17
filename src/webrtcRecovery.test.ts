@@ -34,6 +34,7 @@ class FakePeerConnection {
   readonly channels: FakeChannel[] = [];
   readonly offerOptions: (RTCOfferOptions | undefined)[] = [];
   readonly remoteDescriptions: Description[] = [];
+  readonly stats = new Map<string, Record<string, unknown>>();
   readonly configuration: RTCConfiguration;
   answerCount = 0;
   closed = false;
@@ -98,7 +99,7 @@ class FakePeerConnection {
     }
   }
   async addIceCandidate() { return undefined; }
-  async getStats() { return new Map(); }
+  async getStats() { return this.stats as unknown as RTCStatsReport; }
   close() { this.closed = true; this.connectionState = "closed"; }
   emitState(state: RTCPeerConnectionState) {
     this.connectionState = state;
@@ -210,6 +211,23 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
 
 function sendHostPing(input: FakeChannel) {
   input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
+}
+
+function setInboundVideoJitter(pc: FakePeerConnection, jitterSeconds: number) {
+  pc.stats.set("inbound-video", {
+    id: "inbound-video",
+    type: "inbound-rtp",
+    kind: "video",
+    timestamp: 0,
+    bytesReceived: 0,
+    jitter: jitterSeconds,
+  });
+}
+
+function sendGameModeStatus(input: FakeChannel) {
+  input.onmessage?.({
+    data: JSON.stringify({ type: "quality_mode_status", sessionId: "session", mode: "game", applied: true }),
+  } as MessageEvent);
 }
 
 test("host starts one ICE-restart offer, sends its SDP before matching candidates, and waits for a connected transition", async () => {
@@ -505,5 +523,98 @@ test("peer suspension before media establishment fails closed", async () => {
 
     assert.deepEqual(failures, ["signaling_unavailable"]);
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
+  });
+});
+
+test("controller receive-buffer policies stay peer-local and reset across transport suspension", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let nowMs = 0;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => nowMs });
+    const controllers: ControllerPeer[] = [];
+    try {
+      Object.defineProperty(window, "setTimeout", {
+        configurable: true,
+        value: (callback: () => void, delay = 0) => globalThis.setTimeout(callback, delay) as unknown as number,
+      });
+      Object.defineProperty(window, "clearTimeout", {
+        configurable: true,
+        value: (id: number) => globalThis.clearTimeout(id),
+      });
+
+      const firstPc = new FakePeerConnection({ iceServers: [] });
+      const secondPc = new FakePeerConnection({ iceServers: [] });
+      setInboundVideoJitter(firstPc, 0.03);
+      setInboundVideoJitter(secondPc, 0.005);
+      const createController = (pc: FakePeerConnection) => new ControllerPeer(
+        "session",
+        "controller-token",
+        new FakeSocket() as unknown as WebSocket,
+        [],
+        {},
+        { createPeerConnection: () => pc as unknown as RTCPeerConnection },
+      );
+      const first = createController(firstPc);
+      const second = createController(secondPc);
+      controllers.push(first, second);
+      await first.handleSignal(offer("session", "host-first"));
+      await second.handleSignal(offer("session", "host-second"));
+
+      const firstReceiver = { jitterBufferTarget: 99 } as unknown as RTCRtpReceiver;
+      const secondReceiver = { jitterBufferTarget: 99 } as unknown as RTCRtpReceiver;
+      firstPc.ontrack?.({ track: { kind: "video" }, receiver: firstReceiver, streams: [] } as unknown as RTCTrackEvent);
+      secondPc.ontrack?.({ track: { kind: "video" }, receiver: secondReceiver, streams: [] } as unknown as RTCTrackEvent);
+      firstPc.emitState("connected");
+      secondPc.emitState("connected");
+      const firstInput = firstPc.channels.find(channel => channel.label === "input")!;
+      const secondInput = secondPc.channels.find(channel => channel.label === "input")!;
+      sendGameModeStatus(firstInput);
+      sendGameModeStatus(secondInput);
+      await settle();
+
+      for (let index = 0; index < 6; index += 1) {
+        sendGameModeStatus(firstInput);
+        assert.equal(firstReceiver.jitterBufferTarget, 10, "mode callbacks alone must not count as pressure samples");
+      }
+
+      nowMs = 2_000;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(firstReceiver.jitterBufferTarget, 10, "the first stats sample cannot complete the sustained-pressure window");
+      sendGameModeStatus(firstInput);
+      sendGameModeStatus(firstInput);
+      assert.equal(firstReceiver.jitterBufferTarget, 10, "repeated callbacks cannot substitute for another stats sample");
+
+      nowMs = 4_000;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(firstReceiver.jitterBufferTarget, 10, "two stats samples remain below the sustained-pressure threshold");
+      nowMs = 6_000;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(firstReceiver.jitterBufferTarget, 40, "the pressured controller degrades after its own sustained stats samples");
+      assert.equal(secondReceiver.jitterBufferTarget, 10, "the healthy controller does not inherit the other peer's degraded policy");
+
+      firstPc.emitState("disconnected");
+      assert.equal(firstReceiver.jitterBufferTarget, 10, "transport suspension resets the active degraded target");
+      firstPc.emitState("connected");
+      await settle();
+
+      for (const time of [8_000, 10_000]) {
+        nowMs = time;
+        fireTimeouts(2_000);
+        await settle();
+        assert.equal(firstReceiver.jitterBufferTarget, 10, "post-suspension policy requires a fresh pressure window");
+      }
+      nowMs = 12_000;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(firstReceiver.jitterBufferTarget, 40);
+      assert.equal(secondReceiver.jitterBufferTarget, 10);
+    } finally {
+      controllers.forEach(controller => controller.close());
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
   });
 });
