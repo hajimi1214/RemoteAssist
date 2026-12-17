@@ -24,6 +24,12 @@ export const videoProfiles = {
   Sharp: { maxBitrate: 16_000_000, maxFramerate: 60, scaleResolutionDownBy: 1 }
 } satisfies Record<VideoQuality, Pick<RTCRtpEncodingParameters, "maxBitrate" | "maxFramerate" | "scaleResolutionDownBy">>;
 
+export function capVideoBitrate(profileMaxBitrate: number, availableOutgoingBitrate?: number): number {
+  if (!Number.isFinite(profileMaxBitrate) || profileMaxBitrate <= 0 ||
+    typeof availableOutgoingBitrate !== "number" || !Number.isFinite(availableOutgoingBitrate) || availableOutgoingBitrate <= 0) return profileMaxBitrate;
+  return Math.min(profileMaxBitrate, Math.floor(availableOutgoingBitrate * 0.8));
+}
+
 const qualityLevels: VideoQuality[] = ["Economy", "Constrained", "Balanced", "Sharp"];
 const qualityRank: Record<VideoQuality, number> = { Economy: 0, Constrained: 1, Balanced: 2, Sharp: 3 };
 const captureReplyPressureThresholdMs = 25;

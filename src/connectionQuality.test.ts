@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AdaptiveVideoPolicy, connectionRoute, connectionRouteDetails, connectionSample, videoEncoding } from "./connectionQuality.ts";
+import { AdaptiveVideoPolicy, capVideoBitrate, connectionRoute, connectionRouteDetails, connectionSample, videoEncoding } from "./connectionQuality.ts";
+
+test("bitrate cap preserves profile maximum for unavailable or invalid estimates", () => {
+  const profileMaxBitrate = 8_000_000;
+  for (const estimate of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(capVideoBitrate(profileMaxBitrate, estimate), profileMaxBitrate);
+  }
+  for (const invalidProfileMaxBitrate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const result = capVideoBitrate(invalidProfileMaxBitrate, 2_000_000);
+    if (Number.isNaN(invalidProfileMaxBitrate)) assert.ok(Number.isNaN(result));
+    else assert.equal(result, invalidProfileMaxBitrate);
+  }
+});
+
+test("bitrate cap reserves 20 percent and never exceeds profile maximum", () => {
+  assert.equal(capVideoBitrate(8_000_000, 5_000_001), 4_000_000);
+  assert.equal(capVideoBitrate(3_000_000, 10_000_000), 3_000_000);
+  assert.equal(capVideoBitrate(8_000_000, 20_000_000), 8_000_000);
+});
 
 test("degrades after sustained congestion, recovers only after three good samples", () => {
   const policy = new AdaptiveVideoPolicy();

@@ -1,7 +1,7 @@
 import { InputEventGate } from "./inputEvents.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
-import { AdaptiveVideoPolicy, connectionRoute, connectionSample } from "./connectionQuality.ts";
+import { AdaptiveVideoPolicy, capVideoBitrate, connectionRoute, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
@@ -421,6 +421,7 @@ export class HostPeer extends SessionPeer {
   private lastHeartbeat=0;
   private preference: VideoPreference;
   private appliedProfile="";
+  private appliedMaxBitrate?:number;
   private readonly policy=new AdaptiveVideoPolicy();
   private lastInputWarning=-Infinity;
   private rejectedInputs=0;
@@ -428,6 +429,8 @@ export class HostPeer extends SessionPeer {
   private captureTiming?:CaptureTimingSummary;
   private captureTimingAt=0;
   private captureTimingRevision=0;
+  private availableOutgoingBitrate?:number;
+  private availableOutgoingBitrateAt=0;
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
 
@@ -672,18 +675,21 @@ export class HostPeer extends SessionPeer {
     if(this.closed||!this.videoSender||!this.videoTrack)return false;
     const quality=this.policy.current;
     const settings=this.videoTrack.getSettings();
+    const now=performance.now();
+    const bandwidth=this.availableOutgoingBitrateAt>0&&now-this.availableOutgoingBitrateAt<=5_000?this.availableOutgoingBitrate:undefined;
     const key=[quality,this.preference,this.qualityMode,settings.width,settings.height].join(":");
-    if(key===this.appliedProfile)return true;
     try{
       const parameters=this.videoSender.getParameters();
       if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
+      encoding.maxBitrate=capVideoBitrate(encoding.maxBitrate,bandwidth);
+      if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&Math.abs(encoding.maxBitrate-this.appliedMaxBitrate)<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
       Object.assign(parameters.encodings[0],encoding);
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
       await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
       this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
-      this.appliedProfile=key;this.callbacks.onQuality?.(quality);return true;
+      this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed)this.callbacks.onQuality?.("Browser managed");return false;}
   }
   private startQualityMonitor(){
@@ -693,14 +699,23 @@ export class HostPeer extends SessionPeer {
         if(this.pc.connectionState==="connected"){
           const stats=await this.pc.getStats();if(this.closed)return;
           this.callbacks.onRelayStatus?.(connectionRoute(stats));
+          const network=connectionSample(stats);
+          const measuredBandwidth=network.availableOutgoingBitrate;
+          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>0){
+            this.availableOutgoingBitrate=measuredBandwidth;
+            this.availableOutgoingBitrateAt=performance.now();
+          }else if(performance.now()-this.availableOutgoingBitrateAt>5_000){
+            this.availableOutgoingBitrate=undefined;
+          }
           const telemetry=this.statsSampler.sample(stats,"send");
           const target=sessionEncoding(this.qualityMode,this.policy.current,this.videoTrack?.getSettings(),this.preference);
+          target.maxBitrate=capVideoBitrate(target.maxBitrate,this.availableOutgoingBitrate);
           telemetry.qualityMode=this.qualityMode;
           telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
           this.callbacks.onTelemetry?.(telemetry);
           const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
           this.policy.observe({
-            ...connectionSample(stats),
+            ...network,
             sendQueueMs:telemetry.sendQueueMs,
             encodeMs:telemetry.encodeMs,
             captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,

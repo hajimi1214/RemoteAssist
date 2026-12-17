@@ -35,6 +35,7 @@ class FakePeerConnection {
   readonly offerOptions: (RTCOfferOptions | undefined)[] = [];
   readonly remoteDescriptions: Description[] = [];
   readonly stats = new Map<string, Record<string, unknown>>();
+  readonly appliedVideoBitrates: number[] = [];
   readonly configuration: RTCConfiguration;
   answerCount = 0;
   closed = false;
@@ -45,7 +46,10 @@ class FakePeerConnection {
   private restartOffers = 0;
   private readonly sender = {
     getParameters: () => ({ encodings: [{}] }),
-    setParameters: async () => undefined,
+    setParameters: async (parameters: RTCRtpSendParameters) => {
+      const bitrate = parameters.encodings?.[0]?.maxBitrate;
+      if (bitrate != null) this.appliedVideoBitrates.push(bitrate);
+    },
   };
 
   constructor(configuration: RTCConfiguration) { this.configuration = configuration; }
@@ -208,6 +212,25 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   pc.emitState("connected");
   return { host, delivered, input: pc.channels.find(channel => channel.label === "input")! };
 }
+
+test("host caps the active video sender below a fresh outgoing-bandwidth estimate", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 500_000 });
+    const { host } = await startedHost(pc, new FakeSocket());
+    try {
+      fireTimeouts(1_500);
+      await settle();
+      assert.ok(pc.appliedVideoBitrates.length > 0);
+      assert.ok(pc.appliedVideoBitrates.at(-1)! <= 400_000);
+    } finally {
+      host.close();
+    }
+  });
+});
 
 function sendHostPing(input: FakeChannel) {
   input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
