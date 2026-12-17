@@ -44,9 +44,9 @@ function mergedDamageRect(first: DamageRect, second: DamageRect): DamageRect | u
   const bottom = Math.max(first.y + first.height, second.y + second.height);
   const combinedWidth = right - x, combinedHeight = bottom - y;
   const firstArea = first.width * first.height, secondArea = second.width * second.height;
-  const overlaps = first.x < second.x + second.width && second.x < first.x + first.width &&
-    first.y < second.y + second.height && second.y < first.y + first.height;
-  if (!overlaps || combinedWidth * combinedHeight > firstArea + secondArea) return undefined;
+  const touches = first.x <= second.x + second.width && second.x <= first.x + first.width &&
+    first.y <= second.y + second.height && second.y <= first.y + first.height;
+  if (!touches || combinedWidth * combinedHeight > firstArea + secondArea) return undefined;
   return {x, y, width: combinedWidth, height: combinedHeight};
 }
 

@@ -26,3 +26,11 @@ test("damage avoids a second draw when a changed cursor is already inside a dirt
     {x: 5, y: 9, width: 22, height: 31},
   ]);
 });
+
+test("damage coalesces edge-adjacent patches without increasing shaded area", () => {
+  const patches = captureDamage([
+    {x: 20, y: 0, width: 10, height: 12},
+    {x: 10, y: 0, width: 10, height: 12},
+  ], null, null, 100, 100);
+  assert.deepEqual(patches, [{x: 10, y: 0, width: 20, height: 12}]);
+});
