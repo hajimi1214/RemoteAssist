@@ -32,7 +32,7 @@ impl FrameRequest {
 }
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS: u32 = 40;
-const MAX_ACQUIRE_TIMEOUT_MS: u32 = 40;
+const MAX_ACQUIRE_TIMEOUT_MS: u32 = 100;
 
 pub fn bounded_acquire_timeout_ms(requested_ms: Option<u32>) -> u32 {
     requested_ms
@@ -96,7 +96,7 @@ mod tests {
         assert_eq!(bounded_acquire_timeout_ms(Some(17)), 17);
         assert_eq!(bounded_acquire_timeout_ms(Some(34)), 34);
         assert_eq!(bounded_acquire_timeout_ms(Some(0)), 1);
-        assert_eq!(bounded_acquire_timeout_ms(Some(1_000)), 40);
+        assert_eq!(bounded_acquire_timeout_ms(Some(1_000)), 100);
     }
 
     #[test]

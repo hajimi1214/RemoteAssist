@@ -170,7 +170,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         const replyStarted = performance.now();
         runtimeStats.requests++;
         let raw: ArrayBuffer;
-        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps) }); }
+        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true) }); }
         catch { runtimeStats.failedRequests++; requestFailed = true; throw new Error("capture_frame_request_failed"); }
         const replyMs = performance.now() - replyStarted;
         const renderStarted = performance.now();
