@@ -327,7 +327,7 @@ verify_runtime_database_permissions() {
 }
 
 verify_existing_volume_role_upgrade() {
-	local legacy_state upgraded_owners migration_count records_before records_after acceptance_username acceptance_password login_payload login_response access_token
+	local legacy_state legacy_migrations upgraded_owners migration_count records_before records_after acceptance_username acceptance_password login_payload login_response access_token
 	require_project_ownership
 	compose stop signaling >/dev/null
 	acceptance_username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
@@ -351,6 +351,13 @@ BEGIN
 	END LOOP;
 END
 $legacy$;
+DROP INDEX IF EXISTS public.idx_refresh_tokens_active_device;
+ALTER TABLE public.refresh_tokens DROP COLUMN IF EXISTS device_id;
+ALTER TABLE public.users DROP COLUMN IF EXISTS access_token_version;
+DELETE FROM public.schema_migrations WHERE version IN (
+	'migrations/004_device_bound_refresh_tokens.sql',
+	'migrations/005_access_token_version.sql'
+);
 DROP OWNED BY ra_app;
 DROP OWNED BY ra_migrator;
 REVOKE CONNECT ON DATABASE ra_acceptance FROM ra_app, ra_migrator;
@@ -358,8 +365,9 @@ DROP ROLE ra_app;
 DROP ROLE ra_migrator;
 SQL
 	legacy_state="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -F ':' -c "SELECT pg_get_userbyid(nspowner) || ':' || (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) = 'ra_bootstrap') || ':' || (SELECT count(*) FROM pg_roles WHERE rolname IN ('ra_app','ra_migrator')) FROM pg_namespace WHERE nspname = 'public'")"
-	if [[ "$legacy_state" != 'ra_bootstrap:6:0' ]]; then
-		printf 'FAIL isolated legacy database fixture did not reach the bootstrap-owned pre-split state\n' >&2
+	legacy_migrations="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
+	if [[ "$legacy_state" != 'ra_bootstrap:6:0' || "$legacy_migrations" != $'migrations/001_init.sql\nmigrations/002_user_roles.sql\nmigrations/003_case_insensitive_user_identity.sql' ]]; then
+		printf 'FAIL isolated legacy database fixture did not reach the bootstrap-owned migration-003 pre-split state\n' >&2
 		exit 1
 	fi
 
