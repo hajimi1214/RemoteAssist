@@ -60,6 +60,10 @@ test("responds to CPU encoder pressure without a network estimate", () => {
 });
 
 test("adapts to sustained encoder time even when the browser omits its CPU limitation reason", () => {
+  const sharp = new AdaptiveVideoPolicy("Sharp");
+  assert.equal(sharp.observe({ encodeMs: 51 }), "Sharp");
+  assert.equal(sharp.observe({ encodeMs: 51 }), "Constrained");
+
   const policy = new AdaptiveVideoPolicy();
   assert.equal(policy.observe({ encodeMs: 51 }), "Balanced");
   assert.equal(policy.observe({ encodeMs: 51 }), "Constrained");

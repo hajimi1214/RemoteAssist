@@ -131,8 +131,10 @@ export class AdaptiveVideoPolicy {
     this.candidate = desired;
     const needed = qualityRank[desired] < qualityRank[this.current] ? 2 : 3;
     if (this.samples >= needed) {
-      // One level per transition avoids halving text resolution on a brief dip.
-      this.current = qualityLevels[qualityRank[this.current] + Math.sign(qualityRank[desired] - qualityRank[this.current])];
+      // Sustained encoder pressure targets the lower frame-rate tier after two samples.
+      this.current = encoderPressure && desired === "Constrained"
+        ? desired
+        : qualityLevels[qualityRank[this.current] + Math.sign(qualityRank[desired] - qualityRank[this.current])];
       this.samples = 0;
       this.candidate = undefined;
     }
