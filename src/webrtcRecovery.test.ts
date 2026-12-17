@@ -3,6 +3,7 @@ import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
 import { PEER_RECOVERY_WINDOW_MS } from "./peerRecovery.ts";
 import { ControllerPeer, HostPeer } from "./webrtc.ts";
+import type { VideoTelemetry } from "./videoTelemetry.ts";
 
 type Description = RTCSessionDescriptionInit;
 
@@ -36,6 +37,7 @@ class FakePeerConnection {
   readonly remoteDescriptions: Description[] = [];
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly appliedVideoBitrates: number[] = [];
+  readonly appliedVideoFramerates: number[] = [];
   readonly configuration: RTCConfiguration;
   answerCount = 0;
   closed = false;
@@ -49,7 +51,9 @@ class FakePeerConnection {
     getParameters: () => ({ encodings: [{}] }),
     setParameters: async (parameters: RTCRtpSendParameters) => {
       const bitrate = parameters.encodings?.[0]?.maxBitrate;
+      const framerate = parameters.encodings?.[0]?.maxFramerate;
       if (bitrate != null) this.appliedVideoBitrates.push(bitrate);
+      if (typeof framerate === "number") this.appliedVideoFramerates.push(framerate);
     },
   };
 
@@ -197,10 +201,11 @@ function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["han
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = []) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
+    onTelemetry,
   }, {
     inputSessionToken: token,
     loadIceServers: async () => [],
@@ -249,6 +254,59 @@ test("host adapts bitrate downward immediately, smooths recovery and clears stal
       assert.equal(pc.appliedVideoBitrates.at(-1), 0, "zero bandwidth sets a zero-bps sender cap");
       await sample(undefined, true, 6_000);
       assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "an expired bandwidth cap is cleared when stats resume failing");
+    } finally {
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
+test("host lowers the applied frame rate after sustained encoder pressure without a limitation reason", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const telemetry: VideoTelemetry[] = [];
+    let timestamp = 1_000;
+    let framesEncoded = 0;
+    let totalEncodeTime = 0;
+    let host: HostPeer | undefined;
+    const sample = async () => {
+      now += 1_500;
+      timestamp += 1_500;
+      framesEncoded += 1;
+      totalEncodeTime += 0.08;
+      pc.stats.set("outbound-video", {
+        id: "outbound-video",
+        type: "outbound-rtp",
+        kind: "video",
+        timestamp,
+        bytesSent: framesEncoded * 1_000,
+        framesEncoded,
+        totalEncodeTime,
+      });
+      fireTimeouts(1_500);
+      await settle();
+    };
+    try {
+      host = (await startedHost(pc, new FakeSocket(), [], sample => telemetry.push(sample))).host;
+      assert.equal(pc.appliedVideoFramerates.at(-1), 60, "Balanced applies the 60 fps sender profile");
+
+      await sample();
+      assert.equal(telemetry.at(-1)?.encodeMs, undefined, "the initial RTP counters establish a baseline");
+      await sample();
+      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 50, "the first encode-time delta exceeds 50 ms per frame");
+      assert.equal(telemetry.at(-1)?.qualityLimitation, undefined, "the browser provides no limitation reason");
+      assert.equal(pc.appliedVideoFramerates.at(-1), 60, "one pressure sample does not lower the applied profile");
+
+      await sample();
+      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 50, "the second encode-time delta remains above the threshold");
+      assert.equal(telemetry.at(-1)?.qualityLimitation, undefined, "the browser still provides no limitation reason");
+      assert.equal(pc.appliedVideoFramerates.at(-1), 30, "sustained pressure applies the Constrained 30 fps sender profile");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
