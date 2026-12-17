@@ -68,6 +68,7 @@ function createHarness() {
   const joins: string[] = [];
   let cursor = 0;
   let settingsOpens = 0;
+  const settingsCandidates: Array<string | undefined> = [];
   const host = {
     busy: false,
     code: null as null | { id: string; code: string; expiresAt: string },
@@ -82,7 +83,7 @@ function createHarness() {
     device: { id: "test-device", userId: "test-user", deviceName: "Test device", deviceFingerprint: "synthetic", osName: "Windows", appVersion: "test", note: "", lastSeenAt: "", online: true, current: true },
     signaling: {},
     onLogin() {},
-    onOpenServiceSettings() { settingsOpens++; },
+    onOpenServiceSettings(candidateAddress?: string) { settingsOpens++; settingsCandidates.push(candidateAddress); },
     onJoin(code: string) { joins.push(code); },
     onActivity() {},
     onHostActive() {},
@@ -93,6 +94,7 @@ function createHarness() {
     host,
     props,
     joins,
+    settingsCandidates,
     get settingsOpens() { return settingsOpens; },
     serviceAddress: "https://assist.example.test/",
     useEffect() { cursor++; },
@@ -174,7 +176,7 @@ after(async () => {
   delete (globalThis as Record<symbol, unknown>)[bridgeKey];
 });
 
-test("foreign-origin invite offers only existing service settings and does not fill or connect", () => {
+test("foreign-origin invite offers a reviewed candidate service without filling the code or connecting", () => {
   const harness = createHarness();
   const initialInput = findCodeInput(harness.render());
   const prevented = paste(initialInput, "服务地址：https://other.example.test/\n一次性操控码：76543210");
@@ -195,6 +197,7 @@ test("foreign-origin invite offers only existing service settings and does not f
   ctas[0]!.props.onClick();
 
   assert.equal(harness.settingsOpens, 1, "clicking the CTA calls only the existing settings callback");
+  assert.deepEqual(harness.settingsCandidates, ["https://other.example.test"], "the validated invite origin is passed as a candidate, not applied as configuration");
   assert.equal(harness.serviceAddress, "https://assist.example.test/", "opening settings does not auto-switch the configured service");
   const afterSettings = harness.render();
   assert.equal(findCodeInput(afterSettings).props.value, "", "opening settings does not restore or fill the mismatched code");

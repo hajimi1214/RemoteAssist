@@ -62,7 +62,7 @@ after(async () => {
   delete (globalThis as Record<symbol, unknown>)[bridgeKey];
 });
 
-function createHarness(onSave: (url: string) => Promise<void>, healthCheck: () => Promise<number> = async () => 4) {
+function createHarness(onSave: (url: string) => Promise<void>, healthCheck: () => Promise<number> = async () => 4, candidateAddress: string | null = null) {
   const slots: HookSlot[] = [];
   let cursor = 0;
   let healthChecks = 0;
@@ -70,6 +70,7 @@ function createHarness(onSave: (url: string) => Promise<void>, healthCheck: () =
   const healthSuccesses: Array<{ address: string; elapsedMs?: number; checkedAt: number }> = [];
   const healthResults: Array<{ address: string; ok: boolean; elapsedMs?: number; checkedAt: number }> = [];
   const props = {
+    candidateAddress,
     signaling: {
       serviceURL: () => "https://old-service.example.test",
       async testServerHealth() { healthChecks++; return healthCheck(); },
@@ -329,6 +330,31 @@ test("a successful candidate-service health check reports only its tested addres
   assert.equal(harness.healthSuccesses[0]!.address, "https://new-service.example.test");
   assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
   assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
+});
+
+test("an invite service candidate is prefilled but requires an explicit health test before saving", async () => {
+  const saves: string[] = [];
+  const candidateAddress = "https://invited-service.example.test";
+  const harness = createHarness(async address => { saves.push(address); }, async () => 4, candidateAddress);
+  const initialRoot = harness.render();
+
+  assert.equal(serviceField(initialRoot).props.value, candidateAddress);
+  assert.match(text(initialRoot), /仅为候选值/);
+  assert.equal(submitButton(findForm(initialRoot)).props.disabled, true, "prefill alone cannot enable saving");
+  assert.deepEqual(saves, [], "opening the dialog does not change the configured service");
+
+  const testButton = elements(initialRoot).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
+  assert.ok(testButton);
+  testButton.props.onClick();
+  await flushSaveSettlement();
+  const testedRoot = harness.render();
+  const form = findForm(testedRoot);
+  assert.equal(submitButton(form).props.disabled, false, "a successful current candidate test enables the explicit save action");
+  assert.deepEqual(saves, []);
+
+  submit(form);
+  await flushSaveSettlement();
+  assert.deepEqual(saves, [candidateAddress], "only explicit form submission switches to the invitation service");
 });
 
 test("a failed health check reports a safe result state without forwarding raw errors", async () => {
