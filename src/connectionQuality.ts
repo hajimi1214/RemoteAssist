@@ -71,6 +71,7 @@ export class AdaptiveVideoPolicy {
     const sendQueue = finiteNonnegative(sample.sendQueueMs);
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
+    const encoderPressure = encodeMs != null && encodeMs > 50;
     const hasCaptureTimingRevision = sample.captureTimingRevision !== undefined;
     const captureTimingRevision = sample.captureTimingRevision;
     const validCaptureTimingRevision = typeof captureTimingRevision === "number" && Number.isSafeInteger(captureTimingRevision) && captureTimingRevision >= 0;
@@ -88,12 +89,12 @@ export class AdaptiveVideoPolicy {
     // normal hysteresis window. Recovery still uses the regular good-sample gate.
     const severeBandwidth = bandwidth != null && bandwidth < 300_000;
     const severeQueue = sendQueue != null && sendQueue >= 250;
-    const severeCpu = sample.qualityLimitationReason === "cpu" && encodeMs != null && encodeMs >= 120;
+    const severeEncoder = encodeMs != null && encodeMs >= 120;
     const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
       (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs);
-    if (severeBandwidth || severeQueue || severeCpu || severeCapture) {
+    if (severeBandwidth || severeQueue || severeEncoder || severeCapture) {
       const currentRank = qualityRank[this.current];
-      const steps = severeBandwidth || (sendQueue != null && sendQueue >= 500) || severeCpu || severeCapture ? 2 : 1;
+      const steps = severeBandwidth || (sendQueue != null && sendQueue >= 500) || severeEncoder || severeCapture ? 2 : 1;
       this.current = qualityLevels[Math.max(0, currentRank - steps)];
       this.candidate = undefined;
       this.samples = 0;
@@ -112,7 +113,7 @@ export class AdaptiveVideoPolicy {
     if ((bandwidth != null && bandwidth < 900_000) || (rtt != null && rtt > 500) ||
       (sendQueue != null && sendQueue > 120) || capturePressure) {
       desired = "Economy";
-    } else if (constrained || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
+    } else if (constrained || encoderPressure || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
       desired = "Constrained";
     } else if ((sendQueue == null || sendQueue < 25) && bandwidth != null && bandwidth >= 6_000_000 && rtt != null && rtt >= 0 && rtt < 120) {
       desired = "Sharp";
@@ -120,7 +121,7 @@ export class AdaptiveVideoPolicy {
       desired = "Balanced";
     }
     // A pressure tier is a ceiling, never a reason to upgrade from Economy.
-    if (qualityRank[desired] > qualityRank[this.current] && (constrained || (sendQueue != null && sendQueue >= 25))) desired=this.current;
+    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (sendQueue != null && sendQueue >= 25))) desired=this.current;
     if (desired === this.current) {
       this.candidate = undefined;
       this.samples = 0;

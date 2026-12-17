@@ -59,6 +59,17 @@ test("responds to CPU encoder pressure without a network estimate", () => {
   assert.equal(connectionSample(stats).qualityLimitationReason, "cpu");
 });
 
+test("adapts to sustained encoder time even when the browser omits its CPU limitation reason", () => {
+  const policy = new AdaptiveVideoPolicy();
+  assert.equal(policy.observe({ encodeMs: 51 }), "Balanced");
+  assert.equal(policy.observe({ encodeMs: 51 }), "Constrained");
+  assert.equal(policy.observe({ encodeMs: 120 }), "Economy");
+
+  const economy = new AdaptiveVideoPolicy("Economy");
+  for (let index = 0; index < 4; index++) economy.observe({ availableOutgoingBitrate: 0 });
+  assert.equal(economy.observe({ encodeMs: 80, availableOutgoingBitrate: 8_000_000, rttMs: 30 }), "Economy");
+});
+
 test("mild CPU or bandwidth pressure preserves full-size text while severe pressure reduces resolution",()=>{
   assert.equal(videoEncoding("Constrained","text").scaleResolutionDownBy,1);
   assert.equal(videoEncoding("Constrained","motion").maxFramerate,45);
