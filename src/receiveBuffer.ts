@@ -2,16 +2,100 @@ export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: numbe
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
+const HEALTHY_PACKET_LOSS_PERCENT = 1;
+const HEALTHY_JITTER_MS = 10;
+const DEGRADED_MIN_SAMPLES = 3;
+const DEGRADED_MIN_DURATION_MS = 4_000;
+const HEALTHY_MIN_SAMPLES = 6;
+const HEALTHY_MIN_DURATION_MS = 10_000;
+const MAX_SAMPLE_GAP_MS = 5_000;
+
+type PolicySignal = "pressure" | "healthy" | "neutral";
+type Candidate = {state: "degrade" | "recover"; startedAtMs: number; samples: number};
+
+function isPressureSample(sample?: ReceiveNetworkSample): boolean {
+  const packetLossPercent = sample?.packetLossPercent;
+  const jitterMs = sample?.jitterMs;
+  return (typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
+    packetLossPercent >= DEGRADED_PACKET_LOSS_PERCENT && packetLossPercent <= 100) ||
+    (typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= DEGRADED_JITTER_MS);
+}
+
+function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
+  if (!sample || typeof sample !== "object") return "neutral";
+
+  const packetLossPercent = sample.packetLossPercent;
+  const jitterMs = sample.jitterMs;
+  const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
+    packetLossPercent >= 0 && packetLossPercent <= 100;
+  const validJitter = typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= 0;
+
+  if (isPressureSample(sample)) return "pressure";
+  if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter)) return "neutral";
+  if (!validLoss && !validJitter) return "neutral";
+  if ((validLoss && packetLossPercent > HEALTHY_PACKET_LOSS_PERCENT) ||
+    (validJitter && jitterMs > HEALTHY_JITTER_MS)) return "neutral";
+  return "healthy";
+}
+
+export class ReceiveBufferPolicy {
+  private degraded = false;
+  private candidate?: Candidate;
+  private lastObservedAtMs?: number;
+
+  observe(sample?: ReceiveNetworkSample, observedAtMs = performance.now()): void {
+    if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
+      this.candidate = undefined;
+      return;
+    }
+
+    if (this.lastObservedAtMs !== undefined) {
+      const gapMs = observedAtMs - this.lastObservedAtMs;
+      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+    }
+    this.lastObservedAtMs = observedAtMs;
+
+    const signal = classifySample(sample);
+    if (signal === "neutral") {
+      this.candidate = undefined;
+      return;
+    }
+
+    const state = this.degraded ? "recover" : "degrade";
+    const matchingSignal = this.degraded ? signal === "healthy" : signal === "pressure";
+    if (!matchingSignal) {
+      this.candidate = undefined;
+      return;
+    }
+
+    if (this.candidate?.state === state) {
+      this.candidate.samples += 1;
+    } else {
+      this.candidate = {state, startedAtMs: observedAtMs, samples: 1};
+    }
+
+    const minSamples = state === "degrade" ? DEGRADED_MIN_SAMPLES : HEALTHY_MIN_SAMPLES;
+    const minDurationMs = state === "degrade" ? DEGRADED_MIN_DURATION_MS : HEALTHY_MIN_DURATION_MS;
+    if (this.candidate.samples >= minSamples && observedAtMs - this.candidate.startedAtMs >= minDurationMs) {
+      this.degraded = state === "degrade";
+      this.candidate = undefined;
+    }
+  }
+
+  target(gameMode: boolean): number {
+    if (this.degraded) return gameMode ? 40 : 30;
+    return gameMode ? 10 : 15;
+  }
+
+  reset(): void {
+    this.degraded = false;
+    this.candidate = undefined;
+    this.lastObservedAtMs = undefined;
+  }
+}
 
 /** Browser hint only; the implementation may clamp or ignore this target. */
 export function receiveJitterBufferTarget(gameMode: boolean, sample?: ReceiveNetworkSample): number {
-  const packetLossPercent = sample?.packetLossPercent;
-  const jitterMs = sample?.jitterMs;
-  // The API has no receiver-scoped history, so use margins instead of false temporal hysteresis.
-  const degradedByLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
-    packetLossPercent >= DEGRADED_PACKET_LOSS_PERCENT && packetLossPercent <= 100;
-  const degradedByJitter = typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= DEGRADED_JITTER_MS;
-  const degraded = degradedByLoss || degradedByJitter;
-  if (degraded) return gameMode ? 40 : 30;
+  if (isPressureSample(sample)) return gameMode ? 40 : 30;
   return gameMode ? 10 : 15;
 }

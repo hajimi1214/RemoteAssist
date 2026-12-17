@@ -1,31 +1,136 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { receiveJitterBufferTarget } from "./receiveBuffer.ts";
+import { ReceiveBufferPolicy, receiveJitterBufferTarget } from "./receiveBuffer.ts";
 
-test("receiver buffer asks for low latency when the path is healthy",()=>{
-  assert.equal(receiveJitterBufferTarget(false),15);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:0.5,jitterMs:4}),15);
-  assert.equal(receiveJitterBufferTarget(true),10);
-  assert.equal(receiveJitterBufferTarget(true,{packetLossPercent:0.5,jitterMs:4}),10);
+test("legacy receiver hint preserves its low-latency and immediate pressure targets", () => {
+  assert.equal(receiveJitterBufferTarget(false), 15);
+  assert.equal(receiveJitterBufferTarget(false, {packetLossPercent: 0.5, jitterMs: 4}), 15);
+  assert.equal(receiveJitterBufferTarget(true), 10);
+  assert.equal(receiveJitterBufferTarget(true, {packetLossPercent: 0.5, jitterMs: 4}), 10);
+  assert.equal(receiveJitterBufferTarget(true, {packetLossPercent: 3}), 40);
+  assert.equal(receiveJitterBufferTarget(false, {jitterMs: 20}), 30);
+  assert.equal(receiveJitterBufferTarget(false, {packetLossPercent: Number.NaN, jitterMs: Number.POSITIVE_INFINITY}), 15);
+  assert.equal(receiveJitterBufferTarget(false, {packetLossPercent: 101, jitterMs: 20}), 30);
 });
 
-test("receiver buffer keeps low latency for borderline interval samples",()=>{
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:2.9}),15);
-  assert.equal(receiveJitterBufferTarget(false,{jitterMs:19.9}),15);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:2.1,jitterMs:12.1}),15);
-  assert.equal(receiveJitterBufferTarget(true,{packetLossPercent:2.9,jitterMs:19.9}),10);
+test("policy starts low-latency and degrades only after three loss samples over four seconds", () => {
+  const policy = new ReceiveBufferPolicy();
+  const otherPeer = new ReceiveBufferPolicy();
+
+  policy.observe({packetLossPercent: 3}, 0);
+  assert.equal(policy.target(false), 15);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  assert.equal(policy.target(true), 10);
+  policy.observe({packetLossPercent: 3}, 4_000);
+
+  assert.equal(policy.target(false), 30);
+  assert.equal(policy.target(true), 40);
+  assert.equal(otherPeer.target(false), 15);
+  assert.equal(otherPeer.target(true), 10);
 });
 
-test("receiver buffer requests headroom when measured loss or jitter is clearly degraded",()=>{
-  assert.equal(receiveJitterBufferTarget(true,{packetLossPercent:3}),40);
-  assert.equal(receiveJitterBufferTarget(true,{jitterMs:20}),40);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:3}),30);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:10,jitterMs:50}),30);
+test("policy degrades on sustained WebRTC jitter measured in milliseconds", () => {
+  const policy = new ReceiveBufferPolicy();
+
+  policy.observe({jitterMs: 20}, 0);
+  policy.observe({jitterMs: 25}, 2_000);
+  assert.equal(policy.target(false), 15);
+  policy.observe({jitterMs: 20}, 4_000);
+
+  assert.equal(policy.target(false), 30);
 });
 
-test("receiver buffer ignores invalid metrics but still uses valid degradation evidence",()=>{
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:Number.NaN,jitterMs:Number.POSITIVE_INFINITY}),15);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:-1,jitterMs:-1}),15);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:101}),15);
-  assert.equal(receiveJitterBufferTarget(false,{packetLossPercent:101,jitterMs:20}),30);
+test("transitional and missing samples break pressure streaks without changing the target", () => {
+  const policy = new ReceiveBufferPolicy();
+
+  policy.observe({packetLossPercent: 3}, 0);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  policy.observe({packetLossPercent: 2}, 4_000);
+  policy.observe({packetLossPercent: 3}, 6_000);
+  policy.observe(undefined, 8_000);
+  policy.observe({packetLossPercent: 3}, 10_000);
+  policy.observe({packetLossPercent: 3}, 12_000);
+  assert.equal(policy.target(false), 15);
+  policy.observe({packetLossPercent: 3}, 14_000);
+
+  assert.equal(policy.target(false), 30);
+});
+
+test("policy recovers only after six clearly healthy samples over ten seconds", () => {
+  const policy = new ReceiveBufferPolicy();
+  policy.observe({packetLossPercent: 3}, 0);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  policy.observe({packetLossPercent: 3}, 4_000);
+
+  for (let index = 0; index < 5; index += 1) {
+    policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 6_000 + index * 2_000);
+  }
+  assert.equal(policy.target(true), 40);
+  policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 16_000);
+
+  assert.equal(policy.target(true), 10);
+});
+
+test("missing invalid and transitional samples cannot recover degraded policy", () => {
+  const policy = new ReceiveBufferPolicy();
+  policy.observe({jitterMs: 20}, 0);
+  policy.observe({jitterMs: 20}, 2_000);
+  policy.observe({jitterMs: 20}, 4_000);
+
+  policy.observe({packetLossPercent: Number.NaN, jitterMs: Number.POSITIVE_INFINITY}, 6_000);
+  policy.observe(undefined, 8_000);
+  policy.observe({packetLossPercent: 2, jitterMs: 15}, 10_000);
+  assert.equal(policy.target(false), 30);
+
+  for (let index = 0; index < 5; index += 1) {
+    policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 12_000 + index * 2_000);
+  }
+  assert.equal(policy.target(false), 30);
+  policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 22_000);
+
+  assert.equal(policy.target(false), 15);
+});
+
+test("invalid and wholly missing measurements do not degrade initial policy", () => {
+  const policy = new ReceiveBufferPolicy();
+
+  policy.observe(undefined, 0);
+  policy.observe({}, 2_000);
+  policy.observe({packetLossPercent: Number.NaN}, 4_000);
+  policy.observe({jitterMs: Number.POSITIVE_INFINITY}, 6_000);
+  policy.observe({packetLossPercent: -1, jitterMs: -1}, 8_000);
+  policy.observe({packetLossPercent: 101}, 10_000);
+
+  assert.equal(policy.target(false), 15);
+  assert.equal(policy.target(true), 10);
+});
+
+test("long observation gaps restart rather than complete a pressure streak", () => {
+  const policy = new ReceiveBufferPolicy();
+
+  policy.observe({packetLossPercent: 3}, 0);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  policy.observe({packetLossPercent: 3}, 10_000);
+  policy.observe({packetLossPercent: 3}, 12_000);
+  assert.equal(policy.target(false), 15);
+  policy.observe({packetLossPercent: 3}, 14_000);
+
+  assert.equal(policy.target(false), 30);
+});
+
+test("reset clears both active degradation and pending pressure history", () => {
+  const policy = new ReceiveBufferPolicy();
+  policy.observe({packetLossPercent: 3}, 0);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  policy.reset();
+
+  policy.observe({packetLossPercent: 3}, 4_000);
+  policy.observe({packetLossPercent: 3}, 6_000);
+  assert.equal(policy.target(false), 15);
+  policy.observe({packetLossPercent: 3}, 8_000);
+  assert.equal(policy.target(false), 30);
+  policy.reset();
+
+  assert.equal(policy.target(false), 15);
+  assert.equal(policy.target(true), 10);
 });
