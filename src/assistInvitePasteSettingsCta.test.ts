@@ -163,6 +163,12 @@ function settingsButtonsWithinForm(tree: unknown): ElementNode[] {
   return elements(form.props.children).filter(element => element.type === "button" && /服务地址/.test(textContent(element)));
 }
 
+function findForeignOriginNotice(tree: unknown): ElementNode {
+  const notice = elements(tree).find(element => element.type === "small" && element.props.role === "alert" && textContent(element).includes("两端服务地址不一致"));
+  assert.ok(notice, "a foreign-origin invite should keep its mismatch notice visible");
+  return notice;
+}
+
 after(async () => {
   await server.close();
   delete (globalThis as Record<symbol, unknown>)[bridgeKey];
@@ -175,9 +181,13 @@ test("foreign-origin invite offers only existing service settings and does not f
   const afterPaste = harness.render();
   const input = findCodeInput(afterPaste);
   const ctas = settingsButtonsWithinForm(afterPaste);
+  const noticeText = textContent(findForeignOriginNotice(afterPaste));
 
   assert.equal(prevented, 1, "invite paste is handled without browser insertion");
   assert.equal(input.props.value, "", "a code from another service is never filled into the input");
+  assert.ok(noticeText.includes("当前服务地址：https://assist.example.test"));
+  assert.ok(noticeText.includes("邀请服务地址：https://other.example.test"));
+  assert.equal(noticeText.includes("76543210"), false, "the rejected invite code is never rendered");
   assert.equal(ctas.length, 1, "an origin mismatch exposes a single inline settings action");
   assert.deepEqual(harness.joins, [], "a mismatched invite never connects automatically");
   assert.equal(harness.settingsOpens, 0, "rendering the CTA does not open settings");
@@ -186,8 +196,17 @@ test("foreign-origin invite offers only existing service settings and does not f
 
   assert.equal(harness.settingsOpens, 1, "clicking the CTA calls only the existing settings callback");
   assert.equal(harness.serviceAddress, "https://assist.example.test/", "opening settings does not auto-switch the configured service");
-  assert.equal(findCodeInput(harness.render()).props.value, "", "opening settings does not restore or fill the mismatched code");
+  const afterSettings = harness.render();
+  assert.equal(findCodeInput(afterSettings).props.value, "", "opening settings does not restore or fill the mismatched code");
+  assert.equal(textContent(findForeignOriginNotice(afterSettings)), noticeText, "the mismatch comparison remains visible after opening settings");
   assert.deepEqual(harness.joins, [], "opening settings does not submit the invite");
+
+  paste(findCodeInput(afterSettings), "invalid invitation");
+  const afterInvalidPaste = harness.render();
+  assert.equal(findCodeInput(afterInvalidPaste).props.value, "");
+  assert.doesNotMatch(textContent(afterInvalidPaste), /https:\/\/other\.example\.test/);
+  assert.ok(textContent(afterInvalidPaste).includes("粘贴内容必须是 8 位数字"));
+  assert.deepEqual(harness.joins, [], "invalid replacement content cannot connect");
 });
 
 test("same-origin invite still requires the user to submit the populated code", () => {

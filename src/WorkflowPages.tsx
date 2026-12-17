@@ -148,7 +148,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
   const [renewingExpiredCode, setRenewingExpiredCode] = useState(false);
   const [hostStopNotice, setHostStopNotice] = useState("");
   const [pasteError, setPasteError] = useState("");
-  const [pasteServiceMismatch, setPasteServiceMismatch] = useState(false);
+  const [pasteServiceMismatch, setPasteServiceMismatch] = useState<null | { configuredOrigin: string; inviteOrigin: string }>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -221,18 +221,18 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     if (result.kind === "mismatch") {
       setEnteredCode("");
       setPasteError("两端服务地址不一致，请核对当前服务地址后再粘贴。");
-      setPasteServiceMismatch(true);
+      setPasteServiceMismatch({ configuredOrigin: result.configuredOrigin, inviteOrigin: result.inviteOrigin });
       return;
     }
     if (result.kind === "invalid") {
       setEnteredCode("");
       setPasteError("粘贴内容必须是 8 位数字，可用空格或短横线分隔。");
-      setPasteServiceMismatch(false);
+      setPasteServiceMismatch(null);
       return;
     }
     setEnteredCode(result.code);
     setPasteError("");
-    setPasteServiceMismatch(false);
+    setPasteServiceMismatch(null);
   };
   const copyCode = async () => {
     if (!host?.code) return;
@@ -390,8 +390,8 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         {showNewAssistCodePrompt && <p className="field-hint" role="status" aria-live="polite">请让对方重新生成操控码，再输入新码。旧操控码不会自动重试。</p>}
         <form className="join-form" noValidate onSubmit={event=>{event.preventDefault();if(!validCode||joinStarted.current)return;joinStarted.current=true;setJoinPending(true);onJoin(enteredCode);}}>
           <label htmlFor="assist-code">8 位操控码</label>
-          <div><input ref={codeInputRef} id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value);setPasteError("");setPasteServiceMismatch(false);}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
-          {pasteError && <small className="field-hint" role="alert">{pasteError}{pasteServiceMismatch && <> <button type="button" className="secondary-action" onClick={() => { setPasteError(""); setPasteServiceMismatch(false); onOpenServiceSettings(); }}>检查服务地址</button></>}</small>}
+          <div><input ref={codeInputRef} id="assist-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" value={enteredCode} disabled={joinPending} onPaste={handleCodePaste} onChange={event=>{setEnteredCode(event.target.value);setPasteError("");setPasteServiceMismatch(null);}} placeholder="输入 8 位数字"/><button className="primary-action" disabled={!validCode||joinPending}>连接电脑<Icon name="arrow"/></button></div>
+          {pasteError && <small className="field-hint" role="alert">{pasteError}{pasteServiceMismatch && <> <span>当前服务地址：{pasteServiceMismatch.configuredOrigin}；邀请服务地址：{pasteServiceMismatch.inviteOrigin}。</span> <button type="button" className="secondary-action" onClick={() => onOpenServiceSettings()}>检查服务地址</button></>}</small>}
           <small>连接前请与对方核对两端显示的服务地址一致；连接失败后请对方重新生成操控码，不要重用旧码。</small>
         </form>
       </article>
