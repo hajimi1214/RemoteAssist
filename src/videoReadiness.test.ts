@@ -199,6 +199,16 @@ test("stopped session callbacks and timers cannot change a later session", () =>
   assert.deepEqual(states, ["waiting", "waiting", "timed-out", "ready"]);
 }));
 
+test("a newer playback attempt invalidates a pending older result", () => withFakeClock(() => {
+  const readiness = createVideoReadiness(() => {});
+  const first = readiness.start();
+  const retry = readiness.start();
+  assert.equal(readiness.isCurrent(first), false);
+  assert.equal(readiness.isCurrent(retry), true);
+  readiness.stop();
+  assert.equal(readiness.isCurrent(retry), false);
+}));
+
 test("prefers presented-frame callbacks and waits for nonzero video dimensions", () => {
   const mock = mockVideo(true);
   let frames = 0;

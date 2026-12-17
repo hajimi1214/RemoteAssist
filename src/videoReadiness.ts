@@ -89,6 +89,9 @@ export function createVideoReadiness(onChange: (state: VideoReadiness) => void) 
     getState() {
       return state;
     },
+    isCurrent(current: number) {
+      return generation === current && state !== "idle";
+    },
     start() {
       clearTimer();
       const current = ++generation;

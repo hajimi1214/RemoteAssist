@@ -286,7 +286,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     stopFrameWatcherRef.current=watchForFirstVideoFrame(video,()=>readiness.markReady(current));
     const requestedSessionKey=sessionKey;
     void requestVideoPlayback(video).then(played=>{
-      if(!played&&readinessRef.current===readiness&&readiness.getState()!=="ready"&&
+      if(!played&&readinessRef.current===readiness&&readiness.isCurrent(current)&&readiness.getState()!=="ready"&&
         connected&&sessionKey===requestedSessionKey){
         setPlaybackRetryError(true);
       }
