@@ -19,3 +19,10 @@ test("damage covers the original patches even if a stationary cursor overlaps, a
   assert.deepEqual(captureDamage([patch], cursor, cursor, 100, 200), [patch]);
   assert.deepEqual(damageScissor(patch, 200), [5, 160, 22, 30]);
 });
+
+test("damage avoids a second draw when a changed cursor is already inside a dirty patch", () => {
+  const patch = {x: 5, y: 10, width: 22, height: 30};
+  assert.deepEqual(captureDamage([patch], {x: 10, y: 10}, {x: 10, y: 11}, 100, 200), [
+    {x: 5, y: 9, width: 22, height: 31},
+  ]);
+});

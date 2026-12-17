@@ -15,7 +15,39 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
     const x = Math.max(0, point.x - 1), y = Math.max(0, point.y - 1);
     rects.push({x, y, width: Math.min(width, point.x + 13) - x, height: Math.min(height, point.y + 21) - y});
   }
-  return rects;
+  return mergeContainedDamageRects(rects);
+}
+
+function mergeContainedDamageRects(rects: DamageRect[]): DamageRect[] {
+  const remaining = [...rects];
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let index = 0; index < remaining.length && !merged; index++) {
+      for (let candidate = index + 1; candidate < remaining.length; candidate++) {
+        const combined = mergedDamageRect(remaining[index], remaining[candidate]);
+        if (combined) {
+          remaining[index] = combined;
+          remaining.splice(candidate, 1);
+          merged = true;
+          break;
+        }
+      }
+    }
+  }
+  return remaining;
+}
+
+function mergedDamageRect(first: DamageRect, second: DamageRect): DamageRect | undefined {
+  const x = Math.min(first.x, second.x), y = Math.min(first.y, second.y);
+  const right = Math.max(first.x + first.width, second.x + second.width);
+  const bottom = Math.max(first.y + first.height, second.y + second.height);
+  const combinedWidth = right - x, combinedHeight = bottom - y;
+  const firstArea = first.width * first.height, secondArea = second.width * second.height;
+  const overlaps = first.x < second.x + second.width && second.x < first.x + first.width &&
+    first.y < second.y + second.height && second.y < first.y + first.height;
+  if (!overlaps || combinedWidth * combinedHeight > firstArea + secondArea) return undefined;
+  return {x, y, width: combinedWidth, height: combinedHeight};
 }
 
 export function damageScissor(rect: DamageRect, height: number): [number, number, number, number] {
