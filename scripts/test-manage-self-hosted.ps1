@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues) {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput) {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   foreach ($response in $Responses) { $responseQueue.Enqueue([string]$response) }
@@ -45,6 +45,9 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     if ($ScriptName -ceq $FailScriptName) {
       Write-Output $secretMarker
       throw "Synthetic delegated failure: $secretMarker"
+    }
+    if ($EmitSafeDiagnosticOutput -and $ScriptName -in @("status-self-hosted", "logs-self-hosted")) {
+      Write-Output "Safe fixture result from $ScriptName."
     }
   }.GetNewClosure()
   $failure = $null
@@ -221,19 +224,29 @@ try {
   }
 
   if ($StartSelectedFailureOnly) {
-    $failedSelectedStart = Invoke-ManageFixture @("9", "signaling, caddy", "0") "Menu" "" "start-selected-self-hosted"
+    $failedSelectedStart = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "D", "", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted" -EmitSafeDiagnosticOutput
     Assert-ManageFixture ($null -eq $failedSelectedStart.Failure) "A failed selected-service start should return to the menu for an explicit exit: $($failedSelectedStart.Failure.Exception.Message)"
-    Assert-ManageFixture ($failedSelectedStart.Calls.Count -eq 1 -and $failedSelectedStart.Calls[0].script -ceq "start-selected-self-hosted") "A selected-service startup failure retried or invoked another command. Calls=$($failedSelectedStart.Calls.script -join ',')"
+    Assert-ManageFixture (($failedSelectedStart.Calls.script -join ",") -ceq "start-selected-self-hosted,status-self-hosted,logs-self-hosted") "The selected-service failure did not run exactly one read-only Diagnose after the single start attempt. Calls=$($failedSelectedStart.Calls.script -join ',')"
     Assert-ManageFixture ((@($failedSelectedStart.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy") "The failed start did not preserve the requested services."
-    Assert-ManageFixture ($failedSelectedStart.RemainingResponses -eq 0) "The failed selected-service flow did not return to the menu and consume the explicit exit selection."
+    Assert-ManageFixture ($failedSelectedStart.RemainingResponses -eq 0) "The failed selected-service flow did not consume the diagnosis choice, empty health URL, and explicit exit selection."
+    Assert-ManageFixture ($failedSelectedStart.Calls[1].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl" -and $failedSelectedStart.Calls[2].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Leaving the optional health URL empty unexpectedly changed the Diagnose calls."
     $failedSelectedStartText = [string]::Join("`n", [string[]]@($failedSelectedStart.Output | ForEach-Object { [string]$_ }))
     $selectedStartupGuidance = "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
     Assert-ManageFixture ($failedSelectedStartText.Contains($selectedStartupGuidance)) "The failed selected-service start did not show its fixed safe recovery guidance."
     Assert-ManageFixture ([regex]::Matches($failedSelectedStartText, [regex]::Escape($selectedStartupGuidance)).Count -eq 1) "The selected-service recovery guidance was not shown exactly once."
     Assert-ManageFixture (!$failedSelectedStartText.Contains($secretMarker) -and !$failedSelectedStartText.Contains("Synthetic delegated failure")) "The failed selected-service start exposed raw delegated output."
+    Assert-ManageFixture ($failedSelectedStartText.Contains("Safe fixture result from status-self-hosted.") -and $failedSelectedStartText.Contains("Safe fixture result from logs-self-hosted.")) "The read-only diagnosis did not return its safe Status and Logs results."
     $selectedStartMenuHeaderCount = [regex]::Matches($failedSelectedStartText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count
-    Assert-ManageFixture ($selectedStartMenuHeaderCount -eq 2) "The selected-service failure did not return to the menu before the exit selection."
-    Write-Host "PASS selected-service startup failure is safe, single-attempt, and returns to the menu for explicit exit"
+    Assert-ManageFixture ($selectedStartMenuHeaderCount -eq 2) "The selected-service failure did not return to the menu after diagnosis and before the exit selection."
+
+    $noDiagnosis = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "N", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted"
+    Assert-ManageFixture ($null -eq $noDiagnosis.Failure) "Declining read-only diagnosis did not return safely to the menu: $($noDiagnosis.Failure.Exception.Message)"
+    Assert-ManageFixture ($noDiagnosis.Calls.Count -eq 1 -and $noDiagnosis.Calls[0].script -ceq "start-selected-self-hosted") "Declining diagnosis invoked an additional command. Calls=$($noDiagnosis.Calls.script -join ',')"
+    Assert-ManageFixture ($noDiagnosis.RemainingResponses -eq 0) "Declining diagnosis did not return to the menu for the explicit exit selection."
+    $noDiagnosisText = [string]::Join("`n", [string[]]@($noDiagnosis.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($noDiagnosisText.Contains($selectedStartupGuidance) -and !$noDiagnosisText.Contains($secretMarker) -and !$noDiagnosisText.Contains("Synthetic delegated failure")) "The no-diagnosis path did not retain safe startup guidance."
+    Assert-ManageFixture ([regex]::Matches($noDiagnosisText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "Declining diagnosis did not return directly to the menu."
+    Write-Host "PASS selected-service startup failure offers opt-in read-only Diagnose and safely returns to the menu"
     return
   }
 
