@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { canReusePreloadedIceConfiguration, canUseFreshIceConfiguration, preloadIceServers } from "./iceServerPreload.ts";
+import { canReusePreloadedIceConfiguration, canUseFreshIceConfiguration, loadIceServersWithinNegotiationWindow, preloadIceConfiguration, preloadIceServers } from "./iceServerPreload.ts";
 
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 test("starts the authenticated preload after session creation and before WebSocket construction", () => {
   const joined = appSource.indexOf("if (!joined) throw new Error(\"invalid_connection_target\")");
   const superseded = appSource.indexOf("if (!connectingRef.current || generationRef.current !== generation)", joined);
-  const preload = appSource.indexOf("const iceServerPreload = preloadIceServers", superseded);
+  const preload = appSource.indexOf("const iceServerPreload = preloadIceConfiguration", superseded);
   const websocket = appSource.indexOf("const ws = new WebSocket(signaling.wsURL(joined.id, \"controller\"))", preload);
 
   assert.ok(joined >= 0);
@@ -16,8 +16,7 @@ test("starts the authenticated preload after session creation and before WebSock
   assert.ok(preload > superseded);
   assert.ok(websocket > preload);
   assert.match(appSource, /signaling\.iceConfiguration\(latestAuth\.current\.accessToken, signal\)/);
-  assert.ok(/preloaded=await iceServerPreload\.promise/.test(appSource));
-  assert.ok(/preloaded=await iceServerPreload\.refresh\(\)/.test(appSource));
+  assert.match(appSource, /loadIceServersWithinNegotiationWindow\(iceServerPreload,\s*NEGOTIATION_TIMEOUT_MS/);
 });
 
 test("starts the request eagerly and shares its successful result", async () => {
@@ -74,6 +73,55 @@ test("reuses a TURN preload only while credentials cover the negotiation timeout
     configuration: { iceServers: [{ urls: ["stun:stun.example.test"] }] },
     requestStartedAt: 1_000,
   }, 86_400_000, 25_000), true);
+  assert.equal(canReusePreloadedIceConfiguration({
+    configuration: { iceServers: [{ urls: ["turn:relay.example.test"] }], credentialLifetimeSeconds: 59.5 },
+    requestStartedAt: 1_000,
+  }, 35_000, 25_000), true);
+  assert.equal(canReusePreloadedIceConfiguration({
+    configuration: { iceServers: [{ urls: ["turn:relay.example.test"] }], credentialLifetimeSeconds: 59.5 },
+    requestStartedAt: 1_000,
+  }, 35_500, 25_000), false);
+});
+
+test("reuses the initial ICE request for negotiation and refreshes for a later restart", async () => {
+  let requestCount = 0;
+  const preload = preloadIceConfiguration(async () => {
+    requestCount++;
+    return { iceServers: [{ urls: ["stun:relay.example.test"] }] };
+  });
+
+  assert.deepEqual(await loadIceServersWithinNegotiationWindow(preload, 25_000), [{ urls: ["stun:relay.example.test"] }]);
+  assert.equal(requestCount, 1);
+  assert.deepEqual(await loadIceServersWithinNegotiationWindow(preload, 25_000, true), [{ urls: ["stun:relay.example.test"] }]);
+  assert.equal(requestCount, 2);
+});
+
+test("retries a preload that fails while negotiation is awaiting it", async () => {
+  let rejectInitial: ((error: Error) => void) | undefined;
+  let requestCount = 0;
+  const preload = preloadIceConfiguration(async () => {
+    requestCount++;
+    if (requestCount === 1) return new Promise<never>((_resolve, reject) => { rejectInitial = reject; });
+    return { iceServers: [{ urls: ["stun:relay.example.test"] }] };
+  });
+  const loading = loadIceServersWithinNegotiationWindow(preload, 25_000);
+
+  rejectInitial?.(new Error("temporary_ice_config_failure"));
+  assert.deepEqual(await loading, [{ urls: ["stun:relay.example.test"] }]);
+  assert.equal(requestCount, 2);
+});
+
+test("does not retry an ICE configuration request aborted by session teardown", async () => {
+  let requestCount = 0;
+  const preload = preloadIceConfiguration(signal => {
+    requestCount++;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  const loading = loadIceServersWithinNegotiationWindow(preload, 25_000);
+
+  preload.abort();
+  await assert.rejects(loading, { name: "AbortError" });
+  assert.equal(requestCount, 1);
 });
 
 test("coalesces explicit refresh reads and aborts the refreshed request on disconnect", async () => {

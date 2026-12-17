@@ -11,6 +11,16 @@ export interface PreloadedIceConfiguration {
   requestStartedAt: number;
 }
 
+export function preloadIceConfiguration(
+  load: (signal: AbortSignal) => Promise<IceConfiguration>,
+): IceServerPreload<PreloadedIceConfiguration> {
+  return preloadIceServers(async signal => {
+    const requestStartedAt = performance.now();
+    const configuration = await load(signal);
+    return { configuration, requestStartedAt };
+  });
+}
+
 function remainingLifetimeIsSufficient(
   preload: PreloadedIceConfiguration,
   now: number,
@@ -54,7 +64,17 @@ export async function loadIceServersWithinNegotiationWindow(
   negotiationWindowMs: number,
   forceRefresh = false,
 ): Promise<IceConfiguration["iceServers"]> {
-  let loaded = await (forceRefresh ? preload.refresh() : preload.promise);
+  let loaded: PreloadedIceConfiguration;
+  if (forceRefresh) {
+    loaded = await preload.refresh();
+  } else {
+    try {
+      loaded = await preload.promise;
+    } catch (error) {
+      if (error && typeof error === "object" && "name" in error && error.name === "AbortError") throw error;
+      loaded = await preload.refresh();
+    }
+  }
   if (!forceRefresh && canReusePreloadedIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
     return loaded.configuration.iceServers;
   }

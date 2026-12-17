@@ -18,7 +18,8 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
 const testSessionId = "test-session";
 const testSessionToken = "invalid-test-session-token";
 const prefix = `import { useState, useRef, useEffect } from "react";
-  import { preloadIceServers } from "./iceServerPreload.ts";
+  import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
+  import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, shouldOfferConnectionDiagnostics } from "./ux.ts";
@@ -35,6 +36,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const reauthenticateAfterDeviceRejection = async () => false;
   const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
   const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(), wsURL: () => "wss://unused.invalid",
+    iceConfiguration: async () => ({ iceServers: [] }),
     disconnect: async (sessionId, sessionToken) => {
       current().calls.push("disconnect");
       current().events.push({ action: "http.disconnect", sessionId, sessionToken });
@@ -143,6 +145,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
         harness.events.push({ action: "http.disconnect", sessionId, sessionToken });
         if (harness.httpDisconnectFails) throw new Error("synthetic_http_disconnect_failure");
       },
+      iceConfiguration: async () => ({ iceServers: [] }),
       iceServers: async () => [],
     },
     controller: { id: "test-controller" },

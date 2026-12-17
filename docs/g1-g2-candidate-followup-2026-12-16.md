@@ -22,6 +22,7 @@ These commits are present on `codex/g1-lan-self-hosting-continuation`. This repo
 
 - The native BGRA8 copy-span change has prior reported evidence of 42 Rust tests passing and review approval. No physical capture/performance smoke was run, so throughput or latency improvement is **NOT VERIFIED**.
 - Pointer moves retain the latest animation-frame sample, snapshot primitive coordinates, flush before key/wheel/button transitions, and discard queued work on release or session end. The reported focused tests pass 3/3 and the production build passes. No physical-endpoint latency benchmark was run.
+- ICE configuration requests now overlap signaling setup on the controller and first-frame capture startup on the host. Host requests start only after the native host authorization succeeds, share the credential-lifetime/negotiation-window guard, and abort when the host session stops. The authorization-code host sequencing regression passes as part of the focused 93/93 client run; the Windows same-account host path only receives the TypeScript build check. No TURN allocation, real connection-start timing, two-device, TLS/WSS, or WebView result is established.
 - The capture-copy and pointer changes are G2 engineering work that can proceed alongside G1 fixes. Repeatable physical-endpoint capture-to-display and input-latency measurements remain **NOT VERIFIED**; these implementation and test results establish neither G2 acceptance nor a measured speedup.
 
 ## Acceptance boundaries

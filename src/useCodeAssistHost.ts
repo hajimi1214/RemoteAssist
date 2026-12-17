@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer } from "./webrtc";
+import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
+import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
+import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import { InputEventGate } from "./inputEvents";
 import { dispatchCodeAssistHostMessage, type CodeAssistHostSignalEndReason } from "./codeAssistHostSignals";
 import {
@@ -40,6 +43,7 @@ type RunningAssist = {
   peer?: HostPeer;
   capture?: { stop: () => void };
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
+  iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
   captureStart?: ReturnType<typeof startNativeStream>;
   cleanup?: Promise<void>;
   cleanupRetry?: Promise<void>;
@@ -111,6 +115,8 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
+    current.iceServerPreload?.abort();
+    current.iceServerPreload = undefined;
     if (mounted.current) setWaitingForReady(false);
     if (current.readyTimer !== undefined) {
       clearTimeout(current.readyTimer);
@@ -304,6 +310,10 @@ export function useCodeAssistHost(
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });
         return;
       }
+      const iceServerPreload = preloadIceConfiguration(signal =>
+        signaling.iceConfiguration(latestAuth.current.accessToken, signal));
+      current.iceServerPreload = iceServerPreload;
+      let initialIceServerLoad = true;
       current.captureStart = startNativeStream(accepted.controllerToken, () => { void stop("Capture stopped").catch(() => undefined); }, (summary: CaptureTimingSummary) => current.peer?.setCaptureTiming(summary));
       let capture: Awaited<ReturnType<typeof startNativeStream>>;
       try { capture = await current.captureStart; }
@@ -330,7 +340,11 @@ export function useCodeAssistHost(
           }
         },
         onFailure: () => { if (isLive(current)) void stop("Connection lost", connectionLostNotice).catch(() => undefined); }
-      }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => signaling.iceServers(latestAuth.current.accessToken) });
+      }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => {
+        const forceRefresh = !initialIceServerLoad;
+        initialIceServerLoad = false;
+        return loadIceServersWithinNegotiationWindow(iceServerPreload, NEGOTIATION_TIMEOUT_MS, forceRefresh);
+      } });
       current.peer = peer;
       peer.setPeerSignalingAvailable(current.peerConnected);
       await peer.start(capture.stream, gate);

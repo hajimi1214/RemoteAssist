@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
 import { HostPeer } from "./webrtc";
+import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
+import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
+import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import type { SignalMessage } from "./webrtc";
 import { InputEventGate } from "./inputEvents";
 import { startNativeStream } from "./nativeCapture";
@@ -21,6 +24,7 @@ type RunningSession = {
   peer?: HostPeer;
   capture?: { stop: () => void };
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
+  iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
   captureStart?: ReturnType<typeof startNativeStream>;
   cleanup?: Promise<void>;
   cancelReady?: () => void;
@@ -67,38 +71,42 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     let current: RunningSession | undefined;
     let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
-    const stop = (session: RunningSession | undefined = current): Promise<void> => stopDirectHostSession(session, {
-      markStopping: () => { nativeClearPendingRef.current = true; },
-      clearNativeCapture: requestId => invoke<void>("clear_direct_capture", { requestId }),
-      disconnectSession: (sessionId, hostToken) => signaling.disconnect(sessionId, hostToken).then(() => undefined),
-      onCleanupPending: (requestId, cleanup) => {
-        pendingCleanupRef.current = cleanup;
-        void cleanup.then(() => {
-          if (pendingCleanupRef.current === cleanup) pendingCleanupRef.current = null;
-        }, () => undefined);
-        directHostCleanupRetries.register(requestId, id => invoke<void>("clear_direct_capture", { requestId: id }), cleanup);
-      },
-      onCleanupSucceeded: () => {
-        if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
-        nativeClearPendingRef.current = false;
-        nativeClearFailedRef.current = false;
-        if (!disposed) setState(previous => markDirectHostInactive(previous));
-      },
-      onCleanupFailed: () => {
-        nativeClearFailedRef.current = true;
-        nativeClearPendingRef.current = true;
-        if (!disposed) {
-          setPaused(true);
-          setState(previous => ({ ...previous, error: "无法确认屏幕清理已完成。请重试恢复访问，清理完成前不会接受新连接。" }));
-        }
-      },
-      onSessionDetached: () => {
-        if (current === session) {
-          current = undefined;
-          setTelemetry(null);
-        }
-      },
-    });
+    const stop = (session: RunningSession | undefined = current): Promise<void> => {
+      session?.iceServerPreload?.abort();
+      if (session) session.iceServerPreload = undefined;
+      return stopDirectHostSession(session, {
+        markStopping: () => { nativeClearPendingRef.current = true; },
+        clearNativeCapture: requestId => invoke<void>("clear_direct_capture", { requestId }),
+        disconnectSession: (sessionId, hostToken) => signaling.disconnect(sessionId, hostToken).then(() => undefined),
+        onCleanupPending: (requestId, cleanup) => {
+          pendingCleanupRef.current = cleanup;
+          void cleanup.then(() => {
+            if (pendingCleanupRef.current === cleanup) pendingCleanupRef.current = null;
+          }, () => undefined);
+          directHostCleanupRetries.register(requestId, id => invoke<void>("clear_direct_capture", { requestId: id }), cleanup);
+        },
+        onCleanupSucceeded: () => {
+          if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
+          nativeClearPendingRef.current = false;
+          nativeClearFailedRef.current = false;
+          if (!disposed) setState(previous => markDirectHostInactive(previous));
+        },
+        onCleanupFailed: () => {
+          nativeClearFailedRef.current = true;
+          nativeClearPendingRef.current = true;
+          if (!disposed) {
+            setPaused(true);
+            setState(previous => ({ ...previous, error: "无法确认屏幕清理已完成。请重试恢复访问，清理完成前不会接受新连接。" }));
+          }
+        },
+        onSessionDetached: () => {
+          if (current === session) {
+            current = undefined;
+            setTelemetry(null);
+          }
+        },
+      });
+    };
     stopRef.current = () => stop();
     const stopInBackground = (session?: RunningSession) => { void stop(session).catch(() => undefined); };
     const fail = (session: RunningSession, message: string) => {
@@ -231,6 +239,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         try { result = await session.authorization; }
         finally { session.authorization = undefined; }
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
+        const iceServerPreload = preloadIceConfiguration(signal =>
+          signaling.iceConfiguration(latest.current!.accessToken, signal));
+        session.iceServerPreload = iceServerPreload;
+        let initialIceServerLoad = true;
         let peer: HostPeer | undefined;
         session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
@@ -260,7 +272,11 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             }));
           },
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
-        }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => signaling.iceServers(latest.current!.accessToken) });
+        }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => {
+          const forceRefresh = !initialIceServerLoad;
+          initialIceServerLoad = false;
+          return loadIceServersWithinNegotiationWindow(iceServerPreload, NEGOTIATION_TIMEOUT_MS, forceRefresh);
+        } });
         session.peer = peer;
         peer.setPeerSignalingAvailable(session.peerSignalingAvailable === true);
         bindSocket(session, peer, socket);

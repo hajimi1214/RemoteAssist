@@ -16,7 +16,8 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
   export const Fragment = Symbol.for("device-http-reauthentication.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
 const prefix = `import { useState, useRef, useEffect } from "react";
-  import { preloadIceServers } from "./iceServerPreload.ts";
+  import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
+  import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
@@ -29,6 +30,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery.ts";
   const current = () => globalThis[Symbol.for("remoteassist.deviceHttpReauthentication.test")].current;
   const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(), wsURL: () => "wss://unused.invalid",
+    iceConfiguration: async () => ({ iceServers: [] }),
     disconnect: async () => { current().calls.push("disconnect"); } };
   class WebSocket { constructor() { current().socket = this; } close() { current().calls.push("socket.close"); } }
   class ControllerPeer { close() { current().calls.push("peer.close"); } }

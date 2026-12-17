@@ -18,7 +18,8 @@ const jsx = `const element = (type, props) => ({ type, props: props ?? {} });
   export const Fragment = Symbol.for("connection-failure-diagnostics.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
 const prefix = `import { useState, useRef, useEffect } from "react";
-  import { preloadIceServers } from "./iceServerPreload.ts";
+  import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
+  import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel,
@@ -33,6 +34,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const current = () => globalThis[Symbol.for("remoteassist.connectionFailureDiagnostics.test")].current;
   const pendingGuestServiceContinuationReason = { current: null };
   const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(),
+    iceConfiguration: async () => ({ iceServers: [] }),
     wsURL: () => "wss://unused.invalid", disconnect: async () => { current().calls.push("http.disconnect"); } };
   class WebSocket {
     static OPEN = 1;

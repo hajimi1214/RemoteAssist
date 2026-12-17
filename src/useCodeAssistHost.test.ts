@@ -29,7 +29,8 @@ const registration = registerHooks({
     if (context.parentURL === hookURL || context.parentURL?.endsWith("/sessionLifecycle.ts")) {
       const stub = stubs.get(specifier) ?? (specifier === "./platform.ts" ? stubs.get("./platform") : undefined);
       if (stub !== undefined) return { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true };
-      if (specifier === "./sessionLifecycle" || specifier === "./codeAssistHostSignals") {
+      if (specifier === "./sessionLifecycle" || specifier === "./codeAssistHostSignals" ||
+          specifier === "./iceServerPreload" || specifier === "./transportTiming") {
         return { url: new URL(`${specifier}.ts`, hookURL).href, shortCircuit: true };
       }
     }
@@ -55,6 +56,10 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
   const sockets: FakeSocket[] = [];
   const events: string[] = [];
   let sendFails = false;
+  let resolveIceConfiguration: ((configuration: { iceServers: { urls: string[] }[] }) => void) | undefined;
+  let iceConfigurationCalls = 0;
+  const iceSignals: AbortSignal[] = [];
+  const iceConfiguration = new Promise<{ iceServers: { urls: string[] }[] }>(resolve => { resolveIceConfiguration = resolve; });
   class FakeSocket {
     static OPEN = 1;
     readyState = 0;
@@ -88,6 +93,12 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
       return { id: `synthetic-session-${createCalls}`, code: "fixture-code", hostToken: "synthetic-invalid-host-token", expiresAt: "" };
     },
     async disconnect() { events.push("http.disconnect"); },
+    iceConfiguration(_accessToken: string, signal: AbortSignal) {
+      iceConfigurationCalls++;
+      iceSignals.push(signal);
+      events.push("ice.config.start");
+      return iceConfiguration;
+    },
     wsURL: () => "wss://unused.invalid",
     serviceURL: () => "https://unused.invalid",
   };
@@ -99,18 +110,34 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     get createCalls() { return createCalls; },
     get clearCalls() { return clearCalls; },
     get captureStarts() { return captureStarts; },
+    get iceRequests() { return iceConfigurationCalls; },
+    get iceSignals() { return iceSignals; },
+    resolveIceConfiguration() { resolveIceConfiguration?.({ iceServers: [{ urls: ["stun:relay.example.test"] }] }); },
     createPeer(...args: unknown[]) {
       if (!captureEnabled) throw new Error("unexpected_peer_start");
       const callbacks = args[4] as { onConnectionStatus: (status: string) => void };
+      const options = args[5] as { loadIceServers: () => Promise<{ urls: string[] }[]> };
+      let closed = false;
       return {
         setPeerSignalingAvailable() {},
-        async start() { callbacks.onConnectionStatus("connected"); },
-        close() { events.push("peer.close"); },
+        async start() {
+          events.push("peer.ice.wait");
+          const servers = await options.loadIceServers();
+          if (closed) return;
+          assert.deepEqual(servers, [{ urls: ["stun:relay.example.test"] }]);
+          events.push("peer.ice.ready");
+          assert.deepEqual(await options.loadIceServers(), [{ urls: ["stun:relay.example.test"] }]);
+          if (closed) return;
+          events.push("peer.ice.restart.ready");
+          callbacks.onConnectionStatus("connected");
+        },
+        close() { closed = true; events.push("peer.close"); },
       };
     },
     async startNativeStream() {
       if (!captureEnabled) throw new Error("unexpected_capture_start");
       captureStarts++;
+      events.push("capture.start");
       return { stream: {}, setFrameRate() {}, stop() { events.push("capture.stop"); } };
     },
     useRef(value: unknown) {
@@ -126,6 +153,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     async invoke(command: string) {
       if (command === "accept_code_capture") {
         if (!captureEnabled) throw new Error("injected_accept_failure");
+        events.push("native.accepted");
         return { controllerToken: "synthetic-invalid-controller-token", expiresAt: "" };
       }
       assert.equal(command, "clear_direct_capture");
@@ -161,6 +189,40 @@ function installHarness(t: { after: (cleanup: () => void | Promise<void>) => voi
 }
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("preloads authenticated ICE configuration alongside the first authorized host frame", async t => {
+  const harness = installHarness(t, false, false, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+
+  assert.ok(harness.events.indexOf("native.accepted") < harness.events.indexOf("ice.config.start"));
+  assert.ok(harness.events.indexOf("ice.config.start") < harness.events.indexOf("capture.start"));
+  assert.ok(!harness.events.includes("peer.ice.ready"));
+
+  harness.resolveIceConfiguration();
+  await settle();
+  assert.ok(harness.events.indexOf("capture.start") < harness.events.indexOf("peer.ice.ready"));
+  assert.ok(harness.events.includes("peer.ice.ready"));
+  assert.equal(harness.iceRequests, 2, "ICE restart must fetch fresh server credentials");
+  assert.ok(harness.events.includes("peer.ice.restart.ready"));
+});
+
+test("stopping an authorized host aborts its in-flight ICE configuration request", async t => {
+  const harness = installHarness(t, false, false, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+
+  assert.equal(harness.iceSignals.length, 1);
+  assert.equal(harness.iceSignals[0]!.aborted, false);
+  await harness.render().stop();
+  assert.equal(harness.iceSignals[0]!.aborted, true);
+
+  harness.resolveIceConfiguration();
+  await settle();
+  assert.ok(!harness.events.includes("peer.ice.ready"));
+});
 
 test("activation failure remains visible after successful native cleanup", async t => {
   const harness = installHarness(t);
