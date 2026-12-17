@@ -34,3 +34,35 @@ test("damage coalesces edge-adjacent patches without increasing shaded area", ()
   ], null, null, 100, 100);
   assert.deepEqual(patches, [{x: 10, y: 0, width: 20, height: 12}]);
 });
+
+test("clustered damage reduces scissor draws within a bounded extra-area budget", () => {
+  const patches = Array.from({ length: 24 }, (_value, index) => ({
+    x: (index % 4) * 4,
+    y: Math.floor(index / 4) * 4,
+    width: 2,
+    height: 2,
+  }));
+  const damage = captureDamage(patches, null, null, 100, 100);
+
+  assert.ok(damage.length <= 16, `expected a draw budget of 16, got ${damage.length}`);
+  for (const patch of patches) {
+    assert.ok(damage.some(rect =>
+      patch.x >= rect.x && patch.y >= rect.y &&
+      patch.x + patch.width <= rect.x + rect.width &&
+      patch.y + patch.height <= rect.y + rect.height,
+    ), `damage plan omitted patch at ${patch.x},${patch.y}`);
+  }
+  const shadedPixels = damage.reduce((total, rect) => total + rect.width * rect.height, 0);
+  const sourcePixels = patches.reduce((total, rect) => total + rect.width * rect.height, 0);
+  assert.ok(shadedPixels - sourcePixels <= 50, "coalescing stays within 0.5 percent of the 100×100 surface");
+});
+
+test("widely separated damage is not merged beyond the extra-area budget", () => {
+  assert.deepEqual(captureDamage([
+    { x: 0, y: 0, width: 1, height: 1 },
+    { x: 99, y: 99, width: 1, height: 1 },
+  ], null, null, 100, 100), [
+    { x: 0, y: 0, width: 1, height: 1 },
+    { x: 99, y: 99, width: 1, height: 1 },
+  ]);
+});
