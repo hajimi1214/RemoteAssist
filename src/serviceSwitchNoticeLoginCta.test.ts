@@ -120,7 +120,7 @@ const server = await createServer({
         export function openLoginSettingsFromError({ loginTarget, authMode, draft, remember, setPendingAuthDialogDraft, setPendingLoginContinuation, setRestoreLoginAfterServerClose, setLoginTarget, setLoginError, setServerOpen }) {
           ${openLoginSettingsBody}
         }
-        export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch }) {
+        export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, assistCodeServiceHealthResult = null, currentServiceAddress = "", setAssistCodeServiceHealthResult = () => {}, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch }) {
           ${closeSettingsBody}
         }
         export function applyContinuationStorageFailure({ loginContinuation, url, getStorage, SignalingClient, setSignaling, setNotice, setServiceSwitchLoginPrompt, setRestoreLoginAfterServerClose, setServerOpen }) {
@@ -389,6 +389,7 @@ test("continuation-storage failure exposes a manual route back to the original l
       clearLoginContinuation: () => clears.push("login"),
       clearGuestServiceContinuation: () => clears.push("guest"),
       pendingGuestServiceContinuationReason: { current: null },
+      setAssistCodeServiceHealthResult() {},
       setPendingLoginContinuation: value => { pendingLoginContinuation = value; },
       setPendingAuthDialogDraft: value => { pendingAuthDialogDraft = value; },
       setRestoreLoginAfterServerClose: value => { restoreLoginAfterServerClose = value; },
@@ -453,6 +454,7 @@ test("closing service settings restores the device reauthentication cancellation
     clearLoginContinuation() {},
     clearGuestServiceContinuation() {},
     pendingGuestServiceContinuationReason: { current: null },
+    setAssistCodeServiceHealthResult() {},
     setPendingLoginContinuation() {},
     setPendingAuthDialogDraft() {},
     setRestoreLoginAfterServerClose() {},

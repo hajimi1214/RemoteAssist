@@ -35,6 +35,8 @@ export type GuestServiceHealthConfirmation = {
   checkedAt: number;
 };
 
+export type ServiceHealthCheckCompletion = GuestServiceHealthConfirmation & { ok: boolean };
+
 export function GuestServiceHealthResultStatus({ result, address, now = Date.now() }: { result: GuestServiceHealthDisplayResult; address: string | null; now?: number }) {
   if (!result || result.address !== address) return null;
   const { value, checkedAt } = result;
@@ -140,7 +142,7 @@ export function MobileGuestPage({ page, signaling, onLogin, onServer }: { page: 
   return <section className="mobile-guest-page"><span className="guest-feature-icon"><Icon name={sessions ? "history" : "devices"}/></span><h2>{sessions ? "登录后查看协助记录" : "登录后管理设备"}</h2><p>{sessions ? "登录后可以查看连接时间、方向、结果和传输路径。" : "登录后可以查看设备、添加备注并发起协助请求。"}</p><button className="primary-action" onClick={onLogin}>登录后使用<Icon name="arrow"/></button><GuestServiceHealthCheck address={address || null} signaling={signaling} onOpenServiceSettings={onServer}/><button className="mobile-server-link" onClick={onServer}><Icon name="settings"/><span>服务地址<small>{address || serviceProfileLabel(profile)}</small><small>服务类型：{serviceProfileLabel(profile)}</small></span><Icon name="arrow"/></button></section>;
 }
 
-export function ServerDialog({ signaling, onSave, onClose, onHealthCheckSuccess }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void; onHealthCheckSuccess?: (result: GuestServiceHealthConfirmation) => void }) {
+export function ServerDialog({ signaling, onSave, onClose, onHealthCheckSuccess, onHealthCheckResult }: { signaling: SignalingClient; onSave: (url: string) => Promise<void>; onClose: () => void; onHealthCheckSuccess?: (result: GuestServiceHealthConfirmation) => void; onHealthCheckResult?: (result: ServiceHealthCheckCompletion) => void }) {
   const [service,setService]=useState(()=>readServiceAddress(signaling));const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [testing,setTesting]=useState(false);const [testResult,setTestResult]=useState<{ok:boolean;message:string;elapsedMs?:number}|null>(null);const [testedAddress,setTestedAddress]=useState<string|null>(null);const [testedAt,setTestedAt]=useState<number|null>(null);
   const saveInFlight = useRef(false);
   const testController = useRef<AbortController | null>(null);
@@ -242,12 +244,14 @@ export function ServerDialog({ signaling, onSave, onClose, onHealthCheckSuccess 
       setTestedAddress(candidate);
       setTestedAt(checkedAt);
       setTestResult({ ok: true, elapsedMs, message: "健康检查通过。此检查不验证账号登录或远程桌面连接。" });
+      onHealthCheckResult?.({ address: candidate, ok: true, elapsedMs, checkedAt });
       onHealthCheckSuccess?.({ address: candidate, elapsedMs, checkedAt });
     } catch (checkError: unknown) {
       if (!isCurrent()) return;
       setTestedAddress(null);
       setTestedAt(null);
       setTestResult({ ok: false, message: serviceHealthCheckMessage(checkError) });
+      onHealthCheckResult?.({ address: candidate, ok: false, checkedAt: Date.now() });
     } finally {
       if (isCurrent()) {
         testController.current = null;

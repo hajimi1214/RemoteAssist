@@ -115,3 +115,18 @@ test("the existing device-diagnostic return remains a separate search-only actio
   assert.match(handler, /navigate\("My Devices"\)/);
   assert.doesNotMatch(handler, /setAssistCodeDiagnosticReturn|setAssistCode\(/);
 });
+
+test("one-time-code service checks return a fresh result with only manual recovery actions", () => {
+  assert.match(source, /onHealthCheckResult=\{recordAssistCodeServiceHealthResult\}/);
+  assert.match(source, /pendingReason === \"one_time_code_service_check\"/);
+  assert.match(source, /isServiceHealthCheckFresh\(assistCodeServiceHealthResult, currentServiceAddress\)/);
+
+  const returnedCodeAction = blockHandler(source, "onClick={()=>{setAssistCodeServiceHealthResult(null);setAssistCode(null);setPromptForNewAssistCode(true);}}");
+  assert.match(returnedCodeAction, /setAssistCode\(null\)/);
+  assert.match(returnedCodeAction, /setPromptForNewAssistCode\(true\)/);
+  assert.doesNotMatch(returnedCodeAction, /connect|onJoin|submit/i);
+
+  const failedCheckRetry = blockHandler(source, "onClick={()=>{setAssistCodeServiceHealthResult(null);pendingGuestServiceContinuationReason.current=\"one_time_code_service_check\";setServerOpen(true);}}");
+  assert.match(failedCheckRetry, /setServerOpen\(true\)/);
+  assert.doesNotMatch(failedCheckRetry, /changeServer|connect|onJoin|submit/i);
+});

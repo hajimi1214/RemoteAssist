@@ -3,7 +3,7 @@ import { writePreference } from "./preferenceStore";
 import type { QualityMode } from "./qualityMode";
 import { androidClient, controllerOnly, nativeDesktop, secureCredentialStorage } from "./platform";
 import { MobileGuestPage, MobileHome, ServerDialog } from "./MobileHome";
-import type { GuestServiceHealthConfirmation } from "./MobileHome";
+import type { GuestServiceHealthConfirmation, ServiceHealthCheckCompletion } from "./MobileHome";
 import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
@@ -47,7 +47,7 @@ import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication, re
 import { startRemoteAssist } from "./sessionStartNavigation";
 import { devicesAfterListRefreshFailure, devicesAfterListRefreshSuccess } from "./devicePresence";
 import { deviceRefreshErrorAfterListResult, serviceReachableAfterDeviceRefresh } from "./deviceRefreshStatus";
-import { isServiceHealthCheckFresh } from "./serviceHealthCheckStatus.ts";
+import { isServiceHealthCheckFresh, SERVICE_HEALTH_RESULT_TTL_MS } from "./serviceHealthCheckStatus.ts";
 import { DeviceListRefreshNotice } from "./DeviceListRefreshNotice";
 import { DeviceRefreshEpochs } from "./deviceRefreshEpoch";
 import { DeviceRefreshGate } from "./deviceRefreshGate";
@@ -127,6 +127,7 @@ export function App() {
   const [serviceSwitchLoginPrompt, setServiceSwitchLoginPrompt] = useState(false);
   const [promptForNewAssistCode, setPromptForNewAssistCode] = useState(false);
   const [guestHealthConfirmation, setGuestHealthConfirmation] = useState<GuestServiceHealthConfirmation | null>(null);
+  const [assistCodeServiceHealthResult, setAssistCodeServiceHealthResult] = useState<ServiceHealthCheckCompletion | null>(null);
   const pendingGuestServiceContinuationReason = useRef<GuestServiceContinuationReason | null>(null);
   const [sessionActivity, setSessionActivity] = useState<OwnedActivity>({ owner: null, active: false });
   const [assistHostActivity, setAssistHostActivity] = useState<OwnedActivity>({ owner: null, active: false });
@@ -325,6 +326,12 @@ export function App() {
   function closeServerSettings() {
     const returnToLogin = restoreLoginAfterServerClose ? pendingLoginContinuation : null;
     const returnDraft = returnToLogin ? pendingAuthDialogDraft : null;
+    const pendingReason = pendingGuestServiceContinuationReason.current;
+    const completedAssistCodeHealthCheck = pendingReason === "one_time_code_service_check" &&
+      !returnToLogin && assistCodeServiceHealthResult?.address === currentServiceAddress &&
+      isServiceHealthCheckFresh(assistCodeServiceHealthResult, currentServiceAddress)
+      ? assistCodeServiceHealthResult
+      : null;
     clearLoginContinuation();
     clearGuestServiceContinuation();
     pendingGuestServiceContinuationReason.current = null;
@@ -332,12 +339,18 @@ export function App() {
     setPendingAuthDialogDraft(null);
     setRestoreLoginAfterServerClose(false);
     setServerOpen(false);
+    setAssistCodeServiceHealthResult(completedAssistCodeHealthCheck);
     if (returnToLogin) {
       setRestoredAuthDialogDraft(returnDraft);
       setAuthMode(returnToLogin.mode);
       setLoginError("");
       setLoginTarget({ view: returnToLogin.view, remember: returnToLogin.remember, newAssistCode: returnToLogin.newAssistCode, oneTimeCodeReauthentication: returnToLogin.oneTimeCodeReauthentication, ...(returnToLogin.deviceReauthentication ? { deviceReauthentication: true } : {}) });
     } else setPendingDeviceReauthenticationSearch(null);
+  }
+  function recordAssistCodeServiceHealthResult(result: ServiceHealthCheckCompletion) {
+    if (pendingGuestServiceContinuationReason.current === "one_time_code_service_check") {
+      setAssistCodeServiceHealthResult(result);
+    }
   }
   async function enterControlFullscreen() {
     if(!nativeWindow)return;
@@ -515,6 +528,7 @@ export function App() {
   function navigate(next: View, initialSettingsSection: "general" | "connection" = "general", initialDiagnosticsExpanded = false) {
     if (next === viewRef.current) return;
     if (next !== "My Devices") setPendingDeviceSearch(undefined);
+    if (next !== "Remote Assist") setAssistCodeServiceHealthResult(null);
     if (next !== "Settings") setDeviceDiagnosticReturn(null);
     if (next !== "Settings") setRelayDiagnosticReturn(null);
     guard(() => { if(next === "Settings") { setSettingsInitialSection(initialSettingsSection); setSettingsInitialDiagnosticsExpanded(initialDiagnosticsExpanded); } if(next!=="Remote Assist"){setTargetDevice(null);setAssistCode(null);setPromptForNewAssistCode(false);}else{setNotice("");}setView(next); });
@@ -538,6 +552,21 @@ export function App() {
       setRelayDiagnosticReturn(null);
     }
   }, [auth?.user.id, currentServiceAddress, relayDiagnosticReturn, view]);
+  useEffect(() => {
+    if (!assistCodeServiceHealthResult) return;
+    const result = assistCodeServiceHealthResult;
+    const timeout = window.setTimeout(() => {
+      setAssistCodeServiceHealthResult(current =>
+        current?.address === result.address && current.checkedAt === result.checkedAt ? null : current,
+      );
+    }, Math.max(0, result.checkedAt + SERVICE_HEALTH_RESULT_TTL_MS + 1 - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [assistCodeServiceHealthResult]);
+  useEffect(() => {
+    if (serverOpen && pendingGuestServiceContinuationReason.current === "one_time_code_service_check") {
+      setAssistCodeServiceHealthResult(null);
+    }
+  }, [serverOpen]);
   useEffect(() => {
     if (pendingDeviceReauthenticationSearch && currentServiceAddress !== pendingDeviceReauthenticationSearch.serviceAddress) {
       setPendingDeviceReauthenticationSearch(null);
@@ -881,7 +910,16 @@ export function App() {
         </>}
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
-      {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer} onHealthCheckSuccess={!signedIn && view === "Remote Assist" ? setGuestHealthConfirmation : undefined}/>}
+      {!serverOpen && view === "Remote Assist" && assistCodeServiceHealthResult?.address === currentServiceAddress && isServiceHealthCheckFresh(assistCodeServiceHealthResult, currentServiceAddress) && <div className="notice-banner" role="status" aria-live="polite">
+        <span>{assistCodeServiceHealthResult.ok
+          ? "当前服务健康检查通过；这只证明服务可响应，不代表操控码有效或远程桌面已连接。请与对方核对服务后，手动输入当前操控码。不会自动重连。"
+          : "当前服务健康检查未通过。请检查服务地址、网络或证书后重试；操控码和连接均未自动重试。"}</span>
+        {assistCodeServiceHealthResult.ok
+          ? <button type="button" className="secondary-action" onClick={()=>{setAssistCodeServiceHealthResult(null);setAssistCode(null);setPromptForNewAssistCode(true);}}>返回操控码输入</button>
+          : <button type="button" className="secondary-action" onClick={()=>{setAssistCodeServiceHealthResult(null);pendingGuestServiceContinuationReason.current="one_time_code_service_check";setServerOpen(true);}}>重新检查服务</button>}
+        <button type="button" className="link-button" onClick={()=>setAssistCodeServiceHealthResult(null)}>关闭提示</button>
+      </div>}
+      {serverOpen && <ServerDialog signaling={signaling} onClose={closeServerSettings} onSave={changeServer} onHealthCheckSuccess={!signedIn && view === "Remote Assist" ? setGuestHealthConfirmation : undefined} onHealthCheckResult={recordAssistCodeServiceHealthResult}/>}
       {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { const cancelledOneTimeCodeReauthentication = loginTarget.oneTimeCodeReauthentication; const cancelledDeviceReauthentication = loginTarget.deviceReauthentication; setPendingDeviceReauthenticationSearch(null); setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); if (cancelledOneTimeCodeReauthentication) { setAssistCode(null); setPromptForNewAssistCode(true); setView("Remote Assist"); setNotice(ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } else if (cancelledDeviceReauthentication) { setTargetDevice(null); setAssistCode(null); setView("My Devices"); setNotice(DEVICE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>

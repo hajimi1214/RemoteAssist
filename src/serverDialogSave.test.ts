@@ -62,25 +62,28 @@ after(async () => {
   delete (globalThis as Record<symbol, unknown>)[bridgeKey];
 });
 
-function createHarness(onSave: (url: string) => Promise<void>) {
+function createHarness(onSave: (url: string) => Promise<void>, healthCheck: () => Promise<number> = async () => 4) {
   const slots: HookSlot[] = [];
   let cursor = 0;
   let healthChecks = 0;
   let closeCalls = 0;
   const healthSuccesses: Array<{ address: string; elapsedMs?: number; checkedAt: number }> = [];
+  const healthResults: Array<{ address: string; ok: boolean; elapsedMs?: number; checkedAt: number }> = [];
   const props = {
     signaling: {
       serviceURL: () => "https://old-service.example.test",
-      async testServerHealth() { healthChecks++; return 4; },
+      async testServerHealth() { healthChecks++; return healthCheck(); },
     },
     onSave,
     onClose() { closeCalls++; },
     onHealthCheckSuccess(result: { address: string; elapsedMs?: number; checkedAt: number }) { healthSuccesses.push(result); },
+    onHealthCheckResult(result: { address: string; ok: boolean; elapsedMs?: number; checkedAt: number }) { healthResults.push(result); },
   };
   const harness = {
     get healthChecks() { return healthChecks; },
     get closeCalls() { return closeCalls; },
     healthSuccesses,
+    healthResults,
     useEffect(_effect: () => unknown) { cursor++; },
     useRef(value: unknown) {
       const index = cursor++;
@@ -149,8 +152,7 @@ async function prepareHealthCheckedForm(harness: Harness): Promise<{ root: Eleme
   const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
   assert.ok(testButton, "ServerDialog should expose candidate-service health testing");
   testButton.props.onClick();
-  await Promise.resolve();
-  await Promise.resolve();
+  await flushSaveSettlement();
   root = harness.render();
   const form = findForm(root);
   assert.equal(submitButton(form).props.disabled, false, "a successful fresh health check should enable save");
@@ -281,8 +283,7 @@ test("a fresh health check of the current service can return without saving", as
   const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
   assert.ok(testButton, "the current service can be tested");
   testButton.props.onClick();
-  await Promise.resolve();
-  await Promise.resolve();
+  await flushSaveSettlement();
 
   root = harness.render();
   const returnButton = elements(root).find(element => element.type === "button" && text(element.props.children) === "使用当前服务并返回");
@@ -296,6 +297,8 @@ test("a fresh health check of the current service can return without saving", as
   assert.equal(harness.healthSuccesses[0]!.address, "https://old-service.example.test");
   assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
   assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
+  assert.equal(harness.healthResults.length, 1, "the generalized health-result callback receives the pass state");
+  assert.equal(harness.healthResults[0]!.ok, true);
 });
 
 test("closing settings after a successful current-service test does not report a confirmed return", async () => {
@@ -304,8 +307,7 @@ test("closing settings after a successful current-service test does not report a
   const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
   assert.ok(testButton);
   testButton.props.onClick();
-  await Promise.resolve();
-  await Promise.resolve();
+  await flushSaveSettlement();
   root = harness.render();
 
   const modal = harness.renderModal(root);
@@ -327,4 +329,22 @@ test("a successful candidate-service health check reports only its tested addres
   assert.equal(harness.healthSuccesses[0]!.address, "https://new-service.example.test");
   assert.equal(harness.healthSuccesses[0]!.elapsedMs, 4);
   assert.ok(harness.healthSuccesses[0]!.checkedAt > 0);
+});
+
+test("a failed health check reports a safe result state without forwarding raw errors", async () => {
+  const harness = createHarness(async () => {}, async () => { throw new Error("private health response detail"); });
+  const root = harness.render();
+  const testButton = elements(root).find(element => element.type === "button" && text(element.props.children).includes("测试连接"));
+  assert.ok(testButton);
+  testButton.props.onClick();
+  await flushSaveSettlement();
+
+  assert.equal(harness.healthResults.length, 1);
+  assert.deepEqual(harness.healthResults[0], {
+    address: "https://old-service.example.test",
+    ok: false,
+    checkedAt: harness.healthResults[0]!.checkedAt,
+  });
+  assert.ok(Number.isFinite(harness.healthResults[0]!.checkedAt));
+  assert.equal(JSON.stringify(harness.healthResults).includes("private health response detail"), false);
 });
