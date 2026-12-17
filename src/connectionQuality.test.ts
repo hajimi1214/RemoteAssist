@@ -1,6 +1,59 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AdaptiveVideoPolicy, capVideoBitrate, connectionRoute, connectionRouteDetails, connectionSample, videoEncoding } from "./connectionQuality.ts";
+import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, availableBitrateCeiling, capVideoBitrate, connectionRoute, connectionRouteDetails, connectionSample, videoEncoding } from "./connectionQuality.ts";
+
+test("available bitrate ceiling is a pure 80-percent calculation for valid estimates", () => {
+  assert.equal(availableBitrateCeiling(1_000_001), 800_000);
+  assert.equal(availableBitrateCeiling(0), 0);
+  for (const estimate of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(availableBitrateCeiling(estimate), undefined);
+  }
+});
+
+test("adaptive bitrate ceiling initializes immediately and applies decreases including zero", () => {
+  const policy = new AdaptiveBitrateCeiling();
+  assert.equal(policy.current, undefined);
+  assert.equal(policy.observe(1_000_000), 800_000);
+  assert.equal(policy.observe(750_000), 600_000);
+  assert.equal(policy.observe(0), 0);
+});
+
+test("adaptive bitrate ceiling requires three consecutive increases and uses the latest estimate", () => {
+  const policy = new AdaptiveBitrateCeiling();
+  assert.equal(policy.observe(1_000_000), 800_000);
+  assert.equal(policy.observe(1_500_000), 800_000);
+  assert.equal(policy.observe(1_250_000), 800_000);
+  assert.equal(policy.observe(1_375_000), 1_100_000);
+});
+
+test("decreases and missing or invalid estimates break the recovery streak", () => {
+  const policy = new AdaptiveBitrateCeiling();
+  assert.equal(policy.observe(1_000_000), 800_000);
+  assert.equal(policy.observe(1_500_000), 800_000);
+  assert.equal(policy.observe(750_000), 600_000);
+  assert.equal(policy.observe(1_500_000), 600_000);
+  assert.equal(policy.observe(1_500_000), 600_000);
+  assert.equal(policy.observe(1_500_000), 1_200_000);
+  assert.equal(policy.observe(2_000_000), 1_200_000);
+  for (const estimate of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(policy.observe(estimate), 1_200_000);
+    assert.equal(policy.observe(2_000_000), 1_200_000);
+  }
+  assert.equal(policy.observe(2_000_000), 1_200_000);
+  assert.equal(policy.observe(2_000_000), 1_600_000);
+});
+
+test("reset clears the current ceiling and pending recovery samples", () => {
+  const policy = new AdaptiveBitrateCeiling();
+  assert.equal(policy.observe(1_000_000), 800_000);
+  assert.equal(policy.observe(2_000_000), 800_000);
+  assert.equal(policy.observe(2_000_000), 800_000);
+  policy.reset();
+  assert.equal(policy.current, undefined);
+  assert.equal(policy.observe(1_250_000), 1_000_000);
+  assert.equal(policy.observe(1_500_000), 1_000_000);
+  assert.equal(policy.observe(1_500_000), 1_000_000);
+});
 
 test("bitrate cap preserves profile maximum for unavailable or invalid estimates", () => {
   const profileMaxBitrate = 8_000_000;

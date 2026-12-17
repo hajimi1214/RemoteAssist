@@ -25,9 +25,9 @@ export const videoProfiles = {
 } satisfies Record<VideoQuality, Pick<RTCRtpEncodingParameters, "maxBitrate" | "maxFramerate" | "scaleResolutionDownBy">>;
 
 export function capVideoBitrate(profileMaxBitrate: number, availableOutgoingBitrate?: number): number {
-  if (!Number.isFinite(profileMaxBitrate) || profileMaxBitrate <= 0 ||
-    typeof availableOutgoingBitrate !== "number" || !Number.isFinite(availableOutgoingBitrate) || availableOutgoingBitrate < 0) return profileMaxBitrate;
-  return Math.min(profileMaxBitrate, Math.floor(availableOutgoingBitrate * 0.8));
+  const ceiling=availableBitrateCeiling(availableOutgoingBitrate);
+  if(!Number.isFinite(profileMaxBitrate)||profileMaxBitrate<=0||ceiling===undefined)return profileMaxBitrate;
+  return Math.min(profileMaxBitrate,ceiling);
 }
 
 const qualityLevels: VideoQuality[] = ["Economy", "Constrained", "Balanced", "Sharp"];
@@ -144,6 +144,50 @@ export class AdaptiveVideoPolicy {
 
 function finiteNonnegative(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function availableBitrateCeiling(availableOutgoingBitrate?: number): number | undefined {
+  const bandwidth = finiteNonnegative(availableOutgoingBitrate);
+  return bandwidth === undefined ? undefined : Math.floor(bandwidth * 0.8);
+}
+
+export class AdaptiveBitrateCeiling {
+  private ceilingValue?: number;
+  private increaseSamples = 0;
+
+  get current(): number | undefined { return this.ceilingValue; }
+
+  observe(availableOutgoingBitrate?: number): number | undefined {
+    const nextCeiling = availableBitrateCeiling(availableOutgoingBitrate);
+    if (nextCeiling === undefined) {
+      this.increaseSamples = 0;
+      return this.ceilingValue;
+    }
+    if (this.ceilingValue === undefined) {
+      this.ceilingValue = nextCeiling;
+      return this.ceilingValue;
+    }
+    if (nextCeiling < this.ceilingValue) {
+      this.ceilingValue = nextCeiling;
+      this.increaseSamples = 0;
+      return this.ceilingValue;
+    }
+    if (nextCeiling > this.ceilingValue) {
+      this.increaseSamples += 1;
+      if (this.increaseSamples >= 3) {
+        this.ceilingValue = nextCeiling;
+        this.increaseSamples = 0;
+      }
+    } else {
+      this.increaseSamples = 0;
+    }
+    return this.ceilingValue;
+  }
+
+  reset(): void {
+    this.ceilingValue = undefined;
+    this.increaseSamples = 0;
+  }
 }
 
 export function selectedCandidatePair(stats: RTCStatsReport): RTCStats | undefined {

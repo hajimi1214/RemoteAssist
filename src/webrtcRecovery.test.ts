@@ -263,6 +263,60 @@ test("host adapts bitrate downward immediately, smooths recovery and clears stal
   });
 });
 
+test("host lowers sender bitrate immediately but requires three good BWE samples to restore its ceiling", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    const pair = { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 8_000_000 };
+    pc.stats.set("pair", pair);
+    const telemetry: VideoTelemetry[] = [];
+    let host: HostPeer | undefined;
+    const sample = async (bandwidth: number, elapsed = 1_500) => {
+      now += elapsed;
+      pair.availableOutgoingBitrate = bandwidth;
+      fireTimeouts(1_500);
+      await settle();
+    };
+    try {
+      host = (await startedHost(pc, new FakeSocket(), [], value => telemetry.push(value))).host;
+      await settle();
+      const initialCeiling = pc.appliedVideoBitrates.at(-1);
+      assert.ok(typeof initialCeiling === "number", "host applies its initial sender bitrate ceiling");
+      await sample(2_400_000);
+      const reducedCeiling = pc.appliedVideoBitrates.at(-1);
+      assert.ok(typeof reducedCeiling === "number" && reducedCeiling < initialCeiling, "one low BWE sample lowers the sender ceiling immediately");
+      await sample(2_500_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "one good BWE sample does not raise the sender ceiling");
+      await sample(2_500_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "two consecutive good BWE samples do not raise the sender ceiling");
+      await sample(2_500_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "small ceiling recovery stays below parameter-write hysteresis");
+      assert.equal(telemetry.at(-1)?.targetBitrateKbps, Math.round(reducedCeiling! / 1_000), "telemetry reports the sender's applied ceiling during recovery hysteresis");
+      await sample(8_000_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "one large BWE sample does not jump past the filtered ceiling");
+      await sample(8_000_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "two large BWE samples do not jump past the filtered ceiling");
+      await sample(8_000_000);
+      const restoredCeiling = pc.appliedVideoBitrates.at(-1);
+      assert.ok(typeof restoredCeiling === "number" && restoredCeiling > reducedCeiling, "the third consecutive higher BWE sample permits the sender ceiling to rise");
+      await sample(2_400_000);
+      const reducedAgain = pc.appliedVideoBitrates.at(-1);
+      assert.ok(typeof reducedAgain === "number" && reducedAgain < restoredCeiling, "a fresh low sample lowers the restored ceiling immediately");
+      await sample(8_000_000, 6_000);
+      assert.ok((pc.appliedVideoBitrates.at(-1) ?? 0) > (reducedAgain ?? 0), "the first valid BWE sample after stale telemetry reinitializes its ceiling");
+    } finally {
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
 test("host lowers the applied frame rate after sustained encoder pressure without a limitation reason", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
