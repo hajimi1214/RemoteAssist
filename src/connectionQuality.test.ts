@@ -127,6 +127,18 @@ test("adapts to sustained encoder time even when the browser omits its CPU limit
   assert.equal(economy.observe({ encodeMs: 80, availableOutgoingBitrate: 8_000_000, rttMs: 30 }), "Economy");
 });
 
+test("encoder pressure follows the active frame budget rather than a fixed millisecond threshold",()=>{
+  const sixtyFps=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(sixtyFps.observe({encodeMs:14,targetFramerate:60}),"Sharp");
+  assert.equal(sixtyFps.observe({encodeMs:14,targetFramerate:60}),"Constrained");
+
+  const thirtyFps=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(thirtyFps.observe({encodeMs:26,targetFramerate:30}),"Sharp");
+  assert.equal(thirtyFps.observe({encodeMs:26,targetFramerate:30}),"Sharp");
+  assert.equal(thirtyFps.observe({encodeMs:27,targetFramerate:30}),"Sharp");
+  assert.equal(thirtyFps.observe({encodeMs:27,targetFramerate:30}),"Constrained");
+});
+
 test("sustained outbound dropped frames lower quality and healthy windows recover it",()=>{
   const policy=new AdaptiveVideoPolicy();
   const dropped={droppedFramePercent:18};

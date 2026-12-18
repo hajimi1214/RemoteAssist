@@ -12,6 +12,7 @@ export interface ConnectionSample {
   // Mean RTP packetizer-to-socket delay from consecutive sender samples.
   sendQueueMs?: number;
   encodeMs?: number;
+  targetFramerate?: number;
   captureTimingRevision?: number;
   captureReplyP95Ms?: number;
   renderSubmitP95Ms?: number;
@@ -78,9 +79,13 @@ export class AdaptiveVideoPolicy {
     const remotePacketLossPercent = observedRemotePacketLoss != null && observedRemotePacketLoss <= 100 ? observedRemotePacketLoss : undefined;
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
+    const targetFramerate = finiteNonnegative(sample.targetFramerate);
+    const encodePressureThresholdMs = targetFramerate != null && targetFramerate > 0
+      ? Math.min(50, 800 / targetFramerate)
+      : 50;
     const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
     const droppedFramePercent = observedDropPercent != null && observedDropPercent <= 100 ? observedDropPercent : undefined;
-    const encoderPressure = (encodeMs != null && encodeMs > 50) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
+    const encoderPressure = (encodeMs != null && encodeMs > encodePressureThresholdMs) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
     const hasCaptureTimingRevision = sample.captureTimingRevision !== undefined;
     const captureTimingRevision = sample.captureTimingRevision;
     const validCaptureTimingRevision = typeof captureTimingRevision === "number" && Number.isSafeInteger(captureTimingRevision) && captureTimingRevision >= 0;

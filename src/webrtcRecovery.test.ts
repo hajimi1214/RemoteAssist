@@ -342,7 +342,7 @@ test("host lowers sender bitrate immediately but requires three good BWE samples
   });
 });
 
-test("host lowers the applied frame rate after sustained encoder pressure without a limitation reason", async () => {
+test("host lowers frame rate when encoding misses its target budget without a limitation reason", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
     Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
@@ -360,7 +360,7 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
       now += 1_500;
       timestamp += 1_500;
       framesEncoded += 1;
-      totalEncodeTime += 0.08;
+      totalEncodeTime += 0.014;
       pc.stats.set("outbound-video", {
         id: "outbound-video",
         type: "outbound-rtp",
@@ -380,12 +380,12 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
       await sample();
       assert.equal(telemetry.at(-1)?.encodeMs, undefined, "the initial RTP counters establish a baseline");
       await sample();
-      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 50, "the first encode-time delta exceeds 50 ms per frame");
+      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 13.3, "the first encode-time delta exceeds 80% of the 60 fps frame budget");
       assert.equal(telemetry.at(-1)?.qualityLimitation, undefined, "the browser provides no limitation reason");
       assert.equal(pc.appliedVideoFramerates.at(-1), 60, "one pressure sample does not lower the applied profile");
 
       await sample();
-      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 50, "the second encode-time delta remains above the threshold");
+      assert.ok((telemetry.at(-1)?.encodeMs ?? 0) > 13.3, "the second encode-time delta remains above the frame-budget threshold");
       assert.equal(telemetry.at(-1)?.qualityLimitation, undefined, "the browser still provides no limitation reason");
       assert.equal(pc.appliedVideoFramerates.at(-1), 30, "sustained pressure applies the Constrained 30 fps sender profile");
       assert.deepEqual([captureFrameRates[0], captureFrameRates.at(-1)], [60, 30], "capture receives the applied Balanced-to-Constrained frame-rate transition");
