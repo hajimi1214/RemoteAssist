@@ -41,6 +41,8 @@ test("encoder efficiency telemetry is exposed without claiming hardware accelera
   const efficient=connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:true});
   assert.equal(efficient.severity,"normal");
   assert.match(efficient.detail,/不等于硬件编码保证/);
+  assert.equal(connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:false,encodeMs:80}).title,"电脑端编码压力较高");
+  assert.equal(connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:false,sendQueueMs:65}).title,"发送排队较高");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",encoderPowerEfficient:false}).severity,"pending");
 });
 test("trends retain only bounded numeric aggregates and age out stale data",()=>{

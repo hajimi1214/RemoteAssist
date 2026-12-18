@@ -13,13 +13,13 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
       ?"浏览器未报告可用的接收缓冲提示，自动缓冲可能未生效；观察画面是否恢复。若持续发生，可检查网络抖动、丢包和接收设备负载。"
       :`已向浏览器请求 ${target} ms 的接收缓冲提示；实际缓冲由浏览器决定。观察画面是否恢复，若持续发生可检查网络抖动、丢包和接收设备负载。`};
   }
-  if(!receive&&sample.encoderPowerEfficient===false)return{severity:"normal",title:"浏览器未报告高能效编码路径",detail:"此统计不能单独判断是否使用硬件编码；若 CPU 占用或编码帧率不理想，可尝试流畅模式并比较后续采样。"};
-  if(!receive&&sample.encoderPowerEfficient===true)return{severity:"normal",title:"浏览器报告高能效编码路径",detail:"这是浏览器提供的能效提示，不等于硬件编码保证；仍需结合编码耗时与帧率判断实际表现。"};
   if((!receive&&(sample.sendQueueMs??0)>50)||(receive&&(sample.jitterBufferMs??0)>120))return{severity:"warning",title:receive?"接收缓冲较高":"发送排队较高",detail:receive?"可能存在网络抖动或接收端处理压力；先观察缓冲与实际画面是否同时改善。":"发送端数据正在排队，可能增加画面延迟；先减少其他下载，再观察排队是否下降。"};
   if((!receive&&(sample.qualityLimitation==="cpu"||(sample.encodeMs??0)>50))||(receive&&(sample.decodeMs??0)>50))return{severity:"warning",title:receive?"接收端解码压力较高":"电脑端编码压力较高",detail:receive?"当前接收设备处理视频较慢；可先尝试流畅模式或关闭占用 GPU 的应用。":"电脑端编码处理较慢；可先尝试流畅模式或关闭占用 GPU/CPU 的应用。"};
   if((sample.rttMs??0)>250)return{severity:"warning",title:"网络往返较慢",detail:"长距离链路或中继可能增加延迟；此数值不是端到端操作延迟。"};
   if(sample.fps===0&&sample.bitrateKbps===0)return{severity:"normal",title:"当前画面更新较少",detail:"静止桌面可能没有新帧；仅凭低帧率无法判断是否卡顿。"};
-  if(sample.bitrateKbps==null&&sample.fps==null&&sample.rttMs==null)return{severity:"pending",title:"正在收集连接数据",detail:"获得连续采样后将显示趋势与状态提示。"};
+  if(sample.bitrateKbps==null&&sample.fps==null&&sample.rttMs==null&&(receive||sample.encoderPowerEfficient==null))return{severity:"pending",title:"正在收集连接数据",detail:"获得连续采样后将显示趋势与状态提示。"};
+  if(!receive&&sample.encoderPowerEfficient===false)return{severity:"normal",title:"浏览器未报告高能效编码路径",detail:"此统计不能单独判断是否使用硬件编码；若 CPU 占用或编码帧率不理想，可尝试流畅模式并比较后续采样。"};
+  if(!receive&&sample.encoderPowerEfficient===true)return{severity:"normal",title:"浏览器报告高能效编码路径",detail:"这是浏览器提供的能效提示，不等于硬件编码保证；仍需结合编码耗时与帧率判断实际表现。"};
   return{severity:"normal",title:"当前采样未见明显压力",detail:"依据本机可用统计判断，仍以实际操作感受为准。"};
 }
 
