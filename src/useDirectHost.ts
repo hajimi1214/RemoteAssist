@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
-import { HostPeer } from "./webrtc";
+import type { HostPeer } from "./webrtc";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -241,6 +241,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         const iceServerPreload = preloadIceConfiguration(signal =>
           signaling.iceConfiguration(latest.current!.accessToken, signal));
+        const peerModulePromise = import("./webrtc");
         session.iceServerPreload = iceServerPreload;
         let initialIceServerLoad = true;
         let peer: HostPeer | undefined;
@@ -253,6 +254,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         let source: Awaited<ReturnType<typeof startNativeStream>>;
         try { source = await session.captureStart; }
         finally { session.captureStart = undefined; }
+        if (!live(session)) { source.stop(); return; }
+        const { HostPeer } = await peerModulePromise;
         if (!live(session)) { source.stop(); return; }
         session.capture = source;
         const gate = new InputEventGate(result.controllerToken, () => live(session));
