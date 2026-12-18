@@ -132,10 +132,26 @@ test("one-time-code service checks return a fresh result with only manual recove
 });
 
 test("ending a control session for Settings preserves only its scoped media diagnostics snapshot", () => {
-  assert.match(source, /captureSessionDiagnosticSnapshot\(sample,connectionStatus,frameReady\)/);
+  assert.match(source, /captureSessionDiagnosticSnapshot\(sample,connectionStatus,frameReady,\{kind:\"assist-code\"\}\)/);
   assert.match(source, /showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot/);
   assert.match(source, /ConnectionDiagnostics sample=\{sessionDiagnosticSnapshot\.sample\}/);
   assert.match(source, /auth\.user\.id === sessionDiagnosticSnapshot\.userId && currentServiceAddress === sessionDiagnosticSnapshot\.serviceAddress/);
   assert.match(source, /if \(next !== \"Settings\"\) setSessionDiagnosticSnapshot\(null\)/);
   assert.match(source, /setSessionDiagnosticSnapshot\(\{[\s\S]*?sample: sample \? \{ \.\.\.sample \} : null/);
+});
+
+test("the diagnostic snapshot offers only explicit fresh-code or manual device-list recovery", () => {
+  const snapshotStart = source.indexOf("{showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot && <section");
+  const snapshotEnd = source.indexOf("</section>}", snapshotStart);
+  assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart, "find the scoped session-diagnostics card");
+  const snapshot = source.slice(snapshotStart, snapshotEnd);
+  assert.match(snapshot, /returnFromSessionDiagnosticSnapshot/);
+  assert.match(snapshot, /recovery\.kind === \"assist-code\"/);
+  const freshCodeAction = blockHandler(source, "function returnFromSessionDiagnosticSnapshot()");
+  assert.match(freshCodeAction, /setPromptForNewAssistCode\(true\)/);
+  assert.match(freshCodeAction, /navigate\(\"Remote Assist\"\)/);
+  assert.match(freshCodeAction, /snapshot\.recovery\.kind === \"assist-code\"/);
+  assert.match(freshCodeAction, /setPendingDeviceSearch\(snapshot\.recovery\.searchQuery \|\| undefined\)/);
+  assert.match(freshCodeAction, /navigate\(\"My Devices\"\)/);
+  assert.doesNotMatch(freshCodeAction, /onJoin|connectDevice|connect\s*\(|submit/i);
 });
