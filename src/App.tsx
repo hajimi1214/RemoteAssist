@@ -1184,7 +1184,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             const compatibleMode = sample.mode === "game"
               ? compatibleQualityMode(sample.mode, gameInputSupportedRef.current)
               : sample.mode;
-            setQualityNotice(`电脑端画质偏好：${{auto:"自动",sharp:"清晰",smooth:"流畅",economy:"省带宽",game:"游戏"}[compatibleMode]}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
+            const displayedMode=sample.automatic&&(sample.mode==="auto"||sample.mode==="economy")
+              ? sample.mode==="economy"?"自动（接收端压力临时降档）":"自动（接收端画质已恢复）"
+              : {auto:"自动",sharp:"清晰",smooth:"流畅",economy:"省带宽",game:"游戏"}[compatibleMode];
+            setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
           }
         }),
         onInputStatus: sample => forCurrentGeneration(() => setInputNotice(sample.reason === "limited"

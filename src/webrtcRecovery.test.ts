@@ -217,7 +217,7 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   await host.start(hostStream(), gate);
   await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-initial\r\n" } });
   pc.emitState("connected");
-  return { host, delivered, input: pc.channels.find(channel => channel.label === "input")! };
+  return { host, delivered, input: pc.channels.find(channel => channel.label === "input")!, token };
 }
 
 test("host adapts bitrate downward immediately, smooths recovery and clears stale limits after stats failure", async () => {
@@ -444,6 +444,28 @@ test("host lowers sender frame rate after repeated remote-inbound packet loss re
       host?.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
     }
+  });
+});
+
+test("host echoes authenticated automatic quality origin separately from manual preference",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    let host:HostPeer|undefined;
+    try{
+      const started=await startedHost(pc,new FakeSocket());host=started.host;
+      const sendMode=async(mode:string,automatic:boolean)=>{
+        started.input.onmessage?.({data:JSON.stringify({type:"quality_mode",sessionToken:started.token,ts:Date.now(),payload:{mode,automatic}})} as MessageEvent);
+        await settle();
+        return started.input.sent.filter(message=>message.type==="quality_mode_status").at(-1);
+      };
+      const adapted=await sendMode("economy",true);
+      assert.equal(adapted?.mode,"economy");assert.equal(adapted?.automatic,true);
+      const manual=await sendMode("sharp",false);
+      assert.equal(manual?.mode,"sharp");assert.equal(manual?.automatic,false);
+      const statusesBeforeInvalidAutomaticMode=started.input.sent.filter(message=>message.type==="quality_mode_status").length;
+      await sendMode("sharp",true);
+      assert.equal(started.input.sent.filter(message=>message.type==="quality_mode_status").length,statusesBeforeInvalidAutomaticMode,"automatic source marker cannot claim an unsupported automatic mode");
+    }finally{host?.close();}
   });
 });
 
@@ -948,13 +970,18 @@ test("automatic receive pressure requests economy then restores auto while manua
       await tick(4_000,true);
       assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"one freeze window cannot force an automatic quality change");
       await tick(6_000,true);
-      assert.equal(input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload && (input.sent.filter(message=>message.type==="quality_mode").at(-1)!.payload as {mode?:string}).mode,"economy","sustained receive pressure asks the host for a temporary economy profile");
+      const economyRequest=input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string;automatic?:boolean};
+      assert.equal(economyRequest.mode,"economy","sustained receive pressure asks the host for a temporary economy profile");
+      assert.equal(economyRequest.automatic,true,"the host can distinguish receiver adaptation from a user's manual setting");
       for(const time of [8_000,10_000,12_000,14_000,16_000])await tick(time);
       assert.equal(input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload && (input.sent.filter(message=>message.type==="quality_mode").at(-1)!.payload as {mode?:string}).mode,"economy","recovery requires six stable windows over ten seconds");
       await tick(18_000);
-      assert.equal((input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string}).mode,"auto","stable receiver windows restore the user's automatic quality preference");
+      const autoRequest=input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string;automatic?:boolean};
+      assert.equal(autoRequest.mode,"auto","stable receiver windows restore the user's automatic quality preference");
+      assert.equal(autoRequest.automatic,true);
 
       assert.equal(controller.setQualityMode("sharp"),true);
+      assert.equal((input.sent.at(-1)?.payload as {automatic?:boolean}).automatic,false,"manual user quality controls are not marked automatic");
       input.sent.length=0;
       for(const time of [20_000,22_000,24_000,26_000,28_000,30_000])await tick(time,true);
       assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"manual quality preferences are never replaced by receiver adaptation");

@@ -40,7 +40,7 @@ export interface PeerCallbacks {
   onTextSupport?: (supported: boolean) => void;
   onGameSupport?: (supported: boolean) => void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
-  onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean }) => void;
+  onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
   onFailure?: (reason: string) => void;
 }
 export interface PeerOptions {
@@ -422,6 +422,7 @@ export class HostPeer extends SessionPeer {
   private preference: VideoPreference;
   private appliedProfile="";
   private appliedMaxBitrate?:number;
+  private qualityModeAutomatic=false;
   private readonly policy=new AdaptiveVideoPolicy();
   private readonly bitrateCeiling=new AdaptiveBitrateCeiling();
   private lastInputWarning=-Infinity;
@@ -498,18 +499,21 @@ export class HostPeer extends SessionPeer {
           this.trackRemoteSessionToken(msg);
           if(this.closed)return;
           if(msg.type==="quality_mode"){
-            const mode=(msg.payload as Record<string,unknown>)?.mode;
+            const payload=msg.payload as Record<string,unknown>|undefined;
+            const mode=payload?.mode;
+            const automatic=payload?.automatic===true;
+            if(automatic&&mode!=="auto"&&mode!=="economy")return;
             if(isQualityMode(mode) && (mode!=="game" || this.options.gameInput)){
-              this.qualityMode=mode;this.appliedProfile="";
+              this.qualityMode=mode;this.qualityModeAutomatic=automatic;this.appliedProfile="";
               if(this.videoTrack)this.videoTrack.contentHint=mode==="smooth"||mode==="game"?"motion":"detail";
-              void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendReliable({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied});});
+              void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendReliable({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied,automatic:this.qualityModeAutomatic});});
             }
             return;
           }
           if(msg.type==="ping"){
             this.lastHeartbeat=performance.now();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
-            this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityProfileApplied:!!this.appliedProfile,captureTiming});
+            this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -787,8 +791,8 @@ export class ControllerPeer extends SessionPeer {
     return this.sendQualityMode(mode);
   }
 
-  private sendQualityMode(mode:QualityMode):boolean {
-    return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode}});
+  private sendQualityMode(mode:QualityMode,automatic=false):boolean {
+    return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode,automatic}});
   }
 
   private updateReceiveBuffer(game: boolean) {
@@ -824,7 +828,7 @@ export class ControllerPeer extends SessionPeer {
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
             this.confirmedGameVideo=parsed.mode==="game"&&parsed.applied===true;
             this.updateReceiveBuffer(this.confirmedGameVideo);
-            this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true});return;
+            this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:parsed.automatic===true&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
             if((parsed.reason==="limited"||parsed.reason==="rejected")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number});
@@ -840,7 +844,7 @@ export class ControllerPeer extends SessionPeer {
           const first=supported&&!this.qualitySupported;this.qualitySupported=supported;
           this.confirmedGameVideo=negotiatedMode==="game"&&parsed.qualityProfileApplied===true;
           this.updateReceiveBuffer(this.confirmedGameVideo);
-          this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true});
+          this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true,automatic:parsed.qualityModeAutomatic===true&&(negotiatedMode==="auto"||negotiatedMode==="economy")});
           if(first)this.setQualityMode(this.desiredQuality??this.options.qualityMode??"auto");
           this.callbacks.onTextSupport?.(parsed.textInputVersion===1);
           const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
@@ -995,7 +999,7 @@ export class ControllerPeer extends SessionPeer {
           this.updateReceiveBuffer(this.confirmedGameVideo);
           if(this.desiredQuality==="auto"&&this.qualitySupported){
             const automaticMode=this.receiveQualityPolicy.observe(telemetry);
-            if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode)){
+            if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
               this.appliedAutomaticReceiveQuality=automaticMode;
             }
           }
