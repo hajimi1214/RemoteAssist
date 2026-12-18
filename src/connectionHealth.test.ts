@@ -18,6 +18,12 @@ test("health hints use only pressure counters for the local media direction",()=
   assert.equal(connectionHealth({direction:"receive",route:"P2P",decodeMs:80}).title,"接收端解码压力较高");
   assert.equal(connectionHealth({direction:"send",route:"P2P",fps:0,bitrateKbps:0,encodeMs:0}).title,"当前画面更新较少");
 });
+test("recent receive freezes surface a recovery hint without mislabeling sender telemetry",()=>{
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1}).title,"近期画面出现冻结");
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:0}).severity,"pending");
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
+  assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
+});
 test("trends retain only bounded numeric aggregates and age out stale data",()=>{
   let points=[] as ReturnType<typeof appendTrend>;
   for(let i=0;i<100;i++)points=appendTrend(points,{direction:"receive",route:"P2P",rttMs:i,bitrateKbps:Infinity},i*2000);
