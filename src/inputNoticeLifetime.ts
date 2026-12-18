@@ -1,0 +1,40 @@
+import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
+
+export type InputNoticeReason = "limited" | "rejected";
+export type InputNoticeUpdate = string | ((current: string) => string);
+
+export const INPUT_RATE_LIMIT_NOTICE = "输入频率较高，已降低鼠标发送频率并合并移动；稳定后将自动恢复。";
+export const INPUT_REJECTED_NOTICE = "部分输入未送达电脑，请查看连接状态。";
+
+export class InputNoticeLifetime {
+  private timer?: ReturnType<typeof setTimeout>;
+
+  constructor(
+    private readonly updateNotice: (update: InputNoticeUpdate) => void,
+    private readonly schedule: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout> = (callback, delayMs) => setTimeout(callback, delayMs),
+    private readonly cancel: (timer: ReturnType<typeof setTimeout>) => void = timer => clearTimeout(timer),
+  ) {}
+
+  report(reason: InputNoticeReason): void {
+    this.cancelTimer();
+    if (reason === "rejected") {
+      this.updateNotice(INPUT_REJECTED_NOTICE);
+      return;
+    }
+    this.updateNotice(INPUT_RATE_LIMIT_NOTICE);
+    this.timer = this.schedule(() => {
+      this.timer = undefined;
+      this.updateNotice(current => current === INPUT_RATE_LIMIT_NOTICE ? "" : current);
+    }, POINTER_RATE_LIMIT_RECOVERY_MS);
+  }
+
+  clear(): void {
+    this.cancelTimer();
+    this.updateNotice("");
+  }
+
+  private cancelTimer(): void {
+    if (this.timer !== undefined) this.cancel(this.timer);
+    this.timer = undefined;
+  }
+}

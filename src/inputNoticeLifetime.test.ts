@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
+
+function noticeHarness() {
+  let notice = "";
+  let nextTimer = 0;
+  const timers = new Map<number, { callback: () => void; delay: number }>();
+  const lifetime = new InputNoticeLifetime(
+    update => { notice = typeof update === "function" ? update(notice) : update; },
+    (callback, delay) => { const id = ++nextTimer; timers.set(id, {callback, delay}); return id as unknown as ReturnType<typeof setTimeout>; },
+    id => { timers.delete(id as unknown as number); },
+  );
+  return {lifetime,timers,notice:()=>notice,fire(id:number) { const timer=timers.get(id); if(!timer)return; timers.delete(id); timer.callback(); }};
+}
+
+test("repeated rate limits restart the transient notice recovery window",()=>{
+  const harness=noticeHarness();
+  harness.lifetime.report("limited");
+  const first=[...harness.timers.keys()][0];
+  harness.lifetime.report("limited");
+  const second=[...harness.timers.keys()][0];
+  assert.notEqual(first,second);
+  assert.equal(harness.timers.get(second)?.delay,POINTER_RATE_LIMIT_RECOVERY_MS);
+  harness.fire(first);
+  assert.equal(harness.notice(),INPUT_RATE_LIMIT_NOTICE);
+  harness.fire(second);
+  assert.equal(harness.notice(),"");
+});
+
+test("a rejection cancels the older rate-limit expiry and remains visible",()=>{
+  const harness=noticeHarness();
+  harness.lifetime.report("limited");
+  const timer=[...harness.timers.keys()][0];
+  harness.lifetime.report("rejected");
+  harness.fire(timer);
+  assert.equal(harness.notice(),INPUT_REJECTED_NOTICE);
+  assert.equal(harness.timers.size,0);
+});
+
+test("disconnect clear cancels pending notice expiry",()=>{
+  const harness=noticeHarness();
+  harness.lifetime.report("limited");
+  const timer=[...harness.timers.keys()][0];
+  harness.lifetime.clear();
+  harness.fire(timer);
+  assert.equal(harness.notice(),"");
+  assert.equal(harness.timers.size,0);
+});

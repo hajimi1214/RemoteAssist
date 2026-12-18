@@ -12,7 +12,8 @@ import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from ".
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import { ControllerPeer, SignalMessage } from "./webrtc";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
-import { NEGOTIATION_TIMEOUT_MS, POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming";
+import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
+import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
 import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
@@ -1046,7 +1047,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStreamSessionIdRef = useRef<string | null>(null);
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
   const [inputNotice,setInputNotice]=useState("");
-  const inputNoticeTimerRef=useRef<ReturnType<typeof window.setTimeout>|undefined>(undefined);
+  const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
+  if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
   const [videoStallRecovery,setVideoStallRecovery]=useState<VideoStallFailureKind>(null);
   const [videoPlaybackRetryPending,setVideoPlaybackRetryPending]=useState(false);
   const videoStallRecoveryRef=useRef<VideoStallFailureKind>(null);
@@ -1238,17 +1240,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
           }
         }),
-        onInputStatus: sample => forCurrentGeneration(() => {
-          window.clearTimeout(inputNoticeTimerRef.current);
-          inputNoticeTimerRef.current=undefined;
-          if(sample.reason==="limited"){
-            setInputNotice("输入频率较高，已降低鼠标发送频率并合并移动；稳定后将自动恢复。");
-            inputNoticeTimerRef.current=window.setTimeout(()=>forCurrentGeneration(()=>{
-              inputNoticeTimerRef.current=undefined;
-              setInputNotice(current=>current.startsWith("输入频率较高，")?"":current);
-            }),POINTER_RATE_LIMIT_RECOVERY_MS);
-          }else setInputNotice("部分输入未送达电脑，请查看连接状态。");
-        }),
+        onInputStatus: sample => forCurrentGeneration(() => inputNoticeLifetimeRef.current?.report(sample.reason)),
         onTextSupport: supported => forCurrentGeneration(() => setTextSupported(supported)),
         onGameSupport: supported => forCurrentGeneration(() => {
           gameInputSupportedRef.current = supported;
@@ -1518,8 +1510,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (generationRef.current !== expectedGeneration) return;
     iceServerPreloadRef.current?.abort();
     iceServerPreloadRef.current = null;
-    window.clearTimeout(inputNoticeTimerRef.current);
-    inputNoticeTimerRef.current=undefined;
+    inputNoticeLifetimeRef.current?.clear();
     window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
     videoPlaybackRetryFrameTimerRef.current=undefined;
     generationRef.current++;

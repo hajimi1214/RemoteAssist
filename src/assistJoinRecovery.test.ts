@@ -18,6 +18,7 @@ const jsx = `const element = (type, props) => ({ type, props: props ?? {} });
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
+  import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
