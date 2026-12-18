@@ -33,6 +33,16 @@ test("sender health explains remote RTCP packet loss separately from local queue
   assert.equal(connectionHealth({direction:"receive",route:"P2P",remotePacketLossPercent:8}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",remotePacketLossPercent:2}).severity,"pending");
 });
+test("encoder efficiency telemetry is exposed without claiming hardware acceleration",()=>{
+  const inefficient=connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:false});
+  assert.equal(inefficient.severity,"normal");
+  assert.match(inefficient.title,/未报告高能效/);
+  assert.match(inefficient.detail,/不能单独判断是否使用硬件编码/);
+  const efficient=connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:true});
+  assert.equal(efficient.severity,"normal");
+  assert.match(efficient.detail,/不等于硬件编码保证/);
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",encoderPowerEfficient:false}).severity,"pending");
+});
 test("trends retain only bounded numeric aggregates and age out stale data",()=>{
   let points=[] as ReturnType<typeof appendTrend>;
   for(let i=0;i<100;i++)points=appendTrend(points,{direction:"receive",route:"P2P",rttMs:i,bitrateKbps:Infinity},i*2000);
