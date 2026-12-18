@@ -85,6 +85,13 @@ test("diagnostic export labels unavailable samples instead of inventing zero", (
   assert.match(report, /首帧呈现耗时从发起连接计至 WebView 首帧呈现回调/);
   assert.match(report, /当前码率：不可用/);
   assert.match(report, /编码实现：不可用/);
+  assert.match(report, /远端反馈丢包：不可用/);
+});
+
+test("diagnostic export labels remote RTCP packet loss separately",()=>{
+  const report=createDiagnosticReport({direction:"send",route:"P2P",packetLossPercent:1,remotePacketLossPercent:8.4},"0.16.0-alpha");
+  assert.match(report,/丢包：1 %/);
+  assert.match(report,/远端反馈丢包：8.4 %/);
 });
 
 test("diagnostic export marks unsupported candidate types unavailable and keeps valid peer type", () => {

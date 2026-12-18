@@ -24,6 +24,11 @@ test("recent receive freezes surface a recovery hint without mislabeling sender 
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
 });
+test("sender health explains remote RTCP packet loss separately from local queue pressure",()=>{
+  assert.equal(connectionHealth({direction:"send",route:"P2P",remotePacketLossPercent:8}).title,"远端反馈存在丢包");
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",remotePacketLossPercent:8}).severity,"pending");
+  assert.equal(connectionHealth({direction:"send",route:"P2P",remotePacketLossPercent:2}).severity,"pending");
+});
 test("trends retain only bounded numeric aggregates and age out stale data",()=>{
   let points=[] as ReturnType<typeof appendTrend>;
   for(let i=0;i<100;i++)points=appendTrend(points,{direction:"receive",route:"P2P",rttMs:i,bitrateKbps:Infinity},i*2000);

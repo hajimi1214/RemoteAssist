@@ -45,6 +45,7 @@ export function createDiagnosticReport(
     `RTT：${number(sample.rttMs, "ms")}`,
     `连接发起至首帧呈现：${number(sample.connectToFirstPresentedFrameMs, "ms", 0)}`,
     `丢包：${number(sample.packetLossPercent, "%")}`,
+    `远端反馈丢包：${number(sample.remotePacketLossPercent, "%")}`,
     `抖动：${number(sample.jitterMs, "ms")}`,
     `发送排队：${number(sample.sendQueueMs, "ms")}`,
     `编码耗时：${number(sample.encodeMs, "ms")}`,
