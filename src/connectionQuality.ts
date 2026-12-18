@@ -128,7 +128,7 @@ export class AdaptiveVideoPolicy {
       desired = "Balanced";
     }
     // A pressure tier is a ceiling, never a reason to upgrade from Economy.
-    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (sendQueue != null && sendQueue >= 25))) desired=this.current;
+    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent > 1) || (sendQueue != null && sendQueue >= 25))) desired=this.current;
     if (desired === this.current) {
       this.candidate = undefined;
       this.samples = 0;

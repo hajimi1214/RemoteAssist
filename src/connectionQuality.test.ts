@@ -150,6 +150,16 @@ test("sender adapts to repeated remote packet loss and treats severe loss as imm
   assert.equal(new AdaptiveVideoPolicy().observe({remotePacketLossPercent:101}),"Balanced");
 });
 
+test("transitional remote packet loss blocks quality recovery until a clean feedback window",()=>{
+  const policy=new AdaptiveVideoPolicy("Economy");
+  const transitional={availableOutgoingBitrate:8_000_000,rttMs:40,remotePacketLossPercent:2};
+  assert.equal(policy.observe(transitional),"Economy");
+  assert.equal(policy.observe(transitional),"Economy");
+  assert.equal(policy.observe({...transitional,remotePacketLossPercent:0}),"Economy");
+  assert.equal(policy.observe({...transitional,remotePacketLossPercent:0}),"Economy");
+  assert.equal(policy.observe({...transitional,remotePacketLossPercent:0}),"Constrained");
+});
+
 test("mild CPU or bandwidth pressure preserves full-size text while severe pressure reduces resolution",()=>{
   assert.equal(videoEncoding("Constrained","text").scaleResolutionDownBy,1);
   assert.equal(videoEncoding("Constrained","motion").maxFramerate,45);
