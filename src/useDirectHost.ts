@@ -7,7 +7,7 @@ import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPre
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import type { SignalMessage } from "./webrtc";
 import { InputEventGate } from "./inputEvents";
-import { startNativeStream } from "./nativeCapture";
+import type { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import type { VideoTelemetry } from "./videoTelemetry";
 import { nativeDesktop } from "./platform";
@@ -235,9 +235,12 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           serverUrl: signaling.serviceURL(), accessToken: latest.current.accessToken,
           deviceId: device.id, sessionId: pending.id, hostToken: pending.hostToken, requestId: session.requestId
         });
+        const captureModulePromise = import("./nativeCapture");
         let result: { controllerToken: string; expiresAt: string };
         try { result = await session.authorization; }
         finally { session.authorization = undefined; }
+        if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
+        const { startNativeStream } = await captureModulePromise;
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         const iceServerPreload = preloadIceConfiguration(signal =>
           signaling.iceConfiguration(latest.current!.accessToken, signal));
