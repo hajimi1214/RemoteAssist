@@ -1,4 +1,4 @@
-import { compatibleQualityMode, readQualityPreference } from "./qualityMode";
+import { compatibleQualityMode, qualityModeStatusLabel, readQualityPreference } from "./qualityMode";
 import { writePreference } from "./preferenceStore";
 import type { QualityMode } from "./qualityMode";
 import { androidClient, controllerOnly, nativeDesktop, secureCredentialStorage } from "./platform";
@@ -1184,9 +1184,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             const compatibleMode = sample.mode === "game"
               ? compatibleQualityMode(sample.mode, gameInputSupportedRef.current)
               : sample.mode;
-            const displayedMode=sample.automatic&&(sample.mode==="auto"||sample.mode==="economy")
-              ? sample.mode==="economy"?"自动（接收端压力临时降档）":"自动（接收端画质已恢复）"
-              : {auto:"自动",sharp:"清晰",smooth:"流畅",economy:"省带宽",game:"游戏"}[compatibleMode];
+            const displayedMode=qualityModeStatusLabel(compatibleMode,sample.automatic);
             setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
           }
         }),

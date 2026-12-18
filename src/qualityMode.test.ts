@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
+import { compatibleQualityMode, isQualityMode, qualityModeStatusLabel, sessionEncoding } from "./qualityMode.ts";
 
 test("quality controls accept only defined modes", () => {
   for (const value of ["auto","sharp","smooth","economy","game"]) assert.ok(isQualityMode(value));
@@ -11,6 +11,13 @@ test("game quality is retained only for hosts that advertise game input",()=>{
   assert.equal(compatibleQualityMode("game",true),"game");
   assert.equal(compatibleQualityMode("game",false),"auto");
   assert.equal(compatibleQualityMode("sharp",false),"sharp");
+});
+
+test("quality status distinguishes automatic receive adaptation from manual economy preference",()=>{
+  assert.equal(qualityModeStatusLabel("economy"),"省带宽");
+  assert.equal(qualityModeStatusLabel("economy",true),"自动（接收端压力临时降档）");
+  assert.equal(qualityModeStatusLabel("auto",true),"自动（接收端画质已恢复）");
+  assert.equal(qualityModeStatusLabel("sharp",true),"清晰");
 });
 
 test("game profile targets 1440p60 at full size and respects source dimensions",()=>{

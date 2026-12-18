@@ -5,6 +5,11 @@ import { readPreference } from "./preferenceStore.ts";
 export type QualityMode = "auto" | "sharp" | "smooth" | "economy" | "game";
 export const qualityModes: readonly QualityMode[] = ["auto", "sharp", "smooth", "economy", "game"];
 export function isQualityMode(value: unknown): value is QualityMode { return typeof value === "string" && qualityModes.includes(value as QualityMode); }
+export function qualityModeStatusLabel(mode: QualityMode, automatic = false): string {
+  if (automatic && mode === "economy") return "自动（接收端压力临时降档）";
+  if (automatic && mode === "auto") return "自动（接收端画质已恢复）";
+  return { auto: "自动", sharp: "清晰", smooth: "流畅", economy: "省带宽", game: "游戏" }[mode];
+}
 export function compatibleQualityMode(mode: QualityMode, gameInputSupported: boolean): QualityMode {
   return mode === "game" && !gameInputSupported ? "auto" : mode;
 }
