@@ -515,6 +515,20 @@ try {
     Assert-ManageFixture ($recoveryText.Contains("No automatic signaling restart was attempted") -or $recoveryText.Contains("Signaling was not automatically started")) "The role recovery flow did not keep the retry manual."
     Assert-ManageFixture (!$recoveryText.Contains($secretMarker) -and !$recoveryText.Contains("Synthetic delegated failure")) "The role recovery flow exposed raw delegated output."
 
+    $createdBackup = Invoke-ManageFixture -Responses @("3", "", "U", "B", "ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
+    Assert-ManageFixture ($null -eq $createdBackup.Failure) "Creating a fresh backup within the role recovery flow failed unexpectedly."
+    Assert-ManageFixture (($createdBackup.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,upgrade-postgres-roles") "The fresh-backup option did not back up before role changes."
+    $createdArchive = [string]$createdBackup.Calls[1].arguments.Output
+    $localBackupDirectory = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) ".local"))
+    Assert-ManageFixture ($createdArchive.StartsWith($localBackupDirectory, [System.StringComparison]::OrdinalIgnoreCase) -and [System.IO.Path]::GetExtension($createdArchive) -ceq ".dump") "The automatic backup path was not a local custom-format archive under .local."
+    Assert-ManageFixture ($createdBackup.Calls[2].arguments.BackupArchive -ceq $createdArchive) "The role upgrader did not use the just-created backup."
+
+    $failedBackup = Invoke-ManageFixture -Responses @("3", "", "U", "B", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage -FailSecondScriptName "backup-postgres"
+    Assert-ManageFixture ($null -eq $failedBackup.Failure) "A failed backup did not return to read-only diagnosis."
+    Assert-ManageFixture (($failedBackup.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,status-self-hosted,logs-self-hosted") "A failed backup reached role changes or skipped the requested diagnosis."
+    $failedBackupText = [string]::Join("`n", [string[]]@($failedBackup.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedBackupText.Contains("backup/upgrade step did not report success") -and !$failedBackupText.Contains($secretMarker)) "A failed backup did not provide safe retry guidance."
+
     $cancelled = Invoke-ManageFixture -Responses @("3", "", "U", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
     Assert-ManageFixture ($null -eq $cancelled.Failure -and ($cancelled.Calls.script -join ",") -ceq "start-self-hosted") "Blank backup input did not cancel before the role upgrade."
     Assert-ManageFixture ($cancelled.RemainingResponses -eq 0) "Backup cancellation did not return cleanly to the menu."
@@ -526,7 +540,7 @@ try {
     Assert-ManageFixture (($failedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not proceed only to explicitly requested read-only diagnosis."
     Assert-ManageFixture ($failedUpgrade.RemainingResponses -eq 0) "Failed-upgrade diagnosis left an unhandled prompt."
     $failedUpgradeText = [string]::Join("`n", [string[]]@($failedUpgrade.Output | ForEach-Object { [string]$_ }))
-    Assert-ManageFixture ($failedUpgradeText.Contains("Role upgrade did not report success") -and $failedUpgradeText.Contains("Diagnosis collection: COMPLETE")) "Failed-upgrade recovery did not report the failed action and the completed diagnosis."
+    Assert-ManageFixture ($failedUpgradeText.Contains("backup/upgrade step did not report success") -and $failedUpgradeText.Contains("Diagnosis collection: COMPLETE")) "Failed-upgrade recovery did not report the failed action and the completed diagnosis."
     Assert-ManageFixture (!$failedUpgradeText.Contains($secretMarker) -and !$failedUpgradeText.Contains("Synthetic delegated failure")) "Failed-upgrade recovery exposed raw delegated output."
     Write-Host "PASS missing-role startup recovery requires a supplied backup and explicit confirmation; restart remains manual"
     return
@@ -617,12 +631,24 @@ try {
   $roleUpgradeRecoveryText = [string]::Join("`n", [string[]]@($roleUpgradeRecovery.Output | ForEach-Object { [string]$_ }))
   Assert-ManageFixture (!$roleUpgradeRecoveryText.Contains($secretMarker) -and !$roleUpgradeRecoveryText.Contains("Synthetic delegated failure")) "Missing-role recovery exposed delegated details."
   Write-Host "PASS missing-role startup offers a backup-verified role upgrade and leaves Start as a manual retry"
+  $backupFirstRecovery = Invoke-ManageFixture -Responses @("3", "", "U", "B", "ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage
+  Assert-ManageFixture ($null -eq $backupFirstRecovery.Failure) "The immediate backup path failed before returning to the menu."
+  Assert-ManageFixture (($backupFirstRecovery.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,upgrade-postgres-roles") "The immediate backup path did not back up before role changes."
+  $generatedArchive = [string]$backupFirstRecovery.Calls[1].arguments.Output
+  $localBackupDirectory = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $PSScriptRoot) ".local"))
+  Assert-ManageFixture ($generatedArchive.StartsWith($localBackupDirectory, [System.StringComparison]::OrdinalIgnoreCase) -and [System.IO.Path]::GetExtension($generatedArchive) -ceq ".dump") "The generated backup path was not under .local with a custom-format suffix."
+  Assert-ManageFixture ($backupFirstRecovery.Calls[2].arguments.BackupArchive -ceq $generatedArchive) "Role upgrade did not consume the freshly created archive."
+  Assert-ManageFixture ($backupFirstRecovery.RemainingResponses -eq 0) "The immediate backup flow left an unhandled prompt."
 
+  $failedBackupRecovery = Invoke-ManageFixture -Responses @("3", "", "U", "B", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage -FailSecondScriptName "backup-postgres"
+  Assert-ManageFixture ($null -eq $failedBackupRecovery.Failure) "Failed backup creation did not return to read-only diagnosis."
+  Assert-ManageFixture (($failedBackupRecovery.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,status-self-hosted,logs-self-hosted") "Failed backup creation did not stop before upgrade and run only requested diagnosis."
+  Assert-ManageFixture ($failedBackupRecovery.RemainingResponses -eq 0) "Failed backup recovery left an unhandled prompt."
   $failedRoleUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $roleUpgradeArchive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage -FailSecondScriptName "upgrade-postgres-roles"
   Assert-ManageFixture ($null -eq $failedRoleUpgrade.Failure) "A failed role upgrade did not allow read-only diagnosis and return to the menu."
   Assert-ManageFixture (($failedRoleUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not stop at the explicit read-only diagnosis path."
   $failedRoleUpgradeText = [string]::Join("`n", [string[]]@($failedRoleUpgrade.Output | ForEach-Object { [string]$_ }))
-  Assert-ManageFixture ($failedRoleUpgradeText.Contains("Role upgrade did not report success") -and $failedRoleUpgradeText.Contains("Diagnosis collection: COMPLETE")) "A failed role upgrade did not show actionable status/log recovery feedback."
+  Assert-ManageFixture ($failedRoleUpgradeText.Contains("backup/upgrade step did not report success") -and $failedRoleUpgradeText.Contains("Diagnosis collection: COMPLETE")) "A failed role upgrade did not show actionable status/log recovery feedback."
   Assert-ManageFixture (!$failedRoleUpgradeText.Contains($secretMarker) -and !$failedRoleUpgradeText.Contains("Synthetic delegated failure")) "A failed role-upgrade diagnostic exposed delegated error details."
   Assert-ManageFixture ($failedRoleUpgrade.RemainingResponses -eq 0) "A failed role-upgrade diagnosis left an unhandled prompt."
   Write-Host "PASS failed role upgrade offers read-only Diagnose, hides raw errors, and does not restart automatically"

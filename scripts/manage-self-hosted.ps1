@@ -384,12 +384,20 @@ function Invoke-ManageAction([string]$SelectedAction) {
     }
     "UpgradeRoles" {
       Write-Host "This existing-volume role upgrade changes PostgreSQL roles/grants and applies migrations; it may stop signaling and interrupt active sessions."
-      Write-Host "Create a fresh backup first with menu option 10. The role-upgrade script verifies the archive before Docker or database changes."
+      Write-Host "A fresh verified backup is required. You can supply one or choose B to create it now under .local; backups may contain sensitive account/device/session data."
       Write-Host "After confirmation it reconciles roles/grants, runs the database migrator, and leaves signaling stopped until a separate Start."
-      $backupArchive = Read-ManageInput "Verified custom-format backup archive path (blank cancels)"
-      if ([string]::IsNullOrWhiteSpace($backupArchive)) {
-        Write-Host "PostgreSQL role upgrade cancelled; no command was run."
+      $backupChoice = Read-ManageInput "Verified backup archive path, B to create a fresh backup now, or blank to cancel"
+      if ([string]::Equals($backupChoice.Trim(), "B", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $backupDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) ".local"
+        $backupName = "remoteassist-role-upgrade-{0}-{1}.dump" -f ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")), ([Guid]::NewGuid().ToString("N"))
+        $backupArchive = Join-Path $backupDirectory $backupName
+        Write-Host "Creating and validating backup at $backupArchive before any role changes."
+        Invoke-ManageSelfHostedScript "backup-postgres" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; Output = $backupArchive }
+      } elseif ([string]::IsNullOrWhiteSpace($backupChoice)) {
+        Write-Host "PostgreSQL role upgrade cancelled; no backup or upgrade command was run."
         return
+      } else {
+        $backupArchive = $backupChoice
       }
       $confirmation = Read-ManageInput 'Type ROLE-UPGRADE to continue'
       if (![string]::Equals($confirmation, "ROLE-UPGRADE", [System.StringComparison]::Ordinal)) {
@@ -431,7 +439,7 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         $recoveryChoice = Read-ManageInput "Enter U to begin backup-verified role upgrade, D for read-only Diagnose, or anything else to return"
         if ([string]::Equals($recoveryChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
           try { Invoke-ManageAction "UpgradeRoles" } catch {
-            Write-Host "Role upgrade did not report success. No automatic signaling restart or retry was attempted."
+            Write-Host "The backup/upgrade step did not report success. No automatic signaling restart or retry was attempted."
             $upgradeRecoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; after correcting the cause, return and explicitly Start again"
             if ([string]::Equals($upgradeRecoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
               Invoke-ManageAction "Diagnose"
