@@ -28,6 +28,7 @@ export interface VideoTelemetry {
   rttMs?: number;
   qualityLimitation?: string;
   freezes?: number;
+  freezeDelta?: number;
   encodeMs?: number;
   decodeMs?: number;
   jitterBufferMs?: number;
@@ -44,7 +45,7 @@ export interface VideoTelemetry {
   qualityMode?: "auto" | "sharp" | "smooth" | "economy" | "game";
 }
 
-interface Counters { timestamp: number; bytes: number; frames?: number; received?: number; lost?: number; processingTime?: number; bufferDelay?: number; bufferCount?: number; dropped?: number; sendDelay?: number; sent?: number }
+interface Counters { timestamp: number; bytes: number; frames?: number; received?: number; lost?: number; processingTime?: number; bufferDelay?: number; bufferCount?: number; dropped?: number; freezes?: number; sendDelay?: number; sent?: number }
 function numeric(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -68,9 +69,11 @@ export class VideoStatsSampler {
     let sendDelay=0;let sent=0;let encoderTarget=0;let measuredTarget=false;
     let encodedFramesForDropRate=0;let droppedFramesForDropRate=0;let invalidDropRate=false;
     let videoReportCount=0;let dropRateReportCount=0;
+    let receiveVideoReportCount=0;let freezeDeltaReports=0;let freezeDelta=0;let invalidFreezeDelta=false;
     stats.forEach((report) => {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") || (report.kind ?? report.mediaType) !== "video") return;
       videoReportCount++;
+      if(direction==="receive")receiveVideoReportCount++;
       const bytes = numeric(direction === "send" ? report.bytesSent : report.bytesReceived);
       const timestamp = numeric(report.timestamp);
       if (bytes == null || timestamp == null) { if(direction==="send")invalidDropRate=true; return; }
@@ -80,12 +83,19 @@ export class VideoStatsSampler {
         processingTime: numeric(direction === "send" ? report.totalEncodeTime : report.totalDecodeTime),
         bufferDelay: numeric(report.jitterBufferDelay), bufferCount: numeric(report.jitterBufferEmittedCount),
         dropped: numeric(report.framesDropped),
+        freezes: numeric(report.freezeCount),
         sendDelay:numeric(report.totalPacketSendDelay),sent:numeric(report.packetsSent)
       };
       next.set(report.id, current);
       const before = this.previous.get(report.id);
       const elapsed = before ? timestamp - before.timestamp : 0;
       if (before && elapsed > 0 && bytes >= before.bytes) {
+        if(direction==="receive") {
+          if(current.freezes!=null&&before.freezes!=null&&current.freezes>=before.freezes) {
+            freezeDelta+=current.freezes-before.freezes;
+            freezeDeltaReports++;
+          } else if(current.freezes!=null||before.freezes!=null) invalidFreezeDelta=true;
+        }
         if(direction==="send") {
           if(current.frames!=null&&before.frames!=null&&current.frames>=before.frames&&current.dropped!=null&&before.dropped!=null&&current.dropped>=before.dropped) {
             encodedFramesForDropRate+=current.frames-before.frames;
@@ -160,6 +170,7 @@ export class VideoStatsSampler {
     if(measuredDropped)result.framesDropped=dropped;
     if(sent>0)result.sendQueueMs=Math.round(sendDelay*10000/sent)/10;
     if(measuredTarget)result.encoderTargetKbps=Math.round(encoderTarget/1000);
+    if(direction==="receive"&&!invalidFreezeDelta&&receiveVideoReportCount>0&&freezeDeltaReports===receiveVideoReportCount)result.freezeDelta=freezeDelta;
     const dropRateAttempts=encodedFramesForDropRate+droppedFramesForDropRate;
     if(direction==="send"&&!invalidDropRate&&videoReportCount>0&&dropRateReportCount===videoReportCount&&dropRateAttempts>=10) {
       result.droppedFramePercent=Math.round(1000*droppedFramesForDropRate/dropRateAttempts)/10;

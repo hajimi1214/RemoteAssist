@@ -28,8 +28,16 @@ test("derives decode and jitter-buffer time from matching interval counters",()=
   const sampler=new VideoStatsSampler();
   const first=report(1000,100,10,10,0);Object.assign(first.get("video")!,{totalDecodeTime:.1,jitterBufferDelay:.5,jitterBufferEmittedCount:10,framesDropped:2});
   sampler.sample(first,"receive");
-  const second=report(3000,10000,30,30,0);Object.assign(second.get("video")!,{totalDecodeTime:.14,jitterBufferDelay:.9,jitterBufferEmittedCount:30,framesDropped:5});
-  const sample=sampler.sample(second,"receive");assert.equal(sample.decodeMs,2);assert.equal(sample.jitterBufferMs,20);assert.equal(sample.framesDropped,3);
+  const second=report(3000,10000,30,30,0);Object.assign(second.get("video")!,{totalDecodeTime:.14,jitterBufferDelay:.9,jitterBufferEmittedCount:30,framesDropped:5,freezeCount:3});
+  const sample=sampler.sample(second,"receive");assert.equal(sample.decodeMs,2);assert.equal(sample.jitterBufferMs,20);assert.equal(sample.framesDropped,3);assert.equal(sample.freezeDelta,2);
+});
+
+test("freeze counter resets and missing baselines remain unavailable",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,freezeCount?:number)=>new Map([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp,bytesReceived:timestamp,freezeCount}]]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1000,2),"receive").freezeDelta,undefined);
+  assert.equal(sampler.sample(make(2000,1),"receive").freezeDelta,undefined,"a reset counter cannot become a negative or new freeze delta");
+  assert.equal(sampler.sample(make(3000),"receive").freezeDelta,undefined,"a missing counter remains unknown");
 });
 
 test("derives sender packet-queue time separately from encode time",()=>{

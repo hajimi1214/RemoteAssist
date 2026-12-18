@@ -1,4 +1,4 @@
-export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number};
+export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -16,9 +16,11 @@ type Candidate = {state: "degrade" | "recover"; startedAtMs: number; samples: nu
 function isPressureSample(sample?: ReceiveNetworkSample): boolean {
   const packetLossPercent = sample?.packetLossPercent;
   const jitterMs = sample?.jitterMs;
+  const freezeDelta = sample?.freezeDelta;
   return (typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
     packetLossPercent >= DEGRADED_PACKET_LOSS_PERCENT && packetLossPercent <= 100) ||
-    (typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= DEGRADED_JITTER_MS);
+    (typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= DEGRADED_JITTER_MS) ||
+    (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0);
 }
 
 function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
@@ -26,12 +28,14 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
 
   const packetLossPercent = sample.packetLossPercent;
   const jitterMs = sample.jitterMs;
+  const freezeDelta = sample.freezeDelta;
   const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
     packetLossPercent >= 0 && packetLossPercent <= 100;
   const validJitter = typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= 0;
+  const validFreezeDelta = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
 
   if (isPressureSample(sample)) return "pressure";
-  if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter)) return "neutral";
+  if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter) || (freezeDelta !== undefined && !validFreezeDelta)) return "neutral";
   if (!validLoss && !validJitter) return "neutral";
   if ((validLoss && packetLossPercent > HEALTHY_PACKET_LOSS_PERCENT) ||
     (validJitter && jitterMs > HEALTHY_JITTER_MS)) return "neutral";

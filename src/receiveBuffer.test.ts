@@ -40,6 +40,26 @@ test("policy degrades on sustained WebRTC jitter measured in milliseconds", () =
   assert.equal(policy.target(false), 30);
 });
 
+test("new freezes add receive pressure and block buffer recovery until stable windows resume",()=>{
+  const policy=new ReceiveBufferPolicy();
+  policy.observe({freezeDelta:1},0);
+  policy.observe({freezeDelta:1},2_000);
+  assert.equal(policy.target(false),15);
+  policy.observe({freezeDelta:1},4_000);
+  assert.equal(policy.target(false),30);
+
+  const healthy={packetLossPercent:.5,jitterMs:5,freezeDelta:0};
+  policy.observe(healthy,6_000);
+  policy.observe(healthy,8_000);
+  policy.observe({...healthy,freezeDelta:1},10_000);
+  for(let time=12_000;time<22_000;time+=2_000){
+    policy.observe(healthy,time);
+    assert.equal(policy.target(false),30,"a post-freeze buffer stays raised until six stable windows span ten seconds");
+  }
+  policy.observe(healthy,22_000);
+  assert.equal(policy.target(false),15);
+});
+
 test("transitional and missing samples break pressure streaks without changing the target", () => {
   const policy = new ReceiveBufferPolicy();
 
@@ -100,6 +120,8 @@ test("invalid and wholly missing measurements do not degrade initial policy", ()
   policy.observe({jitterMs: Number.POSITIVE_INFINITY}, 6_000);
   policy.observe({packetLossPercent: -1, jitterMs: -1}, 8_000);
   policy.observe({packetLossPercent: 101}, 10_000);
+  policy.observe({freezeDelta: Number.NaN}, 12_000);
+  policy.observe({freezeDelta: -1}, 14_000);
 
   assert.equal(policy.target(false), 15);
   assert.equal(policy.target(true), 10);
