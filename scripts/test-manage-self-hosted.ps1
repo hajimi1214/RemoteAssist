@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$ReconcileRolesOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$ReconcileRolesOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly, [switch]$StartRoleUpgradeRecoveryOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput) {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "") {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   $prompts = [System.Collections.Generic.List[string]]::new()
@@ -45,6 +45,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     $line = ConvertTo-Json -InputObject $record -Compress -Depth 5
     [System.IO.File]::AppendAllText($env:REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
     if ($ScriptName -ceq $FailScriptName) {
+      if (![string]::IsNullOrWhiteSpace($FailureMessage)) { throw $FailureMessage }
       Write-Output $secretMarker
       throw "Synthetic delegated failure: $secretMarker"
     }
@@ -499,6 +500,30 @@ try {
     return
   }
 
+  if ($StartRoleUpgradeRecoveryOnly) {
+    $failureMessage = "The existing PostgreSQL volume is missing a configured migration or runtime role. This preflight made no database changes."
+    $archive = "C:\Synthetic\remoteassist-verified-backup.dump"
+    $recovery = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
+    Assert-ManageFixture ($null -eq $recovery.Failure) "A confirmed missing-role startup failure did not return to the menu: $($recovery.Failure.Exception.Message)"
+    Assert-ManageFixture (($recovery.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles") "The recovery flow did not run exactly one startup attempt then the explicit role upgrader: $($recovery.Calls.script -join ",")"
+    Assert-ManageFixture ($recovery.Calls[1].arguments.BackupArchive -ceq $archive) "The role upgrader did not receive the operator-supplied backup archive."
+    Assert-ManageFixture ($recovery.Calls[1].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $recovery.Calls[1].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "The role upgrader did not retain the selected deployment configuration."
+    Assert-ManageFixture ($recovery.RemainingResponses -eq 0) "The role recovery flow did not consume each confirmation and the menu exit."
+    Assert-ManageFixture ($recovery.Prompts -contains "Type ROLE-UPGRADE to continue") "The recovery flow omitted its exact destructive-action confirmation."
+    $recoveryText = [string]::Join("`n", [string[]]@($recovery.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($recoveryText.Contains("No automatic signaling restart was attempted") -or $recoveryText.Contains("Signaling was not automatically started")) "The role recovery flow did not keep the retry manual."
+    Assert-ManageFixture (!$recoveryText.Contains($secretMarker) -and !$recoveryText.Contains("Synthetic delegated failure")) "The role recovery flow exposed raw delegated output."
+
+    $cancelled = Invoke-ManageFixture -Responses @("3", "", "U", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
+    Assert-ManageFixture ($null -eq $cancelled.Failure -and ($cancelled.Calls.script -join ",") -ceq "start-self-hosted") "Blank backup input did not cancel before the role upgrade."
+    Assert-ManageFixture ($cancelled.RemainingResponses -eq 0) "Backup cancellation did not return cleanly to the menu."
+    $declined = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "NOT-ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
+    Assert-ManageFixture ($null -eq $declined.Failure -and ($declined.Calls.script -join ",") -ceq "start-self-hosted") "A non-matching confirmation did not cancel the role upgrade."
+    Assert-ManageFixture ($declined.RemainingResponses -eq 0) "Confirmation cancellation did not return cleanly to the menu."
+    Write-Host "PASS missing-role startup recovery requires a supplied backup and explicit confirmation; restart remains manual"
+    return
+  }
+
   if ($StartFailureOnly) {
     $failedStart = Invoke-ManageFixture -Responses @("3", "", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -EmitSafeDiagnosticOutput
     Assert-ManageFixture ($null -eq $failedStart.Failure) "A failed menu startup should allow read-only diagnosis and return to the menu: $($failedStart.Failure.Exception.Message)"
@@ -574,9 +599,20 @@ try {
   Write-Host "PASS existing .env is neither overwritten nor exposed"
 
   # The menu dispatches the ordinary operational choices with one consistent path pair.
-  $menu = Invoke-ManageFixture @("2", "3", "4", "", "5", "0")
+  $roleUpgradeFailureMessage = "The existing PostgreSQL volume is missing a configured migration or runtime role. This preflight made no database changes."
+  $roleUpgradeArchive = "remoteassist-verified-backup.dump"
+  $roleUpgradeRecovery = Invoke-ManageFixture -Responses @("3", "", "U", $roleUpgradeArchive, "ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage
+  Assert-ManageFixture ($null -eq $roleUpgradeRecovery.Failure) "A missing-role startup did not return to the menu after its explicit recovery choice."
+  Assert-ManageFixture (($roleUpgradeRecovery.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles") "Missing-role recovery did not delegate exactly one verified role upgrade after startup failed."
+  Assert-ManageFixture ($roleUpgradeRecovery.Calls[1].arguments.BackupArchive -ceq $roleUpgradeArchive) "Missing-role recovery did not forward the operator-provided backup archive."
+  Assert-ManageFixture ($roleUpgradeRecovery.RemainingResponses -eq 0) "Missing-role recovery left an unhandled prompt."
+  $roleUpgradeRecoveryText = [string]::Join("`n", [string[]]@($roleUpgradeRecovery.Output | ForEach-Object { [string]$_ }))
+  Assert-ManageFixture (!$roleUpgradeRecoveryText.Contains($secretMarker) -and !$roleUpgradeRecoveryText.Contains("Synthetic delegated failure")) "Missing-role recovery exposed delegated details."
+  Write-Host "PASS missing-role startup offers a backup-verified role upgrade and leaves Start as a manual retry"
+
+  $menu = Invoke-ManageFixture @("2", "3", "", "4", "", "5", "0")
   Assert-ManageFixture ($null -eq $menu.Failure) "The operational menu dispatch failed unexpectedly: $($menu.Failure.Exception.Message)"
-  Assert-ManageFixture (($menu.Calls.script -join ",") -ceq "verify-deploy-config,start-self-hosted,status-self-hosted,logs-self-hosted") "The menu did not dispatch Validate, Start, Status, and Logs in selection order."
+  Assert-ManageFixture (($menu.Calls.script -join ",") -ceq "verify-deploy-config,start-self-hosted,status-self-hosted,logs-self-hosted") "The menu did not dispatch Validate, Start, Status, and Logs in selection order. Actual=$($menu.Calls.script -join ","); remaining=$($menu.RemainingResponses); failure=$($menu.Failure.Exception.Message)"
   foreach ($call in $menu.Calls) {
     Assert-ManageFixture ($call.arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $call.arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "$($call.script) did not receive the selected EnvFile and ComposeFile."
   }

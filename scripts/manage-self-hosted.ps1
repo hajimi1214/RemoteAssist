@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "Restore", "ReconcileRoles", "ClientAddress", "CopyClientAddress")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "UpgradeRoles", "Stop", "Backup", "Restore", "ReconcileRoles", "ClientAddress", "CopyClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -109,6 +109,9 @@ function Get-ManageClientAddress {
 function Write-ManageCapturedOutput([object[]]$CapturedOutput) {
   foreach ($item in $CapturedOutput) {
     if ($item -is [System.Management.Automation.ErrorRecord]) {
+      if ([string]$item.Exception.Message -like "*existing PostgreSQL volume is missing a configured migration or runtime role*") {
+        $script:ManageFailureCode = "postgres_roles_missing"
+      }
       throw "Managed command reported an error."
     }
     if ($item -is [System.Management.Automation.InformationRecord]) {
@@ -122,6 +125,17 @@ function Write-ManageCapturedOutput([object[]]$CapturedOutput) {
     } else {
       Write-Output $item
     }
+  }
+}
+
+function Set-ManageFailureCode([System.Management.Automation.ErrorRecord]$Failure) {
+  $exception = $Failure.Exception
+  while ($null -ne $exception) {
+    if ($exception.Message -like "*existing PostgreSQL volume is missing a configured migration or runtime role*") {
+      $script:ManageFailureCode = "postgres_roles_missing"
+      return
+    }
+    $exception = $exception.InnerException
   }
 }
 
@@ -368,6 +382,22 @@ function Invoke-ManageAction([string]$SelectedAction) {
       if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $arguments.HealthCheckUrl = $HealthCheckUrl }
       Invoke-ManageSelfHostedScript "upgrade-self-hosted" $arguments
     }
+    "UpgradeRoles" {
+      Write-Host "This existing-volume role upgrade changes PostgreSQL roles/grants and applies migrations; it may stop signaling and interrupt active sessions."
+      Write-Host "Create a fresh backup first with menu option 10. The role-upgrade script verifies the archive before Docker or database changes."
+      $backupArchive = Read-ManageInput "Verified custom-format backup archive path (blank cancels)"
+      if ([string]::IsNullOrWhiteSpace($backupArchive)) {
+        Write-Host "PostgreSQL role upgrade cancelled; no command was run."
+        return
+      }
+      $confirmation = Read-ManageInput 'Type ROLE-UPGRADE to continue'
+      if (![string]::Equals($confirmation, "ROLE-UPGRADE", [System.StringComparison]::Ordinal)) {
+        Write-Host "PostgreSQL role upgrade cancelled; no command was run."
+        return
+      }
+      Invoke-ManageSelfHostedScript "upgrade-postgres-roles" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; BackupArchive = $backupArchive }
+      Write-Host "Role upgrade completed. Signaling was not automatically started; choose Start explicitly to retry."
+    }
     "Stop" {
       Write-Host "Stopping signaling interrupts active RemoteAssist sessions. PostgreSQL data volumes are preserved."
       $confirmation = Read-ManageInput 'Type STOP to confirm'
@@ -382,10 +412,12 @@ function Invoke-ManageAction([string]$SelectedAction) {
 }
 
 function Invoke-ManageMenuAction([string]$SelectedAction) {
+  $script:ManageFailureCode = $null
   $script:ManageMenuMode = $true
   try {
     Invoke-ManageAction $SelectedAction
   } catch {
+    Set-ManageFailureCode $_
     if ($SelectedAction -ceq "Restore") {
       Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
     } elseif ($SelectedAction -ceq "ReconcileRoles") {
@@ -393,10 +425,22 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
     } elseif ($SelectedAction -ceq "CheckDns") {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {
-      Write-Host "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
-      $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; any other input returns to the menu"
-      if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
-        Invoke-ManageAction "Diagnose"
+      if ($script:ManageFailureCode -ceq "postgres_roles_missing") {
+        Write-Host "Startup found the configured migration/runtime roles missing. Its read-only preflight made no database changes."
+        $recoveryChoice = Read-ManageInput "Enter U to begin backup-verified role upgrade, D for read-only Diagnose, or anything else to return"
+        if ([string]::Equals($recoveryChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
+          try { Invoke-ManageAction "UpgradeRoles" } catch {
+            Write-Host "Role upgrade did not report success. No automatic signaling restart was attempted; inspect the backup and PostgreSQL state before retrying."
+          }
+        } elseif ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+          Invoke-ManageAction "Diagnose"
+        }
+      } else {
+        Write-Host "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
+        $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; any other input returns to the menu"
+        if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+          Invoke-ManageAction "Diagnose"
+        }
       }
     } elseif ($SelectedAction -ceq "StartSelected") {
       Write-Host "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
