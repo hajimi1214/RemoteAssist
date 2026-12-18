@@ -43,7 +43,6 @@ import { updateOwnedActivity } from "./sessionActivity";
 import type { OwnedActivity } from "./sessionActivity";
 import { runIfCurrentGeneration } from "./sessionLifecycle";
 import type { SessionSummary } from "./sessionJournal";
-import { DeviceWorkspace } from "./DeviceWorkspace";
 import { shouldSuggestServiceSettingsAfterClose, shouldSuggestServiceSettingsAfterResumeFailure } from "./joinServiceRecovery.ts";
 import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication, reauthenticateDeviceConnection } from "./connectionReauthentication.ts";
 import { startRemoteAssist } from "./sessionStartNavigation";
@@ -72,9 +71,7 @@ import {
   isCurrentCredentialRead
 } from "./authPersistence";
 import type { CredentialPersistenceAction } from "./authPersistence";
-import { DashboardPage, RemoteAssistWorkspace } from "./WorkflowPages";
 import { useDirectHost } from "./useDirectHost";
-import { AuthDialog } from "./AuthDialog";
 import type { AuthDialogDraft } from "./authDialogDraft";
 import { authErrorSuggestsServiceSettings, authSuccessNotice } from "./authErrorMessage";
 import { FeedbackDialog, nativeWindow, WindowBar } from "./workspaceChrome";
@@ -87,6 +84,22 @@ import { controlSessionEndNotice } from "./controlSessionEndNotice";
 const SettingsPage = lazy(async () => {
   const module = await import("./SettingsPage");
   return { default: module.SettingsPage };
+});
+const DeviceWorkspace = lazy(async () => {
+  const module = await import("./DeviceWorkspace");
+  return { default: module.DeviceWorkspace };
+});
+const DashboardPage = lazy(async () => {
+  const module = await import("./WorkflowPages");
+  return { default: module.DashboardPage };
+});
+const RemoteAssistWorkspace = lazy(async () => {
+  const module = await import("./WorkflowPages");
+  return { default: module.RemoteAssistWorkspace };
+});
+const AuthDialog = lazy(async () => {
+  const module = await import("./AuthDialog");
+  return { default: module.AuthDialog };
 });
 
 const appVersion = "0.15.1-alpha";
@@ -993,12 +1006,12 @@ export function App() {
           <p>{preparationMessage}</p>
           {devicePreparationState === "failed" && <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>setRetry(value=>value+1)}>重试准备设备</button><button type="button" className="secondary-action" onClick={()=>setServerOpen(true)}>检查服务设置</button></div>}
         </section>}
-        {view === "Dashboard" && <DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/>}
-        {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
+        {view === "Dashboard" && <Suspense fallback={<StatusMessage>正在加载主页…</StatusMessage>}><DashboardPage username={signedIn?user?.username:undefined} onlineDevices={devices.filter(item=>item.online&&item.osName==="Windows").length} onMyDevices={()=>navigate("My Devices")} onRemoteAssist={()=>navigate("Remote Assist")}/></Suspense>}
+        {view === "My Devices" && signedIn && device && <Suspense fallback={<StatusMessage>正在加载设备列表…</StatusMessage>}><DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/></Suspense>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"assist-code"});leaveControlFullscreen();setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});setAssistCode(null);setPromptForNewAssistCode(true);navigate("Settings", "connection");}} onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)} onBack={failureNotice=>{preserveSessionFailure(failureNotice ?? "",{kind:"assist-code"});leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{setSessionRecoveryNotice(null);setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
-        {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <Suspense fallback={<StatusMessage>正在准备远程协助…</StatusMessage>}><RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{setSessionRecoveryNotice(null);setPromptForNewAssistCode(false);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/></Suspense>}
+        {view === "Remote Assist" && !signedIn && <Suspense fallback={<StatusMessage>正在准备远程协助…</StatusMessage>}><RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/></Suspense>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{leaveControlFullscreen();const query=targetDevice.note.trim()||targetDevice.deviceName.trim();captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"device",searchQuery:query});setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={failureNotice=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim(),failureNotice)}/> }
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onDelete={journal.remove} onRetryStorage={journal.retryStorage} onStart={()=>startRemoteAssist(navigate)} onDevices={searchTerm=>{setPendingDeviceSearch(searchTerm?.trim()||undefined);navigate("My Devices");}} />}
@@ -1028,7 +1041,7 @@ export function App() {
         <button type="button" className="link-button" onClick={()=>setAssistCodeServiceHealthResult(null)}>关闭提示</button>
       </div>}
       {serverOpen && <ServerDialog signaling={signaling} candidateAddress={serviceSettingsCandidateAddress} onClose={closeServerSettings} onSave={changeServer} onHealthCheckSuccess={!signedIn && view === "Remote Assist" ? setGuestHealthConfirmation : undefined} onHealthCheckResult={recordAssistCodeServiceHealthResult}/>}
-      {loginTarget && <AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { const cancelledOneTimeCodeReauthentication = loginTarget.oneTimeCodeReauthentication; const cancelledDeviceReauthentication = loginTarget.deviceReauthentication; setPendingDeviceReauthenticationSearch(null); setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); if (cancelledOneTimeCodeReauthentication) { setAssistCode(null); setPromptForNewAssistCode(true); setView("Remote Assist"); setNotice(ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } else if (cancelledDeviceReauthentication) { setTargetDevice(null); setAssistCode(null); setView("My Devices"); setNotice(DEVICE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/>}
+      {loginTarget && <Suspense fallback={<StatusMessage>正在准备登录…</StatusMessage>}><AuthDialog mode={authMode} initialDraft={restoredAuthDialogDraft} initialRemember={loginTarget.remember} error={loginError} onError={setLoginError} onMode={setAuthMode} onAuth={handleAuth} signaling={signaling} onOpenServiceSettings={openServiceSettingsFromLoginError} onClose={() => { const cancelledOneTimeCodeReauthentication = loginTarget.oneTimeCodeReauthentication; const cancelledDeviceReauthentication = loginTarget.deviceReauthentication; setPendingDeviceReauthenticationSearch(null); setLoginTarget(null); setLoginError(""); setPendingAuthDialogDraft(null); setRestoredAuthDialogDraft(null); if (cancelledOneTimeCodeReauthentication) { setAssistCode(null); setPromptForNewAssistCode(true); setView("Remote Assist"); setNotice(ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } else if (cancelledDeviceReauthentication) { setTargetDevice(null); setAssistCode(null); setView("My Devices"); setNotice(DEVICE_REAUTH_CANCELLED_NOTICE); setServiceSwitchLoginPrompt(false); } }} purpose={loginTarget.view==="Remote Assist"?"两端分别登录后，用一次性操控码建立本次协助。":secureCredentialStorage?"登录后可直接连接同账号在线电脑。此 Windows 电脑默认记住登录，被控电脑需开机并运行客户端。":"登录后可直接连接同账号在线电脑。被控电脑需开机并运行客户端。"}/></Suspense>}
       {feedbackOpen && <FeedbackDialog version={appVersion} page={pages[view].title} connection={signedIn ? serviceStatus : "未登录"} onClose={() => setFeedbackOpen(false)}/>}
     </main></div>
   );
