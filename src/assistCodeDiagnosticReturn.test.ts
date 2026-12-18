@@ -142,7 +142,6 @@ test("ending a control session for Settings preserves only its scoped media diag
   assert.match(source, /sessionRecoveryNotice\.message/);
   assert.match(source, /setSessionRecoveryNotice\(\{ userId: snapshot\.userId, serviceAddress: snapshot\.serviceAddress, message: recoveryMessage }\)/);
   assert.match(source, /setSessionRecoveryNotice\(null\)/);
-  assert.match(source, /setSessionRecoveryNotice\(null\)/);
   assert.match(source, /auth\.user\.id === sessionDiagnosticSnapshot\.userId && currentServiceAddress === sessionDiagnosticSnapshot\.serviceAddress/);
   assert.match(source, /if \(next !== \"Settings\"\) setSessionDiagnosticSnapshot\(null\)/);
   assert.match(source, /setSessionDiagnosticSnapshot\(\{[\s\S]*?sample: sample \? \{ \.\.\.sample \} : null/);
@@ -164,4 +163,14 @@ test("the diagnostic snapshot offers only explicit fresh-code or manual device-l
   assert.doesNotMatch(freshCodeAction, /onJoin|connectDevice|connect\s*\(|submit/i);
   assert.match(source, /onJoin=\{code=>\{setSessionRecoveryNotice\(null\);/);
   assert.match(source, /function connectDevice\(item:Device\)[\s\S]*?setSessionRecoveryNotice\(null\)/);
+});
+
+test("manually leaving a failed connection preserves its safe failure summary for the retry destination", () => {
+  assert.match(source, /onBack\(controlFailureNotice\)/);
+  assert.match(source, /onBack=\{failureNotice=>\{preserveSessionFailure\(failureNotice\s*\?\?/);
+  assert.match(source, /onBack=\{failureNotice=>returnToDevices\(targetDevice\.note\.trim\(\)\|\|targetDevice\.deviceName\.trim\(\),failureNotice\)\}/);
+  assert.match(source, /onDisconnect=\{\(\)=>\{disconnect\(\"Stopped by controller\",\s*generationRef\.current,\s*true\);onBack\(controlFailureNotice\);\}\}/);
+  assert.doesNotMatch(source, /failureNotice \|\| \(serviceStatus === \"Connected\" \? \"连接已建立，但尚未收到远程画面首帧。\"/);
+  assert.match(source, /function sessionRecoveryMessage\(failureNotice: string,[\s\S]*?failureNotice \|\| "本次连接未能继续。"/);
+  assert.match(source, /setSessionRecoveryNotice\(null\);setPromptForNewAssistCode\(false\)/);
 });
