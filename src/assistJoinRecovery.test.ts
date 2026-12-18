@@ -4,7 +4,7 @@ import { createServer } from "vite";
 
 type ElementNode = { type: unknown; props: Record<string, any> };
 const bridgeKey = Symbol.for("remoteassist.assistJoinRecovery.test");
-const bridge: { current?: ReturnType<typeof createHarness> } = {};
+const bridge: { current?: ReturnType<typeof createHarness>; controls?: Record<string, any> } = {};
 (globalThis as Record<symbol, unknown>)[bridgeKey] = bridge;
 after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
 
@@ -24,7 +24,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming } from "./firstFrameTiming.ts";
-  import { VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
+  import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
   import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   const signaling = { joinCodeSession: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args),
@@ -60,7 +60,11 @@ const server = await createServer({
       const start = source.indexOf("function ControlComputer(");
       const end = source.indexOf("type StoredAuth", start);
       assert.ok(start >= 0 && end > start, "locate the actual ControlComputer implementation");
-      return prefix + source.slice(start, end) + "\nexport { ControlComputer };";
+      const controls = `globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].controls = {
+        markVideoRecoverySucceeded, retryStalledVideoPlayback, updateVideoStallRecovery, setStatus, setSession, setVideoStallRecovery, sessionRef, videoRef
+      };`;
+      const implementation = source.slice(start, end).replace("\n  return (", `\n  ${controls}\n  return (`);
+      return prefix + implementation + "\nexport { ControlComputer };";
     },
   }],
 });
@@ -136,6 +140,31 @@ function text(node: unknown): string {
 function settingsAction(tree: ElementNode) {
   return elements(tree).find(element => element.type === "button" && text(element.props.children) === "检查服务地址");
 }
+
+test("manual playback retry stays pending until a presented frame confirms recovery", async () => {
+  const harness = createHarness(new Error("unused synthetic join failure"));
+  harness.render();
+  let controls = bridge.controls!;
+  const activeSession = { id: "session-1", controllerToken: "test-token" };
+  controls.sessionRef.current = activeSession;
+  controls.videoRef.current = { play: () => Promise.resolve() };
+  controls.setSession(activeSession);
+  controls.setStatus("connected");
+  controls.updateVideoStallRecovery("frozen");
+  harness.render();
+  controls = bridge.controls!;
+
+  await controls.retryStalledVideoPlayback();
+  let tree = harness.render();
+  assert.match(text(tree), /正在按你的请求恢复视频播放；等待首个新画面。/);
+  assert.ok(elements(tree).some(element => element.type === "button" && text(element.props.children) === "等待新画面…" && element.props.disabled));
+
+  controls.markVideoRecoverySucceeded(activeSession.id);
+  tree = harness.render();
+  assert.match(text(tree), /远程画面已恢复。/);
+  assert.equal(elements(tree).find(element => element.type === "button" && text(element.props.children) === "手动重试播放"), undefined);
+  controls.updateVideoStallRecovery(null);
+});
 
 for (const [label, failure] of [
   ["network failure", new TypeError("synthetic network failure")],
