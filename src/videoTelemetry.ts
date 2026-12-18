@@ -16,6 +16,7 @@ export interface VideoTelemetry {
   codec?: string;
   encoderImplementation?: string;
   encoderPowerEfficient?: boolean;
+  encoderObservationChanged?: boolean;
   decoderImplementation?: string;
   width?: number;
   height?: number;
@@ -49,6 +50,7 @@ function numeric(value: unknown): number | undefined {
 // Store counters only, never addresses, SDP, video frames, or input contents.
 export class VideoStatsSampler {
   private previous = new Map<string, Counters>();
+  private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
 
   sample(stats: RTCStatsReport, direction: "send" | "receive"): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...connectionRouteDetails(stats) };
@@ -116,6 +118,24 @@ export class VideoStatsSampler {
       const freezes=numeric(report.freezeCount); if(freezes!=null) result.freezes=freezes;
       const target=numeric(report.targetBitrate);if(target!=null){encoderTarget+=target;measuredTarget=true;}
     });
+    if(direction==="send"){
+      const previous=this.previousEncoderObservation;
+      const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
+      const hasObservation=codec!==undefined||implementation!==undefined||powerEfficient!==undefined;
+      if(hasObservation){
+        if(previous){
+          result.encoderObservationChanged=
+            (codec!==undefined&&previous.codec!==undefined&&codec!==previous.codec)||
+            (implementation!==undefined&&previous.implementation!==undefined&&implementation!==previous.implementation)||
+            (powerEfficient!==undefined&&previous.powerEfficient!==undefined&&powerEfficient!==previous.powerEfficient);
+        }
+        this.previousEncoderObservation={
+          codec:codec??previous?.codec,
+          implementation:implementation??previous?.implementation,
+          powerEfficient:powerEfficient??previous?.powerEfficient,
+        };
+      }
+    }
     this.previous=next;
     if(measuredBitrate)result.bitrateKbps=Math.round(bitrate);
     if(measuredFps)result.fps=Math.round(fps*10)/10;

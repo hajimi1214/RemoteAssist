@@ -81,6 +81,18 @@ test("preserves only explicit browser-reported encoder efficiency booleans",()=>
   assert.equal(sample("yes"),undefined);
 });
 
+test("observes sender codec and encoder-report transitions with one per-sample comparison",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,codec:string,implementation:string,efficiency:boolean)=>new Map([
+    ["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,codecId:"codec",encoderImplementation:implementation,powerEfficientEncoder:efficiency}],
+    ["codec",{id:"codec",type:"codec",mimeType:`video/${codec}`}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1,"H264","NVENC",true),"send").encoderObservationChanged,undefined);
+  assert.equal(sampler.sample(make(2,"H264","NVENC",true),"send").encoderObservationChanged,false);
+  assert.equal(sampler.sample(make(3,"VP9","software",false),"send").encoderObservationChanged,true);
+  assert.equal(sampler.sample(make(4,"VP9","software",false),"send").encoderObservationChanged,false);
+});
+
 test("sanitizes browser implementation strings before diagnostic export",()=>{
   const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,framesEncoded:1,encoderImplementation:"encoder\nAuthorization: secret"}]]) as unknown as RTCStatsReport;
   assert.equal(new VideoStatsSampler().sample(stats,"send").encoderImplementation,"browser-reported implementation (details omitted)");
