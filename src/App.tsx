@@ -6,7 +6,7 @@ import { MobileGuestPage, MobileHome, ServerDialog } from "./MobileHome";
 import type { GuestServiceHealthConfirmation, ServiceHealthCheckCompletion } from "./MobileHome";
 import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
@@ -19,7 +19,7 @@ import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
 import type { BoundServiceVersion } from "./serviceVersionBinding";
 
-import { SessionsPage, SettingsPage } from "./pages";
+import { SessionsPage } from "./pages";
 import { BrandMark, Icon, RemoteScreen, StatusMessage, ConnectionDiagnostics } from "./ui";
 import type { IconName } from "./ui";
 import type { VideoTelemetry } from "./videoTelemetry";
@@ -83,6 +83,11 @@ import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectH
 import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux";
 import type { View } from "./ux";
 import { controlSessionEndNotice } from "./controlSessionEndNotice";
+
+const SettingsPage = lazy(async () => {
+  const module = await import("./SettingsPage");
+  return { default: module.SettingsPage };
+});
 
 const appVersion = "0.15.1-alpha";
 const navigationIcons: Record<View, IconName> = { Dashboard:"grid", "My Devices":"devices", "Remote Assist":"monitor", Sessions:"history", Settings:"settings" };
@@ -1006,7 +1011,7 @@ export function App() {
             : <p className="field-hint" role="status">本次会话尚未取得可用的 WebRTC 媒体统计；可继续查看下方服务诊断。</p>}
           <button type="button" className="secondary-action" onClick={returnFromSessionDiagnosticSnapshot}>{sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
         </section>}
-        {view === "Settings" && <>{showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
+        {view === "Settings" && <>{showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<Suspense fallback={<StatusMessage>正在加载设置…</StatusMessage>}><SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></Suspense></>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}

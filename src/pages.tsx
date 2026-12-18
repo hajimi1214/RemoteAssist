@@ -4,8 +4,6 @@ import { filterSessionSummaries, sessionDuration, sessionResult } from "./sessio
 import type { SessionResult, SessionRole, SessionSummary } from "./sessionJournal";
 import { sessionHistoryRecoveryTarget } from "./sessionHistoryRecovery.ts";
 
-export { SettingsPage } from "./SettingsPage";
-
 function SessionRow({record,onDelete,onStart,onDevices}:{record:SessionSummary;onDelete:()=>void;onStart:()=>void;onDevices:(searchTerm?:string)=>void}) {
   const outcomes:Record<SessionResult,string>={completed:"已结束",failed:"连接失败",interrupted:"连接中断",cancelled:"已取消",expired:"会话到期"};
   const result=sessionResult(record);
