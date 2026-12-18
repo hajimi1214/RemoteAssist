@@ -945,7 +945,7 @@ test("controller receive-buffer policies stay peer-local and reset across transp
   });
 });
 
-test("controller raises receive buffer after sustained WebRTC freeze-counter deltas",async()=>{
+test("controller raises receive buffer after a fresh WebRTC freeze-counter delta",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
     let nowMs=0;
@@ -955,7 +955,8 @@ test("controller raises receive buffer after sustained WebRTC freeze-counter del
     const pc=new FakePeerConnection({iceServers:[]});
     const videoStats={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,packetsReceived:0,packetsLost:0,jitter:0,freezeCount:0};
     pc.stats.set("inbound-video",videoStats);
-    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    let sawFreezeDelta=false;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample?.freezeDelta!=null&&sample.freezeDelta>0)sawFreezeDelta=true;}}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-freeze-pressure"));
       const receiver={jitterBufferTarget:99} as unknown as RTCRtpReceiver;
@@ -966,8 +967,13 @@ test("controller raises receive buffer after sustained WebRTC freeze-counter del
       for(const time of [2_000,4_000,6_000,8_000]){
         nowMs=time;videoStats.timestamp=time;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
         fireTimeouts(2_000);await settle();
+        if(sawFreezeDelta){
+          assert.equal(receiver.jitterBufferTarget,30,"the preferred receive buffer rises in the first stats window with a fresh freeze delta");
+          break;
+        }
       }
-      assert.equal(receiver.jitterBufferTarget,30,"three fresh freeze deltas over four seconds raise the controller buffer hint");
+      assert.equal(sawFreezeDelta,true,"the fixture produces a fresh freeze-counter delta");
+      assert.equal(receiver.jitterBufferTarget,30,"a fresh freeze-counter delta keeps the controller buffer raised");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");

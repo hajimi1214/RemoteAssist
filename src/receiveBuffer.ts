@@ -60,6 +60,13 @@ export class ReceiveBufferPolicy {
     }
     this.lastObservedAtMs = observedAtMs;
 
+    const freezeDelta = sample?.freezeDelta;
+    if (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0) {
+      this.degraded = true;
+      this.candidate = undefined;
+      return;
+    }
+
     const signal = classifySample(sample);
     if (signal === "neutral") {
       this.candidate = undefined;
