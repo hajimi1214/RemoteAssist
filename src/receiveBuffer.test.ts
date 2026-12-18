@@ -103,6 +103,17 @@ test("automatic receiver quality recovers from healthy measurements when freeze 
   assert.equal(policy.observe({packetLossPercent:0,decodeMs:20,droppedFramePercent:0},14_000),"auto");
 });
 
+test("an invalid freeze counter blocks recovery while available healthy metrics do not",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({packetLossPercent:5,decodeMs:20,droppedFramePercent:0},0),undefined);
+  assert.equal(policy.observe({packetLossPercent:5,decodeMs:20,droppedFramePercent:0},2_000),"economy");
+  for(const time of [4_000,6_000,8_000,10_000,12_000,14_000]){
+    assert.equal(policy.observe({freezeDelta:Number.NaN,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},time),undefined);
+  }
+  for(const time of [16_000,18_000,20_000,22_000,24_000])assert.equal(policy.observe({packetLossPercent:0,decodeMs:20,droppedFramePercent:0},time),undefined);
+  assert.equal(policy.observe({packetLossPercent:0,decodeMs:20,droppedFramePercent:0},26_000),"auto");
+});
+
 test("sustained packet loss requests lower sender quality and transitional loss blocks recovery",()=>{
   const policy=new ReceiveQualityPolicy();
   assert.equal(policy.observe({freezeDelta:0,packetLossPercent:5,decodeMs:20,droppedFramePercent:0},0),undefined);
