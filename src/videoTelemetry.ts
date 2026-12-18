@@ -78,8 +78,8 @@ export class VideoStatsSampler {
     stats.forEach((report) => {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
-        const timestamp=numeric(report.timestamp),packetsReceived=numeric(report.packetsReceived),packetsLost=numeric(report.packetsLost);
-        if(timestamp==null||packetsReceived==null||packetsLost==null){invalidRemoteInbound=true;return;}
+        const timestamp=numeric(report.timestamp),packetsReceived=numeric(report.packetsReceived),packetsLost=report.packetsLost;
+        if(timestamp==null||packetsReceived==null||!Number.isSafeInteger(packetsLost)){invalidRemoteInbound=true;return;}
         const current={timestamp,packetsReceived,packetsLost};
         nextRemoteInbound.set(report.id,current);
         const before=this.previousRemoteInbound.get(report.id);

@@ -79,6 +79,16 @@ test("derives sender-side remote packet loss from matching RTCP counter deltas",
   assert.equal(sampler.sample(make(4000,2,0),"send").remotePacketLossPercent,undefined,"counter reset cannot produce an artificial loss rate");
 });
 
+test("accepts a signed remote RTCP loss baseline when its interval delta is valid",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,received:number,lost:number)=>new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded:timestamp}],
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:received,packetsLost:lost}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1000,100,-10),"send").remotePacketLossPercent,undefined);
+  assert.equal(sampler.sample(make(2500,190,0),"send").remotePacketLossPercent,10,"negative cumulative baseline is valid when the interval deltas are nonnegative");
+});
+
 test("sender queue delay stays unavailable for idle, missing, and reset packet counters",()=>{
   const make=(timestamp:number,packets:number,delay?:number)=>new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,packetsSent:packets,totalPacketSendDelay:delay}]]) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();
