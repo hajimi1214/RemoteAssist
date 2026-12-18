@@ -120,7 +120,7 @@ const server = await createServer({
         export function openLoginSettingsFromError({ loginTarget, authMode, draft, remember, setPendingAuthDialogDraft, setPendingLoginContinuation, setRestoreLoginAfterServerClose, setLoginTarget, setLoginError, setServerOpen }) {
           ${openLoginSettingsBody}
         }
-        export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, assistCodeServiceHealthResult = null, currentServiceAddress = "", setAssistCodeServiceHealthResult = () => {}, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch }) {
+        export function closeSettingsAndRestoreLogin({ restoreLoginAfterServerClose, pendingLoginContinuation, pendingAuthDialogDraft, clearLoginContinuation, clearGuestServiceContinuation, pendingGuestServiceContinuationReason, assistCodeServiceHealthResult = null, currentServiceAddress = "", setAssistCodeServiceHealthResult = () => {}, setPendingLoginContinuation, setPendingAuthDialogDraft, setRestoreLoginAfterServerClose, setServerOpen, setRestoredAuthDialogDraft, setAuthMode, setLoginError, setLoginTarget, setPendingDeviceReauthenticationSearch, setServiceSettingsCandidateAddress = () => {} }) {
           ${closeSettingsBody}
         }
         export function applyContinuationStorageFailure({ loginContinuation, url, getStorage, SignalingClient, setSignaling, setNotice, setServiceSwitchLoginPrompt, setRestoreLoginAfterServerClose, setServerOpen }) {
@@ -131,7 +131,7 @@ const server = await createServer({
         export function applyGuestContinuation(guestContinuation, setNotice, setServiceSwitchLoginPrompt) {
           ${continuationCondition}
         }
-        export function openSignedInAssistServiceSettings(pendingGuestServiceContinuationReason, setServerOpen) {
+        export function openSignedInAssistServiceSettings(pendingGuestServiceContinuationReason, setServerOpen, openServiceSettings = () => { pendingGuestServiceContinuationReason.current = "guest_service_settings"; setServerOpen(true); }) {
           const openSettings = ${settingsExpression};
           openSettings();
         }

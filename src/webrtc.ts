@@ -684,6 +684,7 @@ export class HostPeer extends SessionPeer {
       if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
+      if(key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate)return true;
       if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
         encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
       Object.assign(parameters.encodings[0],encoding);

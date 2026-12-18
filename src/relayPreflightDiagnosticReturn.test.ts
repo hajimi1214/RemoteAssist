@@ -82,7 +82,7 @@ const server = await createServer({
         export function invalidateReturn(view, auth, currentServiceAddress, relayDiagnosticReturn, setRelayDiagnosticReturn) {
           ${invalidation}
         }
-        export function openOneTimeCodeDiagnostics(setAssistCodeDiagnosticReturn, setAssistCode, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, navigate) {
+        export function openOneTimeCodeDiagnostics(setAssistCodeDiagnosticReturn, setAssistCode, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, navigate, captureSessionDiagnosticSnapshot = () => {}) {
           const handler = ${codeCallback}; handler();
         }
         export const relayEntryIsSignedInWorkspace = ${workspaceRoute.includes("signedIn && auth && device && !targetDevice && !assistCode")};

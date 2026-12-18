@@ -83,7 +83,8 @@ const server = await createServer({
         export function controlEntries({ view, signedIn, auth, device, assistCode, targetDevice, currentServiceAddress,
           serviceProfile, currentServiceVersion, updateActivity, journal, leaveControlFullscreen,
           setServerOpen, setAssistCode, setAssistCodeDiagnosticReturn, setDeviceDiagnosticReturn, setView,
-          setPromptForNewAssistCode, returnToDevices, reauthenticateAfterDeviceRejection, navigate }) {
+           setPromptForNewAssistCode, returnToDevices, reauthenticateAfterDeviceRejection, navigate,
+           captureSessionDiagnosticSnapshot = () => {}, preserveSessionFailure = () => {} }) {
           return [${callers.join(",")}].filter(Boolean);
         }`;
     },
@@ -115,6 +116,8 @@ function createHarness(oneTimeCode = true, failure?: Error) {
     setAssistCode(value: string | null) { calls.push(value === null ? "assist-code-cleared" : "assist-code-set"); },
     setAssistCodeDiagnosticReturn(value: unknown) { calls.push(value ? "code-return-intent" : "code-return-intent-cleared"); },
     setDeviceDiagnosticReturn(value: unknown) { calls.push(value ? "device-return-intent" : "device-return-intent-cleared"); },
+    captureSessionDiagnosticSnapshot() { calls.push("capture-diagnostic-snapshot"); },
+    preserveSessionFailure() { calls.push("preserve-session-failure"); },
     setView() {},
     returnToDevices() {}, reauthenticateAfterDeviceRejection: async () => false,
     setPromptForNewAssistCode(value: boolean) { calls.push(`prompt-new-code:${value}`); },

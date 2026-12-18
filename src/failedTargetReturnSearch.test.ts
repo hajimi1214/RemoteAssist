@@ -37,20 +37,21 @@ const codeOnBack = routeCallback(
 
 function makeReturnToDevices(calls: unknown[][]) {
   return new Function(
-    "leaveControlFullscreen", "setAssistCode", "setTargetDevice", "setPendingDeviceSearch", "setView",
-    `${returnFunctionSource}; return returnToDevices;`,
+    "leaveControlFullscreen", "setAssistCode", "setTargetDevice", "setPendingDeviceSearch", "setView", "preserveSessionFailure",
+    returnFunctionSource + "; return returnToDevices;",
   )(
     () => calls.push(["leaveFullscreen"]),
     (value: unknown) => calls.push(["assistCode", value]),
     (value: unknown) => calls.push(["targetDevice", value]),
     (value: unknown) => calls.push(["pendingDeviceSearch", value]),
     (value: unknown) => calls.push(["view", value]),
+    () => undefined,
   ) as (searchTerm?: string) => void;
 }
 
 function directCallback(targetDevice: { note: string; deviceName: string }, calls: unknown[][]): () => void {
   const returnToDevices = makeReturnToDevices(calls);
-  return new Function("targetDevice", "returnToDevices", `return (${directOnBack});`)(targetDevice, returnToDevices) as () => void;
+  return new Function("targetDevice", "returnToDevices", "preserveSessionFailure", "return (" + directOnBack + ");")(targetDevice, returnToDevices, () => undefined) as () => void;
 }
 
 test("returning from a failed direct device keeps only a trimmed search and never connects", () => {
@@ -77,13 +78,14 @@ test("returning from a failed direct device keeps only a trimmed search and neve
 test("returning from a one-time-code session stays on Remote Assist and requests a fresh code", () => {
   const calls: unknown[][] = [];
   const callback = new Function(
-    "leaveControlFullscreen", "setAssistCode", "setPromptForNewAssistCode", "setView",
-    `return (${codeOnBack});`,
+    "leaveControlFullscreen", "setAssistCode", "setPromptForNewAssistCode", "setView", "preserveSessionFailure",
+    "return (" + codeOnBack + ");",
   )(
     () => calls.push(["leaveFullscreen"]),
     (value: unknown) => calls.push(["assistCode", value]),
     (value: unknown) => calls.push(["newCodePrompt", value]),
     (value: unknown) => calls.push(["view", value]),
+    () => undefined,
   ) as () => void;
   callback();
   assert.deepEqual(calls, [
