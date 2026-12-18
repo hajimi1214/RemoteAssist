@@ -15,6 +15,7 @@ export interface ConnectionSample {
   captureReplyP95Ms?: number;
   renderSubmitP95Ms?: number;
   qualityLimitationReason?: "none" | "cpu" | "bandwidth" | "other";
+  droppedFramePercent?: number;
 }
 
 export const videoProfiles = {
@@ -71,7 +72,9 @@ export class AdaptiveVideoPolicy {
     const sendQueue = finiteNonnegative(sample.sendQueueMs);
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
-    const encoderPressure = encodeMs != null && encodeMs > 50;
+    const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
+    const droppedFramePercent = observedDropPercent != null && observedDropPercent <= 100 ? observedDropPercent : undefined;
+    const encoderPressure = (encodeMs != null && encodeMs > 50) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
     const hasCaptureTimingRevision = sample.captureTimingRevision !== undefined;
     const captureTimingRevision = sample.captureTimingRevision;
     const validCaptureTimingRevision = typeof captureTimingRevision === "number" && Number.isSafeInteger(captureTimingRevision) && captureTimingRevision >= 0;
@@ -82,7 +85,7 @@ export class AdaptiveVideoPolicy {
     }
     const captureReplyP95 = newCaptureTiming ? finiteNonnegative(sample.captureReplyP95Ms) : undefined;
     const renderSubmitP95 = newCaptureTiming ? finiteNonnegative(sample.renderSubmitP95Ms) : undefined;
-    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || encodeMs != null || constrained;
+    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || encodeMs != null || droppedFramePercent != null || constrained;
     if (hasCaptureTimingRevision && validCaptureTimingRevision && !newCaptureTiming && !hasNetworkSignal) return this.current;
     // Severe sender-side pressure is a latency event, not a cosmetic quality
     // preference: lower the ceiling immediately instead of waiting for the
@@ -100,7 +103,7 @@ export class AdaptiveVideoPolicy {
       this.samples = 0;
       return this.current;
     }
-    if (bandwidth == null && rtt == null && sendQueue == null && encodeMs == null &&
+    if (bandwidth == null && rtt == null && sendQueue == null && encodeMs == null && droppedFramePercent == null &&
       captureReplyP95 == null && renderSubmitP95 == null && !constrained) {
       this.candidate = undefined;
       this.samples = 0;

@@ -32,6 +32,7 @@ export interface VideoTelemetry {
   decodeMs?: number;
   jitterBufferMs?: number;
   framesDropped?: number;
+  droppedFramePercent?: number;
   sendQueueMs?: number;
   /** Time from the controller's connect request to the first presented video frame. */
   connectToFirstPresentedFrameMs?: number;
@@ -65,11 +66,14 @@ export class VideoStatsSampler {
     let lost = 0; let received = 0; let measuredLoss = false;
     let processingTime=0; let processedFrames=0; let bufferDelay=0; let bufferCount=0; let dropped=0; let measuredDropped=false;
     let sendDelay=0;let sent=0;let encoderTarget=0;let measuredTarget=false;
+    let encodedFramesForDropRate=0;let droppedFramesForDropRate=0;let invalidDropRate=false;
+    let videoReportCount=0;let dropRateReportCount=0;
     stats.forEach((report) => {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") || (report.kind ?? report.mediaType) !== "video") return;
+      videoReportCount++;
       const bytes = numeric(direction === "send" ? report.bytesSent : report.bytesReceived);
       const timestamp = numeric(report.timestamp);
-      if (bytes == null || timestamp == null) return;
+      if (bytes == null || timestamp == null) { if(direction==="send")invalidDropRate=true; return; }
       const current: Counters = {
         timestamp, bytes, frames: numeric(direction === "send" ? report.framesEncoded : report.framesDecoded),
         received: numeric(report.packetsReceived), lost: numeric(report.packetsLost),
@@ -82,6 +86,13 @@ export class VideoStatsSampler {
       const before = this.previous.get(report.id);
       const elapsed = before ? timestamp - before.timestamp : 0;
       if (before && elapsed > 0 && bytes >= before.bytes) {
+        if(direction==="send") {
+          if(current.frames!=null&&before.frames!=null&&current.frames>=before.frames&&current.dropped!=null&&before.dropped!=null&&current.dropped>=before.dropped) {
+            encodedFramesForDropRate+=current.frames-before.frames;
+            droppedFramesForDropRate+=current.dropped-before.dropped;
+            dropRateReportCount++;
+          } else if(current.frames!=null||current.dropped!=null||before.frames!=null||before.dropped!=null) invalidDropRate=true;
+        }
         bitrate += (bytes-before.bytes)*8/elapsed;
         measuredBitrate = true;
         if (current.frames != null && before.frames != null && current.frames >= before.frames) {
@@ -149,6 +160,10 @@ export class VideoStatsSampler {
     if(measuredDropped)result.framesDropped=dropped;
     if(sent>0)result.sendQueueMs=Math.round(sendDelay*10000/sent)/10;
     if(measuredTarget)result.encoderTargetKbps=Math.round(encoderTarget/1000);
+    const dropRateAttempts=encodedFramesForDropRate+droppedFramesForDropRate;
+    if(direction==="send"&&!invalidDropRate&&videoReportCount>0&&dropRateReportCount===videoReportCount&&dropRateAttempts>=10) {
+      result.droppedFramePercent=Math.round(1000*droppedFramesForDropRate/dropRateAttempts)/10;
+    }
     return result;
   }
 }

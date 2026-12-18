@@ -40,6 +40,18 @@ test("derives sender packet-queue time separately from encode time",()=>{
   assert.equal(result.encodeMs,4);assert.equal(result.sendQueueMs,5);
 });
 
+test("derives a bounded dropped-frame rate from matching sender counter windows",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,encoded:number,dropped:number)=>new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded:encoded,framesDropped:dropped}]]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1000,30,0),"send").droppedFramePercent,undefined);
+  assert.equal(sampler.sample(make(2500,48,12),"send").droppedFramePercent,40);
+  assert.equal(sampler.sample(make(4000,10,1),"send").droppedFramePercent,undefined,"counter resets do not produce a pressure ratio");
+  const missing=new VideoStatsSampler();
+  missing.sample(make(1000,30,0),"send");
+  const withoutDropped=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:2500,bytesSent:2500,framesEncoded:48}]]) as unknown as RTCStatsReport;
+  assert.equal(missing.sample(withoutDropped,"send").droppedFramePercent,undefined,"missing counters remain unknown");
+});
+
 test("sender queue delay stays unavailable for idle, missing, and reset packet counters",()=>{
   const make=(timestamp:number,packets:number,delay?:number)=>new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,packetsSent:packets,totalPacketSendDelay:delay}]]) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();

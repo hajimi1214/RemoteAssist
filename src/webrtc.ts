@@ -732,6 +732,7 @@ export class HostPeer extends SessionPeer {
             ...network,
             sendQueueMs:telemetry.sendQueueMs,
             encodeMs:telemetry.encodeMs,
+            droppedFramePercent:telemetry.droppedFramePercent,
             captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
             captureReplyP95Ms:captureTiming?.replyP95Ms,
             renderSubmitP95Ms:captureTiming?.renderSubmitP95Ms,

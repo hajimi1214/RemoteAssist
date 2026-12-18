@@ -127,6 +127,18 @@ test("adapts to sustained encoder time even when the browser omits its CPU limit
   assert.equal(economy.observe({ encodeMs: 80, availableOutgoingBitrate: 8_000_000, rttMs: 30 }), "Economy");
 });
 
+test("sustained outbound dropped frames lower quality and healthy windows recover it",()=>{
+  const policy=new AdaptiveVideoPolicy();
+  const dropped={droppedFramePercent:18};
+  assert.equal(policy.observe(dropped),"Balanced");
+  assert.equal(policy.observe(dropped),"Constrained");
+  assert.equal(policy.observe({droppedFramePercent:NaN}),"Constrained");
+  const healthy={droppedFramePercent:0,availableOutgoingBitrate:8_000_000,rttMs:40};
+  assert.equal(policy.observe(healthy),"Constrained");
+  assert.equal(policy.observe(healthy),"Constrained");
+  assert.equal(policy.observe(healthy),"Balanced");
+});
+
 test("mild CPU or bandwidth pressure preserves full-size text while severe pressure reduces resolution",()=>{
   assert.equal(videoEncoding("Constrained","text").scaleResolutionDownBy,1);
   assert.equal(videoEncoding("Constrained","motion").maxFramerate,45);

@@ -372,6 +372,39 @@ test("host lowers the applied frame rate after sustained encoder pressure withou
   });
 });
 
+test("host lowers frame rate when successive WebRTC windows report dropped frames",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000,timestamp=1_000,framesEncoded=30,framesDropped=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const telemetry:VideoTelemetry[]=[];
+    let host:HostPeer|undefined;
+    const sample=async()=>{
+      now+=1_500;timestamp+=1_500;framesEncoded+=18;framesDropped+=12;
+      pc.stats.set("outbound-video",{id:"outbound-video",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded,framesDropped,qualityLimitationReason:"none"});
+      fireTimeouts(1_500);await settle();
+    };
+    try{
+      host=(await startedHost(pc,new FakeSocket(),[],value=>telemetry.push(value))).host;
+      assert.equal(pc.appliedVideoFramerates.at(-1),60);
+      await sample();
+      assert.equal(telemetry.at(-1)?.droppedFramePercent,undefined,"the first statistics record establishes a baseline");
+      await sample();
+      assert.equal(telemetry.at(-1)?.droppedFramePercent,40);
+      assert.equal(pc.appliedVideoFramerates.at(-1),60,"one dropped-frame window does not change quality");
+      await sample();
+      assert.equal(telemetry.at(-1)?.droppedFramePercent,40);
+      assert.equal(pc.appliedVideoFramerates.at(-1),30,"sustained dropped frames apply the constrained sender profile");
+    }finally{
+      host?.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 function sendHostPing(input: FakeChannel) {
   input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
 }
