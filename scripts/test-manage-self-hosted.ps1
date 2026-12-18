@@ -275,11 +275,11 @@ try {
   }
 
   if ($StartSelectedFailureOnly) {
-    $failedSelectedStart = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "D", "", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted" -EmitSafeDiagnosticOutput
+    $failedSelectedStart = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "D", "", "N", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted" -EmitSafeDiagnosticOutput
     Assert-ManageFixture ($null -eq $failedSelectedStart.Failure) "A failed selected-service start should return to the menu for an explicit exit: $($failedSelectedStart.Failure.Exception.Message)"
     Assert-ManageFixture (($failedSelectedStart.Calls.script -join ",") -ceq "start-selected-self-hosted,status-self-hosted,logs-self-hosted") "The selected-service failure did not run exactly one read-only Diagnose after the single start attempt. Calls=$($failedSelectedStart.Calls.script -join ',')"
     Assert-ManageFixture ((@($failedSelectedStart.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy") "The failed start did not preserve the requested services."
-    Assert-ManageFixture ($failedSelectedStart.RemainingResponses -eq 0) "The failed selected-service flow did not consume the diagnosis choice, empty health URL, and explicit exit selection."
+    Assert-ManageFixture ($failedSelectedStart.RemainingResponses -eq 0) "The failed selected-service flow did not consume the diagnosis choice, empty health URL, retry choice, and explicit exit selection."
     Assert-ManageFixture ($failedSelectedStart.Calls[1].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl" -and $failedSelectedStart.Calls[2].arguments.PSObject.Properties.Name -cnotcontains "HealthCheckUrl") "Leaving the optional health URL empty unexpectedly changed the Diagnose calls."
     $failedSelectedStartText = [string]::Join("`n", [string[]]@($failedSelectedStart.Output | ForEach-Object { [string]$_ }))
     $selectedStartupGuidance = "Selected-service startup failed. Some requested services may already be running after a partial start. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
@@ -287,8 +287,15 @@ try {
     Assert-ManageFixture ([regex]::Matches($failedSelectedStartText, [regex]::Escape($selectedStartupGuidance)).Count -eq 1) "The selected-service recovery guidance was not shown exactly once."
     Assert-ManageFixture (!$failedSelectedStartText.Contains($secretMarker) -and !$failedSelectedStartText.Contains("Synthetic delegated failure")) "The failed selected-service start exposed raw delegated output."
     Assert-ManageFixture ($failedSelectedStartText.Contains("Safe fixture result from status-self-hosted.") -and $failedSelectedStartText.Contains("Safe fixture result from logs-self-hosted.")) "The read-only diagnosis did not return its safe Status and Logs results."
+    Assert-ManageFixture ($failedSelectedStart.Prompts -ccontains "After reviewing the diagnosis, enter R to explicitly select services and retry; anything else returns") "The selected-service diagnosis did not offer a manual retry choice."
     $selectedStartMenuHeaderCount = [regex]::Matches($failedSelectedStartText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count
     Assert-ManageFixture ($selectedStartMenuHeaderCount -eq 2) "The selected-service failure did not return to the menu after diagnosis and before the exit selection."
+
+    $retriedSelectedStart = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "D", "", "R", "signaling, caddy", "0") -Action "Menu" -FailOnceScripts @{ "start-selected-self-hosted" = "Synthetic transient selected-start failure: $secretMarker" } -EmitSafeDiagnosticOutput
+    Assert-ManageFixture ($null -eq $retriedSelectedStart.Failure) "The explicitly retried selected-service start did not return cleanly."
+    Assert-ManageFixture (($retriedSelectedStart.Calls.script -join ",") -ceq "start-selected-self-hosted,status-self-hosted,logs-self-hosted,start-selected-self-hosted") "Selected-service recovery did not diagnose before the explicit retry: $($retriedSelectedStart.Calls.script -join ',')."
+    Assert-ManageFixture ((@($retriedSelectedStart.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy" -and (@($retriedSelectedStart.Calls[3].arguments.Service) -join ",") -ceq "signaling,caddy") "The selected-service retry did not preserve the explicitly re-entered service list."
+    Assert-ManageFixture ($retriedSelectedStart.Prompts -ccontains "Enter D to run read-only Diagnose now, R to return and explicitly select services again, or anything else to return") "The selected-service failure did not expose the explicit retry entry point."
 
     $noDiagnosis = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "N", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted"
     Assert-ManageFixture ($null -eq $noDiagnosis.Failure) "Declining read-only diagnosis did not return safely to the menu: $($noDiagnosis.Failure.Exception.Message)"
