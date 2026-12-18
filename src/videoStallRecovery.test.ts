@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   VIDEO_FRAME_PROGRESS_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
+  VideoPlaybackRetryGate,
   type VideoStallRecoveryEvent,
   type VideoStallRecoveryScheduler,
   type VideoStallRecoveryVideo,
@@ -13,6 +14,51 @@ import {
 
 const acceptsNativeVideo = (video: HTMLVideoElement): VideoStallRecoveryVideo => video;
 void acceptsNativeVideo;
+
+test("video playback retry gate rejects duplicate begin while pending", () => {
+  const gate = new VideoPlaybackRetryGate();
+  const attempt = gate.begin();
+
+  assert.ok(attempt);
+  assert.equal(gate.pending, true);
+  assert.equal(gate.begin(), undefined);
+  assert.equal(gate.complete(attempt), true);
+  assert.equal(gate.pending, false);
+  assert.equal(gate.complete(attempt), false);
+});
+
+test("video playback retry gate ignores a promise completion after cancel", async () => {
+  const gate = new VideoPlaybackRetryGate();
+  const attempt = gate.begin();
+  assert.ok(attempt);
+
+  let resolveAttempt!: () => void;
+  const operation = new Promise<void>(resolve => {
+    resolveAttempt = resolve;
+  });
+  const completion = operation.then(() => gate.complete(attempt));
+
+  assert.equal(gate.cancel(), true);
+  assert.equal(gate.pending, false);
+  resolveAttempt();
+  assert.equal(await completion, false);
+  assert.equal(gate.cancel(), false);
+});
+
+test("video playback retry gate keeps a later attempt independent", () => {
+  const gate = new VideoPlaybackRetryGate();
+  const firstAttempt = gate.begin();
+  assert.ok(firstAttempt);
+  assert.equal(gate.cancel(), true);
+
+  const nextAttempt = gate.begin();
+  assert.ok(nextAttempt);
+  assert.notEqual(nextAttempt, firstAttempt);
+  assert.equal(gate.complete(firstAttempt), false);
+  assert.equal(gate.pending, true);
+  assert.equal(gate.complete(nextAttempt), true);
+  assert.equal(gate.pending, false);
+});
 
 test("manual session return preserves the video recovery reason without suggesting auto-reconnect", () => {
   const freezeNotice = videoStallFailureNotice("frozen");

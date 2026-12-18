@@ -28,7 +28,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, type VideoStallFailureKind, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
+import { VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, type VideoStallFailureKind, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1051,8 +1051,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStallRecoveryRef=useRef<VideoStallFailureKind>(null);
   const videoStallRecoveryTimerRef=useRef<ReturnType<typeof window.setTimeout>|undefined>(undefined);
   const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden);
-  const videoPlaybackRetryRef=useRef(false);
-  const videoPlaybackRetryGenerationRef=useRef(0);
+  const videoPlaybackRetryGateRef=useRef<VideoPlaybackRetryGate|null>(null);
+  if(!videoPlaybackRetryGateRef.current)videoPlaybackRetryGateRef.current=new VideoPlaybackRetryGate();
   const videoStallWatcherRef=useRef<VideoStallRecoveryWatcher|null>(null);
   function updateVideoStallRecovery(next:VideoStallFailureKind){
     window.clearTimeout(videoStallRecoveryTimerRef.current);
@@ -1065,6 +1065,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const previousRecovery=videoStallRecoveryRef.current;
     const outcome=videoStallFrameOutcome(previousRecovery);
     if(outcome!=="recovered"||previousRecovery==="recovered")return;
+    if(videoPlaybackRetryGateRef.current?.cancel())setVideoPlaybackRetryPending(false);
     updateVideoStallRecovery("recovered");
     videoStallRecoveryTimerRef.current=window.setTimeout(()=>{
       if(sessionRef.current?.id===sessionId&&videoStallRecoveryRef.current==="recovered")updateVideoStallRecovery(null);
@@ -1192,8 +1193,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     setFrameReadySessionId(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
-    videoPlaybackRetryRef.current=false;
-    videoPlaybackRetryGenerationRef.current++;
+    videoPlaybackRetryGateRef.current?.cancel();
     videoStallWatcherRef.current?.stop();
     videoStallWatcherRef.current=null;
     const generation = ++generationRef.current;
@@ -1262,8 +1262,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             setFrameReadySessionId(null);
             updateVideoStallRecovery(null);
             setVideoPlaybackRetryPending(false);
-            videoPlaybackRetryRef.current=false;
-            videoPlaybackRetryGenerationRef.current++;
+            videoPlaybackRetryGateRef.current?.cancel();
             videoStallWatcherRef.current?.stop();
             videoStallWatcherRef.current=null;
           }
@@ -1478,21 +1477,21 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   async function retryStalledVideoPlayback() {
     const current=sessionRef.current;
     const video=videoRef.current;
-    if(status!=="connected"||!current||!video||videoPlaybackRetryRef.current)return;
+    const gate=videoPlaybackRetryGateRef.current;
+    if(status!=="connected"||!current||!video||!gate)return;
     releaseInputs();
-    videoPlaybackRetryRef.current=true;
-    const attempt=++videoPlaybackRetryGenerationRef.current;
+    const attempt=gate.begin();
+    if(attempt===undefined)return;
     setVideoPlaybackRetryPending(true);
     try {
       await video.play();
-      if(sessionRef.current?.id===current.id&&videoPlaybackRetryGenerationRef.current===attempt)updateVideoStallRecovery("frozen");
+      if(!gate.complete(attempt))return;
+      if(sessionRef.current?.id===current.id)updateVideoStallRecovery("frozen");
     } catch {
-      if(sessionRef.current?.id===current.id&&videoPlaybackRetryGenerationRef.current===attempt)updateVideoStallRecovery("playback-failed");
+      if(!gate.complete(attempt))return;
+      if(sessionRef.current?.id===current.id)updateVideoStallRecovery("playback-failed");
     } finally {
-      if(videoPlaybackRetryGenerationRef.current===attempt){
-        videoPlaybackRetryRef.current=false;
-        if(sessionRef.current?.id===current.id)setVideoPlaybackRetryPending(false);
-      }
+      if(sessionRef.current?.id===current.id&&!gate.pending)setVideoPlaybackRetryPending(false);
     }
   }
 
@@ -1517,8 +1516,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     setFrameReadySessionId(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
-    videoPlaybackRetryRef.current=false;
-    videoPlaybackRetryGenerationRef.current++;
+    videoPlaybackRetryGateRef.current?.cancel();
     videoStallWatcherRef.current?.stop();
     videoStallWatcherRef.current=null;
     recorder.current?.finish(reason);recorder.current=null;
@@ -1574,9 +1572,6 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
         markVideoRecoverySucceeded(resumedSessionId);
-        videoPlaybackRetryRef.current=false;
-        videoPlaybackRetryGenerationRef.current++;
-        setVideoPlaybackRetryPending(false);
       }
       const summary = presentation.add(now, metadata.presentedFrames);
       if (summary) {
@@ -1616,8 +1611,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         releaseInputs();
         updateVideoStallRecovery(null);
         setVideoPlaybackRetryPending(false);
-        videoPlaybackRetryRef.current=false;
-        videoPlaybackRetryGenerationRef.current++;
+        videoPlaybackRetryGateRef.current?.cancel();
       }
     };
     window.addEventListener("blur", releaseInputs);

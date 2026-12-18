@@ -5,6 +5,34 @@ export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
 export type VideoStallFailureKind = "frozen" | "playback-failed" | "recovered" | null;
 
+export class VideoPlaybackRetryGate {
+  private generation = 0;
+  private activeAttempt: number | undefined;
+
+  get pending(): boolean {
+    return this.activeAttempt !== undefined;
+  }
+
+  begin(): number | undefined {
+    if (this.pending) return undefined;
+    const attempt = ++this.generation;
+    this.activeAttempt = attempt;
+    return attempt;
+  }
+
+  complete(attempt: number): boolean {
+    if (this.activeAttempt !== attempt) return false;
+    this.activeAttempt = undefined;
+    return true;
+  }
+
+  cancel(): boolean {
+    if (!this.pending) return false;
+    this.activeAttempt = undefined;
+    return true;
+  }
+}
+
 export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
   return state === "frozen" || state === "playback-failed" ? "recovered" : state;
 }
