@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  VIDEO_FRAME_PROGRESS_TIMEOUT_MS,
   VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
@@ -71,7 +70,7 @@ test("manual session return preserves the video recovery reason without suggesti
   assert.match(playbackNotice, /手动结束/);
   assert.match(retryTimeoutNotice, /手动重试播放后仍未收到新画面/);
   assert.match(retryTimeoutNotice, /手动结束/);
-  assert.equal(VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VIDEO_FRAME_PROGRESS_TIMEOUT_MS);
+  assert.equal(VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, 5_000);
   assert.equal(videoStallFailureNotice(null), "");
   assert.equal(videoStallFailureNotice("recovered"), "");
   assert.doesNotMatch(`${freezeNotice}${playbackNotice}${retryTimeoutNotice}`, /自动重连|自动连接|切换服务/);
@@ -220,23 +219,16 @@ test("playing does not clear a stall; frame progress clears it and stale timers 
   watcher.stop();
 });
 
-test("no media event and no presented frame become recoverable after bounded watchdogs", () => {
+test("absence of new frames alone does not report a video stall", () => {
   const video = createVideo();
   const timers = createManualScheduler();
   const states: string[] = [];
   const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
-  const watchdogHandle = timers.latestHandle();
-
-  assert.equal(timers.get(watchdogHandle)?.delayMs, VIDEO_FRAME_PROGRESS_TIMEOUT_MS);
-  timers.fire(watchdogHandle);
-  assert.equal(watcher.getState(), "pending");
-  assert.deepEqual(states, ["pending"]);
-
-  const recoveryTimerHandle = timers.latestHandle();
-  assert.notEqual(recoveryTimerHandle, watchdogHandle);
-  timers.fire(recoveryTimerHandle);
-  assert.equal(watcher.getState(), "recoverable");
-  assert.deepEqual(states, ["pending", "recoverable"]);
+  const frameHandle = video.pendingFrameHandle();
+  assert.ok(frameHandle);
+  assert.equal(timers.latestHandle(), 0, "an idle desktop does not start a no-frame timeout");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, []);
   watcher.stop();
 });
 
@@ -304,13 +296,11 @@ test("session teardown removes listeners and ignores queued timer and frame call
   const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
   const frameHandle = video.pendingFrameHandle();
   assert.ok(frameHandle);
-  const watchdogTimerHandle = timers.latestHandle();
   video.emit("waiting");
   const recoveryTimerHandle = timers.latestHandle();
 
   watcher.stop();
   assert.equal(watcher.getState(), "clear");
-  assert.equal(timers.get(watchdogTimerHandle)?.cleared, true);
   assert.equal(timers.get(recoveryTimerHandle)?.cleared, true);
   assert.equal(video.wasFrameCancelled(frameHandle), true);
   assert.equal(video.listenerCount("waiting"), 0);
@@ -318,7 +308,6 @@ test("session teardown removes listeners and ignores queued timer and frame call
   assert.equal(video.listenerCount("playing"), 0);
 
   const statesAtStop = [...states];
-  timers.fire(watchdogTimerHandle);
   timers.fire(recoveryTimerHandle);
   video.fireFrameCallback(frameHandle);
   video.emit("stalled");

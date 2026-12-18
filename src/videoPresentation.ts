@@ -2,7 +2,7 @@ export const PRESENTATION_WINDOW_MS = 2_000;
 export const PRESENTATION_WINDOW_SAMPLES = 300;
 const MIN_PRESENTATION_SAMPLES = 10;
 const MIN_TAIL_PRESENTATION_SAMPLES = 100;
-const SUMMARY_INTERVAL_MS = 250;
+const SUMMARY_INTERVAL_MS = 1_000;
 const PRESENTATION_COMPACT_THRESHOLD = 32;
 
 export interface VideoPresentationSummary {
@@ -61,21 +61,21 @@ export class VideoPresentationWindow {
     const presentedFrames = last.frameCount - first.frameCount;
     if (elapsed <= 0 || presentedFrames <= 0 || now - last.at > 500) return undefined;
     const intervals = samples.slice(1).map((sample, index) => sample.at - samples[index].at);
+    intervals.sort((left, right) => left - right);
     return {
       samples: intervals.length,
       presentedFrames,
       fps: Math.round(presentedFrames * 1000 / elapsed * 10) / 10,
-      intervalP50Ms: percentile(intervals, .5),
-      intervalP95Ms: percentile(intervals, .95),
+      intervalP50Ms: percentileSorted(intervals, .5),
+      intervalP95Ms: percentileSorted(intervals, .95),
       ...(intervals.length >= MIN_TAIL_PRESENTATION_SAMPLES ? {
-        intervalP99Ms: percentile(intervals, .99),
-        intervalMaxMs: Math.round(Math.max(...intervals) * 10) / 10,
+        intervalP99Ms: percentileSorted(intervals, .99),
+        intervalMaxMs: Math.round(intervals[intervals.length - 1] * 10) / 10,
       } : {}),
     };
   }
 }
 
-function percentile(values: number[], fraction: number): number {
-  values.sort((left, right) => left - right);
+function percentileSorted(values: readonly number[], fraction: number): number {
   return Math.round(values[Math.max(0, Math.ceil(values.length * fraction) - 1)] * 10) / 10;
 }

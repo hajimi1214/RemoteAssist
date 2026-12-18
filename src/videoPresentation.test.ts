@@ -10,10 +10,10 @@ test("presentation callback samples report cadence and a bounded tail distributi
     samples: 9, presentedFrames: 9, fps: 62.5,
     intervalP50Ms: 16, intervalP95Ms: 16
   });
-  for (let frame = 10; frame < 25; frame++) sample = window.add(frame * 16, frame + 1) ?? sample;
-  assert.equal(sample.samples,9,"summary work is throttled to at most four updates per second");
-  sample = window.add(400,26);
-  assert.equal(sample?.samples,25);
+  for (let frame = 10; frame < 72; frame++) sample = window.add(frame * 16, frame + 1) ?? sample;
+  assert.equal(sample.samples,9,"summary work stays below one update per second");
+  sample = window.add(1152,73);
+  assert.equal(sample?.samples,72);
 });
 
 test("presentation counters reset, stale samples, and malformed callbacks do not invent measurements", () => {
