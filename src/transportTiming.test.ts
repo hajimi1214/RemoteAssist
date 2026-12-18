@@ -114,9 +114,9 @@ test("coalesced relative motion accumulates rather than retaining only the last 
   queue.close();
 });
 
-test("relative game motion is paced at 60Hz while staying below the input event gate",()=>{
-  assert.equal(RELATIVE_POINTER_INTERVAL_MS,1000/60);
-  assert.ok(1000/RELATIVE_POINTER_INTERVAL_MS<=60);
+test("relative game motion is paced at 80Hz while staying below the input event gate",()=>{
+  assert.equal(RELATIVE_POINTER_INTERVAL_MS,1000/80);
+  assert.ok(1000/RELATIVE_POINTER_INTERVAL_MS<=120);
   let now=0,callback:(()=>void)|undefined;
   const sent:{dx:number;dy:number}[]=[];
   const queue=new LatestPointer<{dx:number;dy:number}>(value=>{sent.push(value);return true;},RELATIVE_POINTER_INTERVAL_MS,()=>now,
@@ -125,7 +125,7 @@ test("relative game motion is paced at 60Hz while staying below the input event 
   queue.push({dx:1,dy:2});
   now=8;queue.push({dx:2,dy:3});
   assert.deepEqual(sent,[{dx:1,dy:2}]);
-  now=1000/60;callback?.();
+  now=1000/80;callback?.();
   assert.deepEqual(sent,[{dx:1,dy:2},{dx:2,dy:3}]);
   queue.close();
 });

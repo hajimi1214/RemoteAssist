@@ -3,7 +3,7 @@ export const HEARTBEAT_TIMEOUT_MS = 8_000;
 export const NEGOTIATION_TIMEOUT_MS = 25_000;
 export const POINTER_MAX_AGE_MS = 150;
 export const POINTER_INTERVAL_MS = 1000 / 90;
-export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 60;
+export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 80;
 
 // Monotonic time and individually correlated probes support RTTs longer than
 // one probe interval; a late pong must not be compared with the newest ping.
