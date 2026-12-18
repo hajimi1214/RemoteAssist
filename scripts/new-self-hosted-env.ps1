@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "env-file-acl.ps1")
 $publicDomainSpecified = $PSBoundParameters.ContainsKey("PublicDomain")
 $turnExternalIpSpecified = $PSBoundParameters.ContainsKey("TurnExternalIp")
 if ($publicDomainSpecified -ne $turnExternalIpSpecified) {
@@ -128,14 +129,7 @@ function New-EnvironmentFileStream([string]$Path, [bool]$UseWindowsFileSemantics
 
       $actualSecurity = Get-Acl -LiteralPath $Path -ErrorAction Stop
       $rules = @($actualSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-      $aclIsPrivate = $actualSecurity.AreAccessRulesProtected -and
-        $actualSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ceq $userSid.Value -and
-        $rules.Count -eq 1 -and
-        $rules[0].IdentityReference.Value -ceq $userSid.Value -and
-        !$rules[0].IsInherited -and
-        $rules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-        (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Read) -eq [System.Security.AccessControl.FileSystemRights]::Read) -and
-        (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write) -eq [System.Security.AccessControl.FileSystemRights]::Write)
+      $aclIsPrivate = Test-PrivateEnvFileAcl -AreAccessRulesProtected $actualSecurity.AreAccessRulesProtected -OwnerSid $actualSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -CurrentUserSid $userSid.Value -AccessRules $rules
       if (!$aclIsPrivate) { throw "The created environment file did not receive the expected user-only access rules." }
 
       return [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
