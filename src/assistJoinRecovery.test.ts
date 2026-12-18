@@ -61,7 +61,7 @@ const server = await createServer({
       const end = source.indexOf("type StoredAuth", start);
       assert.ok(start >= 0 && end > start, "locate the actual ControlComputer implementation");
       const controls = `globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].controls = {
-        markVideoRecoverySucceeded, retryStalledVideoPlayback, updateVideoStallRecovery, setStatus, setSession, setVideoStallRecovery, sessionRef, videoRef
+        markVideoRecoverySucceeded, retryStalledVideoPlayback, updateVideoStallRecovery, setStatus, setSession, setVideoStallRecovery, sessionRef, videoRef, testWindow: window
       };`;
       const implementation = source.slice(start, end).replace("\n  return (", `\n  ${controls}\n  return (`);
       return prefix + implementation + "\nexport { ControlComputer };";
@@ -148,6 +148,14 @@ test("manual playback retry stays pending until a presented frame confirms recov
   const activeSession = { id: "session-1", controllerToken: "test-token" };
   controls.sessionRef.current = activeSession;
   controls.videoRef.current = { play: () => Promise.resolve() };
+  const timers = new Map<number, () => void>();
+  let nextTimer = 0;
+  controls.testWindow.setTimeout = (callback: () => void) => {
+    const handle = ++nextTimer;
+    timers.set(handle, callback);
+    return handle;
+  };
+  controls.testWindow.clearTimeout = (handle: number) => { timers.delete(handle); };
   controls.setSession(activeSession);
   controls.setStatus("connected");
   controls.updateVideoStallRecovery("frozen");
@@ -158,6 +166,17 @@ test("manual playback retry stays pending until a presented frame confirms recov
   let tree = harness.render();
   assert.match(text(tree), /正在按你的请求恢复视频播放；等待首个新画面。/);
   assert.ok(elements(tree).some(element => element.type === "button" && text(element.props.children) === "等待新画面…" && element.props.disabled));
+  const firstFrameDeadline = timers.entries().next().value as [number, () => void] | undefined;
+  assert.ok(firstFrameDeadline);
+  timers.delete(firstFrameDeadline[0]);
+  firstFrameDeadline[1]();
+  tree = harness.render();
+  assert.match(text(tree), /手动重试播放后仍未收到新画面/);
+  const retryAction = elements(tree).find(element => element.type === "button" && text(element.props.children) === "手动重试播放");
+  assert.ok(retryAction, "timeout keeps a manual retry available");
+  await retryAction.props.onClick();
+  tree = harness.render();
+  assert.match(text(tree), /正在按你的请求恢复视频播放；等待首个新画面。/);
 
   controls.markVideoRecoverySucceeded(activeSession.id);
   tree = harness.render();
