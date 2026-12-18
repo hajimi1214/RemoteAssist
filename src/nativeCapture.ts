@@ -30,7 +30,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   const runtimeStats: CaptureRuntimeSummary = {
     windowMs: 1, requests: 0, pixelFrames: 0, fullFrames: 0, deltaFrames: 0,
     cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0,
-    frameResponseBytes: 0
+    frameResponseBytes: 0, fullFrameEquivalentBytes: 0
   };
   const resetRuntimeStats = () => {
     runtimeStats.windowMs = 1;
@@ -39,6 +39,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     runtimeStats.cursorPackets = 0; runtimeStats.emptyResponses = 0;
     runtimeStats.failedRequests = 0; runtimeStats.deltaRectangles = 0;
     runtimeStats.frameResponseBytes = 0;
+    runtimeStats.fullFrameEquivalentBytes = 0;
   };
   const reportTimings = () => {
     const now = performance.now();
@@ -89,6 +90,8 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (raw.byteLength === 0) { runtimeStats.emptyResponses++; return false; }
       const frame = parseCaptureFrame(raw, baseline, maximumTexture);
       if (!frame) { runtimeStats.failedRequests++; return false; }
+      runtimeStats.fullFrameEquivalentBytes = (runtimeStats.fullFrameEquivalentBytes ?? 0) +
+        (frame.kind === "cursor" ? 16 : 20 + frame.width * frame.height * 4);
       const nextWidth = frame.width, nextHeight = frame.height;
       const resized = width !== nextWidth || height !== nextHeight;
       if (resized) {

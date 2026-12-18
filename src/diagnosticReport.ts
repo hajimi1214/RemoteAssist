@@ -69,6 +69,10 @@ export function createDiagnosticReport(
         const mebibytes=capture.frameResponseBytes/(1024*1024);
         report.push(`主机帧响应体（不含 IPC 开销）：${number(mebibytes, "MiB", 2)} / ${number(mebibytes*1000/capture.windowMs, "MiB/s", 2)}`);
       }
+      if(capture.frameResponseBytes!=null&&capture.fullFrameEquivalentBytes!=null&&capture.fullFrameEquivalentBytes>0){
+        const ratio=capture.frameResponseBytes/capture.fullFrameEquivalentBytes*100;
+        report.push(`增量响应占全帧等价基准：${number(ratio, "%", 2)}`);
+      }
       report.push(`主机采集帧率 / 全帧比例：${number(capture.pixelFps, "fps")} / ${number(capture.fullFramePercent, "%")}`);
     }
   }
