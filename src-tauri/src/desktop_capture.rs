@@ -263,6 +263,23 @@ mod tests {
     }
 
     #[test]
+    fn bgra_region_writer_skips_source_padding_and_matches_row_bytes() {
+        let source: Vec<u8> = (0..36).collect();
+        let mut destination = [std::mem::MaybeUninit::uninit(); 24];
+        write_bgra8_rows(&source, 4, 12, 8, 3, &mut destination);
+        let output = unsafe {
+            std::slice::from_raw_parts(destination.as_ptr().cast::<u8>(), destination.len())
+        };
+        assert_eq!(
+            output,
+            &[
+                4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31, 32, 33,
+                34, 35
+            ]
+        );
+    }
+
+    #[test]
     fn sparse_dirty_regions_stay_separate_and_cover_every_changed_pixel() {
         let input = [
             RECT {
@@ -907,6 +924,30 @@ fn write_hdr_rgba16_bgra8_row(
     }
 }
 
+fn write_bgra8_rows(
+    source: &[u8],
+    source_start: usize,
+    source_pitch: usize,
+    row_bytes: usize,
+    rows: usize,
+    destination: &mut [std::mem::MaybeUninit<u8>],
+) {
+    debug_assert_eq!(destination.len(), row_bytes * rows);
+    for row in 0..rows {
+        let source_row_start = source_start + row * source_pitch;
+        let source_row = &source[source_row_start..source_row_start + row_bytes];
+        let destination_start = row * row_bytes;
+        let destination_row = &mut destination[destination_start..destination_start + row_bytes];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                source_row.as_ptr(),
+                destination_row.as_mut_ptr().cast(),
+                row_bytes,
+            );
+        }
+    }
+}
+
 impl Desktop {
     fn open() -> Result<Self, String> {
         unsafe {
@@ -1162,12 +1203,12 @@ impl Desktop {
                     continue;
                 }
             }
-            if hdr_sc_rgb {
-                let destination_start = bytes.len();
-                let output_length = row * region_height;
-                bytes.reserve(output_length);
-                {
-                    let destination = &mut bytes.spare_capacity_mut()[..output_length];
+            let destination_start = bytes.len();
+            let output_length = row * region_height;
+            bytes.reserve(output_length);
+            {
+                let destination = &mut bytes.spare_capacity_mut()[..output_length];
+                if hdr_sc_rgb {
                     let table = hdr_lut();
                     for (row_index, y) in (region.top as usize..region.bottom as usize).enumerate()
                     {
@@ -1181,15 +1222,29 @@ impl Desktop {
                             table,
                         );
                     }
-                }
-                bytes.set_len(destination_start + output_length);
-            } else {
-                for y in region.top as usize..region.bottom as usize {
-                    let source_row = (mapped.pData as *const u8)
-                        .add(y * row_pitch + region.left as usize * source_bytes_per_pixel);
-                    bytes.extend_from_slice(std::slice::from_raw_parts(source_row, row));
+                } else {
+                    let mapped_length = row_pitch
+                        .checked_mul(desc.Height as usize)
+                        .ok_or("capture_stride_invalid")?;
+                    let source =
+                        std::slice::from_raw_parts(mapped.pData as *const u8, mapped_length);
+                    let source_start = (region.top as usize)
+                        .checked_mul(row_pitch)
+                        .and_then(|offset| {
+                            offset.checked_add(region.left as usize * source_bytes_per_pixel)
+                        })
+                        .ok_or("capture_stride_invalid")?;
+                    write_bgra8_rows(
+                        source,
+                        source_start,
+                        row_pitch,
+                        row,
+                        region_height,
+                        destination,
+                    );
                 }
             }
+            bytes.set_len(destination_start + output_length);
         }
         self.context.Unmap(staging, 0);
         debug_assert_eq!(bytes.len(), packet_size);
