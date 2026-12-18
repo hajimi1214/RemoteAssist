@@ -28,7 +28,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { watchPostFirstFrameVideoStall, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
+import { videoStallFailureNotice, watchPostFirstFrameVideoStall, type VideoStallFailureKind, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1046,7 +1046,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStreamSessionIdRef = useRef<string | null>(null);
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
   const [inputNotice,setInputNotice]=useState("");
-  const [videoStallRecovery,setVideoStallRecovery]=useState<"frozen"|"playback-failed"|null>(null);
+  const [videoStallRecovery,setVideoStallRecovery]=useState<VideoStallFailureKind>(null);
   const [videoPlaybackRetryPending,setVideoPlaybackRetryPending]=useState(false);
   const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden);
   const videoPlaybackRetryRef=useRef(false);
@@ -1080,7 +1080,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const reauthenticationInFlight = useRef(false);
   const targetName = target ? target.note || target.deviceName : "一次性远程协助";
   const frameReady = isRemoteFrameReady(status, session?.id, frameReadySessionId);
-  const controlFailureNotice = error || (status === "connected" && !frameReady ? "连接已建立，但尚未收到远程画面首帧。" : "");
+  const controlFailureNotice = error || videoStallFailureNotice(videoStallRecovery) || (status === "connected" && !frameReady ? "连接已建立，但尚未收到远程画面首帧。" : "");
   const displayedConnectionStatus = remoteConnectionLabel(status, frameReady);
   const currentFirstFrameWaitKey = firstFrameWaitAttemptKey(session?.id, generationRef.current, statusEpoch);
   const [expiredFirstFrameWaitKey, setExpiredFirstFrameWaitKey] = useState<string | null>(null);

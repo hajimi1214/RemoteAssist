@@ -3,6 +3,13 @@ export const VIDEO_FRAME_PROGRESS_TIMEOUT_MS = 5_000;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
+export type VideoStallFailureKind = "frozen" | "playback-failed" | null;
+
+export function videoStallFailureNotice(state: VideoStallFailureKind): string {
+  if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";
+  if (state === "playback-failed") return "浏览器未能恢复远程视频播放；你已手动结束本次连接。";
+  return "";
+}
 
 export interface VideoStallRecoveryVideo {
   currentTime?: number;

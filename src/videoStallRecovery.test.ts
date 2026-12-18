@@ -6,11 +6,23 @@ import {
   type VideoStallRecoveryEvent,
   type VideoStallRecoveryScheduler,
   type VideoStallRecoveryVideo,
+  videoStallFailureNotice,
   watchPostFirstFrameVideoStall,
 } from "./videoStallRecovery.ts";
 
 const acceptsNativeVideo = (video: HTMLVideoElement): VideoStallRecoveryVideo => video;
 void acceptsNativeVideo;
+
+test("manual session return preserves the video recovery reason without suggesting auto-reconnect", () => {
+  const freezeNotice = videoStallFailureNotice("frozen");
+  const playbackNotice = videoStallFailureNotice("playback-failed");
+  assert.match(freezeNotice, /视频长时间未前进/);
+  assert.match(freezeNotice, /手动结束/);
+  assert.match(playbackNotice, /未能恢复远程视频播放/);
+  assert.match(playbackNotice, /手动结束/);
+  assert.equal(videoStallFailureNotice(null), "");
+  assert.doesNotMatch(`${freezeNotice}${playbackNotice}`, /自动重连|自动连接|切换服务/);
+});
 
 function createManualScheduler() {
   let nextHandle = 0;
