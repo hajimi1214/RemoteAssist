@@ -75,6 +75,36 @@ $environmentOverrides = @($overrideNames | Sort-Object -Unique | Where-Object { 
 $overrideSummary = if ($environmentOverrides.Count -eq 0) { "none" } else { $environmentOverrides -join "," }
 Write-Host "DIAGNOSTIC deployment-config: PowerShell=$($PSVersionTable.PSVersion) edition=$($PSVersionTable.PSEdition) runner=$runner Compose=$composeVersion inheritedOverrideNames=$overrideSummary"
 
+$workflowRunner = "unknown"
+$workflowShell = "unknown"
+$workflowPath = Join-Path $projectRoot ".github/workflows/ci.yml"
+if (Test-Path -LiteralPath $workflowPath -PathType Leaf) {
+  $workflowLines = [string[]](Get-Content -LiteralPath $workflowPath)
+  $jobStart = [Array]::IndexOf($workflowLines, "  deployment-validation:")
+  if ($jobStart -ge 0) {
+    for ($index = $jobStart + 1; $index -lt $workflowLines.Length; $index++) {
+      $line = $workflowLines[$index].Trim()
+      if ($workflowLines[$index].StartsWith("  ") -and $workflowLines[$index].Length -gt 2 -and $workflowLines[$index][2] -ne " ") { break }
+      if ($line.StartsWith("runs-on:")) { $workflowRunner = $line.Substring("runs-on:".Length).Trim() }
+      if ($line.StartsWith("- run:") -and $line.Contains("deploy-config.ps1") -and $index + 1 -lt $workflowLines.Length) {
+        $shellLine = $workflowLines[$index + 1].Trim()
+        if ($shellLine.StartsWith("shell:")) { $workflowShell = $shellLine.Substring("shell:".Length).Trim() }
+      }
+    }
+  }
+}
+$selectedModes = @(
+  if ($AclOnly) { "AclOnly" }
+  if ($DockerTimeoutOnly) { "DockerTimeoutOnly" }
+  if ($PublishedPortsOnly) { "PublishedPortsOnly" }
+  if ($ContainerNameOnly) { "ContainerNameOnly" }
+  if ($CaddyPortsOnly) { "CaddyPortsOnly" }
+  if ($CaddyDataMountOnly) { "CaddyDataMountOnly" }
+)
+$localScope = if ($selectedModes.Count -eq 0) { "full synthetic suite" } else { "synthetic subset: $($selectedModes -join ",")" }
+$localPlatform = if ($isWindowsPlatform) { "Windows" } else { "non-Windows" }
+Write-Host "DIAGNOSTIC workflow-expectation: runner=$workflowRunner shell=$workflowShell command=test-deploy-config.ps1; local-validation: platform=$localPlatform scope=$localScope"
+
 function Set-TestProtectedEnvFileAcl([string]$Path) {
   if (!$isWindowsPlatform) { return }
   $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User

@@ -21,6 +21,7 @@ Run the same synthetic validation suite used by CI with:
 `pwsh -NoProfile -File scripts/test-deploy-config.ps1`
 
 The suite prints a redacted environment summary (PowerShell version/edition, runner type, Docker Compose version, and names—but never values—of inherited deployment overrides), followed by scenario results. To narrow a failure, run it with `-AclOnly`, `-DockerTimeoutOnly`, `-PublishedPortsOnly`, `-ContainerNameOnly`, `-CaddyPortsOnly`, or `-CaddyDataMountOnly`. Review the diagnostic output for local paths before sharing it.
+It also reads the deployment-validation runner, shell, and command from `.github/workflows/ci.yml` and prints them beside the local platform and selected suite scope, making hosted/local differences visible without inspecting environment-variable values.
 
 Use this command for initial startup or to start the same deployed version after shutdown. For a version upgrade, follow the dedicated [upgrade procedure](../docs/public-server-deployment.md#upgrade) so signaling is stopped before migrations and the database backup and rollback steps are completed.
 
