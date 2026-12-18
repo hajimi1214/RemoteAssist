@@ -50,6 +50,14 @@ test("diagnostic export labels missing or unsafe service versions as unknown", (
   assert.equal(unsafe.includes("token=secret"), false);
 });
 
+test("diagnostic export preserves optional encoder efficiency without inferring hardware acceleration",()=>{
+  const efficient=createDiagnosticReport({direction:"send",route:"Unknown",encoderPowerEfficient:true},"0.16.0-alpha");
+  const unknown=createDiagnosticReport({direction:"send",route:"Unknown"},"0.16.0-alpha");
+  assert.match(efficient,/浏览器报告编码器能效：是/);
+  assert.match(unknown,/浏览器报告编码器能效：不可用/);
+  assert.doesNotMatch(efficient,/硬件编码/);
+});
+
 test("bound service version results are omitted after identity or service changes", async () => {
   let resolveVersion!: (value: string | null) => void;
   let current = true;

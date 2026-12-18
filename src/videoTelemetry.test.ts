@@ -58,15 +58,27 @@ test("simulcast frame rates are not added together and encoder target remains di
 });
 
 test("reports browser codec implementation when the stats implementation exposes it",()=>{
-  const outgoing=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1000,bytesSent:10,framesEncoded:1,codecId:"codec",encoderImplementation:"external encoder (NVENC)"}],
+  const outgoing=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1000,bytesSent:10,framesEncoded:1,codecId:"codec",encoderImplementation:"external encoder (NVENC)",powerEfficientEncoder:true}],
     ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}]]) as unknown as RTCStatsReport;
-  const incoming=new Map([["receive",{id:"receive",type:"inbound-rtp",kind:"video",timestamp:1000,bytesReceived:10,framesDecoded:1,codecId:"codec",decoderImplementation:"D3D11VideoDecoder"}],
+  const incoming=new Map([["receive",{id:"receive",type:"inbound-rtp",kind:"video",timestamp:1000,bytesReceived:10,framesDecoded:1,codecId:"codec",decoderImplementation:"D3D11VideoDecoder",powerEfficientEncoder:true}],
     ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}]]) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();
   const sent=sampler.sample(outgoing,"send"),received=sampler.sample(incoming,"receive");
   assert.equal(sent.codec,"H264");
   assert.equal(sent.encoderImplementation,"external encoder (NVENC)");
+  assert.equal(sent.encoderPowerEfficient,true);
   assert.equal(received.decoderImplementation,"D3D11VideoDecoder");
+  assert.equal(received.encoderPowerEfficient,undefined);
+});
+
+test("preserves only explicit browser-reported encoder efficiency booleans",()=>{
+  const sample=(value:unknown)=>{
+    const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,powerEfficientEncoder:value}]]) as unknown as RTCStatsReport;
+    return new VideoStatsSampler().sample(stats,"send").encoderPowerEfficient;
+  };
+  assert.equal(sample(true),true);
+  assert.equal(sample(false),false);
+  assert.equal(sample("yes"),undefined);
 });
 
 test("sanitizes browser implementation strings before diagnostic export",()=>{

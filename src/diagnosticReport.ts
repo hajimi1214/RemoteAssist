@@ -33,6 +33,7 @@ export function createDiagnosticReport(
     `ICE 候选类型（本机 / 远端）：${candidateTypes}`,
     `编码格式：${sample.codec ?? "不可用"}`,
     `编码实现：${sample.encoderImplementation ?? "不可用"}`,
+    `浏览器报告编码器能效：${sample.encoderPowerEfficient == null ? "不可用" : sample.encoderPowerEfficient ? "是" : "否"}`,
     `解码实现：${sample.decoderImplementation ?? "不可用"}`,
     `画质模式：${sample.qualityMode ?? "不可用"}`,
     `编码器限制：${sample.qualityLimitation ?? "不可用"}`,
