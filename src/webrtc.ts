@@ -996,6 +996,7 @@ export class ControllerPeer extends SessionPeer {
           const telemetry=this.statsSampler.sample(stats,"receive");
           telemetry.captureTiming=this.latestCaptureTiming;
           this.receiveBufferPolicy.observe(telemetry);
+          telemetry.jitterBufferTargetMs=this.receiveBufferPolicy.target(this.confirmedGameVideo);
           this.updateReceiveBuffer(this.confirmedGameVideo);
           if(this.desiredQuality==="auto"&&this.qualitySupported){
             const automaticMode=this.receiveQualityPolicy.observe(telemetry);

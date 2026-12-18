@@ -839,17 +839,18 @@ test("controller receive-buffer policies stay peer-local and reset across transp
 
       const firstPc = new FakePeerConnection({ iceServers: [] });
       const secondPc = new FakePeerConnection({ iceServers: [] });
+      let latestFirstTelemetry:VideoTelemetry|undefined;
       setInboundVideoJitter(firstPc, 0.03);
       setInboundVideoJitter(secondPc, 0.005);
-      const createController = (pc: FakePeerConnection) => new ControllerPeer(
+      const createController = (pc: FakePeerConnection, onTelemetry?:(sample:VideoTelemetry|null)=>void) => new ControllerPeer(
         "session",
         "controller-token",
         new FakeSocket() as unknown as WebSocket,
         [],
-        {},
+        {onTelemetry},
         { createPeerConnection: () => pc as unknown as RTCPeerConnection },
       );
-      const first = createController(firstPc);
+      const first = createController(firstPc,sample=>{if(sample)latestFirstTelemetry=sample;});
       const second = createController(secondPc);
       controllers.push(first, second);
       await first.handleSignal(offer("session", "host-first"));
@@ -866,6 +867,9 @@ test("controller receive-buffer policies stay peer-local and reset across transp
       sendGameModeStatus(firstInput);
       sendGameModeStatus(secondInput);
       await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(latestFirstTelemetry?.jitterBufferTargetMs,10,"telemetry exports the initial preferred target as a browser hint");
 
       for (let index = 0; index < 6; index += 1) {
         sendGameModeStatus(firstInput);
@@ -883,11 +887,13 @@ test("controller receive-buffer policies stay peer-local and reset across transp
       nowMs = 4_000;
       fireTimeouts(2_000);
       await settle();
-      assert.equal(firstReceiver.jitterBufferTarget, 10, "two stats samples remain below the sustained-pressure threshold");
+      assert.equal(firstReceiver.jitterBufferTarget, 40, "three fresh pressure samples including the startup sample span four seconds");
+      assert.equal(latestFirstTelemetry?.jitterBufferTargetMs,40,"diagnostic telemetry follows the applied preferred target");
       nowMs = 6_000;
       fireTimeouts(2_000);
       await settle();
       assert.equal(firstReceiver.jitterBufferTarget, 40, "the pressured controller degrades after its own sustained stats samples");
+      assert.equal(latestFirstTelemetry?.jitterBufferTargetMs,40,"telemetry reports the pressure-adjusted preferred target");
       assert.equal(secondReceiver.jitterBufferTarget, 10, "the healthy controller does not inherit the other peer's degraded policy");
 
       firstPc.emitState("disconnected");

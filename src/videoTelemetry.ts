@@ -33,6 +33,7 @@ export interface VideoTelemetry {
   encodeMs?: number;
   decodeMs?: number;
   jitterBufferMs?: number;
+  jitterBufferTargetMs?: number;
   framesDropped?: number;
   droppedFramePercent?: number;
   sendQueueMs?: number;

@@ -51,6 +51,7 @@ export function createDiagnosticReport(
     `编码耗时：${number(sample.encodeMs, "ms")}`,
     `解码耗时：${number(sample.decodeMs, "ms")}`,
     `接收缓冲停留：${number(sample.jitterBufferMs, "ms")}`,
+    `首选接收缓冲目标（浏览器提示）：${number(sample.jitterBufferTargetMs, "ms")}`,
     `间隔丢弃帧：${number(sample.framesDropped, "帧", 0)}`,
     `累计冻结次数：${number(sample.freezes, "次", 0)}`,
     `编码目标上限：${number(sample.targetFps, "fps", 0)} / ${number(sample.targetBitrateKbps, "kbps", 0)}`,

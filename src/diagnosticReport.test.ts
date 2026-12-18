@@ -85,7 +85,14 @@ test("diagnostic export labels unavailable samples instead of inventing zero", (
   assert.match(report, /首帧呈现耗时从发起连接计至 WebView 首帧呈现回调/);
   assert.match(report, /当前码率：不可用/);
   assert.match(report, /编码实现：不可用/);
+  assert.match(report, /首选接收缓冲目标（浏览器提示）：不可用/);
   assert.match(report, /远端反馈丢包：不可用/);
+});
+
+test("diagnostic export distinguishes preferred jitter-buffer target from measured residence",()=>{
+  const report=createDiagnosticReport({direction:"receive",route:"P2P",jitterBufferMs:22,jitterBufferTargetMs:30},"0.16.0-alpha");
+  assert.match(report,/接收缓冲停留：22 ms/);
+  assert.match(report,/首选接收缓冲目标（浏览器提示）：30 ms/);
 });
 
 test("diagnostic export labels remote RTCP packet loss separately",()=>{
