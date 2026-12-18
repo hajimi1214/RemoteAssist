@@ -55,6 +55,25 @@ $fixture = @(
 )
 
 $isWindowsPlatform = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$runner = if ($env:GITHUB_ACTIONS -eq "true") { "GitHub Actions/$($env:RUNNER_OS)" } else { "local" }
+$dockerCommand = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$composeVersion = "unavailable"
+if ($dockerCommand) {
+  $composeVersionOutput = @(& $dockerCommand.Source compose version --short 2>$null)
+  $composeVersionExitCode = $LASTEXITCODE
+  if ($composeVersionExitCode -eq 0 -and $composeVersionOutput.Count -gt 0) {
+    $composeVersion = ([string]::Join(" ", [string[]]$composeVersionOutput)).Trim()
+  } elseif ($composeVersionExitCode -ne 0) {
+    $composeVersion = "probe failed ($composeVersionExitCode)"
+  }
+}
+
+$overrideNames = @($fixture | ForEach-Object { $_ -replace "=.*$", "" }) + @(
+  "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_PROJECT_NAME", "DOCKER_HOST", "DOCKER_CONTEXT"
+)
+$environmentOverrides = @($overrideNames | Sort-Object -Unique | Where-Object { $null -ne [Environment]::GetEnvironmentVariable($_, "Process") })
+$overrideSummary = if ($environmentOverrides.Count -eq 0) { "none" } else { $environmentOverrides -join "," }
+Write-Host "DIAGNOSTIC deployment-config: PowerShell=$($PSVersionTable.PSVersion) edition=$($PSVersionTable.PSEdition) runner=$runner Compose=$composeVersion inheritedOverrideNames=$overrideSummary"
 
 function Set-TestProtectedEnvFileAcl([string]$Path) {
   if (!$isWindowsPlatform) { return }

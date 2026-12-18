@@ -14,6 +14,14 @@ The script validates the selected environment and Compose files, starts and wait
 
 The script does not provision or upgrade an existing PostgreSQL volume. For a volume created by an older deployment, follow the explicit [existing-volume upgrade procedure](../docs/public-server-deployment.md#upgrade-an-existing-postgresql-volume) before using this start command.
 
+## Diagnose deployment configuration
+
+Run the same synthetic validation suite used by CI with:
+
+`pwsh -NoProfile -File scripts/test-deploy-config.ps1`
+
+The suite prints a redacted environment summary (PowerShell version/edition, runner type, Docker Compose version, and names—but never values—of inherited deployment overrides), followed by scenario results. To narrow a failure, run it with `-AclOnly`, `-DockerTimeoutOnly`, `-PublishedPortsOnly`, `-ContainerNameOnly`, `-CaddyPortsOnly`, or `-CaddyDataMountOnly`. Review the diagnostic output for local paths before sharing it.
+
 Use this command for initial startup or to start the same deployed version after shutdown. For a version upgrade, follow the dedicated [upgrade procedure](../docs/public-server-deployment.md#upgrade) so signaling is stopped before migrations and the database backup and rollback steps are completed.
 
 `POSTGRES_USER` and `POSTGRES_PASSWORD` are the PostgreSQL bootstrap administrator credentials. Keep them available for maintenance, backup and restore. Signaling uses the separate `SIGNALING_DB_USER` credentials in `DATABASE_URL`; this role has only the table and column permissions required by the API. The one-shot `signaling-migrate` service alone receives `MIGRATION_DATABASE_URL` and `SIGNALING_DB_USER`. It applies migrations and grants the runtime ACLs before signaling starts. The long-running signaling process checks the migration versions and exits if they are missing; it never applies DDL itself.
