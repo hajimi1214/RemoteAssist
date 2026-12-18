@@ -14,7 +14,7 @@ import { LatestFrame } from "./pointerMoveFrame.ts";
 import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
-import { disconnectAfterReleasingInput, firstFrameRecoveryActions } from "./firstFrameTimeoutRecovery.ts";
+import { disconnectAfterReleasingInput, FirstFramePlaybackRetryGate, firstFrameRecoveryActions } from "./firstFrameTimeoutRecovery.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
 import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, requestVideoPlaybackWhenMetadata, watchForFirstVideoFrame } from "./videoReadiness.ts";
 import type { VideoReadiness } from "./videoReadiness.ts";
@@ -179,6 +179,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const [source, setSource] = useState({ width: 0, height: 0 });
   const [frameReadiness,setFrameReadiness]=useState<{sessionKey?:string;connected:boolean;state:VideoReadiness}>({connected:false,state:"idle"});
   const [playbackRetryError,setPlaybackRetryError]=useState(false);
+  const [playbackRetryPending,setPlaybackRetryPending]=useState(false);
   const [mode, setMode] = useState<"fit" | "fill" | "100" | "150">("fit");
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -192,6 +193,8 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
   const readinessRef=useRef<ReturnType<typeof createVideoReadiness>|null>(null);
   const stopFrameWatcherRef=useRef<(() => void)|undefined>(undefined);
   const initialPlaybackProbeRef=useRef<(() => void)|undefined>(undefined);
+  const playbackRetryGateRef=useRef<FirstFramePlaybackRetryGate|null>(null);
+  if(!playbackRetryGateRef.current)playbackRetryGateRef.current=new FirstFramePlaybackRetryGate();
   const [touchMode,setTouchMode]=useState<TouchMode>("direct");
   const [compact,setCompact]=useState(false),[autoCompact,setAutoCompact]=useState(true);
   const [inputEnabled, setInputEnabled] = useState(false);
@@ -238,6 +241,8 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
 
   useLayoutEffect(()=>{
     setPlaybackRetryError(false);
+    setPlaybackRetryPending(false);
+    playbackRetryGateRef.current?.cancel();
     if(!connected){
       readinessRef.current=null;
       stopFrameWatcherRef.current?.();
@@ -249,7 +254,14 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     const readiness=createVideoReadiness(state=>{
       if(!active)return;
       setFrameReadiness({sessionKey,connected:true,state});
-      if(state==="ready"&&sessionKey)onFrameReadyRef.current?.(sessionKey);
+      if(state==="ready"||state==="timed-out"){
+        playbackRetryGateRef.current?.cancel();
+        setPlaybackRetryPending(false);
+      }
+      if(state==="ready"&&sessionKey){
+        setPlaybackRetryError(false);
+        onFrameReadyRef.current?.(sessionKey);
+      }
     });
     readinessRef.current=readiness;
     const current=readiness.start();
@@ -265,6 +277,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     initialPlaybackProbeRef.current=stopPlaybackRequest;
     return()=>{
       active=false;
+      playbackRetryGateRef.current?.cancel();
       stopPlaybackRequest?.();
       if(initialPlaybackProbeRef.current===stopPlaybackRequest)initialPlaybackProbeRef.current=undefined;
       readiness.stop();
@@ -278,6 +291,10 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     const video=videoRef.current;
     const readiness=readinessRef.current;
     if(!connected||(!firstFrameTimedOut&&!playbackRetryError)||!video||!readiness)return;
+    const gate=playbackRetryGateRef.current;
+    const attempt=gate?.begin();
+    if(!gate||attempt===undefined)return;
+    setPlaybackRetryPending(true);
     initialPlaybackProbeRef.current?.();
     initialPlaybackProbeRef.current=undefined;
     setPlaybackRetryError(false);
@@ -289,6 +306,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
       if(!played&&readinessRef.current===readiness&&readiness.isCurrent(current)&&readiness.getState()!=="ready"&&
         connected&&sessionKey===requestedSessionKey){
         setPlaybackRetryError(true);
+        if(gate.complete(attempt))setPlaybackRetryPending(false);
       }
     });
   }
@@ -439,7 +457,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
           onPointerUp={event=>{pointerMoves.current?.discard();if(inputActive&&gamePointerLocked){event.preventDefault();gameButton("mouse_up",event);}else if(inputActive&&event.pointerType!=="touch"&&event.pointerType!=="pen")onPointer("mouse_up",event);}}
           onPointerCancel={()=>releaseRef.current()} onBlur={()=>releaseRef.current()} onContextMenu={event=>{if(inputActive)event.preventDefault();}} onKeyDown={event=>key("key_down",event)} onKeyUp={event=>key("key_up",event)}/>
       </div>
-      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{firstFrameActions.retryPlayback&&<div className="screen-actions" style={{pointerEvents:"auto"}}><button type="button" className="secondary-action" onClick={retryVideoPlayback}>重试播放</button>{firstFrameActions.disconnect&&<button type="button" className="secondary-action" onClick={()=>disconnectAfterReleasingInput(onRelease,onDisconnect)}>断开并返回</button>}</div>}</div>}
+      {!hasVideo&&<div className="screen-empty"><span className="screen-empty-icon"><Icon name="monitor"/></span><strong>{connected?firstFrameTimedOut?"尚未收到电脑画面":"连接已建立，正在等待画面":"远程画面将在这里显示"}</strong><p>{playbackRetryPending?"正在请求播放；等待首帧或超时后可再次手动重试。":playbackRetryError?"播放请求未能启动，请检查连接后重试。":connected&&firstFrameTimedOut?FIRST_FRAME_TIMEOUT_MESSAGE:status}</p>{firstFrameActions.retryPlayback&&<div className="screen-actions" style={{pointerEvents:"auto"}}><button type="button" className="secondary-action" disabled={playbackRetryPending} onClick={retryVideoPlayback}>{playbackRetryPending?"正在请求播放…":"重试播放"}</button>{firstFrameActions.disconnect&&<button type="button" className="secondary-action" onClick={()=>disconnectAfterReleasingInput(onRelease,onDisconnect)}>断开并返回</button>}</div>}</div>}
       {hasVideo&&inputEnabled&&touchMode==="touchpad"&&<span className="touchpad-mode-badge">触控板 · 单指移动 / 双指滚动</span>}
     </div>
     {toolsOpen&&<div className="screen-tools-backdrop" aria-hidden="true" onContextMenu={event=>event.preventDefault()} onClick={()=>{setToolsOpen(false);toolToggle.current?.focus({preventScroll:true});}}/>}
