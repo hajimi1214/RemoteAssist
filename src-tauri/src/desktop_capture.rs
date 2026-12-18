@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -32,12 +32,20 @@ impl FrameRequest {
 }
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS: u32 = 40;
-const MAX_ACQUIRE_TIMEOUT_MS: u32 = 100;
+const MAX_FRAME_WAIT_MS: u32 = 500;
+const MAX_ACQUIRE_SLICE_MS: u32 = 100;
 
 pub fn bounded_acquire_timeout_ms(requested_ms: Option<u32>) -> u32 {
     requested_ms
         .unwrap_or(DEFAULT_ACQUIRE_TIMEOUT_MS)
-        .clamp(1, MAX_ACQUIRE_TIMEOUT_MS)
+        .clamp(1, MAX_FRAME_WAIT_MS)
+}
+
+fn acquire_slice_timeout_ms(remaining: Duration) -> u32 {
+    remaining
+        .as_millis()
+        .min(u128::from(MAX_ACQUIRE_SLICE_MS))
+        .max(1) as u32
 }
 
 impl Capture {
@@ -91,12 +99,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acquire_timeout_tracks_requested_frame_period_with_a_hard_bound() {
+    fn acquire_timeout_tracks_requested_frame_period_with_a_bounded_event_wait() {
         assert_eq!(bounded_acquire_timeout_ms(None), 40);
         assert_eq!(bounded_acquire_timeout_ms(Some(17)), 17);
         assert_eq!(bounded_acquire_timeout_ms(Some(34)), 34);
         assert_eq!(bounded_acquire_timeout_ms(Some(0)), 1);
-        assert_eq!(bounded_acquire_timeout_ms(Some(1_000)), 100);
+        assert_eq!(bounded_acquire_timeout_ms(Some(1_000)), 500);
+    }
+
+    #[test]
+    fn long_event_waits_are_split_into_cancellation_safe_acquire_slices() {
+        assert_eq!(acquire_slice_timeout_ms(Duration::from_millis(500)), 100);
+        assert_eq!(acquire_slice_timeout_ms(Duration::from_millis(80)), 80);
+        assert_eq!(acquire_slice_timeout_ms(Duration::from_micros(500)), 1);
     }
 
     #[test]
@@ -1117,29 +1132,40 @@ impl Desktop {
         }
     }
     fn frame(&mut self, cancelled: &AtomicBool, timeout_ms: u32) -> Result<Vec<u8>, String> {
-        unsafe {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("capture_cancelled".into());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(Vec::new());
+            }
+            let acquire_timeout_ms = acquire_slice_timeout_ms(deadline.duration_since(now));
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
-            if let Err(error) =
-                self.duplication
-                    .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
-            {
-                if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                    return Ok(Vec::new());
+            unsafe {
+                if let Err(error) =
+                    self.duplication
+                        .AcquireNextFrame(acquire_timeout_ms, &mut info, &mut resource)
+                {
+                    if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                        continue;
+                    }
+                    return Err("desktop_capture_interrupted".into());
                 }
-                return Err("desktop_capture_interrupted".into());
+                let result = if cancelled.load(Ordering::Acquire) {
+                    Err("capture_cancelled".into())
+                } else if info.LastPresentTime == 0 && self.dimensions != (0, 0) {
+                    // DXGI can wake only for a cursor update. Avoid a full 4K GPU
+                    // readback/IPC copy when the existing desktop texture is valid.
+                    Ok(self.header(16))
+                } else {
+                    self.copy(resource.ok_or("capture_resource_missing"), &info)
+                };
+                let _ = self.duplication.ReleaseFrame();
+                return result;
             }
-            let result = if cancelled.load(Ordering::Acquire) {
-                Err("capture_cancelled".into())
-            } else if info.LastPresentTime == 0 && self.dimensions != (0, 0) {
-                // DXGI can wake only for a cursor update. Avoid a full 4K GPU
-                // readback/IPC copy when the existing desktop texture is valid.
-                Ok(self.header(16))
-            } else {
-                self.copy(resource.ok_or("capture_resource_missing"), &info)
-            };
-            let _ = self.duplication.ReleaseFrame();
-            result
         }
     }
     unsafe fn copy(

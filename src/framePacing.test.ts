@@ -12,8 +12,8 @@ test("DXGI acquire timeout follows the requested sender frame interval", () => {
 });
 
 test("steady-state capture uses a bounded event wait independent of sender frame pacing", () => {
-  assert.equal(STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, 100);
-  assert.equal(captureAcquireTimeoutMs(60, true), 100);
-  assert.equal(captureAcquireTimeoutMs(15, true), 100);
+  assert.equal(STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, 500);
+  assert.equal(captureAcquireTimeoutMs(60, true), 500);
+  assert.equal(captureAcquireTimeoutMs(15, true), 500);
   assert.equal(captureAcquireTimeoutMs(60), 17);
 });

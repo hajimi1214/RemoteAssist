@@ -1,5 +1,5 @@
 export const MAX_CAPTURE_FPS = 60;
-export const STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS = 100;
+export const STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS = 500;
 
 /** Initial acquisition follows sender pacing; steady capture waits for DXGI events between frames. */
 export function captureAcquireTimeoutMs(fps: number, steadyState = false): number {
