@@ -1,6 +1,7 @@
 import { allowsLanHttp, allowsLocalDevelopmentHttp, developmentBuild } from "./lanTest.ts";
 
 export type MobileAction = { type: "mouse_move" | "mouse_down" | "mouse_up" | "mouse_wheel" | "key_down" | "key_up" | "text_input" | "release_all"; payload?: Record<string, unknown> };
+export type PointerMovementSample = Pick<PointerEvent, "clientX" | "clientY">;
 export type TouchPoint = { id: number; x: number; y: number; clientX: number; clientY: number; at: number };
 export const TOUCH_TAP_SLOP = 14;
 export const TOUCH_TAP_MAX_MS = 850;
@@ -12,6 +13,29 @@ export function normalizeTouchpadSensitivity(value: string | null | undefined): 
 }
 export type RemoteModifier = "Control" | "Alt" | "Shift";
 export type NormalizedPoint = { x: number; y: number };
+
+export function pointerMovementSamples(event: PointerMovementSample & { getCoalescedEvents?: () => PointerMovementSample[] }): PointerMovementSample[] {
+  let coalesced: PointerMovementSample[] = [];
+  try { coalesced = event.getCoalescedEvents?.() ?? []; } catch {}
+  const samples = coalesced.filter(sample => Number.isFinite(sample.clientX) && Number.isFinite(sample.clientY));
+  const latest = samples.at(-1);
+  const current = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+    ? { clientX: event.clientX, clientY: event.clientY }
+    : undefined;
+  if (current && (!latest || latest.clientX !== current.clientX || latest.clientY !== current.clientY)) samples.push(current);
+  return samples.length ? samples : current ? [current] : [];
+}
+
+export function coalescePointerMoveActions(actions: readonly MobileAction[]): MobileAction[] {
+  if (actions.length < 2) return [...actions];
+  if (actions.every(action => action.type === "mouse_move")) return [actions.at(-1)!];
+  if (actions.every(action => action.type === "mouse_wheel")) {
+    const deltaX = actions.reduce((total, action) => total + Number(action.payload?.deltaX ?? 0), 0);
+    const deltaY = actions.reduce((total, action) => total + Number(action.payload?.deltaY ?? 0), 0);
+    if (Number.isFinite(deltaX) && Number.isFinite(deltaY)) return [{ type: "mouse_wheel", payload: { deltaX, deltaY } }];
+  }
+  return [...actions];
+}
 
 /** A gesture never becomes a click after a second finger or a cancellation. */
 export class TouchController {

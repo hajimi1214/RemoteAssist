@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { mapVideoPoint } from "./pointerMapping";
-import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
+import { TouchController, TouchpadController, coalescePointerMoveActions, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
 import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadSensitivity } from "./mobileInput";
 import { androidClient } from "./platform";
 import { readPreference, writePreference } from "./preferenceStore";
@@ -44,7 +44,12 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
         try{video.setPointerCapture(event.pointerId);}catch{gesture.current.cancel();touchpad.cancel();live.current.onRelease();return;}
         if(pad){if(lastPoint.current)touchpad.setPointer(lastPoint.current);send(touchpad.down(point,live.current.drag));}
         else send(gesture.current.down(point,live.current.drag));
-      }else if(kind==="move")send(pad?touchpad.move(point,{width:rect.width,height:rect.height}):gesture.current.move(point));
+      }else if(kind==="move"){
+        if(pad){
+          const actions=pointerMovementSamples(event).flatMap(sample=>touchpad.move({...point,clientX:sample.clientX,clientY:sample.clientY},{width:rect.width,height:rect.height}));
+          send(coalescePointerMoveActions(actions));
+        }else send(gesture.current.move(point));
+      }
       else{send(pad?touchpad.up(point):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
     };
     const down=(event:PointerEvent)=>handle("down",event),move=(event:PointerEvent)=>handle("move",event),up=(event:PointerEvent)=>handle("up",event);
