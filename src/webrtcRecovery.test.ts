@@ -994,16 +994,18 @@ test("controller slows pointer pacing after remote input limiting and restores w
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
-      const move=(x:number)=>({type:"mouse_move" as const,sessionToken:"controller-token",ts:Date.now(),payload:{x,y:0.5}});
-      assert.equal(controller.sendInput(move(0.1)),true);
-      nowMs=1;controller.sendInput(move(0.2));
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
+      await settle();
+      const move=(dx:number)=>({type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx,dy:1}});
+      assert.equal(controller.sendInput(move(1)),true);
+      nowMs=1;controller.sendInput(move(2));
       input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"limited",rejected:1})} as MessageEvent);
-      nowMs=12;fireTimeouts(11);assert.equal(pointer.sent.length,1,"rate-limit feedback delays the queued move to the 60Hz safety pace");
+      nowMs=12;fireTimeouts(11);assert.equal(pointer.sent.length,1,"rate-limit feedback delays the queued relative move to the 60Hz safety pace");
       nowMs=17;fireTimeouts(16);assert.equal(pointer.sent.length,2);
-      nowMs=5_002;controller.sendInput(move(0.3));
-      nowMs=5_003;controller.sendInput(move(0.4));
+      nowMs=5_002;controller.sendInput(move(3));
+      nowMs=5_003;controller.sendInput(move(4));
       nowMs=5_012;fireTimeouts(9);assert.equal(pointer.sent.length,3);
-      nowMs=5_014;fireTimeouts(11);assert.equal(pointer.sent.length,4,"the default 90Hz pointer pace returns after five clean seconds");
+      nowMs=5_016;fireTimeouts(12);assert.equal(pointer.sent.length,4,"the default 80Hz relative pointer pace returns after five clean seconds");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
