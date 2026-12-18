@@ -9,9 +9,10 @@ export function visibleCaptureCursor(x: number, y: number, width: number, height
 }
 
 /** The shader composites a 12×20 pointer over the unmodified desktop texture. */
-export function captureDamage(patches: readonly DamageRect[], before: CaptureCursor, after: CaptureCursor, width: number, height: number): DamageRect[] {
+export function captureDamage(patches: readonly DamageRect[], before: CaptureCursor, after: CaptureCursor, width: number, height: number): readonly DamageRect[] {
   const pointerChanged = before?.x !== after?.x || before?.y !== after?.y;
-  const rects: DamageRect[] = patches.map(({x, y, width, height}) => ({x, y, width, height}));
+  if (!pointerChanged && patches.length <= maxDamageDraws && !hasMergeableDamageRects(patches)) return patches;
+  const rects: DamageRect[] = [...patches];
   if (pointerChanged) for (const point of [before, after]) {
     if (!point) continue;
     // One extra pixel on each side accommodates shader precision at the edge.
@@ -19,6 +20,21 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
     rects.push({x, y, width: Math.min(width, point.x + 13) - x, height: Math.min(height, point.y + 21) - y});
   }
   return reduceDamageDrawCalls(mergeContainedDamageRects(rects), width, height);
+}
+
+function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
+  for (let index = 0; index < rects.length; index++) {
+    for (let candidate = index + 1; candidate < rects.length; candidate++) {
+      const first = rects[index], second = rects[candidate];
+      const x = Math.min(first.x, second.x), y = Math.min(first.y, second.y);
+      const right = Math.max(first.x + first.width, second.x + second.width);
+      const bottom = Math.max(first.y + first.height, second.y + second.height);
+      const touches = first.x <= second.x + second.width && second.x <= first.x + first.width &&
+        first.y <= second.y + second.height && second.y <= first.y + first.height;
+      if (touches && (right - x) * (bottom - y) <= first.width * first.height + second.width * second.height) return true;
+    }
+  }
+  return false;
 }
 
 function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: number): DamageRect[] {

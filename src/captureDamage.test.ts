@@ -20,6 +20,18 @@ test("damage covers the original patches even if a stationary cursor overlaps, a
   assert.deepEqual(damageScissor(patch, 200), [5, 160, 22, 30]);
 });
 
+test("unchanged cursor returns the original patch array within the draw budget", () => {
+  const patches = Array.from({ length: 16 }, (_value, index) => ({
+    x: index * 4,
+    y: 4,
+    width: 1,
+    height: 1,
+  }));
+  const before = {x: 12, y: 12};
+
+  assert.strictEqual(captureDamage(patches, before, {...before}, 100, 100), patches);
+});
+
 test("damage avoids a second draw when a changed cursor is already inside a dirty patch", () => {
   const patch = {x: 5, y: 10, width: 22, height: 30};
   assert.deepEqual(captureDamage([patch], {x: 10, y: 10}, {x: 10, y: 11}, 100, 200), [
