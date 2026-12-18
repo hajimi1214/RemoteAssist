@@ -3,7 +3,7 @@ import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRoute, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer } from "./transportTiming.ts";
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
@@ -762,7 +762,7 @@ export class ControllerPeer extends SessionPeer {
   private heartbeat?:HeartbeatTracker;
   private readonly pointer=new LatestPointer<RemoteInputEvent>((event)=>this.deliverInput(event));
   private readonly relativePointer=new LatestPointer<RemoteInputEvent>(
-    event=>this.deliverInput(event), POINTER_INTERVAL_MS, undefined, undefined, undefined,
+    event=>this.deliverInput(event), RELATIVE_POINTER_INTERVAL_MS, undefined, undefined, undefined,
     (older, newer)=>({...newer,payload:{
       dx:clampGameDelta(Number(older.payload?.dx)+Number(newer.payload?.dx)),
       dy:clampGameDelta(Number(older.payload?.dy)+Number(newer.payload?.dy)),

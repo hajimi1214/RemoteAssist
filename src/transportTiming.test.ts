@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 
 test("late pong is correlated with its probe after a newer ping", () => {
   const heartbeats = new HeartbeatTracker(0);
@@ -111,5 +111,21 @@ test("coalesced relative motion accumulates rather than retaining only the last 
   assert.deepEqual(sent,[{dx:2,dy:-1}]);
   now=10;callback?.();
   assert.deepEqual(sent,[{dx:2,dy:-1},{dx:7,dy:-5}]);
+  queue.close();
+});
+
+test("relative game motion is paced at 60Hz while staying below the input event gate",()=>{
+  assert.equal(RELATIVE_POINTER_INTERVAL_MS,1000/60);
+  assert.ok(1000/RELATIVE_POINTER_INTERVAL_MS<=60);
+  let now=0,callback:(()=>void)|undefined;
+  const sent:{dx:number;dy:number}[]=[];
+  const queue=new LatestPointer<{dx:number;dy:number}>(value=>{sent.push(value);return true;},RELATIVE_POINTER_INTERVAL_MS,()=>now,
+    fn=>{callback=fn;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{callback=undefined;},
+    (older,newer)=>({dx:older.dx+newer.dx,dy:older.dy+newer.dy}),45);
+  queue.push({dx:1,dy:2});
+  now=8;queue.push({dx:2,dy:3});
+  assert.deepEqual(sent,[{dx:1,dy:2}]);
+  now=1000/60;callback?.();
+  assert.deepEqual(sent,[{dx:1,dy:2},{dx:2,dy:3}]);
   queue.close();
 });
