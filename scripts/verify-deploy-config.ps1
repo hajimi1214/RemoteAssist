@@ -13,6 +13,7 @@ if ($projectNameSpecified -and ([string]::IsNullOrWhiteSpace($ProjectName) -or $
 }
 . (Join-Path $PSScriptRoot "postgres-maintenance.ps1")
 . (Join-Path $PSScriptRoot "self-hosted-health.ps1")
+. (Join-Path $PSScriptRoot "env-file-acl.ps1")
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   $EnvFile = Join-Path $root "deploy\.env"
@@ -38,14 +39,7 @@ if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
     if ($null -ne $currentUserSid) {
       $envFileSecurity = Get-Acl -LiteralPath $EnvFile -ErrorAction Stop
       $envFileRules = @($envFileSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-      $envFileAclIsPrivate = $envFileSecurity.AreAccessRulesProtected -and
-        $envFileSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ceq $currentUserSid.Value -and
-        $envFileRules.Count -eq 1 -and
-        $envFileRules[0].IdentityReference.Value -ceq $currentUserSid.Value -and
-        !$envFileRules[0].IsInherited -and
-        $envFileRules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-        (($envFileRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Read) -eq [System.Security.AccessControl.FileSystemRights]::Read) -and
-        (($envFileRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write) -eq [System.Security.AccessControl.FileSystemRights]::Write)
+      $envFileAclIsPrivate = Test-PrivateEnvFileAcl -AreAccessRulesProtected $envFileSecurity.AreAccessRulesProtected -OwnerSid $envFileSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -CurrentUserSid $currentUserSid.Value -AccessRules $envFileRules
     }
   } catch {
     $envFileAclIsPrivate = $false

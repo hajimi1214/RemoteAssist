@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+. (Join-Path $PSScriptRoot "env-file-acl.ps1")
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $fixtureRoot = Join-Path $env:TEMP ("remoteassist-deploy-config-test-" + [Guid]::NewGuid().ToString("N"))
 $envFile = Join-Path $fixtureRoot ".env"
@@ -104,6 +105,28 @@ $selectedModes = @(
 $localScope = if ($selectedModes.Count -eq 0) { "full synthetic suite" } else { "synthetic subset: $($selectedModes -join ",")" }
 $localPlatform = if ($isWindowsPlatform) { "Windows" } else { "non-Windows" }
 Write-Host "DIAGNOSTIC workflow-expectation: runner=$workflowRunner shell=$workflowShell command=test-deploy-config.ps1; local-validation: platform=$localPlatform scope=$localScope"
+if ($isWindowsPlatform) {
+  $testSid = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-21-111-222-333-1001")
+  $otherSid = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-21-111-222-333-1002")
+  $allow = [System.Security.AccessControl.AccessControlType]::Allow
+  $readRule = [System.Security.AccessControl.FileSystemAccessRule]::new($testSid, [System.Security.AccessControl.FileSystemRights]::Read, $allow)
+  $writeRule = [System.Security.AccessControl.FileSystemAccessRule]::new($testSid, [System.Security.AccessControl.FileSystemRights]::Write, $allow)
+  $otherRule = [System.Security.AccessControl.FileSystemAccessRule]::new($otherSid, [System.Security.AccessControl.FileSystemRights]::Read, $allow)
+  $denyRule = [System.Security.AccessControl.FileSystemAccessRule]::new($testSid, [System.Security.AccessControl.FileSystemRights]::Write, [System.Security.AccessControl.AccessControlType]::Deny)
+  if (!(Test-PrivateEnvFileAcl -AreAccessRulesProtected $true -OwnerSid $testSid.Value -CurrentUserSid $testSid.Value -AccessRules @($readRule, $writeRule))) {
+    throw "Split same-user read/write env-file ACL rules were rejected."
+  }
+  if (Test-PrivateEnvFileAcl -AreAccessRulesProtected $true -OwnerSid $testSid.Value -CurrentUserSid $testSid.Value -AccessRules @($readRule, $writeRule, $otherRule)) {
+    throw "Env-file ACL accepted an additional principal."
+  }
+  if (Test-PrivateEnvFileAcl -AreAccessRulesProtected $true -OwnerSid $testSid.Value -CurrentUserSid $testSid.Value -AccessRules @($readRule, $denyRule)) {
+    throw "Env-file ACL accepted a deny rule."
+  }
+  if (Test-PrivateEnvFileAcl -AreAccessRulesProtected $false -OwnerSid $testSid.Value -CurrentUserSid $testSid.Value -AccessRules @($readRule, $writeRule)) {
+    throw "Env-file ACL accepted inherited access rules."
+  }
+  Write-Host "PASS split same-user ACL rights remain private; other principals, Deny, and inheritance remain rejected"
+}
 
 function Set-TestProtectedEnvFileAcl([string]$Path) {
   if (!$isWindowsPlatform) { return }
