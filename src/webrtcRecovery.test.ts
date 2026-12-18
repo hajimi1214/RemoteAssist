@@ -950,6 +950,34 @@ test("controller raises receive buffer after sustained WebRTC freeze-counter del
   });
 });
 
+test("controller omits preferred jitter-buffer telemetry when the WebView rejects the hint",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>0});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    pc.stats.set("inbound-video",{id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,packetsReceived:0,packetsLost:0,jitter:0,freezeCount:0});
+    const samples:VideoTelemetry[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)samples.push(sample);}}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-unsupported-buffer-hint"));
+      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      fireTimeouts(2_000);await settle();
+      assert.ok(samples.length>0,"connected receive stats are still available");
+      assert.equal(samples.at(-1)?.jitterBufferTargetMs,undefined,"unsupported receiver hints remain unavailable rather than implying the preferred target took effect");
+      const rejectedReceiver=Object.defineProperty({},"jitterBufferTarget",{configurable:true,get:()=>0,set:()=>{throw new Error("unsupported_hint");}}) as RTCRtpReceiver;
+      pc.ontrack?.({track:{kind:"video"},receiver:rejectedReceiver,streams:[]} as unknown as RTCTrackEvent);
+      fireTimeouts(2_000);await settle();
+      assert.equal(samples.at(-1)?.jitterBufferTargetMs,undefined,"a rejected receiver hint remains unavailable");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("automatic receive pressure requests economy then restores auto while manual quality is preserved",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

@@ -795,11 +795,11 @@ export class ControllerPeer extends SessionPeer {
     return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode,automatic}});
   }
 
-  private updateReceiveBuffer(game: boolean) {
+  private updateReceiveBuffer(game: boolean):number|undefined {
     const receiver=this.videoReceiver;
     if(!receiver || !("jitterBufferTarget" in receiver)) return;
     const target=this.receiveBufferPolicy.target(game);
-    try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target; } catch {/* Older WebViews may reject it. */}
+    try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target;return target; } catch {return undefined;}
   }
 
   protected async processSignal(msg:SignalMessage){
@@ -996,8 +996,7 @@ export class ControllerPeer extends SessionPeer {
           const telemetry=this.statsSampler.sample(stats,"receive");
           telemetry.captureTiming=this.latestCaptureTiming;
           this.receiveBufferPolicy.observe(telemetry);
-          telemetry.jitterBufferTargetMs=this.receiveBufferPolicy.target(this.confirmedGameVideo);
-          this.updateReceiveBuffer(this.confirmedGameVideo);
+          telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
           if(this.desiredQuality==="auto"&&this.qualitySupported){
             const automaticMode=this.receiveQualityPolicy.observe(telemetry);
             if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
