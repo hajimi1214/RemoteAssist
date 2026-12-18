@@ -2,6 +2,7 @@ param([switch]$ConfiguredOnly)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+. (Join-Path $PSScriptRoot "env-file-acl.ps1")
 
 $sourceScript = Join-Path $PSScriptRoot "new-self-hosted-env.ps1"
 $sourceTemplate = Join-Path (Split-Path -Parent $PSScriptRoot) "deploy\.env.example"
@@ -193,12 +194,7 @@ try {
     $outputSecurity = Get-Acl -LiteralPath $aclOutputPath
     $outputRules = @($outputSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     Assert-EnvFixture ($outputSecurity.AreAccessRulesProtected) "The generated Windows env ACL still inherits permissions from its parent directory."
-    Assert-EnvFixture ($outputRules.Count -eq 1 -and
-      $outputRules[0].IdentityReference.Value -ceq $userSid.Value -and
-      !$outputRules[0].IsInherited -and
-      $outputRules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-      (($outputRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadData) -eq [System.Security.AccessControl.FileSystemRights]::ReadData) -and
-      (($outputRules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::WriteData) -eq [System.Security.AccessControl.FileSystemRights]::WriteData)) "The generated Windows env ACL does not grant only the current user the required read/write access."
+    Assert-EnvFixture (Test-PrivateEnvFileAcl -AreAccessRulesProtected $outputSecurity.AreAccessRulesProtected -OwnerSid $outputSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -CurrentUserSid $userSid.Value -AccessRules $outputRules) "The generated Windows env ACL does not grant only the current user the required read/write access."
     $aclGeneratedValues = Read-EnvValues $aclOutputPath
     foreach ($secretName in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")) {
       $secretValue = Get-UniqueEnvValue $aclGeneratedValues $secretName
