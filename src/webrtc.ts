@@ -3,7 +3,7 @@ import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRoute, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer } from "./transportTiming.ts";
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerRateLimitBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
@@ -773,6 +773,7 @@ export class ControllerPeer extends SessionPeer {
   private pingTimer?:number;
   private telemetryTimer?:number;
   private heartbeat?:HeartbeatTracker;
+  private readonly pointerRateLimitBackoff=new PointerRateLimitBackoff();
   private readonly pointer=new LatestPointer<RemoteInputEvent>((event)=>this.deliverInput(event));
   private readonly relativePointer=new LatestPointer<RemoteInputEvent>(
     event=>this.deliverInput(event), RELATIVE_POINTER_INTERVAL_MS, undefined, undefined, undefined,
@@ -839,6 +840,7 @@ export class ControllerPeer extends SessionPeer {
             this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:parsed.automatic===true&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
+            if(parsed.reason==="limited"){this.pointerRateLimitBackoff.noteLimited(performance.now());this.applyPointerPacing();}
             if((parsed.reason==="limited"||parsed.reason==="rejected")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number});
             return;
           }
@@ -913,6 +915,7 @@ export class ControllerPeer extends SessionPeer {
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
+    if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
     if(event.type==="mouse_relative"){
       if(this.pointerChannel?.readyState!=="open"||!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
       this.pointer.discard();this.relativePointer.push(event);return true;
@@ -923,6 +926,11 @@ export class ControllerPeer extends SessionPeer {
     if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.relativePointer.discard();
     if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.pointer.discard();
     return this.deliverInput(event);
+  }
+  private applyPointerPacing(){
+    const now=performance.now();
+    this.pointer.setIntervalMs(this.pointerRateLimitBackoff.interval(POINTER_INTERVAL_MS,now));
+    this.relativePointer.setIntervalMs(this.pointerRateLimitBackoff.interval(RELATIVE_POINTER_INTERVAL_MS,now));
   }
   private watchPointerBuffer(channel:RTCDataChannel){
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
@@ -942,6 +950,7 @@ export class ControllerPeer extends SessionPeer {
     }
   }
   override close(){
+    this.pointerRateLimitBackoff.reset();
     this.pointer.close();
     this.relativePointer.close();
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
@@ -949,8 +958,10 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.pointerRateLimitBackoff.reset();
     this.pointer.discard();
     this.relativePointer.discard();
+    this.applyPointerPacing();
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
     this.pingTimer=undefined;
     this.heartbeat=undefined;

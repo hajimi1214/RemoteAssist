@@ -981,6 +981,36 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
   });
 });
 
+test("controller slows pointer pacing after remote input limiting and restores when stable",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-input-rate-limit"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      const move=(x:number)=>({type:"mouse_move" as const,sessionToken:"controller-token",ts:Date.now(),payload:{x,y:0.5}});
+      assert.equal(controller.sendInput(move(0.1)),true);
+      nowMs=1;controller.sendInput(move(0.2));
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"limited",rejected:1})} as MessageEvent);
+      nowMs=12;fireTimeouts(11);assert.equal(pointer.sent.length,1,"rate-limit feedback delays the queued move to the 60Hz safety pace");
+      nowMs=17;fireTimeouts(16);assert.equal(pointer.sent.length,2);
+      nowMs=5_002;controller.sendInput(move(0.3));
+      nowMs=5_003;controller.sendInput(move(0.4));
+      nowMs=5_012;fireTimeouts(9);assert.equal(pointer.sent.length,3);
+      nowMs=5_014;fireTimeouts(11);assert.equal(pointer.sent.length,4,"the default 90Hz pointer pace returns after five clean seconds");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller omits preferred jitter-buffer telemetry when the WebView rejects the hint",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerRateLimitBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 
 test("late pong is correlated with its probe after a newer ping", () => {
   const heartbeats = new HeartbeatTracker(0);
@@ -127,5 +127,32 @@ test("relative game motion is paced at 80Hz while staying below the input event 
   assert.deepEqual(sent,[{dx:1,dy:2}]);
   now=1000/80;callback?.();
   assert.deepEqual(sent,[{dx:1,dy:2},{dx:2,dy:3}]);
+  queue.close();
+});
+
+test("pointer-rate backoff lasts five clean seconds and extends on repeated limits",()=>{
+  const pacing=new PointerRateLimitBackoff();
+  const base=RELATIVE_POINTER_INTERVAL_MS;
+  assert.equal(pacing.interval(base,0),base);
+  pacing.noteLimited(0);
+  assert.equal(pacing.interval(base,1),RATE_LIMITED_POINTER_INTERVAL_MS);
+  pacing.noteLimited(4_000);
+  assert.equal(pacing.interval(base,POINTER_RATE_LIMIT_RECOVERY_MS+3_999),RATE_LIMITED_POINTER_INTERVAL_MS);
+  assert.equal(pacing.interval(base,POINTER_RATE_LIMIT_RECOVERY_MS+4_000),base);
+  pacing.noteLimited(Number.NaN);
+  assert.equal(pacing.interval(base,POINTER_RATE_LIMIT_RECOVERY_MS+4_001),base);
+  pacing.reset();
+  assert.equal(pacing.interval(base,5_000),base);
+});
+
+test("changing pointer pacing recalculates a pending timer without early sends",()=>{
+  let now=0,callback:(()=>void)|undefined;
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{sent.push(value);return true;},20,()=>now,fn=>{callback=fn;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{callback=undefined;});
+  queue.push(1);now=5;queue.push(2);
+  queue.setIntervalMs(30);now=15;callback?.();
+  assert.deepEqual(sent,[1]);
+  queue.setIntervalMs(10);now=20;callback?.();
+  assert.deepEqual(sent,[1,2]);
   queue.close();
 });

@@ -4,6 +4,25 @@ export const NEGOTIATION_TIMEOUT_MS = 25_000;
 export const POINTER_MAX_AGE_MS = 150;
 export const POINTER_INTERVAL_MS = 1000 / 90;
 export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 80;
+export const RATE_LIMITED_POINTER_INTERVAL_MS = 1000 / 60;
+export const POINTER_RATE_LIMIT_RECOVERY_MS = 5_000;
+
+export class PointerRateLimitBackoff {
+  private limitedUntil = -Infinity;
+
+  noteLimited(now: number): void {
+    if (!Number.isFinite(now) || now < 0) return;
+    this.limitedUntil = Math.max(this.limitedUntil, now + POINTER_RATE_LIMIT_RECOVERY_MS);
+  }
+
+  interval(defaultIntervalMs: number, now: number): number {
+    return Number.isFinite(now) && now < this.limitedUntil
+      ? Math.max(defaultIntervalMs, RATE_LIMITED_POINTER_INTERVAL_MS)
+      : defaultIntervalMs;
+  }
+
+  reset(): void { this.limitedUntil = -Infinity; }
+}
 
 // Monotonic time and individually correlated probes support RTTs longer than
 // one probe interval; a late pong must not be compared with the newest ping.
@@ -45,7 +64,7 @@ export class LatestPointer<T> {
   private scheduled?: ReturnType<typeof setTimeout>;
   private closed = false;
   private readonly send: (value: T) => boolean | void;
-  private readonly intervalMs: number;
+  private intervalMs: number;
   private readonly now: () => number;
   private readonly schedule: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   private readonly cancel: (id: ReturnType<typeof setTimeout>) => void;
@@ -60,6 +79,16 @@ export class LatestPointer<T> {
     merge?: (older: T, newer: T) => T,
     maxAgeMs = POINTER_MAX_AGE_MS
   ) { this.send=send;this.intervalMs=intervalMs;this.now=now;this.schedule=schedule;this.cancel=cancel;this.merge=merge;this.maxAgeMs=maxAgeMs; }
+
+  setIntervalMs(intervalMs: number): void {
+    if (this.closed || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs === this.intervalMs) return;
+    this.intervalMs = intervalMs;
+    if (this.scheduled != null) {
+      this.cancel(this.scheduled);
+      this.scheduled = undefined;
+      this.flush();
+    }
+  }
 
   push(value: T): void {
     if (this.closed) return;
