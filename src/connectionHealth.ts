@@ -7,7 +7,12 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   // calling ordinary receive-side jitter a host send-queue problem, or vice versa.
   if(receive&&(sample.packetLossPercent??0)>=3)return{severity:"warning",title:"网络存在丢包",detail:"尝试有线网络或更稳定的 Wi‑Fi；画质会继续自动调整。"};
   if(!receive&&(sample.remotePacketLossPercent??0)>=5)return{severity:"warning",title:"远端反馈存在丢包",detail:"对端报告视频包丢失，发送端正在结合丢包与可用带宽调整画质；网络可能在共享链路中拥塞。"};
-  if(receive&&Number.isSafeInteger(sample.freezeDelta)&&sample.freezeDelta!>0)return{severity:"warning",title:"近期画面出现冻结",detail:"接收端已提高缓冲余量；观察后续画面是否恢复。若持续发生，可检查网络抖动、丢包和接收设备负载。"};
+  if(receive&&Number.isSafeInteger(sample.freezeDelta)&&sample.freezeDelta!>0){
+    const target=typeof sample.jitterBufferTargetMs==="number"&&Number.isFinite(sample.jitterBufferTargetMs)&&sample.jitterBufferTargetMs>=0?sample.jitterBufferTargetMs:undefined;
+    return{severity:"warning",title:"近期画面出现冻结",detail:target===undefined
+      ?"浏览器未报告可用的接收缓冲提示，自动缓冲可能未生效；观察画面是否恢复。若持续发生，可检查网络抖动、丢包和接收设备负载。"
+      :`已向浏览器请求 ${target} ms 的接收缓冲提示；实际缓冲由浏览器决定。观察画面是否恢复，若持续发生可检查网络抖动、丢包和接收设备负载。`};
+  }
   if((!receive&&(sample.sendQueueMs??0)>50)||(receive&&(sample.jitterBufferMs??0)>120))return{severity:"warning",title:receive?"接收缓冲较高":"发送排队较高",detail:receive?"可能存在网络抖动或接收端处理压力；先观察缓冲与实际画面是否同时改善。":"发送端数据正在排队，可能增加画面延迟；先减少其他下载，再观察排队是否下降。"};
   if((!receive&&(sample.qualityLimitation==="cpu"||(sample.encodeMs??0)>50))||(receive&&(sample.decodeMs??0)>50))return{severity:"warning",title:receive?"接收端解码压力较高":"电脑端编码压力较高",detail:receive?"当前接收设备处理视频较慢；可先尝试流畅模式或关闭占用 GPU 的应用。":"电脑端编码处理较慢；可先尝试流畅模式或关闭占用 GPU/CPU 的应用。"};
   if((sample.rttMs??0)>250)return{severity:"warning",title:"网络往返较慢",detail:"长距离链路或中继可能增加延迟；此数值不是端到端操作延迟。"};

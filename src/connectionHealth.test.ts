@@ -20,6 +20,10 @@ test("health hints use only pressure counters for the local media direction",()=
 });
 test("recent receive freezes surface a recovery hint without mislabeling sender telemetry",()=>{
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1}).title,"近期画面出现冻结");
+  assert.match(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1}).detail,/可能未生效/);
+  const supported=connectionHealth({direction:"receive",route:"P2P",freezeDelta:1,jitterBufferTargetMs:30});
+  assert.match(supported.detail,/请求 30 ms/);assert.match(supported.detail,/由浏览器决定/);
+  assert.match(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1,jitterBufferTargetMs:Infinity}).detail,/可能未生效/);
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:0}).severity,"pending");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
