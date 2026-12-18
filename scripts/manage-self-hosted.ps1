@@ -472,9 +472,13 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         }
       } else {
         Write-Host "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
-        $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; any other input returns to the menu"
+        $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now, R to return and explicitly retry Start, or anything else to return"
         if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
           Invoke-ManageAction "Diagnose"
+          $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns"
+          if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
+            Invoke-ManageAction "Start"
+          }
         }
       }
     } elseif ($SelectedAction -ceq "StartSelected") {

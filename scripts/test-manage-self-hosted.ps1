@@ -594,7 +594,7 @@ try {
   }
 
   if ($StartFailureOnly) {
-    $failedStart = Invoke-ManageFixture -Responses @("3", "", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -EmitSafeDiagnosticOutput
+    $failedStart = Invoke-ManageFixture -Responses @("3", "", "D", "", "N", "0") -Action "Menu" -FailScriptName "start-self-hosted" -EmitSafeDiagnosticOutput
     Assert-ManageFixture ($null -eq $failedStart.Failure) "A failed menu startup should allow read-only diagnosis and return to the menu: $($failedStart.Failure.Exception.Message)"
     Assert-ManageFixture (($failedStart.Calls.script -join ",") -ceq "start-self-hosted,status-self-hosted,logs-self-hosted") "A failed startup did not make one start attempt followed by exactly one read-only Diagnose. Calls=$($failedStart.Calls.script -join ',')"
     Assert-ManageFixture ($failedStart.RemainingResponses -eq 0) "The failed startup flow did not consume the health URLs, diagnosis choice, and menu exit."
@@ -602,11 +602,17 @@ try {
     $startupGuidance = "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
     Assert-ManageFixture ($failedStartText.Contains($startupGuidance)) "The failed startup did not show the fixed safe partial-startup guidance."
     Assert-ManageFixture ([regex]::Matches($failedStartText, [regex]::Escape($startupGuidance)).Count -eq 1) "The startup recovery guidance was not shown exactly once."
-    Assert-ManageFixture ($failedStart.Prompts -ccontains "Enter D to run read-only Diagnose now; any other input returns to the menu") "The failed startup did not offer the opt-in read-only Diagnose choice."
+    Assert-ManageFixture ($failedStart.Prompts -ccontains "Enter D to run read-only Diagnose now, R to return and explicitly retry Start, or anything else to return") "The failed startup did not offer the opt-in read-only Diagnose and retry choices."
     Assert-ManageFixture (!$failedStartText.Contains($secretMarker) -and !$failedStartText.Contains("Synthetic delegated failure")) "The failed startup exposed the delegated error or synthetic secret marker."
     Assert-ManageFixture ($failedStartText.Contains("Safe fixture result from status-self-hosted.") -and $failedStartText.Contains("Safe fixture result from logs-self-hosted.")) "Read-only Diagnose did not return its safe Status and Logs results after startup failure."
     Assert-ManageFixture ($failedStartText.Contains("Diagnosis collection: COMPLETE.") -and $failedStartText.Contains("explicitly choose Start or Start selected services to retry")) "The startup failure flow did not close with a clear diagnosis result and manual recovery path."
     Assert-ManageFixture ([regex]::Matches($failedStartText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "The diagnosed startup failure did not return to the menu."
+    $retriedStart = Invoke-ManageFixture -Responses @("3", "", "D", "", "R", "", "0") -Action "Menu" -FailOnceScripts @{ "start-self-hosted" = "Synthetic transient startup failure: $secretMarker" } -EmitSafeDiagnosticOutput
+    Assert-ManageFixture ($null -eq $retriedStart.Failure) "The explicitly retried full startup did not return cleanly."
+    Assert-ManageFixture (($retriedStart.Calls.script -join ",") -ceq "start-self-hosted,status-self-hosted,logs-self-hosted,start-self-hosted") "Full startup recovery did not diagnose before the explicit retry: $($retriedStart.Calls.script -join ',')."
+    Assert-ManageFixture ($retriedStart.Prompts -ccontains "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns") "Full startup recovery did not offer a user-selected retry."
+    $retriedStartText = [string]::Join("`n", [string[]]@($retriedStart.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture (!$retriedStartText.Contains($secretMarker) -and $retriedStartText.Contains("Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health.")) "Full startup retry exposed a synthetic secret or skipped safe diagnosis feedback."
     Write-Host "PASS failed startup offers opt-in read-only Diagnose, hides raw errors, and returns to the menu"
 
     $declinedStartDiagnosis = Invoke-ManageFixture -Responses @("3", "", "N", "0") -Action "Menu" -FailScriptName "start-self-hosted"
@@ -614,7 +620,7 @@ try {
     Assert-ManageFixture ($declinedStartDiagnosis.Calls.Count -eq 1 -and $declinedStartDiagnosis.Calls[0].script -ceq "start-self-hosted") "Declining startup diagnosis invoked an extra command or retried Start. Calls=$($declinedStartDiagnosis.Calls.script -join ',')"
     Assert-ManageFixture ($declinedStartDiagnosis.RemainingResponses -eq 0) "Declining startup diagnosis did not return to the menu for the explicit exit selection."
     $declinedStartDiagnosisText = [string]::Join("`n", [string[]]@($declinedStartDiagnosis.Output | ForEach-Object { [string]$_ }))
-    Assert-ManageFixture ($declinedStartDiagnosisText.Contains($startupGuidance) -and $declinedStartDiagnosis.Prompts -ccontains "Enter D to run read-only Diagnose now; any other input returns to the menu") "Declining startup diagnosis did not retain the fixed guidance and prompt."
+    Assert-ManageFixture ($declinedStartDiagnosisText.Contains($startupGuidance) -and $declinedStartDiagnosis.Prompts -ccontains "Enter D to run read-only Diagnose now, R to return and explicitly retry Start, or anything else to return") "Declining startup diagnosis did not retain the fixed guidance and prompt."
     Assert-ManageFixture (!$declinedStartDiagnosisText.Contains($secretMarker) -and !$declinedStartDiagnosisText.Contains("Synthetic delegated failure")) "Declining startup diagnosis exposed a raw delegated error."
     Assert-ManageFixture ([regex]::Matches($declinedStartDiagnosisText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "Declining startup diagnosis did not return directly to the menu."
     Write-Host "PASS declining startup diagnosis makes no further deployment call"
