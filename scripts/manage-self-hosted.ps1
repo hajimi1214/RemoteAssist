@@ -385,6 +385,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
     "UpgradeRoles" {
       Write-Host "This existing-volume role upgrade changes PostgreSQL roles/grants and applies migrations; it may stop signaling and interrupt active sessions."
       Write-Host "Create a fresh backup first with menu option 10. The role-upgrade script verifies the archive before Docker or database changes."
+      Write-Host "After confirmation it reconciles roles/grants, runs the database migrator, and leaves signaling stopped until a separate Start."
       $backupArchive = Read-ManageInput "Verified custom-format backup archive path (blank cancels)"
       if ([string]::IsNullOrWhiteSpace($backupArchive)) {
         Write-Host "PostgreSQL role upgrade cancelled; no command was run."
@@ -430,7 +431,11 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         $recoveryChoice = Read-ManageInput "Enter U to begin backup-verified role upgrade, D for read-only Diagnose, or anything else to return"
         if ([string]::Equals($recoveryChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
           try { Invoke-ManageAction "UpgradeRoles" } catch {
-            Write-Host "Role upgrade did not report success. No automatic signaling restart was attempted; inspect the backup and PostgreSQL state before retrying."
+            Write-Host "Role upgrade did not report success. No automatic signaling restart or retry was attempted."
+            $upgradeRecoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; after correcting the cause, return and explicitly Start again"
+            if ([string]::Equals($upgradeRecoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+              Invoke-ManageAction "Diagnose"
+            }
           }
         } elseif ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
           Invoke-ManageAction "Diagnose"

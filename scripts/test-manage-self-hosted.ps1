@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "") {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "", [string]$FailSecondScriptName = "") {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   $prompts = [System.Collections.Generic.List[string]]::new()
@@ -44,6 +44,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     $record = [ordered]@{ script = $ScriptName; arguments = $Arguments }
     $line = ConvertTo-Json -InputObject $record -Compress -Depth 5
     [System.IO.File]::AppendAllText($env:REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+    if ($ScriptName -ceq $FailSecondScriptName) { throw "Synthetic delegated failure: $secretMarker" }
     if ($ScriptName -ceq $FailScriptName) {
       if (![string]::IsNullOrWhiteSpace($FailureMessage)) { throw $FailureMessage }
       Write-Output $secretMarker
@@ -520,6 +521,13 @@ try {
     $declined = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "NOT-ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
     Assert-ManageFixture ($null -eq $declined.Failure -and ($declined.Calls.script -join ",") -ceq "start-self-hosted") "A non-matching confirmation did not cancel the role upgrade."
     Assert-ManageFixture ($declined.RemainingResponses -eq 0) "Confirmation cancellation did not return cleanly to the menu."
+    $failedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage -FailSecondScriptName "upgrade-postgres-roles"
+    Assert-ManageFixture ($null -eq $failedUpgrade.Failure) "A failed role upgrade did not offer read-only diagnosis and return to the menu."
+    Assert-ManageFixture (($failedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not proceed only to explicitly requested read-only diagnosis."
+    Assert-ManageFixture ($failedUpgrade.RemainingResponses -eq 0) "Failed-upgrade diagnosis left an unhandled prompt."
+    $failedUpgradeText = [string]::Join("`n", [string[]]@($failedUpgrade.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedUpgradeText.Contains("Role upgrade did not report success") -and $failedUpgradeText.Contains("Diagnosis collection: COMPLETE")) "Failed-upgrade recovery did not report the failed action and the completed diagnosis."
+    Assert-ManageFixture (!$failedUpgradeText.Contains($secretMarker) -and !$failedUpgradeText.Contains("Synthetic delegated failure")) "Failed-upgrade recovery exposed raw delegated output."
     Write-Host "PASS missing-role startup recovery requires a supplied backup and explicit confirmation; restart remains manual"
     return
   }
@@ -609,6 +617,15 @@ try {
   $roleUpgradeRecoveryText = [string]::Join("`n", [string[]]@($roleUpgradeRecovery.Output | ForEach-Object { [string]$_ }))
   Assert-ManageFixture (!$roleUpgradeRecoveryText.Contains($secretMarker) -and !$roleUpgradeRecoveryText.Contains("Synthetic delegated failure")) "Missing-role recovery exposed delegated details."
   Write-Host "PASS missing-role startup offers a backup-verified role upgrade and leaves Start as a manual retry"
+
+  $failedRoleUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $roleUpgradeArchive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage -FailSecondScriptName "upgrade-postgres-roles"
+  Assert-ManageFixture ($null -eq $failedRoleUpgrade.Failure) "A failed role upgrade did not allow read-only diagnosis and return to the menu."
+  Assert-ManageFixture (($failedRoleUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not stop at the explicit read-only diagnosis path."
+  $failedRoleUpgradeText = [string]::Join("`n", [string[]]@($failedRoleUpgrade.Output | ForEach-Object { [string]$_ }))
+  Assert-ManageFixture ($failedRoleUpgradeText.Contains("Role upgrade did not report success") -and $failedRoleUpgradeText.Contains("Diagnosis collection: COMPLETE")) "A failed role upgrade did not show actionable status/log recovery feedback."
+  Assert-ManageFixture (!$failedRoleUpgradeText.Contains($secretMarker) -and !$failedRoleUpgradeText.Contains("Synthetic delegated failure")) "A failed role-upgrade diagnostic exposed delegated error details."
+  Assert-ManageFixture ($failedRoleUpgrade.RemainingResponses -eq 0) "A failed role-upgrade diagnosis left an unhandled prompt."
+  Write-Host "PASS failed role upgrade offers read-only Diagnose, hides raw errors, and does not restart automatically"
 
   $menu = Invoke-ManageFixture @("2", "3", "", "4", "", "5", "0")
   Assert-ManageFixture ($null -eq $menu.Failure) "The operational menu dispatch failed unexpectedly: $($menu.Failure.Exception.Message)"
