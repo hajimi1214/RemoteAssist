@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn partially_adjoining_regions_stay_separate_when_a_box_would_copy_extra_pixels() {
+    fn partially_adjoining_regions_merge_at_the_four_pixel_wire_cost_threshold() {
         let input = [
             RECT {
                 left: 1,
@@ -371,6 +371,36 @@ mod tests {
                 top: 2,
                 right: 5,
                 bottom: 4,
+            },
+            RECT {
+                left: 90,
+                top: 90,
+                right: 92,
+                bottom: 92,
+            },
+        ];
+        let regions = changed_regions(&input, &[], 100, 100).unwrap();
+        assert_eq!(regions.len(), 2);
+        assert!(regions
+            .iter()
+            .any(|rect| rect.left == 1 && rect.top == 1 && rect.right == 5 && rect.bottom == 4));
+        assert_regions_cover_and_do_not_overlap(&input, &regions, 100, 100);
+    }
+
+    #[test]
+    fn adjoining_regions_stay_separate_when_extra_area_exceeds_saved_header() {
+        let input = [
+            RECT {
+                left: 1,
+                top: 1,
+                right: 3,
+                bottom: 3,
+            },
+            RECT {
+                left: 3,
+                top: 3,
+                right: 5,
+                bottom: 5,
             },
             RECT {
                 left: 90,
@@ -752,6 +782,7 @@ const DELTA_V1: u32 = 0x8000_0000;
 const MAX_CHANGE_RECTS: usize = 256;
 const MAX_DELTA_RECTS: usize = 64;
 const MAX_DIRTY_COVERAGE_PERCENT: u64 = 60;
+const MAX_EXTRA_PIXELS_PER_MERGED_RECT: u64 = 4;
 
 fn rectangles_overlap(left: &RECT, right: &RECT) -> bool {
     left.left < right.right
@@ -760,13 +791,13 @@ fn rectangles_overlap(left: &RECT, right: &RECT) -> bool {
         && left.bottom > right.top
 }
 
-fn rectangles_merge_without_extra_pixels(left: &RECT, right: &RECT) -> bool {
+fn merged_rect_extra_pixels(left: &RECT, right: &RECT) -> u64 {
     let intersection_width =
         (left.right.min(right.right) - left.left.max(right.left)).max(0) as u64;
     let intersection_height =
         (left.bottom.min(right.bottom) - left.top.max(right.top)).max(0) as u64;
     let union_area = rect_area(left) + rect_area(right) - intersection_width * intersection_height;
-    rect_area(&merged_bounds(left, right)) == union_area
+    rect_area(&merged_bounds(left, right)) - union_area
 }
 
 fn merged_bounds(left: &RECT, right: &RECT) -> RECT {
@@ -867,7 +898,8 @@ fn changed_regions(
         'scan: for index in 0..regions.len() {
             for other in index + 1..regions.len() {
                 if rectangles_overlap(&regions[index], &regions[other])
-                    || rectangles_merge_without_extra_pixels(&regions[index], &regions[other])
+                    || merged_rect_extra_pixels(&regions[index], &regions[other])
+                        <= MAX_EXTRA_PIXELS_PER_MERGED_RECT
                 {
                     regions[index] = merged_bounds(&regions[index], &regions[other]);
                     regions.swap_remove(other);
