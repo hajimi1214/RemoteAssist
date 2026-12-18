@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TouchController, TouchpadController, coalescePointerMoveActions, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touchpad pointer coalescing keeps the final position and falls back safely",()=>{
@@ -10,22 +10,21 @@ test("touchpad pointer coalescing keeps the final position and falls back safely
   assert.deepEqual(pointerMovementSamples({clientX:8,clientY:9,getCoalescedEvents:()=>{throw new Error("unsupported");}}),[{clientX:8,clientY:9}]);
   assert.deepEqual(pointerMovementSamples({clientX:Number.NaN,clientY:9,getCoalescedEvents:()=>[]}),[]);
 });
-test("coalesced touchpad moves send only the final cursor update or combined wheel delta",()=>{
-  const moves:MobileAction[]=[{type:"mouse_move",payload:{x:.2,y:.3}},{type:"mouse_move",payload:{x:.4,y:.5}}];
-  assert.deepEqual(coalescePointerMoveActions(moves),[moves[1]]);
-  const wheels:MobileAction[]=[{type:"mouse_wheel",payload:{deltaX:0,deltaY:3}},{type:"mouse_wheel",payload:{deltaX:0,deltaY:4}}];
-  assert.deepEqual(coalescePointerMoveActions(wheels),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:7}}]);
-  assert.deepEqual(coalescePointerMoveActions([moves[0],wheels[0]]),[moves[0],wheels[0]]);
-});
 test("touchpad integrates coalesced finger samples into one final remote position",()=>{
   const touchpad=new TouchpadController(1.25);touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);
   const event={clientX:30,clientY:40,getCoalescedEvents:()=>[{clientX:24,clientY:30},{clientX:28,clientY:36}]};
   const bounds={width:100,height:100};
-  const actions=pointerMovementSamples(event).flatMap(sample=>touchpad.move({...p(1,30,40),clientX:sample.clientX,clientY:sample.clientY},bounds));
-  const [finalMove]=coalescePointerMoveActions(actions);
+  const points=pointerMovementSamples(event).map(sample=>({...p(1,30,40),clientX:sample.clientX,clientY:sample.clientY}));
+  const [finalMove]=touchpad.moveMany(points,bounds);
   assert.equal(finalMove?.type,"mouse_move");
   assert.ok(Math.abs(Number(finalMove?.payload?.x)-.625)<1e-12);
   assert.ok(Math.abs(Number(finalMove?.payload?.y)-.75)<1e-12);
+});
+test("touchpad coalesces multi-touch scroll samples into one cumulative wheel event",()=>{
+  const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);touchpad.down(p(2,40,20),false);
+  const event={clientX:40,clientY:30,getCoalescedEvents:()=>[{clientX:40,clientY:22},{clientX:40,clientY:25}]};
+  const points=pointerMovementSamples(event).map(sample=>({...p(2,40,30),clientX:sample.clientX,clientY:sample.clientY}));
+  assert.deepEqual(touchpad.moveMany(points,{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
 });
 test("touch taps click only on release, movement does not accidentally click",()=>{
   const t=new TouchController(); assert.equal(t.down(p(),false)[0].type,"mouse_move");

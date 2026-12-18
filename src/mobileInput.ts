@@ -26,17 +26,6 @@ export function pointerMovementSamples(event: PointerMovementSample & { getCoale
   return samples.length ? samples : current ? [current] : [];
 }
 
-export function coalescePointerMoveActions(actions: readonly MobileAction[]): MobileAction[] {
-  if (actions.length < 2) return [...actions];
-  if (actions.every(action => action.type === "mouse_move")) return [actions.at(-1)!];
-  if (actions.every(action => action.type === "mouse_wheel")) {
-    const deltaX = actions.reduce((total, action) => total + Number(action.payload?.deltaX ?? 0), 0);
-    const deltaY = actions.reduce((total, action) => total + Number(action.payload?.deltaY ?? 0), 0);
-    if (Number.isFinite(deltaX) && Number.isFinite(deltaY)) return [{ type: "mouse_wheel", payload: { deltaX, deltaY } }];
-  }
-  return [...actions];
-}
-
 /** A gesture never becomes a click after a second finger or a cancellation. */
 export class TouchController {
   private points = new Map<number, TouchPoint>();
@@ -106,18 +95,27 @@ export class TouchpadController {
     return[{type:drag?"mouse_down":"mouse_move",payload:{...this.pointer!,button:0}}];
   }
   move(point:TouchPoint,bounds:{width:number;height:number}):MobileAction[] {
-    const previous=this.points.get(point.id);if(!previous)return[];
-    this.points.set(point.id,point);
-    if(this.multiple){
-      if(this.points.size!==2)return[];
-      const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
-      if(Math.abs(this.scrollPending)<1)return[];
-      const deltaY=Math.max(-120,Math.min(120,this.scrollPending));this.scrollPending=0;return[{type:"mouse_wheel",payload:{deltaX:0,deltaY}}];
+    return this.moveMany([point],bounds);
+  }
+  moveMany(points:readonly TouchPoint[],bounds:{width:number;height:number}):MobileAction[] {
+    let wheelDelta=0,wheelChanged=false,pointerChanged=false;
+    for(const point of points){
+      const previous=this.points.get(point.id);if(!previous)continue;
+      this.points.set(point.id,point);
+      if(this.multiple){
+        if(this.points.size!==2)continue;
+        const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
+        if(Math.abs(this.scrollPending)<1)continue;
+        wheelDelta+=Math.max(-120,Math.min(120,this.scrollPending));this.scrollPending=0;wheelChanged=true;
+        continue;
+      }
+      if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))continue;
+      if(this.start&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)>TOUCH_TAP_SLOP)this.moved=true;
+      this.pointer={x:Math.max(0,Math.min(1,this.pointer.x+(point.clientX-previous.clientX)/bounds.width*this.sensitivity)),y:Math.max(0,Math.min(1,this.pointer.y+(point.clientY-previous.clientY)/bounds.height*this.sensitivity))};
+      pointerChanged=true;
     }
-    if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))return[];
-    if(this.start&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)>TOUCH_TAP_SLOP)this.moved=true;
-    this.pointer={x:Math.max(0,Math.min(1,this.pointer.x+(point.clientX-previous.clientX)/bounds.width*this.sensitivity)),y:Math.max(0,Math.min(1,this.pointer.y+(point.clientY-previous.clientY)/bounds.height*this.sensitivity))};
-    return[{type:"mouse_move",payload:{...this.pointer,button:0}}];
+    if(wheelChanged)return wheelDelta===0?[]:[{type:"mouse_wheel",payload:{deltaX:0,deltaY:wheelDelta}}];
+    return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
   up(point:TouchPoint):MobileAction[] {
     if(!this.points.has(point.id))return[];this.points.delete(point.id);

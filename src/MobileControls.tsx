@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { mapVideoPoint } from "./pointerMapping";
-import { TouchController, TouchpadController, coalescePointerMoveActions, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
 import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadSensitivity } from "./mobileInput";
 import { androidClient } from "./platform";
 import { readPreference, writePreference } from "./preferenceStore";
@@ -46,8 +46,8 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
         else send(gesture.current.down(point,live.current.drag));
       }else if(kind==="move"){
         if(pad){
-          const actions=pointerMovementSamples(event).flatMap(sample=>touchpad.move({...point,clientX:sample.clientX,clientY:sample.clientY},{width:rect.width,height:rect.height}));
-          send(coalescePointerMoveActions(actions));
+          const points=pointerMovementSamples(event).map(sample=>({...point,clientX:sample.clientX,clientY:sample.clientY}));
+          send(touchpad.moveMany(points,{width:rect.width,height:rect.height}));
         }else send(gesture.current.move(point));
       }
       else{send(pad?touchpad.up(point):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
