@@ -1060,6 +1060,16 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     videoStallRecoveryRef.current=next;
     setVideoStallRecovery(next);
   }
+  function markVideoRecoverySucceeded(sessionId:string){
+    if(sessionRef.current?.id!==sessionId)return;
+    const previousRecovery=videoStallRecoveryRef.current;
+    const outcome=videoStallFrameOutcome(previousRecovery);
+    if(outcome!=="recovered"||previousRecovery==="recovered")return;
+    updateVideoStallRecovery("recovered");
+    videoStallRecoveryTimerRef.current=window.setTimeout(()=>{
+      if(sessionRef.current?.id===sessionId&&videoStallRecoveryRef.current==="recovered")updateVideoStallRecovery(null);
+    },2_500);
+  }
   const [qualityMode,setQualityMode]=useState<QualityMode>(readQualityPreference);
   const qualityModeRef=useRef(qualityMode);qualityModeRef.current=qualityMode;
   const [qualityControl,setQualityControl]=useState(false);
@@ -1130,7 +1140,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const watcher=watchPostFirstFrameVideoStall(video,state=>{
       if(document.hidden||sessionRef.current?.id!==activeSessionId)return;
       if(state==="recoverable")updateVideoStallRecovery("frozen");
-      else if(state==="clear")updateVideoStallRecovery(null);
+      else if(state==="clear")markVideoRecoverySucceeded(activeSessionId);
     });
     videoStallWatcherRef.current=watcher;
     return()=>{
@@ -1563,14 +1573,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       if (stopped) return;
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
-        const previousRecovery=videoStallRecoveryRef.current;
-        const outcome=videoStallFrameOutcome(previousRecovery);
-        if(outcome==="recovered"&&previousRecovery!=="recovered"){
-          updateVideoStallRecovery("recovered");
-          videoStallRecoveryTimerRef.current=window.setTimeout(()=>{
-            if(sessionRef.current?.id===resumedSessionId&&videoStallRecoveryRef.current==="recovered")updateVideoStallRecovery(null);
-          },2_500);
-        }
+        markVideoRecoverySucceeded(resumedSessionId);
         videoPlaybackRetryRef.current=false;
         videoPlaybackRetryGenerationRef.current++;
         setVideoPlaybackRetryPending(false);

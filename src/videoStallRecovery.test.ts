@@ -30,6 +30,15 @@ test("manual session return preserves the video recovery reason without suggesti
   assert.equal(videoStallFrameOutcome(null), null);
 });
 
+test("frame recovery outcome remains successful when presentation and stall callbacks race", () => {
+  const presentationOutcome = videoStallFrameOutcome("frozen");
+  assert.equal(presentationOutcome, "recovered");
+  assert.equal(videoStallFrameOutcome(presentationOutcome), "recovered");
+  const watcherFirstOutcome = videoStallFrameOutcome("playback-failed");
+  assert.equal(watcherFirstOutcome, "recovered");
+  assert.equal(videoStallFrameOutcome(watcherFirstOutcome), "recovered");
+});
+
 function createManualScheduler() {
   let nextHandle = 0;
   const timers = new Map<number, { callback: () => void; delayMs: number; cleared: boolean }>();
