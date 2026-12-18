@@ -118,8 +118,11 @@ function New-EnvironmentFileStream([string]$Path, [bool]$UseWindowsFileSemantics
       $stream.Dispose()
       $stream = $null
 
-      $null = & $icaclsPath $Path "/setowner" "*$($userSid.Value)" "/q" 2>$null
-      if ($LASTEXITCODE -ne 0) { throw "The environment file owner could not be restricted to the current user." }
+      $actualOwnerSid = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+      if ($actualOwnerSid -cne $userSid.Value) {
+        $null = & $icaclsPath $Path "/setowner" "*$($userSid.Value)" "/q" 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "The environment file owner could not be restricted to the current user." }
+      }
       $null = & $icaclsPath $Path "/inheritance:r" "/grant:r" "*$($userSid.Value):(R,W)" 2>$null
       if ($LASTEXITCODE -ne 0) { throw "The environment file ACL could not be restricted." }
 
