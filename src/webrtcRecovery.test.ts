@@ -233,13 +233,13 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
   await withBrowserGlobals(async () => {
     const codec = (mimeType: string, sdpFmtpLine?: string) => ({ mimeType, clockRate: 90_000, sdpFmtpLine });
     const senderCodecs = [codec("video/VP8"), codec("video/rtx", "apt=96"), codec("video/H264", "profile-level-id=42e01f")];
-    const receiverCodecs = [codec("video/AV1"), codec("video/H264", "profile-level-id=42e01f"), codec("video/red")];
+    const receiverCodecs = [codec("video/AV1"), codec("video/H264", "profile-level-id=42e01f"), codec("video/red"), codec("video/rtx", "apt=96")];
     Object.defineProperty(globalThis, "RTCRtpSender", { configurable: true, value: { getCapabilities: () => ({ codecs: senderCodecs }) } });
     Object.defineProperty(globalThis, "RTCRtpReceiver", { configurable: true, value: { getCapabilities: () => ({ codecs: receiverCodecs }) } });
     const pc = new FakePeerConnection({ iceServers: [] });
     const { host } = await startedHost(pc, new FakeSocket());
 
-    assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/VP8", "video/rtx", "video/AV1", "video/red"]);
+    assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/AV1", "video/red", "video/rtx"]);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
     host.close();
   });

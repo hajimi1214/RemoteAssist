@@ -4,19 +4,23 @@ import { applyH264VideoCodecPreference, h264PreferredVideoCodecs } from "./video
 
 const codec = (mimeType: string, sdpFmtpLine?: string) => ({ mimeType, clockRate: 90_000, sdpFmtpLine });
 
-test("H.264 preference keeps the complete sender and receiver fallback codec set", () => {
+test("H.264 preference reorders the complete receiver list without mutating capabilities", () => {
   const sender = [codec("video/VP8"), codec("video/rtx", "apt=96"), codec("video/H264", "profile-level-id=42e01f")];
-  const receiver = [codec("video/AV1"), codec("video/H264", "profile-level-id=42e01f"), codec("video/red"), codec("video/rtx", "apt=96")];
+  const receiver = [codec("video/AV1"), codec("video/H264", "profile-level-id=42e01f"), codec("video/H264", "profile-level-id=4d0032"), codec("video/red"), codec("video/rtx", "apt=96")];
 
   const preferred = h264PreferredVideoCodecs(sender, receiver)!;
-  assert.deepEqual(preferred.map(item => item.mimeType), ["video/H264", "video/VP8", "video/rtx", "video/AV1", "video/red"]);
-  assert.equal(preferred.length, 5);
+  assert.deepEqual(preferred.map(item => item.mimeType), ["video/H264", "video/H264", "video/AV1", "video/red", "video/rtx"]);
+  assert.deepEqual(preferred.slice(0, 2).map(item => item.sdpFmtpLine), ["profile-level-id=42e01f", "profile-level-id=4d0032"]);
+  assert.deepEqual(preferred.slice(2), receiver.filter(item => item.mimeType !== "video/H264"));
+  assert.equal(preferred.length, receiver.length);
   assert.deepEqual(sender.map(item => item.mimeType), ["video/VP8", "video/rtx", "video/H264"], "the capability arrays remain untouched");
+  assert.deepEqual(receiver.map(item => item.mimeType), ["video/AV1", "video/H264", "video/H264", "video/red", "video/rtx"], "receiver capability order stays intact");
 });
 
 test("H.264 preference is skipped when the sender or transceiver cannot support it", () => {
   assert.equal(h264PreferredVideoCodecs([codec("video/VP8")], [codec("video/H264")]), undefined);
   assert.equal(h264PreferredVideoCodecs(null, [codec("video/H264")]), undefined);
+  assert.equal(h264PreferredVideoCodecs([codec("video/H264")], [codec("video/VP8")]), undefined);
 
   assert.equal(applyH264VideoCodecPreference({ setCodecPreferences: undefined }, [codec("video/H264")], []), false);
 });
