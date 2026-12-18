@@ -1,5 +1,6 @@
 export type DamageRect = { x: number; y: number; width: number; height: number };
 export type CaptureCursor = { x: number; y: number } | null;
+type DamageRegion = DamageRect & { sourceArea: number };
 
 const maxDamageDraws = 16;
 const maxExtraDamageRatio = 0.005;
@@ -26,7 +27,7 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
 function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
   for (let index = 0; index < rects.length; index++) {
     for (let candidate = index + 1; candidate < rects.length; candidate++) {
-      const first = rects[index], second = rects[candidate];
+      const first = damageRegion(rects[index]), second = damageRegion(rects[candidate]);
       if (canMergeDamageRects(first, second)) return true;
     }
   }
@@ -73,17 +74,17 @@ function damageBounds(first: DamageRect, second: DamageRect): DamageRect {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-function canMergeDamageRects(first: DamageRect, second: DamageRect): boolean {
-  const touches = first.x <= second.x + second.width && second.x <= first.x + first.width &&
-    first.y <= second.y + second.height && second.y <= first.y + first.height;
-  if (!touches) return false;
-  const sourceArea = first.width * first.height + second.width * second.height;
+function damageRegion(rect: DamageRect): DamageRegion {
+  return { ...rect, sourceArea: rect.width * rect.height };
+}
+
+function canMergeDamageRects(first: DamageRegion, second: DamageRegion): boolean {
   const bounds = damageBounds(first, second);
-  return Math.max(0, bounds.width * bounds.height - sourceArea) <= maxExtraPixelsPerMerge;
+  return Math.max(0, bounds.width * bounds.height - first.sourceArea - second.sourceArea) <= maxExtraPixelsPerMerge;
 }
 
 function mergeContainedDamageRects(rects: DamageRect[]): DamageRect[] {
-  const remaining = [...rects];
+  const remaining = rects.map(damageRegion);
   let merged = true;
   while (merged) {
     merged = false;
@@ -99,12 +100,12 @@ function mergeContainedDamageRects(rects: DamageRect[]): DamageRect[] {
       }
     }
   }
-  return remaining;
+  return remaining.map(({x,y,width,height})=>({x,y,width,height}));
 }
 
-function mergedDamageRect(first: DamageRect, second: DamageRect): DamageRect | undefined {
+function mergedDamageRect(first: DamageRegion, second: DamageRegion): DamageRegion | undefined {
   if (!canMergeDamageRects(first, second)) return undefined;
-  return damageBounds(first, second);
+  return {...damageBounds(first, second),sourceArea:first.sourceArea+second.sourceArea};
 }
 
 export function damageScissor(rect: DamageRect, height: number): [number, number, number, number] {

@@ -20,7 +20,7 @@ test("damage covers the original patches even if a stationary cursor overlaps, a
   assert.deepEqual(damageScissor(patch, 200), [5, 160, 22, 30]);
 });
 
-test("unchanged cursor returns the original patch array within the draw budget", () => {
+test("small-cost patches coalesce below the general draw budget", () => {
   const patches = Array.from({ length: 16 }, (_value, index) => ({
     x: index * 4,
     y: 4,
@@ -29,7 +29,11 @@ test("unchanged cursor returns the original patch array within the draw budget",
   }));
   const before = {x: 12, y: 12};
 
-  assert.strictEqual(captureDamage(patches, before, {...before}, 100, 100), patches);
+  const damage=captureDamage(patches, before, {...before}, 100, 100);
+  assert.equal(damage.length,8);
+  const sourcePixels=patches.reduce((total,patch)=>total+patch.width*patch.height,0);
+  const shadedPixels=damage.reduce((total,patch)=>total+patch.width*patch.height,0);
+  assert.ok(shadedPixels-sourcePixels<=damage.length*4);
 });
 
 test("damage avoids a second draw when a changed cursor is already inside a dirty patch", () => {
@@ -61,6 +65,23 @@ test("damage keeps touching patches separate when the bounding box adds more tha
   ],null,null,100,100),[
     {x:1,y:1,width:2,height:2},
     {x:3,y:3,width:2,height:2},
+  ]);
+});
+
+test("damage bridges a two-column gap when its shaded cost equals one draw header",()=>{
+  assert.deepEqual(captureDamage([
+    {x:1,y:1,width:2,height:2},
+    {x:5,y:1,width:2,height:2},
+  ],null,null,100,100),[{x:1,y:1,width:6,height:2}]);
+});
+
+test("damage does not bridge gaps whose shaded cost exceeds one draw header",()=>{
+  assert.deepEqual(captureDamage([
+    {x:1,y:1,width:2,height:2},
+    {x:6,y:1,width:2,height:2},
+  ],null,null,100,100),[
+    {x:1,y:1,width:2,height:2},
+    {x:6,y:1,width:2,height:2},
   ]);
 });
 
