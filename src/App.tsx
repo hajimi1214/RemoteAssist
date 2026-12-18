@@ -1208,6 +1208,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
+      const iceServerPreload = preloadIceConfiguration(signal => signaling.iceConfiguration(latestAuth.current.accessToken, signal));
+      iceServerPreloadRef.current = iceServerPreload;
       const joined = joinCode
         ? await signaling.joinCodeSession(latestAuth.current.accessToken, joinCode)
         : target
@@ -1221,8 +1223,6 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       setBusy(false);
       setStatusEpoch(epoch => epoch + 1);
       setStatus("Waiting for device");
-      const iceServerPreload = preloadIceConfiguration(signal => signaling.iceConfiguration(latestAuth.current.accessToken, signal));
-      iceServerPreloadRef.current = iceServerPreload;
       const ws = new WebSocket(signaling.wsURL(joined.id, "controller"));
       wsRef.current = ws;
       let initialIceServerLoad = true;

@@ -5,15 +5,17 @@ import { canReusePreloadedIceConfiguration, canUseFreshIceConfiguration, loadIce
 
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
-test("starts the authenticated preload after session creation and before WebSocket construction", () => {
+test("starts authenticated ICE preload before session creation and WebSocket construction", () => {
+  const preload = appSource.indexOf("const iceServerPreload = preloadIceConfiguration");
+  const joinCodeSession = appSource.indexOf("await signaling.joinCodeSession", preload);
+  const connectDevice = appSource.indexOf("await signaling.connectDevice", preload);
   const joined = appSource.indexOf("if (!joined) throw new Error(\"invalid_connection_target\")");
-  const superseded = appSource.indexOf("if (!connectingRef.current || generationRef.current !== generation)", joined);
-  const preload = appSource.indexOf("const iceServerPreload = preloadIceConfiguration", superseded);
   const websocket = appSource.indexOf("const ws = new WebSocket(signaling.wsURL(joined.id, \"controller\"))", preload);
 
+  assert.ok(preload >= 0);
+  assert.ok(joinCodeSession > preload);
+  assert.ok(connectDevice > preload);
   assert.ok(joined >= 0);
-  assert.ok(superseded > joined);
-  assert.ok(preload > superseded);
   assert.ok(websocket > preload);
   assert.match(appSource, /signaling\.iceConfiguration\(latestAuth\.current\.accessToken, signal\)/);
   assert.match(appSource, /loadIceServersWithinNegotiationWindow\(iceServerPreload,\s*NEGOTIATION_TIMEOUT_MS/);
