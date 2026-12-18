@@ -13,6 +13,7 @@ import { ReceiveBufferPolicy, ReceiveQualityPolicy } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import { PeerRecoveryWindow } from "./peerRecovery.ts";
+import { applyH264VideoCodecPreference } from "./videoCodecPreference.ts";
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -471,7 +472,13 @@ export class HostPeer extends SessionPeer {
         if(track.kind==="video"){
           this.videoTrack=track;track.contentHint=this.preference==="motion"?"motion":this.preference==="text"?"text":"detail";
           // Seed encoding ceilings in the first offer, not several seconds after media starts.
-          this.videoSender=this.pc!.addTransceiver(track,{direction:"sendonly",streams:[stream],sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]}).sender;
+          const transceiver=this.pc!.addTransceiver(track,{direction:"sendonly",streams:[stream],sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
+          this.videoSender=transceiver.sender;
+          try {
+            const senderCodecs=typeof RTCRtpSender !== "undefined" ? RTCRtpSender.getCapabilities?.("video")?.codecs : null;
+            const receiverCodecs=typeof RTCRtpReceiver !== "undefined" ? RTCRtpReceiver.getCapabilities?.("video")?.codecs : null;
+            applyH264VideoCodecPreference(transceiver,senderCodecs,receiverCodecs);
+          } catch {}
         } else this.pc!.addTrack(track,stream);
       });
       this.inputChannel=this.pc.createDataChannel("input",{ordered:true});

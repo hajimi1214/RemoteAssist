@@ -34,6 +34,8 @@ class FakePeerConnection {
   ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
   readonly channels: FakeChannel[] = [];
   readonly offerOptions: (RTCOfferOptions | undefined)[] = [];
+  readonly codecPreferenceCalls: RTCRtpCodec[][] = [];
+  readonly negotiationSteps: string[] = [];
   readonly remoteDescriptions: Description[] = [];
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly appliedVideoBitrates: number[] = [];
@@ -60,7 +62,7 @@ class FakePeerConnection {
   constructor(configuration: RTCConfiguration) { this.configuration = configuration; }
   getConfiguration() { return this.configuration; }
   setConfiguration(configuration: RTCConfiguration) { Object.assign(this.configuration, configuration); }
-  addTransceiver() { return { sender: this.sender }; }
+  addTransceiver() { return { sender: this.sender, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } }; }
   addTrack() { return {} as RTCRtpSender; }
   createDataChannel(label: string) {
     const channel = new FakeChannel(label);
@@ -68,6 +70,7 @@ class FakePeerConnection {
     return channel as unknown as RTCDataChannel;
   }
   async createOffer(options?: RTCOfferOptions): Promise<Description> {
+    this.negotiationSteps.push("create-offer");
     this.offerOptions.push(options);
     if (options?.iceRestart) {
       this.restartOffers++;
@@ -142,6 +145,8 @@ async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => voi
   const oldWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   const oldSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
   const oldClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  const oldSender = Object.getOwnPropertyDescriptor(globalThis, "RTCRtpSender");
+  const oldReceiver = Object.getOwnPropertyDescriptor(globalThis, "RTCRtpReceiver");
   const scheduled = new Map<number, { callback: () => void; delay: number }>();
   let timer = 0;
   const fireTimeouts = (elapsedMs: number) => {
@@ -175,6 +180,10 @@ async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => voi
     else delete globals.setTimeout;
     if (oldClearTimeout) Object.defineProperty(globalThis, "clearTimeout", oldClearTimeout);
     else delete globals.clearTimeout;
+    if (oldSender) Object.defineProperty(globalThis, "RTCRtpSender", oldSender);
+    else delete globals.RTCRtpSender;
+    if (oldReceiver) Object.defineProperty(globalThis, "RTCRtpReceiver", oldReceiver);
+    else delete globals.RTCRtpReceiver;
   }
 }
 
@@ -219,6 +228,22 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   pc.emitState("connected");
   return { host, delivered, input: pc.channels.find(channel => channel.label === "input")!, token };
 }
+
+test("host orders supported H.264 ahead of fallback codecs before creating its first offer", async () => {
+  await withBrowserGlobals(async () => {
+    const codec = (mimeType: string, sdpFmtpLine?: string) => ({ mimeType, clockRate: 90_000, sdpFmtpLine });
+    const senderCodecs = [codec("video/VP8"), codec("video/rtx", "apt=96"), codec("video/H264", "profile-level-id=42e01f")];
+    const receiverCodecs = [codec("video/AV1"), codec("video/H264", "profile-level-id=42e01f"), codec("video/red")];
+    Object.defineProperty(globalThis, "RTCRtpSender", { configurable: true, value: { getCapabilities: () => ({ codecs: senderCodecs }) } });
+    Object.defineProperty(globalThis, "RTCRtpReceiver", { configurable: true, value: { getCapabilities: () => ({ codecs: receiverCodecs }) } });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const { host } = await startedHost(pc, new FakeSocket());
+
+    assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/VP8", "video/rtx", "video/AV1", "video/red"]);
+    assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
+    host.close();
+  });
+});
 
 test("host adapts bitrate downward immediately, smooths recovery and clears stale limits after stats failure", async () => {
   await withBrowserGlobals(async fireTimeouts => {
