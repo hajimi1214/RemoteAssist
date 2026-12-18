@@ -241,6 +241,28 @@ mod tests {
     }
 
     #[test]
+    fn hdr_row_writer_matches_scalar_mapping_without_intermediate_pixel_vectors() {
+        let pixels: [[u16; 4]; 2] = [
+            [0x3c00, 0x3800, 0x0000, 0x0000],
+            [0x4000, 0x3555, 0x3400, 0x7c00],
+        ];
+        let source: Vec<u8> = pixels
+            .iter()
+            .flat_map(|pixel| pixel.iter().flat_map(|channel| channel.to_le_bytes()))
+            .collect();
+        let mut destination = [std::mem::MaybeUninit::uninit(); 8];
+        write_hdr_rgba16_bgra8_row(&source, &mut destination, hdr_lut());
+        let output = unsafe {
+            std::slice::from_raw_parts(destination.as_ptr().cast::<u8>(), destination.len())
+        };
+        let expected: Vec<u8> = pixels
+            .iter()
+            .flat_map(|pixel| hdr_rgba16_to_bgra8(*pixel))
+            .collect();
+        assert_eq!(output, expected);
+    }
+
+    #[test]
     fn sparse_dirty_regions_stay_separate_and_cover_every_changed_pixel() {
         let input = [
             RECT {
@@ -854,6 +876,7 @@ fn hdr_lut() -> &'static [u8; 65_536] {
     })
 }
 
+#[cfg(test)]
 fn hdr_rgba16_to_bgra8(rgba: [u16; 4]) -> [u8; 4] {
     let table = hdr_lut();
     [
@@ -862,6 +885,26 @@ fn hdr_rgba16_to_bgra8(rgba: [u16; 4]) -> [u8; 4] {
         table[rgba[0] as usize],
         255,
     ]
+}
+
+fn write_hdr_rgba16_bgra8_row(
+    source: &[u8],
+    destination: &mut [std::mem::MaybeUninit<u8>],
+    table: &[u8; 65_536],
+) {
+    debug_assert_eq!(source.len() % 8, 0);
+    debug_assert_eq!(destination.len(), source.len() / 2);
+    for (source_pixel, destination_pixel) in
+        source.chunks_exact(8).zip(destination.chunks_exact_mut(4))
+    {
+        let red = u16::from_le_bytes([source_pixel[0], source_pixel[1]]) as usize;
+        let green = u16::from_le_bytes([source_pixel[2], source_pixel[3]]) as usize;
+        let blue = u16::from_le_bytes([source_pixel[4], source_pixel[5]]) as usize;
+        destination_pixel[0].write(table[blue]);
+        destination_pixel[1].write(table[green]);
+        destination_pixel[2].write(table[red]);
+        destination_pixel[3].write(255);
+    }
 }
 
 impl Desktop {
@@ -1119,21 +1162,31 @@ impl Desktop {
                     continue;
                 }
             }
-            for y in region.top as usize..region.bottom as usize {
-                let source_row = (mapped.pData as *const u8)
-                    .add(y * row_pitch + region.left as usize * source_bytes_per_pixel);
-                if hdr_sc_rgb {
-                    for x in 0..region_width {
-                        let pixel = source_row.add(x * 8) as *const u16;
-                        let rgba = [
-                            u16::from_le(std::ptr::read_unaligned(pixel)),
-                            u16::from_le(std::ptr::read_unaligned(pixel.add(1))),
-                            u16::from_le(std::ptr::read_unaligned(pixel.add(2))),
-                            u16::from_le(std::ptr::read_unaligned(pixel.add(3))),
-                        ];
-                        bytes.extend_from_slice(&hdr_rgba16_to_bgra8(rgba));
+            if hdr_sc_rgb {
+                let destination_start = bytes.len();
+                let output_length = row * region_height;
+                bytes.reserve(output_length);
+                {
+                    let destination = &mut bytes.spare_capacity_mut()[..output_length];
+                    let table = hdr_lut();
+                    for (row_index, y) in (region.top as usize..region.bottom as usize).enumerate()
+                    {
+                        let source_row = (mapped.pData as *const u8)
+                            .add(y * row_pitch + region.left as usize * source_bytes_per_pixel);
+                        let output_start = row_index * row;
+                        let source = std::slice::from_raw_parts(source_row, region_width * 8);
+                        write_hdr_rgba16_bgra8_row(
+                            source,
+                            &mut destination[output_start..output_start + row],
+                            table,
+                        );
                     }
-                } else {
+                }
+                bytes.set_len(destination_start + output_length);
+            } else {
+                for y in region.top as usize..region.bottom as usize {
+                    let source_row = (mapped.pData as *const u8)
+                        .add(y * row_pitch + region.left as usize * source_bytes_per_pixel);
                     bytes.extend_from_slice(std::slice::from_raw_parts(source_row, row));
                 }
             }
