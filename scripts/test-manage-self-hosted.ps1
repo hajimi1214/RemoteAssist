@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$ReconcileRolesOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -157,6 +157,35 @@ try {
     Assert-ManageFixture ($startedText.Contains("Startup completed. Next choose Status to confirm health, or Copy client address for users.")) "Start did not show the fixed next-step guidance."
     Assert-ManageFixture (!$startedText.Contains($secretMarker) -and !$startedText.Contains("Synthetic delegated failure")) "Start exposed the delegated secret or raw error text."
     Write-Host "PASS Start confirms completion and gives Status/client-address next steps without extra actions"
+    return
+  }
+
+  if ($ReconcileRolesOnly) {
+    $databaseName = "recovery_db"
+    $reconcile = Invoke-ManageFixture @("17", "STOPPED", $databaseName, $databaseName, "RECONCILE", "0")
+    Assert-ManageFixture ($null -eq $reconcile.Failure) "Roles-only recovery menu action failed: $($reconcile.Failure.Exception.Message)"
+    Assert-ManageFixture ($reconcile.Calls.Count -eq 1 -and $reconcile.Calls[0].script -ceq "reconcile-postgres-roles") "Roles-only recovery did not invoke exactly the existing reconciler."
+    Assert-ManageFixture ($reconcile.Calls[0].arguments.DatabaseName -ceq $databaseName -and $reconcile.Calls[0].arguments.ConfirmDatabaseName -ceq $databaseName) "Roles-only recovery did not pass the exact two database confirmations."
+    Assert-ManageFixture ($reconcile.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $reconcile.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Roles-only recovery changed the selected deployment paths."
+    Assert-ManageFixture ($reconcile.RemainingResponses -eq 0) "Roles-only recovery did not consume all explicit confirmations and the menu exit."
+    $reconcileText = [string]::Join("`n", [string[]]@($reconcile.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($reconcileText.Contains("Role reconciliation completed.") -and $reconcileText.Contains("did not start or stop any service")) "Roles-only recovery did not report its fixed result and lifecycle boundary."
+    Assert-ManageFixture (@($reconcile.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("restore-postgres", "signaling", "signaling-migrate", "start-self-hosted", "stop-self-hosted") }).Count -eq 0) "Roles-only recovery replayed data or changed service lifecycle."
+
+    $mismatchedDatabase = Invoke-ManageFixture @("17", "STOPPED", "recovery_db", "other_db", "0")
+    Assert-ManageFixture ($null -eq $mismatchedDatabase.Failure -and $mismatchedDatabase.Calls.Count -eq 0) "A mismatched database confirmation invoked the recovery command."
+    Assert-ManageFixture ($mismatchedDatabase.RemainingResponses -eq 0) "Mismatched confirmation did not return to the menu."
+
+    $servicesNotStopped = Invoke-ManageFixture @("17", "RUNNING", "0")
+    Assert-ManageFixture ($null -eq $servicesNotStopped.Failure -and $servicesNotStopped.Calls.Count -eq 0) "Roles-only recovery proceeded without an explicit stopped-services confirmation."
+    Assert-ManageFixture ($servicesNotStopped.RemainingResponses -eq 0) "Declining the stopped-services confirmation did not return to the menu."
+
+    $failedReconcile = Invoke-ManageFixture @("17", "STOPPED", $databaseName, $databaseName, "RECONCILE", "0") -FailScriptName "reconcile-postgres-roles"
+    Assert-ManageFixture ($null -eq $failedReconcile.Failure -and $failedReconcile.Calls.Count -eq 1) "A failed roles-only command did not return safely to the menu."
+    $failedReconcileText = [string]::Join("`n", [string[]]@($failedReconcile.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($failedReconcileText.Contains("Roles-only recovery did not complete.") -and !$failedReconcileText.Contains($secretMarker)) "A roles-only command failure did not show fixed safe guidance."
+    Assert-ManageFixture ($failedReconcile.RemainingResponses -eq 0) "A failed roles-only command did not return to the menu for an explicit exit."
+    Write-Host "PASS roles-only PostgreSQL recovery requires stopped-service and exact target confirmations"
     return
   }
 

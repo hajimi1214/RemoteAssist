@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "ClientAddress", "CopyClientAddress")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "Stop", "Backup", "Restore", "ReconcileRoles", "ClientAddress", "CopyClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -306,6 +306,36 @@ function Invoke-ManageAction([string]$SelectedAction) {
       else { $arguments.InputFile = $inputFile }
       Invoke-ManageSelfHostedScript "restore-postgres" $arguments
     }
+    "ReconcileRoles" {
+      Write-Host "Use only after restore confirms its data transaction committed but role ownership/grant synchronization failed. This changes PostgreSQL roles, passwords, ownership, and grants from the selected environment; it does not read an archive, replay data, run migrations, or start/stop services. Stop both signaling and signaling-migrate yourself first."
+      $stoppedConfirmation = Read-ManageInput 'Type STOPPED to confirm signaling and signaling-migrate are stopped'
+      if (![string]::Equals($stoppedConfirmation, "STOPPED", [System.StringComparison]::Ordinal)) {
+        Write-Host "Roles-only recovery cancelled; no command was run."
+        return
+      }
+      $databaseName = Read-ManageInput "Dedicated RemoteAssist recovery database name"
+      if ([string]::IsNullOrWhiteSpace($databaseName)) {
+        Write-Host "Database name is required; no command was run."
+        return
+      }
+      $databaseConfirmation = Read-ManageInput "Type the exact database name again to confirm"
+      if (![string]::Equals($databaseName, $databaseConfirmation, [System.StringComparison]::Ordinal)) {
+        Write-Host "Database-name confirmation did not match; no command was run."
+        return
+      }
+      $finalConfirmation = Read-ManageInput 'Type RECONCILE to apply the existing role/grant provisioner'
+      if (![string]::Equals($finalConfirmation, "RECONCILE", [System.StringComparison]::Ordinal)) {
+        Write-Host "Roles-only recovery cancelled; no command was run."
+        return
+      }
+      Invoke-ManageSelfHostedScript "reconcile-postgres-roles" @{
+        DatabaseName = $databaseName
+        ConfirmDatabaseName = $databaseConfirmation
+        EnvFile = $EnvFile
+        ComposeFile = $ComposeFile
+      }
+      Write-Host "Role reconciliation completed. Follow docs/database.md to verify the recovery before explicitly starting services; this menu did not start or stop any service."
+    }
     "CheckDns" {
       $domain = Read-ManageInput "Public DNS hostname"
       $expectedAddressInput = Read-ManageInput "Optional expected A/AAAA addresses (comma-separated; press Enter to skip)"
@@ -358,6 +388,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
   } catch {
     if ($SelectedAction -ceq "Restore") {
       Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
+    } elseif ($SelectedAction -ceq "ReconcileRoles") {
+      Write-Host "Roles-only recovery did not complete. No archive was replayed and no service lifecycle action was run. Inspect the selected target and follow docs/database.md before retrying."
     } elseif ($SelectedAction -ceq "CheckDns") {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {
@@ -410,6 +442,7 @@ while ($true) {
   Write-Host "14. Diagnose deployment (read-only status + logs)"
   Write-Host "15. Show the client HTTPS address (read-only)"
   Write-Host "16. Copy the client HTTPS address"
+  Write-Host "17. Reconcile PostgreSQL roles only (restore recovery)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -429,7 +462,8 @@ while ($true) {
     "14" { Invoke-ManageMenuAction "Diagnose" }
     "15" { Invoke-ManageMenuAction "ClientAddress" }
     "16" { Invoke-ManageMenuAction "CopyClientAddress" }
+    "17" { Invoke-ManageMenuAction "ReconcileRoles" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 16." }
+    default { Write-Host "Choose a number from 0 through 17." }
   }
 }
