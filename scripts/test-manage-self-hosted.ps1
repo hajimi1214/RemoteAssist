@@ -28,12 +28,20 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "", [string]$FailSecondScriptName = "", [string]$FailOnceScriptName = "") {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "", [string]$FailSecondScriptName = "", [string]$FailOnceScriptName = "", [hashtable]$FailOnceScripts = @{}) {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   $prompts = [System.Collections.Generic.List[string]]::new()
   foreach ($response in $Responses) { $responseQueue.Enqueue([string]$response) }
-  $failOnceState = @{ Triggered = $false }
+  $failOnceMessages = @{}
+  foreach ($scriptName in $FailOnceScripts.Keys) {
+    $failOnceMessages[$scriptName] = [System.Collections.Queue]::new()
+    foreach ($message in @($FailOnceScripts[$scriptName])) { $failOnceMessages[$scriptName].Enqueue([string]$message) }
+  }
+  if (![string]::IsNullOrWhiteSpace($FailOnceScriptName)) {
+    $failOnceMessages[$FailOnceScriptName] = [System.Collections.Queue]::new()
+    $failOnceMessages[$FailOnceScriptName].Enqueue("Synthetic one-time delegated failure: $secretMarker")
+  }
   $inputProvider = {
     param([string]$Prompt)
     [void]$prompts.Add($Prompt)
@@ -45,7 +53,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
     $record = [ordered]@{ script = $ScriptName; arguments = $Arguments }
     $line = ConvertTo-Json -InputObject $record -Compress -Depth 5
     [System.IO.File]::AppendAllText($env:REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-    if (!$failOnceState.Triggered -and ![string]::IsNullOrWhiteSpace($FailOnceScriptName) -and $ScriptName -ceq $FailOnceScriptName) { $failOnceState.Triggered = $true; throw "Synthetic one-time delegated failure: $secretMarker" }
+    if ($failOnceMessages.ContainsKey($ScriptName) -and $failOnceMessages[$ScriptName].Count -gt 0) { throw [string]$failOnceMessages[$ScriptName].Dequeue() }
     if ($ScriptName -ceq $FailSecondScriptName) { throw "Synthetic delegated failure: $secretMarker" }
     if ($ScriptName -ceq $FailScriptName) {
       if (![string]::IsNullOrWhiteSpace($FailureMessage)) { throw $FailureMessage }
@@ -542,6 +550,13 @@ try {
     $failedBackupText = [string]::Join("`n", [string[]]@($failedBackup.Output | ForEach-Object { [string]$_ }))
     Assert-ManageFixture ($failedBackupText.Contains("Backup did not complete. No role changes were attempted.") -and !$failedBackupText.Contains($secretMarker)) "A failed backup did not provide safe recovery guidance."
     Assert-ManageFixture ($failedBackup.Prompts -ccontains "Enter B to retry backup with a new archive, D for read-only Diagnose, or anything else to return") "A failed backup did not offer explicit retry and read-only diagnosis choices."
+
+    $fullRecovery = Invoke-ManageFixture -Responses @("3", "", "U", "B", "D", "", "3", "", "U", "B", "ROLE-UPGRADE", "3", "", "0") -Action "Menu" -FailOnceScripts @{ "start-self-hosted" = @($failureMessage, $failureMessage); "backup-postgres" = "Synthetic transient backup failure: $secretMarker" }
+    Assert-ManageFixture ($null -eq $fullRecovery.Failure) "The complete role recovery and explicit Start sequence failed unexpectedly."
+    Assert-ManageFixture (($fullRecovery.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,status-self-hosted,logs-self-hosted,start-self-hosted,backup-postgres,upgrade-postgres-roles,start-self-hosted") "Recovery did not follow failure, read-only diagnosis, explicit retry, confirmed upgrade, then explicit Start: $($fullRecovery.Calls.script -join ',')."
+    Assert-ManageFixture ($fullRecovery.Calls[6].arguments.BackupArchive -ceq $fullRecovery.Calls[5].arguments.Output) "The confirmed role upgrade did not consume the successfully retried archive."
+    $fullRecoveryText = [string]::Join("`n", [string[]]@($fullRecovery.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($fullRecoveryText.Contains("Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health.") -and $fullRecoveryText.Contains("Role upgrade completed. Signaling was not automatically started; choose Start explicitly to retry.") -and !$fullRecoveryText.Contains($secretMarker)) "Recovery omitted diagnostic results, the manual Start boundary, or exposed a synthetic secret."
 
     $cancelled = Invoke-ManageFixture -Responses @("3", "", "U", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
     Assert-ManageFixture ($null -eq $cancelled.Failure -and ($cancelled.Calls.script -join ",") -ceq "start-self-hosted") "Blank backup input did not cancel before the role upgrade."
