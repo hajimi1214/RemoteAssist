@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ReceiveBufferPolicy, receiveJitterBufferTarget } from "./receiveBuffer.ts";
+import { ReceiveBufferPolicy, ReceiveQualityPolicy, receiveJitterBufferTarget } from "./receiveBuffer.ts";
 
 test("legacy receiver hint preserves its low-latency and immediate pressure targets", () => {
   assert.equal(receiveJitterBufferTarget(false), 15);
@@ -58,6 +58,56 @@ test("new freezes add receive pressure and block buffer recovery until stable wi
   }
   policy.observe(healthy,22_000);
   assert.equal(policy.target(false),15);
+});
+
+test("automatic receiver quality lowers on sustained freezes and recovers only after stable decode windows",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},0),undefined);
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},2_000),"economy");
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},4_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},6_000),undefined);
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},8_000),undefined,"a new freeze resets healthy recovery history");
+  for(const time of [10_000,12_000,14_000,16_000,18_000])assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},time),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},20_000),"auto");
+});
+
+test("invalid or missing receive quality stats never force a mode or complete recovery",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({freezeDelta:NaN,decodeMs:Infinity,droppedFramePercent:101},0),undefined);
+  assert.equal(policy.observe(undefined,2_000),undefined);
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:10},4_000),undefined);
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:10},6_000),"economy");
+  for(const time of [8_000,10_000,12_000,14_000,16_000,18_000])assert.equal(policy.observe({freezeDelta:0},time),undefined);
+});
+
+test("automatic quality recovery requires every available decode and drop metric to be healthy",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},0),undefined);
+  assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},2_000),"economy");
+  for(const time of [4_000,6_000,8_000,10_000,12_000,14_000]){
+    assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:10},time),undefined,"moderate loss of frames blocks the recovery streak despite low decode time");
+  }
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},16_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},18_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},20_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},22_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},24_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},26_000),"auto");
+});
+
+test("sustained packet loss requests lower sender quality and transitional loss blocks recovery",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:5,decodeMs:20,droppedFramePercent:0},0),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:5,decodeMs:20,droppedFramePercent:0},2_000),"economy");
+  for(const time of [4_000,6_000,8_000,10_000,12_000,14_000]){
+    assert.equal(policy.observe({freezeDelta:0,packetLossPercent:2,decodeMs:20,droppedFramePercent:0},time),undefined,"moderate loss is neither emergency pressure nor a healthy recovery sample");
+  }
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},16_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},18_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},20_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},22_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},24_000),undefined);
+  assert.equal(policy.observe({freezeDelta:0,packetLossPercent:0,decodeMs:20,droppedFramePercent:0},26_000),"auto");
 });
 
 test("transitional and missing samples break pressure streaks without changing the target", () => {

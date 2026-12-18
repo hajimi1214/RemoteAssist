@@ -475,6 +475,9 @@ test("controller answers a second ICE-restart offer on its existing peer and res
     await controller.handleSignal(offer("session", "host-initial"));
     pc.emitState("connected");
     const input = pc.channels.find(channel => channel.label === "input")!;
+    input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+    await settle();
+    input.sent.length=0;
     const before = input.sent.length;
     pc.emitState("disconnected");
     pc.connectionState = "connected"; // No connected event has arrived for this recovery yet.
@@ -491,6 +494,8 @@ test("controller answers a second ICE-restart offer on its existing peer and res
     pc.emitState("connected");
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
       "reconnection re-establishes a clean input state");
+    assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="auto").length,1,
+      "reconnection reasserts automatic quality so a temporary receiver downgrade does not persist");
     controller.close();
   });
 });
@@ -838,6 +843,49 @@ test("controller raises receive buffer after sustained WebRTC freeze-counter del
         fireTimeouts(2_000);await settle();
       }
       assert.equal(receiver.jitterBufferTarget,30,"three fresh freeze deltas over four seconds raise the controller buffer hint");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("automatic receive pressure requests economy then restores auto while manual quality is preserved",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const inbound={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,framesDropped:0,packetsReceived:0,packetsLost:0,jitter:0,freezeCount:0};
+    pc.stats.set("inbound-video",inbound);
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const tick=async(time:number,freeze=false)=>{
+      nowMs=time;inbound.timestamp=time;inbound.bytesReceived+=10_000;inbound.framesDecoded+=30;inbound.packetsReceived+=40;if(freeze)inbound.freezeCount+=1;
+      fireTimeouts(2_000);await settle();
+    };
+    try{
+      await controller.handleSignal(offer("session","host-auto-quality"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      await tick(2_000);
+      await tick(4_000,true);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"one freeze window cannot force an automatic quality change");
+      await tick(6_000,true);
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload && (input.sent.filter(message=>message.type==="quality_mode").at(-1)!.payload as {mode?:string}).mode,"economy","sustained receive pressure asks the host for a temporary economy profile");
+      for(const time of [8_000,10_000,12_000,14_000,16_000])await tick(time);
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload && (input.sent.filter(message=>message.type==="quality_mode").at(-1)!.payload as {mode?:string}).mode,"economy","recovery requires six stable windows over ten seconds");
+      await tick(18_000);
+      assert.equal((input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string}).mode,"auto","stable receiver windows restore the user's automatic quality preference");
+
+      assert.equal(controller.setQualityMode("sharp"),true);
+      input.sent.length=0;
+      for(const time of [20_000,22_000,24_000,26_000,28_000,30_000])await tick(time,true);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"manual quality preferences are never replaced by receiver adaptation");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");

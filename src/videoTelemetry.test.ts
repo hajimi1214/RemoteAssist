@@ -40,6 +40,14 @@ test("freeze counter resets and missing baselines remain unavailable",()=>{
   assert.equal(sampler.sample(make(3000),"receive").freezeDelta,undefined,"a missing counter remains unknown");
 });
 
+test("derives receive dropped-frame percentage only from monotonic decoded and dropped counters",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,decoded:number,dropped:number)=>new Map([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp,bytesReceived:timestamp,framesDecoded:decoded,framesDropped:dropped}]]) as unknown as RTCStatsReport;
+  sampler.sample(make(1000,30,0),"receive");
+  assert.equal(sampler.sample(make(2500,42,6),"receive").droppedFramePercent,33.3);
+  assert.equal(sampler.sample(make(4000,8,1),"receive").droppedFramePercent,undefined,"counter resets do not create a drop ratio");
+});
+
 test("derives sender packet-queue time separately from encode time",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,bytes:number,frames:number,time:number,packets:number,delay:number)=>new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:bytes,framesEncoded:frames,totalEncodeTime:time,packetsSent:packets,totalPacketSendDelay:delay}]]) as unknown as RTCStatsReport;

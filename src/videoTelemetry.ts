@@ -96,13 +96,11 @@ export class VideoStatsSampler {
             freezeDeltaReports++;
           } else if(current.freezes!=null||before.freezes!=null) invalidFreezeDelta=true;
         }
-        if(direction==="send") {
-          if(current.frames!=null&&before.frames!=null&&current.frames>=before.frames&&current.dropped!=null&&before.dropped!=null&&current.dropped>=before.dropped) {
-            encodedFramesForDropRate+=current.frames-before.frames;
-            droppedFramesForDropRate+=current.dropped-before.dropped;
-            dropRateReportCount++;
-          } else if(current.frames!=null||current.dropped!=null||before.frames!=null||before.dropped!=null) invalidDropRate=true;
-        }
+        if(current.frames!=null&&before.frames!=null&&current.frames>=before.frames&&current.dropped!=null&&before.dropped!=null&&current.dropped>=before.dropped) {
+          encodedFramesForDropRate+=current.frames-before.frames;
+          droppedFramesForDropRate+=current.dropped-before.dropped;
+          dropRateReportCount++;
+        } else if(current.frames!=null||current.dropped!=null||before.frames!=null||before.dropped!=null) invalidDropRate=true;
         bitrate += (bytes-before.bytes)*8/elapsed;
         measuredBitrate = true;
         if (current.frames != null && before.frames != null && current.frames >= before.frames) {
@@ -172,7 +170,7 @@ export class VideoStatsSampler {
     if(measuredTarget)result.encoderTargetKbps=Math.round(encoderTarget/1000);
     if(direction==="receive"&&!invalidFreezeDelta&&receiveVideoReportCount>0&&freezeDeltaReports===receiveVideoReportCount)result.freezeDelta=freezeDelta;
     const dropRateAttempts=encodedFramesForDropRate+droppedFramesForDropRate;
-    if(direction==="send"&&!invalidDropRate&&videoReportCount>0&&dropRateReportCount===videoReportCount&&dropRateAttempts>=10) {
+    if(!invalidDropRate&&videoReportCount>0&&dropRateReportCount===videoReportCount&&dropRateAttempts>=10) {
       result.droppedFramePercent=Math.round(1000*droppedFramesForDropRate/dropRateAttempts)/10;
     }
     return result;

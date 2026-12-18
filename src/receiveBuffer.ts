@@ -1,4 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -95,6 +96,65 @@ export class ReceiveBufferPolicy {
     this.degraded = false;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
+  }
+}
+
+export class ReceiveQualityPolicy {
+  private reduced = false;
+  private candidate?: Candidate;
+  private lastObservedAtMs?: number;
+
+  observe(sample?: ReceiveQualitySample, observedAtMs = performance.now()): "economy" | "auto" | undefined {
+    if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
+      this.candidate = undefined;
+      return;
+    }
+    if (this.lastObservedAtMs !== undefined) {
+      const gapMs = observedAtMs - this.lastObservedAtMs;
+      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+    }
+    this.lastObservedAtMs = observedAtMs;
+
+    const freezeDelta = sample?.freezeDelta;
+    const packetLossPercent = sample?.packetLossPercent;
+    const decodeMs = sample?.decodeMs;
+    const droppedFramePercent = sample?.droppedFramePercent;
+    const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
+    const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
+    const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0;
+    const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
+    const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
+      (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15);
+    const healthy = validFreeze && freezeDelta === 0 && (validLoss || validDecode || validDropped) &&
+      (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5);
+    if (!pressure && !healthy) {
+      this.candidate = undefined;
+      return;
+    }
+
+    const state = this.reduced ? "recover" : "degrade";
+    if (!(this.reduced ? healthy : pressure)) {
+      this.candidate = undefined;
+      return;
+    }
+    if (this.candidate?.state === state) this.candidate.samples += 1;
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
+
+    const minSamples = state === "degrade" ? 2 : 6;
+    const minDurationMs = state === "degrade" ? 2_000 : 10_000;
+    if (this.candidate.samples >= minSamples && observedAtMs - this.candidate.startedAtMs >= minDurationMs) {
+      this.reduced = state === "degrade";
+      this.candidate = undefined;
+      return this.reduced ? "economy" : "auto";
+    }
+  }
+
+  reset(): boolean {
+    const wasReduced = this.reduced;
+    this.reduced = false;
+    this.candidate = undefined;
+    this.lastObservedAtMs = undefined;
+    return wasReduced;
   }
 }
 

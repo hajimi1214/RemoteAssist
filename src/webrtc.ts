@@ -9,7 +9,7 @@ import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
 import type { QualityMode } from "./qualityMode.ts";
 import { clampGameDelta, validGameDelta } from "./gameInput.ts";
-import { ReceiveBufferPolicy } from "./receiveBuffer.ts";
+import { ReceiveBufferPolicy, ReceiveQualityPolicy } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import { PeerRecoveryWindow } from "./peerRecovery.ts";
@@ -770,6 +770,8 @@ export class ControllerPeer extends SessionPeer {
   private gameSupported=false;
   private videoReceiver?: RTCRtpReceiver;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
+  private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
+  private appliedAutomaticReceiveQuality?:"auto"|"economy";
   private latestCaptureTiming?: CaptureTimingSummary;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
@@ -777,7 +779,13 @@ export class ControllerPeer extends SessionPeer {
   setQualityMode(mode:QualityMode):boolean {
     if(!isQualityMode(mode))return false;
     this.desiredQuality=mode;
+    this.receiveQualityPolicy.reset();
+    this.appliedAutomaticReceiveQuality=mode==="auto"?"auto":undefined;
     if(!this.qualitySupported)return false;
+    return this.sendQualityMode(mode);
+  }
+
+  private sendQualityMode(mode:QualityMode):boolean {
     return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode}});
   }
 
@@ -934,6 +942,8 @@ export class ControllerPeer extends SessionPeer {
     this.heartbeat=undefined;
     this.latestCaptureTiming=undefined;
     this.receiveBufferPolicy.reset();
+    const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
+    if(restoreAutomaticQuality)this.appliedAutomaticReceiveQuality=undefined;
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.callbacks.onRelayStatus?.("Unknown");
     this.callbacks.onLatency?.(null);
@@ -953,6 +963,9 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.discard();
     this.relativePointer.discard();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
+    if(this.desiredQuality==="auto"&&this.qualitySupported){
+      this.appliedAutomaticReceiveQuality=this.sendQualityMode("auto")?"auto":undefined;
+    }
     this.startLatencyProbe();
   }
   private startLatencyProbe(){
@@ -978,6 +991,12 @@ export class ControllerPeer extends SessionPeer {
           telemetry.captureTiming=this.latestCaptureTiming;
           this.receiveBufferPolicy.observe(telemetry);
           this.updateReceiveBuffer(this.confirmedGameVideo);
+          if(this.desiredQuality==="auto"&&this.qualitySupported){
+            const automaticMode=this.receiveQualityPolicy.observe(telemetry);
+            if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode)){
+              this.appliedAutomaticReceiveQuality=automaticMode;
+            }
+          }
           this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
         }
       }catch{/* Statistics are best effort and cannot grant or resume input. */}
