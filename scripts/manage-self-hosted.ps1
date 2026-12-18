@@ -388,11 +388,23 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Write-Host "After confirmation it reconciles roles/grants, runs the database migrator, and leaves signaling stopped until a separate Start."
       $backupChoice = Read-ManageInput "Verified backup archive path, B to create a fresh backup now, or blank to cancel"
       if ([string]::Equals($backupChoice.Trim(), "B", [System.StringComparison]::OrdinalIgnoreCase)) {
-        $backupDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) ".local"
-        $backupName = "remoteassist-role-upgrade-{0}-{1}.dump" -f ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")), ([Guid]::NewGuid().ToString("N"))
-        $backupArchive = Join-Path $backupDirectory $backupName
-        Write-Host "Creating and validating backup at $backupArchive before any role changes."
-        Invoke-ManageSelfHostedScript "backup-postgres" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; Output = $backupArchive }
+        $backupCreated = $false
+        while (!$backupCreated) {
+          $backupDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) ".local"
+          $backupName = "remoteassist-role-upgrade-{0}-{1}.dump" -f ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")), ([Guid]::NewGuid().ToString("N"))
+          $backupArchive = Join-Path $backupDirectory $backupName
+          Write-Host "Creating and validating backup at $backupArchive before any role changes."
+          try {
+            Invoke-ManageSelfHostedScript "backup-postgres" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile; Output = $backupArchive }
+            $backupCreated = $true
+          } catch {
+            Write-Host "Backup did not complete. No role changes were attempted."
+            $backupRetryChoice = Read-ManageInput "Enter B to retry backup with a new archive, D for read-only Diagnose, or anything else to return"
+            if ([string]::Equals($backupRetryChoice.Trim(), "B", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ([string]::Equals($backupRetryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) { Invoke-ManageAction "Diagnose" }
+            return
+          }
+        }
       } elseif ([string]::IsNullOrWhiteSpace($backupChoice)) {
         Write-Host "PostgreSQL role upgrade cancelled; no backup or upgrade command was run."
         return
