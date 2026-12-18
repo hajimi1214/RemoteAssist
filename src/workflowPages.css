@@ -38,6 +38,7 @@
 .app-frame.session-active .control-panel { display: block; inline-size: 100%; block-size: 100%; min-block-size: 0; margin: 0; }
 .app-frame.session-active .control-panel > .remote-screen.modern-screen { position: fixed; inset: 0; z-index: 100; inline-size: 100vw; block-size: 100dvh; min-block-size: 0; margin: 0; border: 0; border-radius: 0; padding: 0; overflow: hidden; }
 .app-frame.session-active .control-panel > .remote-screen.modern-screen > .remote-viewport { position: absolute; inset: 0; inline-size: 100%; block-size: 100% !important; min-block-size: 0; margin: 0; border: 0; }
+.app-frame.session-active .control-panel > .video-stall-recovery-notice { position: fixed; inset-block-start: max(72px,calc(env(safe-area-inset-top) + 64px)); inset-inline-start: 50%; z-index: 110; display: flex !important; inline-size: min(920px,calc(100vw - 24px)); box-sizing: border-box; transform: translateX(-50%); pointer-events: auto; }
 @media (max-width: 800px) {
   .assist-flow-grid { grid-template-columns: minmax(0,1fr); }
   .assist-auth-card { flex-wrap: wrap; }

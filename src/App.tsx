@@ -28,6 +28,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+import { watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1045,6 +1046,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStreamSessionIdRef = useRef<string | null>(null);
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
   const [inputNotice,setInputNotice]=useState("");
+  const [videoStallRecovery,setVideoStallRecovery]=useState<"frozen"|"playback-failed"|null>(null);
+  const [videoPlaybackRetryPending,setVideoPlaybackRetryPending]=useState(false);
+  const videoPlaybackRetryRef=useRef(false);
+  const videoPlaybackRetryGenerationRef=useRef(0);
   const [qualityMode,setQualityMode]=useState<QualityMode>(readQualityPreference);
   const qualityModeRef=useRef(qualityMode);qualityModeRef.current=qualityMode;
   const [qualityControl,setQualityControl]=useState(false);
@@ -1108,6 +1113,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     attemptKey: currentPeerReadyWaitKey,
     expiredAttemptKey: expiredPeerReadyWaitKey,
   });
+  useEffect(()=>{
+    const video=videoRef.current;
+    const activeSessionId=session?.id;
+    if(!video||!activeSessionId||!frameReady)return;
+    const watcher=watchPostFirstFrameVideoStall(video,state=>{
+      if(sessionRef.current?.id!==activeSessionId)return;
+      if(state==="recoverable")setVideoStallRecovery("frozen");
+      else if(state==="clear")setVideoStallRecovery(null);
+    });
+    return()=>watcher.stop();
+  },[frameReady,session?.id]);
 
   function clearFirstFrameCallback() {
     const current = firstFrameCallbackRef.current;
@@ -1150,6 +1166,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     videoStreamSessionIdRef.current = null;
     setTelemetry(null);
     setFrameReadySessionId(null);
+    setVideoStallRecovery(null);
+    setVideoPlaybackRetryPending(false);
+    videoPlaybackRetryRef.current=false;
+    videoPlaybackRetryGenerationRef.current++;
     const generation = ++generationRef.current;
     const connectionOwner = Symbol("control-session");
     activityOwner.current = connectionOwner;
@@ -1212,7 +1232,13 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (status === "connected") resumeAttempted = false;
           setStatusEpoch(epoch => epoch + 1);
           setStatus(status);
-          if (status !== "connected") setFrameReadySessionId(null);
+          if (status !== "connected") {
+            setFrameReadySessionId(null);
+            setVideoStallRecovery(null);
+            setVideoPlaybackRetryPending(false);
+            videoPlaybackRetryRef.current=false;
+            videoPlaybackRetryGenerationRef.current++;
+          }
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
             recorder.current?.connected();
@@ -1419,6 +1445,27 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     peerRef.current?.sendInput(wheelInput(sessionRef.current.controllerToken, ev));
   }
 
+  async function retryStalledVideoPlayback() {
+    const current=sessionRef.current;
+    const video=videoRef.current;
+    if(status!=="connected"||!current||!video||videoPlaybackRetryRef.current)return;
+    releaseInputs();
+    videoPlaybackRetryRef.current=true;
+    const attempt=++videoPlaybackRetryGenerationRef.current;
+    setVideoPlaybackRetryPending(true);
+    try {
+      await video.play();
+      if(sessionRef.current?.id===current.id&&videoPlaybackRetryGenerationRef.current===attempt)setVideoStallRecovery("frozen");
+    } catch {
+      if(sessionRef.current?.id===current.id&&videoPlaybackRetryGenerationRef.current===attempt)setVideoStallRecovery("playback-failed");
+    } finally {
+      if(videoPlaybackRetryGenerationRef.current===attempt){
+        videoPlaybackRetryRef.current=false;
+        if(sessionRef.current?.id===current.id)setVideoPlaybackRetryPending(false);
+      }
+    }
+  }
+
   function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false, transportFailureReason?: string) {
     if (generationRef.current !== expectedGeneration) return;
     iceServerPreloadRef.current?.abort();
@@ -1438,6 +1485,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       try { void signaling.disconnect(current.id, current.controllerToken).catch(() => undefined); } catch { /* Local teardown must still complete. */ }
     }
     setFrameReadySessionId(null);
+    setVideoStallRecovery(null);
+    setVideoPlaybackRetryPending(false);
+    videoPlaybackRetryRef.current=false;
+    videoPlaybackRetryGenerationRef.current++;
     recorder.current?.finish(reason);recorder.current=null;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
     clearFirstFrameCallback();
@@ -1488,6 +1539,12 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     let callbackHandle: number | undefined;
     const onFrame = (now: number, metadata: { presentedFrames: number }) => {
       if (stopped) return;
+      if(sessionRef.current?.id===session?.id){
+        setVideoStallRecovery(current=>current?null:current);
+        videoPlaybackRetryRef.current=false;
+        videoPlaybackRetryGenerationRef.current++;
+        setVideoPlaybackRetryPending(false);
+      }
       const summary = presentation.add(now, metadata.presentedFrames);
       if (summary) {
         presentationRef.current = summary;
@@ -1542,8 +1599,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         ? "仍在等待对方电脑响应。请让对方保持远程协助页面打开；如果返回后再次连接，请让对方生成新操控码。"
         : "仍在等待这台电脑就绪。请确认目标电脑在线、RemoteAssist 客户端正在运行且已登录；可返回设备列表后手动重试。"}</p>}
       {showFirstFrameWaitNotice&&<div className="notice-banner" role="status" aria-live="polite"><span>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</span>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>结束连接并打开诊断</button>}</div>}
-       <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
-      <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
+        <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
+       {videoStallRecovery&&session&&<div className="notice-banner video-stall-recovery-notice" role="status" aria-live="polite"><span>{videoStallRecovery==="playback-failed"?"浏览器未能恢复远程视频播放。":videoPlaybackRetryPending?"正在按你的请求恢复视频播放；等待新画面到达。":"检测到视频暂时未前进。你可以手动重试播放；若仍未恢复，可断开后再手动连接。"}</span><button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"正在请求播放…":"手动重试播放"}</button><button type="button" className="secondary-action" onClick={()=>{releaseInputs();disconnect("Stopped by controller",generationRef.current,true);onBack(controlFailureNotice);}}>断开并返回设备</button></div>}
+       <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       {telemetry?.encoderObservationChanges != null && telemetry.encoderObservationChanges > 0 && <p className="field-hint">本会话观察到浏览器编码器统计变化 {telemetry.encoderObservationChanges} 次；此计数不代表硬件编码。</p>}
       <ConnectionDiagnostics sample={telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={serviceVersion} />
     </section>
