@@ -139,6 +139,18 @@ test("encoder pressure follows the active frame budget rather than a fixed milli
   assert.equal(thirtyFps.observe({encodeMs:27,targetFramerate:30}),"Constrained");
 });
 
+test("capture and render-submit pressure follow the high-frame-rate deadline",()=>{
+  const sixtyFps=new AdaptiveVideoPolicy("Sharp");
+  const highRate=(captureTimingRevision:number)=>({captureTimingRevision,targetFramerate:60,captureReplyP95Ms:14,renderSubmitP95Ms:14});
+  assert.equal(sixtyFps.observe(highRate(1)),"Sharp");
+  assert.equal(sixtyFps.observe(highRate(2)),"Balanced");
+
+  const thirtyFps=new AdaptiveVideoPolicy("Sharp");
+  const lowRate=(captureTimingRevision:number)=>({captureTimingRevision,targetFramerate:30,captureReplyP95Ms:14,renderSubmitP95Ms:14});
+  assert.equal(thirtyFps.observe(lowRate(1)),"Sharp");
+  assert.equal(thirtyFps.observe(lowRate(2)),"Sharp");
+});
+
 test("sustained outbound dropped frames lower quality and healthy windows recover it",()=>{
   const policy=new AdaptiveVideoPolicy();
   const dropped={droppedFramePercent:18};

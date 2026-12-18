@@ -80,12 +80,14 @@ export class AdaptiveVideoPolicy {
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
     const targetFramerate = finiteNonnegative(sample.targetFramerate);
-    const encodePressureThresholdMs = targetFramerate != null && targetFramerate > 0
+    const frameBudgetPressureThresholdMs = targetFramerate != null && targetFramerate > 0
       ? Math.min(50, 800 / targetFramerate)
       : 50;
+    const captureReplyPressureThreshold = Math.min(captureReplyPressureThresholdMs, frameBudgetPressureThresholdMs);
+    const renderSubmitPressureThreshold = Math.min(renderSubmitPressureThresholdMs, frameBudgetPressureThresholdMs);
     const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
     const droppedFramePercent = observedDropPercent != null && observedDropPercent <= 100 ? observedDropPercent : undefined;
-    const encoderPressure = (encodeMs != null && encodeMs > encodePressureThresholdMs) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
+    const encoderPressure = (encodeMs != null && encodeMs > frameBudgetPressureThresholdMs) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
     const hasCaptureTimingRevision = sample.captureTimingRevision !== undefined;
     const captureTimingRevision = sample.captureTimingRevision;
     const validCaptureTimingRevision = typeof captureTimingRevision === "number" && Number.isSafeInteger(captureTimingRevision) && captureTimingRevision >= 0;
@@ -125,8 +127,8 @@ export class AdaptiveVideoPolicy {
     }
 
     let desired = this.current;
-    const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThresholdMs) ||
-      (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThresholdMs) ||
+    const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThreshold) ||
+      (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThreshold) ||
       (captureGpuP95 != null && captureGpuP95 > captureGpuPressureThresholdMs);
     if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (rtt != null && rtt > 500) ||
       (sendQueue != null && sendQueue > 120) || capturePressure) {
