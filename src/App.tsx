@@ -1233,7 +1233,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
-      const webRtcModule = loadWebRtcModule();
+      const webRtcModulePromise = loadWebRtcModule();
       const iceServerPreload = preloadIceConfiguration(signal => signaling.iceConfiguration(latestAuth.current.accessToken, signal));
       iceServerPreloadRef.current = iceServerPreload;
       const joined = joinCode
@@ -1243,7 +1243,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           : undefined;
       if (!joined) throw new Error("invalid_connection_target");
       if (!connectingRef.current || generationRef.current !== generation) { await signaling.disconnect(joined.id, joined.controllerToken).catch(() => undefined); return; }
-      const { ControllerPeer } = await webRtcModule;
+      const { ControllerPeer } = await webRtcModulePromise.catch(async error => {
+        await signaling.disconnect(joined.id, joined.controllerToken).catch(() => undefined);
+        throw error;
+      });
       if (!connectingRef.current || generationRef.current !== generation) { await signaling.disconnect(joined.id, joined.controllerToken).catch(() => undefined); return; }
       sessionRef.current = joined;
       firstFrameTimingRef.current = bindFirstFrameTiming(firstFrameTimingRef.current, joined.id);
