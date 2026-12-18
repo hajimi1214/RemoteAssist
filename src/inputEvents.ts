@@ -39,6 +39,7 @@ export class InputEventGate {
   private readonly isAuthorized: () => boolean;
   private readonly maxPerSecond: number;
   private readonly deliver: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+  private readonly monotonicNow: () => number;
   private deliveryTail: Promise<void> = Promise.resolve();
   private pendingNativeEvents = 0;
   private overflowRevocationStarted = false;
@@ -47,8 +48,9 @@ export class InputEventGate {
     expectedSessionToken: string,
     isAuthorized: () => boolean,
     maxPerSecond = 120,
-    deliver: (command: string, args?: Record<string, unknown>) => Promise<unknown> = invoke
-  ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver; }
+    deliver: (command: string, args?: Record<string, unknown>) => Promise<unknown> = invoke,
+    monotonicNow: () => number = () => performance.now()
+  ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver;this.monotonicNow=monotonicNow; }
 
   async suspend(): Promise<void> {
     this.pointerOrder.suspend();
@@ -127,7 +129,7 @@ export class InputEventGate {
   }
 
   private checkRate(): void {
-    const now = Date.now();
+    const now = this.monotonicNow();
     this.hits = this.hits.filter((seen) => now - seen < 1000);
     if (this.hits.length >= this.maxPerSecond) {
       throw new Error("input_rate_limited");

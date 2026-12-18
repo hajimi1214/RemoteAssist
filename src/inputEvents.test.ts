@@ -19,6 +19,20 @@ test("quality requests stay bounded and rate limited",async()=>{
   await assert.rejects(gate.accept({...value,ts:0}),/timestamp/);
 });
 
+test("input rate limits recover after a backwards wall-clock adjustment",async()=>{
+  const originalDateNow=Date.now;
+  let wallTime=1_000_000,monotonicTime=0,delivered=0;
+  Date.now=()=>wallTime;
+  try{
+    const gate=new InputEventGate("session-secret",()=>true,1,async()=>{delivered++;},()=>monotonicTime);
+    const event={type:"key_down",sessionToken:"session-secret",ts:wallTime,payload:{key:"a",code:"KeyA"}};
+    await gate.accept(event);
+    wallTime-=60_000;monotonicTime=1_001;
+    await gate.accept({...event,ts:wallTime});
+    assert.equal(delivered,2);
+  }finally{Date.now=originalDateNow;}
+});
+
 test("native input delivery is serialized and queued events recheck live authorization",async()=>{
   const calls:Array<Record<string,unknown>>=[];
   let authorized=true;
