@@ -130,3 +130,12 @@ test("one-time-code service checks return a fresh result with only manual recove
   assert.match(failedCheckRetry, /setServerOpen\(true\)/);
   assert.doesNotMatch(failedCheckRetry, /changeServer|connect|onJoin|submit/i);
 });
+
+test("ending a control session for Settings preserves only its scoped media diagnostics snapshot", () => {
+  assert.match(source, /captureSessionDiagnosticSnapshot\(sample,connectionStatus,frameReady\)/);
+  assert.match(source, /showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot/);
+  assert.match(source, /ConnectionDiagnostics sample=\{sessionDiagnosticSnapshot\.sample\}/);
+  assert.match(source, /auth\.user\.id === sessionDiagnosticSnapshot\.userId && currentServiceAddress === sessionDiagnosticSnapshot\.serviceAddress/);
+  assert.match(source, /if \(next !== \"Settings\"\) setSessionDiagnosticSnapshot\(null\)/);
+  assert.match(source, /setSessionDiagnosticSnapshot\(\{[\s\S]*?sample: sample \? \{ \.\.\.sample \} : null/);
+});
