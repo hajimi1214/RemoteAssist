@@ -29,7 +29,8 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   let timingWindowStarted = performance.now();
   const runtimeStats: CaptureRuntimeSummary = {
     windowMs: 1, requests: 0, pixelFrames: 0, fullFrames: 0, deltaFrames: 0,
-    cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0
+    cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0,
+    frameResponseBytes: 0
   };
   const resetRuntimeStats = () => {
     runtimeStats.windowMs = 1;
@@ -37,6 +38,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     runtimeStats.fullFrames = 0; runtimeStats.deltaFrames = 0;
     runtimeStats.cursorPackets = 0; runtimeStats.emptyResponses = 0;
     runtimeStats.failedRequests = 0; runtimeStats.deltaRectangles = 0;
+    runtimeStats.frameResponseBytes = 0;
   };
   const reportTimings = () => {
     const now = performance.now();
@@ -83,6 +85,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     const exactScissor = partialDraws && (gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ?? 0) >= 16;
     const render = (raw: ArrayBuffer, requestFrame?: () => void) => {
       if (stopped) return false;
+      runtimeStats.frameResponseBytes = (runtimeStats.frameResponseBytes ?? 0) + raw.byteLength;
       if (raw.byteLength === 0) { runtimeStats.emptyResponses++; return false; }
       const frame = parseCaptureFrame(raw, baseline, maximumTexture);
       if (!frame) { runtimeStats.failedRequests++; return false; }

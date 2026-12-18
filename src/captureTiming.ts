@@ -12,6 +12,7 @@ export interface CaptureRuntimeSummary {
   emptyResponses: number;
   failedRequests: number;
   deltaRectangles: number;
+  frameResponseBytes?: number;
   pixelFps?: number;
   fullFramePercent?: number;
 }
@@ -155,6 +156,9 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
     || requests !== pixelFrames + cursorPackets + emptyResponses + failedRequests
     || deltaRectangles < deltaFrames
     || deltaRectangles > deltaFrames * 64) return undefined;
+  const frameResponseBytes = sample.frameResponseBytes;
+  if (frameResponseBytes !== undefined
+    && (!Number.isSafeInteger(frameResponseBytes) || (frameResponseBytes as number) < 0 || (frameResponseBytes as number) > 1_000_000_000_000)) return undefined;
   const pixelFps = sample.pixelFps;
   const fullFramePercent = sample.fullFramePercent;
   if (pixelFps !== undefined && (typeof pixelFps !== "number" || !Number.isFinite(pixelFps) || pixelFps < 0 || pixelFps > 1000)) return undefined;
@@ -164,7 +168,8 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
   if (pixelFps !== undefined && pixelFps !== expectedFps) return undefined;
   if (fullFramePercent !== undefined && fullFramePercent !== expectedFullFramePercent) return undefined;
   return { windowMs: sample.windowMs, requests, pixelFrames, fullFrames, deltaFrames, cursorPackets,
-    emptyResponses, failedRequests, deltaRectangles, ...(pixelFps !== undefined ? { pixelFps } : {}),
+    emptyResponses, failedRequests, deltaRectangles, ...(frameResponseBytes !== undefined ? { frameResponseBytes: frameResponseBytes as number } : {}),
+    ...(pixelFps !== undefined ? { pixelFps } : {}),
     ...(fullFramePercent !== undefined ? { fullFramePercent } : {}) };
 }
 

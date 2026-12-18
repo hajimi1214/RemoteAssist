@@ -65,6 +65,10 @@ export function createDiagnosticReport(
     const capture = sample.captureTiming.capture;
     if (capture) {
       report.push(`主机采集窗口：${number(capture.windowMs, "ms")} · 请求 ${capture.requests} · 像素帧 ${capture.pixelFrames} · 全帧 ${capture.fullFrames} · 增量 ${capture.deltaFrames} · 区域 ${capture.deltaRectangles} · 光标包 ${capture.cursorPackets} · 空响应 ${capture.emptyResponses} · 失败 ${capture.failedRequests}`);
+      if(capture.frameResponseBytes!=null){
+        const mebibytes=capture.frameResponseBytes/(1024*1024);
+        report.push(`主机帧响应体（不含 IPC 开销）：${number(mebibytes, "MiB", 2)} / ${number(mebibytes*1000/capture.windowMs, "MiB/s", 2)}`);
+      }
       report.push(`主机采集帧率 / 全帧比例：${number(capture.pixelFps, "fps")} / ${number(capture.fullFramePercent, "%")}`);
     }
   }

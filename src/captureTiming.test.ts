@@ -40,9 +40,12 @@ test("capture timing parser rejects malformed, inconsistent, or oversized host r
   assert.equal(parseCaptureTiming({...valid,samples:50}),undefined);
 });
 
-test("capture runtime telemetry validates request classes, empty responses and failure counters",()=>{
-  const summary={samples:0,capture:{windowMs:5000,requests:300,pixelFrames:80,fullFrames:2,deltaFrames:78,cursorPackets:10,emptyResponses:210,failedRequests:0,deltaRectangles:92,pixelFps:16,fullFramePercent:2.5}};
+test("capture runtime telemetry validates request classes, response bytes and failure counters",()=>{
+  const summary={samples:0,capture:{windowMs:5000,requests:300,pixelFrames:80,fullFrames:2,deltaFrames:78,cursorPackets:10,emptyResponses:210,failedRequests:0,deltaRectangles:92,frameResponseBytes:20_000_000,pixelFps:16,fullFramePercent:2.5}};
   assert.deepEqual(parseCaptureTiming(summary),summary);
+  const {frameResponseBytes:_legacyField,...legacyCapture}=summary.capture;
+  const legacy={samples:0,capture:legacyCapture};
+  assert.deepEqual(parseCaptureTiming(legacy),legacy);
   const failedResponse={samples:0,capture:{...summary.capture,requests:301,failedRequests:1}};
   assert.deepEqual(parseCaptureTiming(failedResponse),failedResponse);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,failedRequests:1_000_001}}),undefined);
@@ -52,6 +55,8 @@ test("capture runtime telemetry validates request classes, empty responses and f
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,deltaRectangles:1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,pixelFps:17}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,deltaRectangles:5_000}}),undefined);
+  assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,frameResponseBytes:-1}}),undefined);
+  assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,frameResponseBytes:1_000_000_000_001}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,pixelFps:16.1}}),undefined);
 });
 
