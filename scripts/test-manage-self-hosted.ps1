@@ -564,13 +564,24 @@ try {
     $declined = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "NOT-ROLE-UPGRADE", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage
     Assert-ManageFixture ($null -eq $declined.Failure -and ($declined.Calls.script -join ",") -ceq "start-self-hosted") "A non-matching confirmation did not cancel the role upgrade."
     Assert-ManageFixture ($declined.RemainingResponses -eq 0) "Confirmation cancellation did not return cleanly to the menu."
-    $failedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage -FailSecondScriptName "upgrade-postgres-roles"
+    $failedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage -FailSecondScriptName "upgrade-postgres-roles"
     Assert-ManageFixture ($null -eq $failedUpgrade.Failure) "A failed role upgrade did not offer read-only diagnosis and return to the menu."
     Assert-ManageFixture (($failedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not proceed only to explicitly requested read-only diagnosis."
     Assert-ManageFixture ($failedUpgrade.RemainingResponses -eq 0) "Failed-upgrade diagnosis left an unhandled prompt."
     $failedUpgradeText = [string]::Join("`n", [string[]]@($failedUpgrade.Output | ForEach-Object { [string]$_ }))
     Assert-ManageFixture ($failedUpgradeText.Contains("backup/upgrade step did not report success") -and $failedUpgradeText.Contains("Diagnosis collection: COMPLETE")) "Failed-upgrade recovery did not report the failed action and the completed diagnosis."
     Assert-ManageFixture (!$failedUpgradeText.Contains($secretMarker) -and !$failedUpgradeText.Contains("Synthetic delegated failure")) "Failed-upgrade recovery exposed raw delegated output."
+
+    $retriedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "U", "B", "ROLE-UPGRADE", "3", "", "0") -Action "Menu" -FailOnceScripts @{ "start-self-hosted" = $failureMessage; "upgrade-postgres-roles" = "Synthetic transient role-upgrade failure: $secretMarker" }
+    Assert-ManageFixture ($null -eq $retriedUpgrade.Failure) "An explicitly retried role upgrade did not return cleanly to the menu."
+    Assert-ManageFixture (($retriedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted,backup-postgres,upgrade-postgres-roles,start-self-hosted") "Failed upgrade recovery did not diagnose before the explicit backup-verified retry, then manual Start: $($retriedUpgrade.Calls.script -join ',')."
+    $retryArchive = [string]$retriedUpgrade.Calls[4].arguments.Output
+    Assert-ManageFixture ($retriedUpgrade.Calls[5].arguments.BackupArchive -ceq $retryArchive) "The retried upgrader did not consume the freshly verified backup."
+    Assert-ManageFixture ([regex]::Matches(($retriedUpgrade.Prompts -join "`n"), [regex]::Escape("Type ROLE-UPGRADE to continue")).Count -eq 2) "Both the initial and retried role upgrades require exact independent confirmation."
+    Assert-ManageFixture ($retriedUpgrade.Prompts -ccontains "Enter D to run read-only Diagnose before deciding whether to retry; anything else returns") "Failed role upgrade did not require read-only diagnosis before retry."
+    Assert-ManageFixture ($retriedUpgrade.Prompts -ccontains "After reviewing the diagnosis, enter U to retry with a fresh verified backup; anything else returns") "Failed role upgrade did not offer a user-selected retry after diagnosis."
+    $retriedUpgradeText = [string]::Join("`n", [string[]]@($retriedUpgrade.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($retriedUpgradeText.Contains("The backup/upgrade step did not report success. Review read-only diagnostics before any retry. Signaling was not started.") -and $retriedUpgradeText.Contains("Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health.") -and $retriedUpgradeText.Contains("Role upgrade completed. Signaling was not automatically started; choose Start explicitly to retry.") -and !$retriedUpgradeText.Contains($secretMarker)) "Upgrade retry did not preserve safe diagnosis, success, and manual Start feedback."
     Write-Host "PASS missing-role startup recovery requires a supplied backup and explicit confirmation; restart remains manual"
     return
   }

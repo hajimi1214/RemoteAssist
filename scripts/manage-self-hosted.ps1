@@ -451,10 +451,20 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         $recoveryChoice = Read-ManageInput "Enter U to begin backup-verified role upgrade, D for read-only Diagnose, or anything else to return"
         if ([string]::Equals($recoveryChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
           try { Invoke-ManageAction "UpgradeRoles" } catch {
-            Write-Host "The backup/upgrade step did not report success. No automatic signaling restart or retry was attempted."
-            $upgradeRecoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now; after correcting the cause, return and explicitly Start again"
+            Write-Host "The backup/upgrade step did not report success. Review read-only diagnostics before any retry. Signaling was not started."
+            $upgradeRecoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose before deciding whether to retry; anything else returns"
             if ([string]::Equals($upgradeRecoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
               Invoke-ManageAction "Diagnose"
+              $retryUpgradeChoice = Read-ManageInput "After reviewing the diagnosis, enter U to retry with a fresh verified backup; anything else returns"
+              if ([string]::Equals($retryUpgradeChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
+                try { Invoke-ManageAction "UpgradeRoles" } catch {
+                  Write-Host "The explicit upgrade retry did not report success. No automatic retry or signaling restart was attempted."
+                  $retryDiagnosisChoice = Read-ManageInput "Enter D to collect updated read-only diagnostics; after correcting the cause, return and explicitly choose Start to retry"
+                  if ([string]::Equals($retryDiagnosisChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Invoke-ManageAction "Diagnose"
+                  }
+                }
+              }
             }
           }
         } elseif ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
