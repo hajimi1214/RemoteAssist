@@ -737,6 +737,7 @@ export class HostPeer extends SessionPeer {
             captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
             captureReplyP95Ms:captureTiming?.replyP95Ms,
             renderSubmitP95Ms:captureTiming?.renderSubmitP95Ms,
+            captureGpuP95Ms:captureTiming?.gpuImageTiming?.p95Ms,
           });
           await this.applyVideoProfile();
         }

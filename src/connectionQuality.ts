@@ -15,6 +15,7 @@ export interface ConnectionSample {
   captureTimingRevision?: number;
   captureReplyP95Ms?: number;
   renderSubmitP95Ms?: number;
+  captureGpuP95Ms?: number;
   qualityLimitationReason?: "none" | "cpu" | "bandwidth" | "other";
   droppedFramePercent?: number;
 }
@@ -38,6 +39,8 @@ const captureReplyPressureThresholdMs = 25;
 const captureReplySevereThresholdMs = 75;
 const renderSubmitPressureThresholdMs = 16;
 const renderSubmitSevereThresholdMs = 50;
+const captureGpuPressureThresholdMs = 8;
+const captureGpuSevereThresholdMs = 32;
 
 export function videoEncoding(quality: VideoQuality, preference: VideoPreference, source: VideoSourceSize = {}) {
   const profile = { ...videoProfiles[quality] };
@@ -88,6 +91,7 @@ export class AdaptiveVideoPolicy {
     }
     const captureReplyP95 = newCaptureTiming ? finiteNonnegative(sample.captureReplyP95Ms) : undefined;
     const renderSubmitP95 = newCaptureTiming ? finiteNonnegative(sample.renderSubmitP95Ms) : undefined;
+    const captureGpuP95 = newCaptureTiming ? finiteNonnegative(sample.captureGpuP95Ms) : undefined;
     const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || remotePacketLossPercent != null || encodeMs != null || droppedFramePercent != null || constrained;
     if (hasCaptureTimingRevision && validCaptureTimingRevision && !newCaptureTiming && !hasNetworkSignal) return this.current;
     // Severe sender-side pressure is a latency event, not a cosmetic quality
@@ -98,7 +102,8 @@ export class AdaptiveVideoPolicy {
     const severeQueue = sendQueue != null && sendQueue >= 250;
     const severeEncoder = encodeMs != null && encodeMs >= 120;
     const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
-      (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs);
+      (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs) ||
+      (captureGpuP95 != null && captureGpuP95 >= captureGpuSevereThresholdMs);
     if (severeBandwidth || severeRemoteLoss || severeQueue || severeEncoder || severeCapture) {
       const currentRank = qualityRank[this.current];
       const steps = severeBandwidth || severeRemoteLoss || (sendQueue != null && sendQueue >= 500) || severeEncoder || severeCapture ? 2 : 1;
@@ -108,7 +113,7 @@ export class AdaptiveVideoPolicy {
       return this.current;
     }
     if (bandwidth == null && rtt == null && sendQueue == null && remotePacketLossPercent == null && encodeMs == null && droppedFramePercent == null &&
-      captureReplyP95 == null && renderSubmitP95 == null && !constrained) {
+      captureReplyP95 == null && renderSubmitP95 == null && captureGpuP95 == null && !constrained) {
       this.candidate = undefined;
       this.samples = 0;
       return this.current;
@@ -116,7 +121,8 @@ export class AdaptiveVideoPolicy {
 
     let desired = this.current;
     const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThresholdMs) ||
-      (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThresholdMs);
+      (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThresholdMs) ||
+      (captureGpuP95 != null && captureGpuP95 > captureGpuPressureThresholdMs);
     if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (rtt != null && rtt > 500) ||
       (sendQueue != null && sendQueue > 120) || capturePressure) {
       desired = "Economy";

@@ -369,6 +369,17 @@ test("fresh native capture and render-submit P95 pressure adapt quality with rec
   assert.equal(policy.observe(recovered(7)),"Balanced");
 });
 
+test("fresh GPU image timing P95 adapts quality without treating missing GPU samples as pressure",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  const gpuPressure=(captureTimingRevision:number,captureGpuP95Ms?:number)=>({captureTimingRevision,captureGpuP95Ms});
+  assert.equal(policy.observe(gpuPressure(1)) ,"Sharp");
+  assert.equal(policy.observe(gpuPressure(2,9)),"Sharp");
+  assert.equal(policy.observe(gpuPressure(3,9)),"Balanced");
+  assert.equal(policy.observe(gpuPressure(4,9)),"Balanced");
+  assert.equal(policy.observe(gpuPressure(5,33)),"Economy");
+  assert.equal(policy.observe(gpuPressure(6)),"Economy");
+});
+
 test("a repeated capture timing report cannot compound pressure or break hysteresis",()=>{
   const policy=new AdaptiveVideoPolicy("Sharp");
   const severe={captureTimingRevision:1,captureReplyP95Ms:75};
