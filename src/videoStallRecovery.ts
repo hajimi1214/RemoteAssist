@@ -3,7 +3,11 @@ export const VIDEO_FRAME_PROGRESS_TIMEOUT_MS = 5_000;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
-export type VideoStallFailureKind = "frozen" | "playback-failed" | null;
+export type VideoStallFailureKind = "frozen" | "playback-failed" | "recovered" | null;
+
+export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
+  return state === "frozen" || state === "playback-failed" ? "recovered" : state;
+}
 
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
   if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";

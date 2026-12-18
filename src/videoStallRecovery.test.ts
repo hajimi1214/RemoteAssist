@@ -7,6 +7,7 @@ import {
   type VideoStallRecoveryScheduler,
   type VideoStallRecoveryVideo,
   videoStallFailureNotice,
+  videoStallFrameOutcome,
   watchPostFirstFrameVideoStall,
 } from "./videoStallRecovery.ts";
 
@@ -21,7 +22,12 @@ test("manual session return preserves the video recovery reason without suggesti
   assert.match(playbackNotice, /未能恢复远程视频播放/);
   assert.match(playbackNotice, /手动结束/);
   assert.equal(videoStallFailureNotice(null), "");
+  assert.equal(videoStallFailureNotice("recovered"), "");
   assert.doesNotMatch(`${freezeNotice}${playbackNotice}`, /自动重连|自动连接|切换服务/);
+  assert.equal(videoStallFrameOutcome("frozen"), "recovered");
+  assert.equal(videoStallFrameOutcome("playback-failed"), "recovered");
+  assert.equal(videoStallFrameOutcome("recovered"), "recovered");
+  assert.equal(videoStallFrameOutcome(null), null);
 });
 
 function createManualScheduler() {
