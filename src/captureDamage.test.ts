@@ -47,6 +47,23 @@ test("damage coalesces edge-adjacent patches without increasing shaded area", ()
   assert.deepEqual(patches, [{x: 10, y: 0, width: 20, height: 12}]);
 });
 
+test("damage merges touching patches when at most four extra pixels avoid a draw call",()=>{
+  assert.deepEqual(captureDamage([
+    {x:1,y:1,width:2,height:2},
+    {x:3,y:2,width:2,height:2},
+  ],null,null,100,100),[{x:1,y:1,width:4,height:3}]);
+});
+
+test("damage keeps touching patches separate when the bounding box adds more than four pixels",()=>{
+  assert.deepEqual(captureDamage([
+    {x:1,y:1,width:2,height:2},
+    {x:3,y:3,width:2,height:2},
+  ],null,null,100,100),[
+    {x:1,y:1,width:2,height:2},
+    {x:3,y:3,width:2,height:2},
+  ]);
+});
+
 test("clustered damage reduces scissor draws within a bounded extra-area budget", () => {
   const patches = Array.from({ length: 24 }, (_value, index) => ({
     x: (index % 4) * 4,
