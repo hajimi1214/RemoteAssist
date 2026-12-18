@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  VIDEO_FRAME_PROGRESS_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   type VideoStallRecoveryEvent,
   type VideoStallRecoveryScheduler,
@@ -34,7 +35,7 @@ function createManualScheduler() {
   };
 }
 
-function createVideo() {
+function createVideo({ withFrameCallback = true, currentTime = 0 } = {}) {
   const listeners = new Map<VideoStallRecoveryEvent, Set<EventListener>>();
   const frameCallbacks = new Map<number, () => void>();
   const activeFrameCallbacks = new Set<number>();
@@ -42,6 +43,7 @@ function createVideo() {
   let nextFrameHandle = 0;
 
   const video: VideoStallRecoveryVideo = {
+    currentTime,
     addEventListener(type, listener) {
       const eventListeners = listeners.get(type) ?? new Set<EventListener>();
       eventListeners.add(listener);
@@ -50,22 +52,27 @@ function createVideo() {
     removeEventListener(type, listener) {
       listeners.get(type)?.delete(listener);
     },
-    requestVideoFrameCallback(callback) {
+  };
+  if (withFrameCallback) {
+    video.requestVideoFrameCallback = callback => {
       const handle = ++nextFrameHandle;
       frameCallbacks.set(handle, callback);
       activeFrameCallbacks.add(handle);
       return handle;
-    },
-    cancelVideoFrameCallback(handle) {
+    };
+    video.cancelVideoFrameCallback = handle => {
       activeFrameCallbacks.delete(handle);
       cancelledFrameCallbacks.add(handle);
-    },
-  };
+    };
+  }
 
   return {
     video,
     emit(type: VideoStallRecoveryEvent) {
       for (const listener of listeners.get(type) ?? []) listener(new Event(type));
+    },
+    setCurrentTime(time: number) {
+      video.currentTime = time;
     },
     listenerCount: (type: VideoStallRecoveryEvent) => listeners.get(type)?.size ?? 0,
     pendingFrameHandle: () => activeFrameCallbacks.values().next().value as number | undefined,
@@ -108,21 +115,88 @@ test("waiting and stalled become recoverable only after one bounded delay", () =
   watcher.stop();
 });
 
-test("playing cancels a pending stall and a queued stale timer cannot revive it", () => {
+test("playing does not clear a stall; frame progress clears it and stale timers stay inert", () => {
   const video = createVideo();
   const timers = createManualScheduler();
   const states: string[] = [];
   const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
 
   video.emit("stalled");
-  const timerHandle = timers.latestHandle();
+  const recoveryTimerHandle = timers.latestHandle();
   video.emit("playing");
-  assert.equal(timers.get(timerHandle)?.cleared, true);
-  assert.equal(watcher.getState(), "clear");
+  assert.equal(timers.get(recoveryTimerHandle)?.cleared, false);
+  assert.equal(watcher.getState(), "pending");
 
-  timers.fire(timerHandle);
+  timers.fire(recoveryTimerHandle);
+  assert.equal(watcher.getState(), "recoverable");
+  video.emit("playing");
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "recoverable");
+
+  const frameHandle = video.pendingFrameHandle();
+  assert.ok(frameHandle);
+  video.presentFrame(frameHandle);
   assert.equal(watcher.getState(), "clear");
-  assert.deepEqual(states, ["pending", "clear"]);
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
+test("no media event and no presented frame become recoverable after bounded watchdogs", () => {
+  const video = createVideo();
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+  const watchdogHandle = timers.latestHandle();
+
+  assert.equal(timers.get(watchdogHandle)?.delayMs, VIDEO_FRAME_PROGRESS_TIMEOUT_MS);
+  timers.fire(watchdogHandle);
+  assert.equal(watcher.getState(), "pending");
+  assert.deepEqual(states, ["pending"]);
+
+  const recoveryTimerHandle = timers.latestHandle();
+  assert.notEqual(recoveryTimerHandle, watchdogHandle);
+  timers.fire(recoveryTimerHandle);
+  assert.equal(watcher.getState(), "recoverable");
+  assert.deepEqual(states, ["pending", "recoverable"]);
+  watcher.stop();
+});
+
+test("reportStall starts one recoverable timer for external freeze reports", () => {
+  const video = createVideo();
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  watcher.reportStall();
+  const recoveryTimerHandle = timers.latestHandle();
+  watcher.reportStall();
+  assert.equal(timers.latestHandle(), recoveryTimerHandle);
+  assert.equal(watcher.getState(), "pending");
+  assert.equal(timers.get(recoveryTimerHandle)?.delayMs, VIDEO_STALL_RECOVERY_DELAY_MS);
+
+  timers.fire(recoveryTimerHandle);
+  assert.equal(watcher.getState(), "recoverable");
+  assert.deepEqual(states, ["pending", "recoverable"]);
+  watcher.stop();
+});
+
+test("timeupdate and currentTime progress are used only without frame callbacks", () => {
+  const video = createVideo({ withFrameCallback: false });
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  video.emit("waiting");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+  video.emit("playing");
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "recoverable");
+
+  video.setCurrentTime(0.5);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
   watcher.stop();
 });
 
@@ -151,19 +225,22 @@ test("session teardown removes listeners and ignores queued timer and frame call
   const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
   const frameHandle = video.pendingFrameHandle();
   assert.ok(frameHandle);
+  const watchdogTimerHandle = timers.latestHandle();
   video.emit("waiting");
-  const timerHandle = timers.latestHandle();
+  const recoveryTimerHandle = timers.latestHandle();
 
   watcher.stop();
   assert.equal(watcher.getState(), "clear");
-  assert.equal(timers.get(timerHandle)?.cleared, true);
+  assert.equal(timers.get(watchdogTimerHandle)?.cleared, true);
+  assert.equal(timers.get(recoveryTimerHandle)?.cleared, true);
   assert.equal(video.wasFrameCancelled(frameHandle), true);
   assert.equal(video.listenerCount("waiting"), 0);
   assert.equal(video.listenerCount("stalled"), 0);
   assert.equal(video.listenerCount("playing"), 0);
 
   const statesAtStop = [...states];
-  timers.fire(timerHandle);
+  timers.fire(watchdogTimerHandle);
+  timers.fire(recoveryTimerHandle);
   video.fireFrameCallback(frameHandle);
   video.emit("stalled");
   assert.equal(watcher.getState(), "clear");

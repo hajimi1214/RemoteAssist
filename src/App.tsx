@@ -28,7 +28,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
+import { watchPostFirstFrameVideoStall, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1048,8 +1048,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [inputNotice,setInputNotice]=useState("");
   const [videoStallRecovery,setVideoStallRecovery]=useState<"frozen"|"playback-failed"|null>(null);
   const [videoPlaybackRetryPending,setVideoPlaybackRetryPending]=useState(false);
+  const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden);
   const videoPlaybackRetryRef=useRef(false);
   const videoPlaybackRetryGenerationRef=useRef(0);
+  const videoStallWatcherRef=useRef<VideoStallRecoveryWatcher|null>(null);
   const [qualityMode,setQualityMode]=useState<QualityMode>(readQualityPreference);
   const qualityModeRef=useRef(qualityMode);qualityModeRef.current=qualityMode;
   const [qualityControl,setQualityControl]=useState(false);
@@ -1116,14 +1118,18 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   useEffect(()=>{
     const video=videoRef.current;
     const activeSessionId=session?.id;
-    if(!video||!activeSessionId||!frameReady)return;
+    if(!video||!activeSessionId||!frameReady||!documentVisible)return;
     const watcher=watchPostFirstFrameVideoStall(video,state=>{
-      if(sessionRef.current?.id!==activeSessionId)return;
+      if(document.hidden||sessionRef.current?.id!==activeSessionId)return;
       if(state==="recoverable")setVideoStallRecovery("frozen");
       else if(state==="clear")setVideoStallRecovery(null);
     });
-    return()=>watcher.stop();
-  },[frameReady,session?.id]);
+    videoStallWatcherRef.current=watcher;
+    return()=>{
+      watcher.stop();
+      if(videoStallWatcherRef.current===watcher)videoStallWatcherRef.current=null;
+    };
+  },[documentVisible,frameReady,session?.id]);
 
   function clearFirstFrameCallback() {
     const current = firstFrameCallbackRef.current;
@@ -1170,6 +1176,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     setVideoPlaybackRetryPending(false);
     videoPlaybackRetryRef.current=false;
     videoPlaybackRetryGenerationRef.current++;
+    videoStallWatcherRef.current?.stop();
+    videoStallWatcherRef.current=null;
     const generation = ++generationRef.current;
     const connectionOwner = Symbol("control-session");
     activityOwner.current = connectionOwner;
@@ -1238,6 +1246,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             setVideoPlaybackRetryPending(false);
             videoPlaybackRetryRef.current=false;
             videoPlaybackRetryGenerationRef.current++;
+            videoStallWatcherRef.current?.stop();
+            videoStallWatcherRef.current=null;
           }
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
@@ -1254,6 +1264,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onLatency: sample => forCurrentGeneration(() => setLatency(sample)),
         onTelemetry: sample => forCurrentGeneration(() => {
           if (!sample) { setTelemetry(null); return; }
+          if(!document.hidden&&sample.direction==="receive"&&Number.isSafeInteger(sample.freezeDelta)&&sample.freezeDelta!>0)
+            videoStallWatcherRef.current?.reportStall();
           const presentation=performance.now()-presentationAtRef.current<=2_000?presentationRef.current:undefined;
           const timing=firstFrameTimingRef.current;
           const connectToFirstPresentedFrameMs=timing.sessionId===sessionRef.current?.id?timing.elapsedMs:undefined;
@@ -1489,6 +1501,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     setVideoPlaybackRetryPending(false);
     videoPlaybackRetryRef.current=false;
     videoPlaybackRetryGenerationRef.current++;
+    videoStallWatcherRef.current?.stop();
+    videoStallWatcherRef.current=null;
     recorder.current?.finish(reason);recorder.current=null;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
     clearFirstFrameCallback();
@@ -1576,7 +1590,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }, [session?.id]);
 
   useEffect(() => {
-    const onVisibility = () => { if (document.hidden) releaseInputs(); };
+    const onVisibility = () => {
+      const visible=!document.hidden;
+      setDocumentVisible(visible);
+      if(!visible){
+        releaseInputs();
+        setVideoStallRecovery(null);
+        setVideoPlaybackRetryPending(false);
+        videoPlaybackRetryRef.current=false;
+        videoPlaybackRetryGenerationRef.current++;
+      }
+    };
     window.addEventListener("blur", releaseInputs);
     document.addEventListener("visibilitychange", onVisibility);
     return () => { window.removeEventListener("blur", releaseInputs); document.removeEventListener("visibilitychange", onVisibility); };

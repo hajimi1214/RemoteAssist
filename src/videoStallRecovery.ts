@@ -1,9 +1,11 @@
 export const VIDEO_STALL_RECOVERY_DELAY_MS = 1_500;
+export const VIDEO_FRAME_PROGRESS_TIMEOUT_MS = 5_000;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
-export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing";
+export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
 
 export interface VideoStallRecoveryVideo {
+  currentTime?: number;
   addEventListener(type: VideoStallRecoveryEvent, listener: EventListener): void;
   removeEventListener(type: VideoStallRecoveryEvent, listener: EventListener): void;
   requestVideoFrameCallback?: (callback: () => void) => number;
@@ -17,6 +19,7 @@ export interface VideoStallRecoveryScheduler {
 
 export interface VideoStallRecoveryWatcher {
   getState(): VideoStallRecoveryState;
+  reportStall(): void;
   stop(): void;
 }
 
@@ -25,7 +28,6 @@ const browserScheduler: VideoStallRecoveryScheduler = {
   clearTimeout: handle => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
 };
 
-// Start after the first frame; this watcher reports state but never retries playback or reconnects.
 export function watchPostFirstFrameVideoStall(
   video: VideoStallRecoveryVideo,
   onStateChange: (state: VideoStallRecoveryState) => void,
@@ -33,10 +35,14 @@ export function watchPostFirstFrameVideoStall(
 ): VideoStallRecoveryWatcher {
   let state: VideoStallRecoveryState = "clear";
   let stopped = false;
-  let timerGeneration = 0;
-  let timerHandle: unknown;
-  let hasTimer = false;
+  let stallGeneration = 0;
+  let stallTimerHandle: unknown;
+  let hasStallTimer = false;
+  let frameTimerGeneration = 0;
+  let frameTimerHandle: unknown;
+  let hasFrameTimer = false;
   let frameCallbackHandle: number | undefined;
+  let lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
 
   const setState = (next: VideoStallRecoveryState) => {
     if (state === next) return;
@@ -45,54 +51,83 @@ export function watchPostFirstFrameVideoStall(
   };
 
   const clearStall = () => {
-    if (!hasTimer && state === "clear") return;
-    if (hasTimer) {
-      scheduler.clearTimeout(timerHandle);
-      timerHandle = undefined;
-      hasTimer = false;
+    if (!hasStallTimer && state === "clear") return;
+    if (hasStallTimer) {
+      scheduler.clearTimeout(stallTimerHandle);
+      stallTimerHandle = undefined;
+      hasStallTimer = false;
     }
-    timerGeneration++;
+    stallGeneration++;
     setState("clear");
   };
 
-  const onStall: EventListener = () => {
+  const reportStall = () => {
     if (stopped || state !== "clear") return;
-    const generation = ++timerGeneration;
+    const generation = ++stallGeneration;
     state = "pending";
-    timerHandle = scheduler.setTimeout(() => {
-      if (stopped || generation !== timerGeneration || state !== "pending") return;
-      timerHandle = undefined;
-      hasTimer = false;
+    stallTimerHandle = scheduler.setTimeout(() => {
+      if (stopped || generation !== stallGeneration || state !== "pending") return;
+      stallTimerHandle = undefined;
+      hasStallTimer = false;
       setState("recoverable");
     }, VIDEO_STALL_RECOVERY_DELAY_MS);
-    hasTimer = true;
+    hasStallTimer = true;
     onStateChange("pending");
   };
 
-  const onPlaying: EventListener = () => clearStall();
+  const clearFrameTimer = () => {
+    if (hasFrameTimer) scheduler.clearTimeout(frameTimerHandle);
+    frameTimerHandle = undefined;
+    hasFrameTimer = false;
+    frameTimerGeneration++;
+  };
 
+  const scheduleFrameTimer = () => {
+    if (stopped || !video.requestVideoFrameCallback) return;
+    clearFrameTimer();
+    const generation = frameTimerGeneration;
+    frameTimerHandle = scheduler.setTimeout(() => {
+      if (stopped || generation !== frameTimerGeneration) return;
+      frameTimerHandle = undefined;
+      hasFrameTimer = false;
+      reportStall();
+    }, VIDEO_FRAME_PROGRESS_TIMEOUT_MS);
+    hasFrameTimer = true;
+  };
+
+  const onTimeUpdate: EventListener = () => {
+    if (video.requestVideoFrameCallback) return;
+    const currentTime = video.currentTime;
+    if (typeof currentTime !== "number" || !Number.isFinite(currentTime)) return;
+    const progressed = lastCurrentTime !== undefined && currentTime > lastCurrentTime;
+    lastCurrentTime = currentTime;
+    if (progressed) clearStall();
+  };
+
+  const onStall: EventListener = () => reportStall();
   const requestNextFrame = () => {
     if (stopped || !video.requestVideoFrameCallback) return;
     frameCallbackHandle = video.requestVideoFrameCallback(onPresentedFrame);
   };
-
   const onPresentedFrame = () => {
     frameCallbackHandle = undefined;
     if (stopped) return;
     clearStall();
+    scheduleFrameTimer();
     requestNextFrame();
   };
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    if (hasTimer) scheduler.clearTimeout(timerHandle);
-    hasTimer = false;
-    timerHandle = undefined;
-    timerGeneration++;
+    if (hasStallTimer) scheduler.clearTimeout(stallTimerHandle);
+    hasStallTimer = false;
+    stallTimerHandle = undefined;
+    stallGeneration++;
+    clearFrameTimer();
     video.removeEventListener("waiting", onStall);
     video.removeEventListener("stalled", onStall);
-    video.removeEventListener("playing", onPlaying);
+    video.removeEventListener("timeupdate", onTimeUpdate);
     if (frameCallbackHandle !== undefined) video.cancelVideoFrameCallback?.(frameCallbackHandle);
     frameCallbackHandle = undefined;
     state = "clear";
@@ -100,11 +135,13 @@ export function watchPostFirstFrameVideoStall(
 
   video.addEventListener("waiting", onStall);
   video.addEventListener("stalled", onStall);
-  video.addEventListener("playing", onPlaying);
+  video.addEventListener("timeupdate", onTimeUpdate);
+  scheduleFrameTimer();
   requestNextFrame();
 
   return {
     getState: () => state,
+    reportStall,
     stop,
   };
 }
