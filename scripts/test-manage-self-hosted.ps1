@@ -297,6 +297,12 @@ try {
     Assert-ManageFixture ((@($retriedSelectedStart.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy" -and (@($retriedSelectedStart.Calls[3].arguments.Service) -join ",") -ceq "signaling,caddy") "The selected-service retry did not preserve the explicitly re-entered service list."
     Assert-ManageFixture ($retriedSelectedStart.Prompts -ccontains "Enter D to run read-only Diagnose now, R to return and explicitly select services again, or anything else to return") "The selected-service failure did not expose the explicit retry entry point."
 
+    $incompleteSelectedDiagnosis = Invoke-ManageFixture -Responses @("9", "signaling", "D", "", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted" -FailureMessage "Synthetic transient selected-start failure" -FailSecondScriptName "status-self-hosted" -EmitSafeDiagnosticOutput
+    Assert-ManageFixture (($incompleteSelectedDiagnosis.Calls.script -join ",") -ceq "start-selected-self-hosted,status-self-hosted,logs-self-hosted") "Incomplete selected-service diagnosis allowed a retry."
+    $incompleteSelectedText = [string]::Join("`n", [string[]]@($incompleteSelectedDiagnosis.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($incompleteSelectedText.Contains("Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue.")) "Incomplete selected-service diagnosis did not disable retry."
+    Assert-ManageFixture ($incompleteSelectedDiagnosis.Prompts -cnotcontains "After reviewing the diagnosis, enter R to explicitly select services and retry; anything else returns") "Incomplete selected-service diagnosis exposed a retry prompt."
+
     $noDiagnosis = Invoke-ManageFixture -Responses @("9", "signaling, caddy", "N", "0") -Action "Menu" -FailScriptName "start-selected-self-hosted"
     Assert-ManageFixture ($null -eq $noDiagnosis.Failure) "Declining read-only diagnosis did not return safely to the menu: $($noDiagnosis.Failure.Exception.Message)"
     Assert-ManageFixture ($noDiagnosis.Calls.Count -eq 1 -and $noDiagnosis.Calls[0].script -ceq "start-selected-self-hosted") "Declining diagnosis invoked an additional command. Calls=$($noDiagnosis.Calls.script -join ',')"
@@ -579,6 +585,12 @@ try {
     Assert-ManageFixture ($failedUpgradeText.Contains("backup/upgrade step did not report success") -and $failedUpgradeText.Contains("Diagnosis collection: COMPLETE")) "Failed-upgrade recovery did not report the failed action and the completed diagnosis."
     Assert-ManageFixture (!$failedUpgradeText.Contains($secretMarker) -and !$failedUpgradeText.Contains("Synthetic delegated failure")) "Failed-upgrade recovery exposed raw delegated output."
 
+    $incompleteUpgradeDiagnosis = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailOnceScripts @{ "start-self-hosted" = $failureMessage; "upgrade-postgres-roles" = "Synthetic transient role-upgrade failure" } -FailSecondScriptName "status-self-hosted" -EmitSafeDiagnosticOutput
+    Assert-ManageFixture (($incompleteUpgradeDiagnosis.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "Incomplete role-upgrade diagnosis allowed a backup retry."
+    $incompleteUpgradeText = [string]::Join("`n", [string[]]@($incompleteUpgradeDiagnosis.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($incompleteUpgradeText.Contains("Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue.")) "Incomplete role-upgrade diagnosis did not disable retry."
+    Assert-ManageFixture ($incompleteUpgradeDiagnosis.Prompts -cnotcontains "After reviewing the diagnosis, enter U to retry with a fresh verified backup; anything else returns") "Incomplete role-upgrade diagnosis exposed a retry prompt."
+
     $retriedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "U", "B", "ROLE-UPGRADE", "3", "", "0") -Action "Menu" -FailOnceScripts @{ "start-self-hosted" = $failureMessage; "upgrade-postgres-roles" = "Synthetic transient role-upgrade failure: $secretMarker" }
     Assert-ManageFixture ($null -eq $retriedUpgrade.Failure) "An explicitly retried role upgrade did not return cleanly to the menu."
     Assert-ManageFixture (($retriedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted,backup-postgres,upgrade-postgres-roles,start-self-hosted") "Failed upgrade recovery did not diagnose before the explicit backup-verified retry, then manual Start: $($retriedUpgrade.Calls.script -join ',')."
@@ -624,6 +636,12 @@ try {
     Assert-ManageFixture (!$declinedStartDiagnosisText.Contains($secretMarker) -and !$declinedStartDiagnosisText.Contains("Synthetic delegated failure")) "Declining startup diagnosis exposed a raw delegated error."
     Assert-ManageFixture ([regex]::Matches($declinedStartDiagnosisText, [regex]::Escape("RemoteAssist self-hosted deployment")).Count -eq 2) "Declining startup diagnosis did not return directly to the menu."
     Write-Host "PASS declining startup diagnosis makes no further deployment call"
+
+    $incompleteStartDiagnosis = Invoke-ManageFixture -Responses @("3", "", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage "Synthetic transient startup failure" -FailSecondScriptName "status-self-hosted" -EmitSafeDiagnosticOutput
+    Assert-ManageFixture (($incompleteStartDiagnosis.Calls.script -join ",") -ceq "start-self-hosted,status-self-hosted,logs-self-hosted") "Incomplete full-start diagnosis allowed a retry."
+    $incompleteStartText = [string]::Join("`n", [string[]]@($incompleteStartDiagnosis.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($incompleteStartText.Contains("Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue.")) "Incomplete full-start diagnosis did not disable retry."
+    Assert-ManageFixture ($incompleteStartDiagnosis.Prompts -cnotcontains "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns") "Incomplete full-start diagnosis exposed a retry prompt."
 
     $directStartFailure = Invoke-ManageFixture @() "Start" "" "start-self-hosted"
     Assert-ManageFixture ($null -ne $directStartFailure.Failure) "A failed direct -Action Start call did not propagate its failure."

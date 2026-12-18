@@ -13,6 +13,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $script:ManageMenuMode = $false
+$script:ManageLastDiagnosisComplete = $false
 
 function Resolve-ManagePath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -237,6 +238,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Invoke-ManageSelfHostedScript "logs-self-hosted" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
     }
     "Diagnose" {
+      $script:ManageLastDiagnosisComplete = $false
       $selectedHealthCheckUrl = $HealthCheckUrl
       if ($Action -eq "Menu" -and [string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) {
         $selectedHealthCheckUrl = Read-ManageInput "Optional HTTPS /healthz URL (press Enter to skip)"
@@ -263,6 +265,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
       }
 
       $diagnosisFailed = !$statusCollected -or !$logsCollected
+      $script:ManageLastDiagnosisComplete = !$diagnosisFailed
       if ($diagnosisFailed) {
         Write-Host "Diagnosis collection: INCOMPLETE. One or both read-only checks did not complete."
         Write-Host "Next: check Docker Engine and the selected environment/Compose files, then run Diagnose again. No services were changed."
@@ -455,15 +458,19 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
             $upgradeRecoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose before deciding whether to retry; anything else returns"
             if ([string]::Equals($upgradeRecoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
               Invoke-ManageAction "Diagnose"
-              $retryUpgradeChoice = Read-ManageInput "After reviewing the diagnosis, enter U to retry with a fresh verified backup; anything else returns"
-              if ([string]::Equals($retryUpgradeChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
-                try { Invoke-ManageAction "UpgradeRoles" } catch {
-                  Write-Host "The explicit upgrade retry did not report success. No automatic retry or signaling restart was attempted."
-                  $retryDiagnosisChoice = Read-ManageInput "Enter D to collect updated read-only diagnostics; after correcting the cause, return and explicitly choose Start to retry"
-                  if ([string]::Equals($retryDiagnosisChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
-                    Invoke-ManageAction "Diagnose"
+              if ($script:ManageLastDiagnosisComplete) {
+                $retryUpgradeChoice = Read-ManageInput "After reviewing the diagnosis, enter U to retry with a fresh verified backup; anything else returns"
+                if ([string]::Equals($retryUpgradeChoice.Trim(), "U", [System.StringComparison]::OrdinalIgnoreCase)) {
+                  try { Invoke-ManageAction "UpgradeRoles" } catch {
+                    Write-Host "The explicit upgrade retry did not report success. No automatic retry or signaling restart was attempted."
+                    $retryDiagnosisChoice = Read-ManageInput "Enter D to collect updated read-only diagnostics; after correcting the cause, return and explicitly choose Start to retry"
+                    if ([string]::Equals($retryDiagnosisChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+                      Invoke-ManageAction "Diagnose"
+                    }
                   }
                 }
+              } else {
+                Write-Host "Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue."
               }
             }
           }
@@ -475,9 +482,13 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now, R to return and explicitly retry Start, or anything else to return"
         if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
           Invoke-ManageAction "Diagnose"
-          $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns"
-          if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
-            Invoke-ManageAction "Start"
+          if ($script:ManageLastDiagnosisComplete) {
+            $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns"
+            if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
+              Invoke-ManageAction "Start"
+            }
+          } else {
+            Write-Host "Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue."
           }
         }
       }
@@ -486,9 +497,13 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       $recoveryChoice = Read-ManageInput "Enter D to run read-only Diagnose now, R to return and explicitly select services again, or anything else to return"
       if ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
         Invoke-ManageAction "Diagnose"
-        $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly select services and retry; anything else returns"
-        if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
-          Invoke-ManageAction "StartSelected"
+        if ($script:ManageLastDiagnosisComplete) {
+          $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly select services and retry; anything else returns"
+          if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
+            Invoke-ManageAction "StartSelected"
+          }
+        } else {
+          Write-Host "Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue."
         }
       }
     } elseif ($SelectedAction -ceq "ClientAddress") {
