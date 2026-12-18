@@ -1,9 +1,10 @@
 export const VIDEO_STALL_RECOVERY_DELAY_MS = 1_500;
 export const VIDEO_FRAME_PROGRESS_TIMEOUT_MS = 5_000;
+export const VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS = VIDEO_FRAME_PROGRESS_TIMEOUT_MS;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
-export type VideoStallFailureKind = "frozen" | "playback-failed" | "recovered" | null;
+export type VideoStallFailureKind = "frozen" | "playback-failed" | "retry-timeout" | "recovered" | null;
 
 export class VideoPlaybackRetryGate {
   private generation = 0;
@@ -34,12 +35,13 @@ export class VideoPlaybackRetryGate {
 }
 
 export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
-  return state === "frozen" || state === "playback-failed" ? "recovered" : state;
+  return state === "frozen" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
 }
 
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
   if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";
   if (state === "playback-failed") return "浏览器未能恢复远程视频播放；你已手动结束本次连接。";
+  if (state === "retry-timeout") return "手动重试播放后仍未收到新画面；你已手动结束本次连接。";
   return "";
 }
 

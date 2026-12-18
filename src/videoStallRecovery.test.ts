@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   VIDEO_FRAME_PROGRESS_TIMEOUT_MS,
+  VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
   type VideoStallRecoveryEvent,
@@ -63,15 +64,20 @@ test("video playback retry gate keeps a later attempt independent", () => {
 test("manual session return preserves the video recovery reason without suggesting auto-reconnect", () => {
   const freezeNotice = videoStallFailureNotice("frozen");
   const playbackNotice = videoStallFailureNotice("playback-failed");
+  const retryTimeoutNotice = videoStallFailureNotice("retry-timeout");
   assert.match(freezeNotice, /视频长时间未前进/);
   assert.match(freezeNotice, /手动结束/);
   assert.match(playbackNotice, /未能恢复远程视频播放/);
   assert.match(playbackNotice, /手动结束/);
+  assert.match(retryTimeoutNotice, /手动重试播放后仍未收到新画面/);
+  assert.match(retryTimeoutNotice, /手动结束/);
+  assert.equal(VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VIDEO_FRAME_PROGRESS_TIMEOUT_MS);
   assert.equal(videoStallFailureNotice(null), "");
   assert.equal(videoStallFailureNotice("recovered"), "");
-  assert.doesNotMatch(`${freezeNotice}${playbackNotice}`, /自动重连|自动连接|切换服务/);
+  assert.doesNotMatch(`${freezeNotice}${playbackNotice}${retryTimeoutNotice}`, /自动重连|自动连接|切换服务/);
   assert.equal(videoStallFrameOutcome("frozen"), "recovered");
   assert.equal(videoStallFrameOutcome("playback-failed"), "recovered");
+  assert.equal(videoStallFrameOutcome("retry-timeout"), "recovered");
   assert.equal(videoStallFrameOutcome("recovered"), "recovered");
   assert.equal(videoStallFrameOutcome(null), null);
 });
