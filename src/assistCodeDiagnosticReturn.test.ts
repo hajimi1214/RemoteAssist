@@ -132,9 +132,17 @@ test("one-time-code service checks return a fresh result with only manual recove
 });
 
 test("ending a control session for Settings preserves only its scoped media diagnostics snapshot", () => {
-  assert.match(source, /captureSessionDiagnosticSnapshot\(sample,connectionStatus,frameReady,\{kind:\"assist-code\"\}\)/);
+  assert.match(source, /captureSessionDiagnosticSnapshot\(sample,connectionStatus,frameReady,failureNotice,\{kind:\"assist-code\"\}\)/);
   assert.match(source, /showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot/);
   assert.match(source, /ConnectionDiagnostics sample=\{sessionDiagnosticSnapshot\.sample\}/);
+  assert.match(source, /failureNotice: string/);
+  assert.match(source, /结束前提示：\{sessionDiagnosticSnapshot\.failureNotice\}/);
+  assert.match(source, /snapshot\.failureNotice \|\| \"本次连接未能继续。\"/);
+  assert.match(source, /snapshot\.failureNotice \|\| \"本次设备连接已结束。\"/);
+  assert.match(source, /sessionRecoveryNotice\.message/);
+  assert.match(source, /setSessionRecoveryNotice\(\{ userId: snapshot\.userId, serviceAddress: snapshot\.serviceAddress, message: recoveryMessage }\)/);
+  assert.match(source, /setSessionRecoveryNotice\(null\)/);
+  assert.match(source, /setSessionRecoveryNotice\(null\)/);
   assert.match(source, /auth\.user\.id === sessionDiagnosticSnapshot\.userId && currentServiceAddress === sessionDiagnosticSnapshot\.serviceAddress/);
   assert.match(source, /if \(next !== \"Settings\"\) setSessionDiagnosticSnapshot\(null\)/);
   assert.match(source, /setSessionDiagnosticSnapshot\(\{[\s\S]*?sample: sample \? \{ \.\.\.sample \} : null/);
@@ -154,4 +162,6 @@ test("the diagnostic snapshot offers only explicit fresh-code or manual device-l
   assert.match(freshCodeAction, /setPendingDeviceSearch\(snapshot\.recovery\.searchQuery \|\| undefined\)/);
   assert.match(freshCodeAction, /navigate\(\"My Devices\"\)/);
   assert.doesNotMatch(freshCodeAction, /onJoin|connectDevice|connect\s*\(|submit/i);
+  assert.match(source, /onJoin=\{code=>\{setSessionRecoveryNotice\(null\);/);
+  assert.match(source, /function connectDevice\(item:Device\)[\s\S]*?setSessionRecoveryNotice\(null\)/);
 });

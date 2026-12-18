@@ -68,10 +68,10 @@ const server = await createServer({
       const invalidation = extractBlock(source, invalidationOpen);
 
       return `export function openDirectDeviceDiagnostics(targetDevice, auth, currentServiceAddress, setDeviceDiagnosticReturn, leaveControlFullscreen, navigate, captureSessionDiagnosticSnapshot) {
-          const handler = ${directCallback}; handler({ direction: "receive" }, "connected", true);
+          const handler = ${directCallback}; handler({ direction: "receive" }, "connected", true, "safe retry detail");
         }
         export function openOneTimeCodeDiagnostics(navigate, setPromptForNewAssistCode, leaveControlFullscreen, auth, currentServiceAddress, setAssistCodeDiagnosticReturn, setAssistCode, captureSessionDiagnosticSnapshot) {
-          const handler = ${codeCallback}; handler({ direction: "receive" }, "connected", true);
+          const handler = ${codeCallback}; handler({ direction: "receive" }, "connected", true, "safe retry detail");
         }
         export function shouldShowReturn(view, auth, deviceDiagnosticReturn, currentServiceAddress) {
           return ${visibleExpression};
@@ -108,7 +108,7 @@ test("direct-device diagnostics return to My Devices with a one-time name search
   const snapshots: unknown[][] = [];
   openDirectDeviceDiagnostics({ note: "  Workstation note  ", deviceName: "Spare PC" }, identity, service, value => { intent = value; }, () => actions.push("leave-fullscreen"), (...args) => { actions.push("navigate-settings"); navigation.push(args); }, (...args) => snapshots.push(args));
   assert.deepEqual(intent, { userId: "user-a", serviceAddress: service, query: "Workstation note" });
-  assert.deepEqual(snapshots, [[{ direction: "receive" }, "connected", true, { kind: "device", searchQuery: "Workstation note" }]]);
+  assert.deepEqual(snapshots, [[{ direction: "receive" }, "connected", true, "safe retry detail", { kind: "device", searchQuery: "Workstation note" }]]);
   assert.deepEqual(navigation, [["Settings", "connection"]]);
   assert.deepEqual(actions, ["leave-fullscreen", "navigate-settings"]);
   assert.equal(shouldShowReturn("Settings", identity, intent as { userId: string; serviceAddress: string; query: string }, service), true);
@@ -149,7 +149,8 @@ test("missing names do not expose a device-return action and code recovery remai
   assert.equal(promptForCode, true, "opening diagnostics marks the manual return path as requiring a new code");
   assert.equal(assistCode, null, "the consumed code is cleared before leaving the session");
   assert.deepEqual(codeReturnIntent, { userId: "user-a", serviceAddress: service });
-  assert.deepEqual(snapshots, [[{ direction: "receive" }, "connected", true, { kind: "assist-code" }]]);
+  assert.deepEqual(snapshots, [[{ direction: "receive" }, "connected", true, "safe retry detail", { kind: "assist-code" }]]);
+  assert.deepEqual(snapshots, [[{ direction: "receive" }, "connected", true, "safe retry detail", { kind: "assist-code" }]]);
   assert.deepEqual(actions, ["leave-fullscreen", "navigate-settings"]);
   assert.deepEqual(navigation, [["Settings", "connection"]]);
   assert.equal(shouldShowReturn("Settings", identity, null, service), false, "a code session does not inherit a device target");
