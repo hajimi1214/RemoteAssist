@@ -71,7 +71,7 @@ export function createDiagnosticReport(
       }
       if(capture.frameResponseBytes!=null&&capture.fullFrameEquivalentBytes!=null&&capture.fullFrameEquivalentBytes>0){
         const ratio=capture.frameResponseBytes/capture.fullFrameEquivalentBytes*100;
-        report.push(`增量响应占全帧等价基准：${number(ratio, "%", 2)}`);
+        report.push(`采集响应数据 / 全帧等价基准：${number(ratio, "%", 2)}`);
       }
       report.push(`主机采集帧率 / 全帧比例：${number(capture.pixelFps, "fps")} / ${number(capture.fullFramePercent, "%")}`);
     }

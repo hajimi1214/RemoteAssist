@@ -35,7 +35,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.match(report, /D3D11VideoDecoder/);
   assert.match(report, /全帧 2 · 增量 108/);
   assert.ok(report.includes("主机帧响应体（不含 IPC 开销）：20 MiB / 10 MiB/s"));
-  assert.ok(report.includes("增量响应占全帧等价基准：50 %"));
+  assert.ok(report.includes("采集响应数据 / 全帧等价基准：50 %"));
   assert.match(report, /GPU 图像更新 P50\/P95\/P99\/最大：0\.8 ms \/ 1\.2 ms \/ 1\.8 ms \/ 2\.4 ms/);
   assert.match(report, /WebView 呈现回调 FPS：59\.9 fps/);
   assert.match(report, /端到端延迟/);
