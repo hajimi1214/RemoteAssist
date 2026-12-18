@@ -40,22 +40,39 @@ test("policy degrades on sustained WebRTC jitter measured in milliseconds", () =
   assert.equal(policy.target(false), 30);
 });
 
-test("a new freeze raises receive buffering immediately and blocks recovery until stable windows resume",()=>{
+test("fresh freezes raise buffering in bounded steps and healthy windows recover one step at a time",()=>{
   const policy=new ReceiveBufferPolicy();
   policy.observe({freezeDelta:0,packetLossPercent:.5,jitterMs:5},0);
   policy.observe({freezeDelta:1,packetLossPercent:.5,jitterMs:5},2_000);
   assert.equal(policy.target(false),30);
+  assert.equal(policy.target(true),40);
 
   const healthy={packetLossPercent:.5,jitterMs:5,freezeDelta:0};
   policy.observe(healthy,4_000);
   policy.observe(healthy,6_000);
   policy.observe({...healthy,freezeDelta:1},8_000);
+  assert.equal(policy.target(false),50,"a repeated freeze raises the preferred buffer one bounded step");
+  assert.equal(policy.target(true),60);
   for(let time=10_000;time<20_000;time+=2_000){
     policy.observe(healthy,time);
-    assert.equal(policy.target(false),30,"a post-freeze buffer stays raised until six stable windows span ten seconds");
+    assert.equal(policy.target(false),50,"the stronger post-freeze buffer stays until six stable windows span ten seconds");
   }
   policy.observe(healthy,20_000);
+  assert.equal(policy.target(false),30,"the first healthy recovery window lowers only one buffer step");
+  for(let time=22_000;time<32_000;time+=2_000){
+    policy.observe(healthy,time);
+    assert.equal(policy.target(false),30,"the receiver remains on the intermediate target during the second healthy window");
+  }
+  policy.observe(healthy,32_000);
   assert.equal(policy.target(false),15);
+});
+
+test("multiple freezes within one fresh stats window request the high buffer tier immediately",()=>{
+  const policy=new ReceiveBufferPolicy();
+  policy.observe({packetLossPercent:.5,jitterMs:5,freezeDelta:0},0);
+  policy.observe({packetLossPercent:.5,jitterMs:5,freezeDelta:2},2_000);
+  assert.equal(policy.target(false),50);
+  assert.equal(policy.target(true),60);
 });
 
 test("automatic receiver quality lowers on sustained freezes and recovers only after stable decode windows",()=>{

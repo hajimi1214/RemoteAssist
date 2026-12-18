@@ -44,7 +44,7 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
 }
 
 export class ReceiveBufferPolicy {
-  private degraded = false;
+  private level: 0 | 1 | 2 = 0;
   private candidate?: Candidate;
   private lastObservedAtMs?: number;
 
@@ -62,7 +62,7 @@ export class ReceiveBufferPolicy {
 
     const freezeDelta = sample?.freezeDelta;
     if (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0) {
-      this.degraded = true;
+      this.level = Math.min(2, this.level + Math.min(2, freezeDelta)) as 0 | 1 | 2;
       this.candidate = undefined;
       return;
     }
@@ -73,8 +73,9 @@ export class ReceiveBufferPolicy {
       return;
     }
 
-    const state = this.degraded ? "recover" : "degrade";
-    const matchingSignal = this.degraded ? signal === "healthy" : signal === "pressure";
+    const degraded = this.level > 0;
+    const state = degraded ? "recover" : "degrade";
+    const matchingSignal = degraded ? signal === "healthy" : signal === "pressure";
     if (!matchingSignal) {
       this.candidate = undefined;
       return;
@@ -89,18 +90,19 @@ export class ReceiveBufferPolicy {
     const minSamples = state === "degrade" ? DEGRADED_MIN_SAMPLES : HEALTHY_MIN_SAMPLES;
     const minDurationMs = state === "degrade" ? DEGRADED_MIN_DURATION_MS : HEALTHY_MIN_DURATION_MS;
     if (this.candidate.samples >= minSamples && observedAtMs - this.candidate.startedAtMs >= minDurationMs) {
-      this.degraded = state === "degrade";
+      this.level = state === "degrade" ? 1 : Math.max(0, this.level - 1) as 0 | 1 | 2;
       this.candidate = undefined;
     }
   }
 
   target(gameMode: boolean): number {
-    if (this.degraded) return gameMode ? 40 : 30;
+    if (this.level === 2) return gameMode ? 60 : 50;
+    if (this.level === 1) return gameMode ? 40 : 30;
     return gameMode ? 10 : 15;
   }
 
   reset(): void {
-    this.degraded = false;
+    this.level = 0;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
   }

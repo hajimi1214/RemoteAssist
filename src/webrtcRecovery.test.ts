@@ -974,6 +974,9 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       }
       assert.equal(sawFreezeDelta,true,"the fixture produces a fresh freeze-counter delta");
       assert.equal(receiver.jitterBufferTarget,30,"a fresh freeze-counter delta keeps the controller buffer raised");
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
+      fireTimeouts(2_000);await settle();
+      assert.equal(receiver.jitterBufferTarget,50,"a second fresh freeze raises the controller to its bounded high-buffer target");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
