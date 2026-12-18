@@ -38,12 +38,18 @@ test("presentation window stays bounded and drops measurements after callbacks s
   assert.equal(window.add(5000, 501), undefined);
 });
 
-test("presentation sample storage reclaims expired entries during long sessions", () => {
+test("presentation sample ring stays fixed-size and reclaims expired entries during long sessions", () => {
   const window = new VideoPresentationWindow();
+  const storage = window as unknown as { sampleTimes: Float64Array; frameCounts: Float64Array; sampleCount: number };
+  const times = storage.sampleTimes;
+  const frameCounts = storage.frameCounts;
   for (let frame = 0; frame < 20_000; frame++) {
     window.add(frame * 16, frame + 1);
   }
-  const retained = window as unknown as { samples: Array<{ at: number }>; firstSample: number };
-  assert.ok(retained.samples.length - retained.firstSample <= PRESENTATION_WINDOW_SAMPLES);
-  assert.ok(retained.samples.length <= PRESENTATION_WINDOW_SAMPLES * 2);
+  assert.ok(storage.sampleCount <= PRESENTATION_WINDOW_SAMPLES);
+  assert.equal(storage.sampleCount, 126, "only the two-second window of 60 fps observations stays live");
+  assert.equal(storage.sampleTimes, times, "timestamps use fixed storage rather than growing sample objects");
+  assert.equal(storage.frameCounts, frameCounts, "frame counters use the same fixed-size ring");
+  assert.equal(storage.sampleTimes.length, PRESENTATION_WINDOW_SAMPLES);
+  assert.equal(storage.frameCounts.length, PRESENTATION_WINDOW_SAMPLES);
 });

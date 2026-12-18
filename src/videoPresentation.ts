@@ -3,7 +3,6 @@ export const PRESENTATION_WINDOW_SAMPLES = 300;
 const MIN_PRESENTATION_SAMPLES = 10;
 const MIN_TAIL_PRESENTATION_SAMPLES = 100;
 const SUMMARY_INTERVAL_MS = 1_000;
-const PRESENTATION_COMPACT_THRESHOLD = 32;
 
 export interface VideoPresentationSummary {
   samples: number;
@@ -15,52 +14,56 @@ export interface VideoPresentationSummary {
   intervalMaxMs?: number;
 }
 
-type PresentedFrameSample = { at: number; frameCount: number };
-
 /** Measures WebView video-frame callbacks. It does not measure panel scanout or input-to-photon delay. */
 export class VideoPresentationWindow {
-  private samples: PresentedFrameSample[] = [];
-  private firstSample = 0;
+  private readonly sampleTimes = new Float64Array(PRESENTATION_WINDOW_SAMPLES);
+  private readonly frameCounts = new Float64Array(PRESENTATION_WINDOW_SAMPLES);
+  private sampleCount = 0;
+  private nextSample = 0;
   private lastSummaryAt = -Infinity;
 
   add(at: number, presentedFrames: number): VideoPresentationSummary | undefined {
     if (!Number.isFinite(at) || !Number.isSafeInteger(presentedFrames) || presentedFrames < 0) return undefined;
-    const previous = this.samples.at(-1);
-    if (previous && (at <= previous.at || presentedFrames <= previous.frameCount)) {
-      if (at <= previous.at || presentedFrames < previous.frameCount) {
-        this.samples = [];
-        this.firstSample = 0;
+    const previousIndex = (this.nextSample + PRESENTATION_WINDOW_SAMPLES - 1) % PRESENTATION_WINDOW_SAMPLES;
+    if (this.sampleCount > 0) {
+      const previousTime = this.sampleTimes[previousIndex];
+      const previousFrameCount = this.frameCounts[previousIndex];
+      if (at <= previousTime || presentedFrames <= previousFrameCount) {
+        if (at <= previousTime || presentedFrames < previousFrameCount) this.clearSamples();
+        if (presentedFrames <= previousFrameCount) return undefined;
       }
-      if (presentedFrames <= previous.frameCount) return undefined;
     }
     if (presentedFrames < 1) return undefined;
-    this.samples.push({ at, frameCount: presentedFrames });
-    while (this.firstSample < this.samples.length
-      && (at - this.samples[this.firstSample].at > PRESENTATION_WINDOW_MS
-        || this.samples.length - this.firstSample > PRESENTATION_WINDOW_SAMPLES)) {
-      this.firstSample++;
-    }
-    if (this.firstSample >= PRESENTATION_COMPACT_THRESHOLD) {
-      this.samples = this.samples.slice(this.firstSample);
-      this.firstSample = 0;
-    }
+    this.sampleTimes[this.nextSample] = at;
+    this.frameCounts[this.nextSample] = presentedFrames;
+    this.nextSample = (this.nextSample + 1) % PRESENTATION_WINDOW_SAMPLES;
+    this.sampleCount = Math.min(PRESENTATION_WINDOW_SAMPLES, this.sampleCount + 1);
+    while (this.sampleCount > 0 && at - this.sampleTimes[this.oldestSampleIndex()] > PRESENTATION_WINDOW_MS) this.sampleCount--;
     if (at - this.lastSummaryAt < SUMMARY_INTERVAL_MS) return undefined;
     const summary = this.snapshot(at);
     if (summary) this.lastSummaryAt = at;
     return summary;
   }
 
-  reset(): void { this.samples = []; this.firstSample = 0; this.lastSummaryAt = -Infinity; }
+  reset(): void { this.clearSamples(); this.lastSummaryAt = -Infinity; }
+
+  private clearSamples() { this.sampleCount = 0; this.nextSample = 0; }
+
+  private oldestSampleIndex() { return (this.nextSample + PRESENTATION_WINDOW_SAMPLES - this.sampleCount) % PRESENTATION_WINDOW_SAMPLES; }
 
   private snapshot(now: number): VideoPresentationSummary | undefined {
-    const samples = this.samples.slice(this.firstSample);
-    if (samples.length < MIN_PRESENTATION_SAMPLES) return undefined;
-    const first = samples[0];
-    const last = samples[samples.length - 1];
-    const elapsed = last.at - first.at;
-    const presentedFrames = last.frameCount - first.frameCount;
-    if (elapsed <= 0 || presentedFrames <= 0 || now - last.at > 500) return undefined;
-    const intervals = samples.slice(1).map((sample, index) => sample.at - samples[index].at);
+    if (this.sampleCount < MIN_PRESENTATION_SAMPLES) return undefined;
+    const firstIndex = this.oldestSampleIndex();
+    const lastIndex = (this.nextSample + PRESENTATION_WINDOW_SAMPLES - 1) % PRESENTATION_WINDOW_SAMPLES;
+    const elapsed = this.sampleTimes[lastIndex] - this.sampleTimes[firstIndex];
+    const presentedFrames = this.frameCounts[lastIndex] - this.frameCounts[firstIndex];
+    if (elapsed <= 0 || presentedFrames <= 0 || now - this.sampleTimes[lastIndex] > 500) return undefined;
+    const intervals = new Array<number>(this.sampleCount - 1);
+    for (let index = 1; index < this.sampleCount; index++) {
+      const current = (firstIndex + index) % PRESENTATION_WINDOW_SAMPLES;
+      const previous = (current + PRESENTATION_WINDOW_SAMPLES - 1) % PRESENTATION_WINDOW_SAMPLES;
+      intervals[index - 1] = this.sampleTimes[current] - this.sampleTimes[previous];
+    }
     intervals.sort((left, right) => left - right);
     return {
       samples: intervals.length,
