@@ -134,6 +134,8 @@ function Set-TestProtectedEnvFileAcl([string]$Path) {
   $icaclsPath = Join-Path $env:SystemRoot "System32\icacls.exe"
   $null = & $icaclsPath $Path "/reset" "/q" 2>$null
   if ($LASTEXITCODE -ne 0) { throw "Could not reset the synthetic env-file ACL fixture." }
+  $null = & $icaclsPath $Path "/setowner" "*$($identity.Value)" "/q" 2>$null
+  if ($LASTEXITCODE -ne 0) { throw "Could not set the synthetic env-file owner fixture." }
   $null = & $icaclsPath $Path "/inheritance:r" "/grant:r" "*$($identity.Value):(R,W)" 2>$null
   if ($LASTEXITCODE -ne 0) { throw "Could not create the synthetic protected env-file ACL fixture." }
 }
