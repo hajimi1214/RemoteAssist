@@ -447,6 +447,36 @@ test("host lowers sender frame rate after repeated remote-inbound packet loss re
   });
 });
 
+test("host wires fresh native GPU timing into sender frame-rate adaptation",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    let host:HostPeer|undefined;
+    const sample=async(p95Ms:number)=>{
+      host!.setCaptureTiming({samples:10,gpuImageTiming:{samples:10,p50Ms:p95Ms/2,p95Ms}});
+      now+=1_500;fireTimeouts(1_500);await settle();
+    };
+    try{
+      host=(await startedHost(pc,new FakeSocket())).host;
+      await settle();
+      assert.equal(pc.appliedVideoFramerates.at(-1),60);
+      await sample(9);
+      assert.equal(pc.appliedVideoFramerates.at(-1),60,"one fresh native GPU timing report is not enough to downgrade");
+      await sample(9);
+      assert.equal(pc.appliedVideoFramerates.at(-1),30,"repeated native GPU pressure lowers the host capture and sender rate");
+      await sample(33);
+      assert.equal(pc.appliedVideoFramerates.at(-1),15,"severe fresh GPU timing applies the existing emergency reduction");
+    }finally{
+      host?.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 function sendHostPing(input: FakeChannel) {
   input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
 }
