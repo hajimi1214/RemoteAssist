@@ -4,6 +4,7 @@ import {
   VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
+  restartVideoPlayback,
   type VideoStallRecoveryEvent,
   type VideoStallRecoveryScheduler,
   type VideoStallRecoveryVideo,
@@ -25,6 +26,24 @@ test("video playback retry gate rejects duplicate begin while pending", () => {
   assert.equal(gate.complete(attempt), true);
   assert.equal(gate.pending, false);
   assert.equal(gate.complete(attempt), false);
+});
+
+test("manual playback recovery restarts the media element before awaiting new frames", async () => {
+  const calls: string[] = [];
+  await restartVideoPlayback({
+    pause() { calls.push("pause"); },
+    async play() { calls.push("play"); },
+  });
+  assert.deepEqual(calls, ["pause", "play"]);
+});
+
+test("manual playback recovery propagates play rejection after pausing", async () => {
+  const calls: string[] = [];
+  await assert.rejects(restartVideoPlayback({
+    pause() { calls.push("pause"); },
+    async play() { calls.push("play"); throw new DOMException("blocked", "NotAllowedError"); },
+  }), { name: "NotAllowedError" });
+  assert.deepEqual(calls, ["pause", "play"]);
 });
 
 test("video playback retry gate ignores a promise completion after cancel", async () => {

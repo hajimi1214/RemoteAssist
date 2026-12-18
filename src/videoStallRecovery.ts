@@ -5,6 +5,11 @@ export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
 export type VideoStallFailureKind = "frozen" | "playback-failed" | "retry-timeout" | "recovered" | null;
 
+export function restartVideoPlayback(video: Pick<HTMLMediaElement, "pause" | "play">): Promise<void> {
+  video.pause();
+  return video.play();
+}
+
 export class VideoPlaybackRetryGate {
   private generation = 0;
   private activeAttempt: number | undefined;

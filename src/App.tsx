@@ -29,7 +29,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, type VideoStallFailureKind, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
+import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, type VideoStallFailureKind, type VideoStallRecoveryWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1495,7 +1495,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       updateVideoStallRecovery("retry-timeout");
     },VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS);
     try {
-      await video.play();
+      await restartVideoPlayback(video);
     } catch {
       if(!gate.complete(attempt))return;
       window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
