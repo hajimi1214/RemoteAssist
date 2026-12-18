@@ -132,7 +132,8 @@ export class ReceiveQualityPolicy {
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15);
-    const healthy = validFreeze && freezeDelta === 0 && (validLoss || validDecode || validDropped) &&
+    const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
+    const healthy = freezeCounterHealthy && (validLoss || validDecode || validDropped) &&
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5);
     if (!pressure && !healthy) {
       this.candidate = undefined;

@@ -1009,7 +1009,7 @@ test("controller omits preferred jitter-buffer telemetry when the WebView reject
   });
 });
 
-test("automatic receive pressure requests economy then restores auto while manual quality is preserved",async()=>{
+test("automatic receive quality recovers from packet loss when freeze counters are absent",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
     let nowMs=0;
@@ -1017,11 +1017,11 @@ test("automatic receive pressure requests economy then restores auto while manua
     Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
     Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
     const pc=new FakePeerConnection({iceServers:[]});
-    const inbound={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,framesDropped:0,packetsReceived:0,packetsLost:0,jitter:0,freezeCount:0};
+    const inbound={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,framesDropped:0,packetsReceived:0,packetsLost:0,jitter:0};
     pc.stats.set("inbound-video",inbound);
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
-    const tick=async(time:number,freeze=false)=>{
-      nowMs=time;inbound.timestamp=time;inbound.bytesReceived+=10_000;inbound.framesDecoded+=30;inbound.packetsReceived+=40;if(freeze)inbound.freezeCount+=1;
+    const tick=async(time:number,loss=false)=>{
+      nowMs=time;inbound.timestamp=time;inbound.bytesReceived+=10_000;inbound.framesDecoded+=30;inbound.packetsReceived+=40;if(loss)inbound.packetsLost+=4;
       fireTimeouts(2_000);await settle();
     };
     try{
@@ -1033,7 +1033,7 @@ test("automatic receive pressure requests economy then restores auto while manua
       input.sent.length=0;
       await tick(2_000);
       await tick(4_000,true);
-      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"one freeze window cannot force an automatic quality change");
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,"one loss window cannot force an automatic quality change");
       await tick(6_000,true);
       const economyRequest=input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string;automatic?:boolean};
       assert.equal(economyRequest.mode,"economy","sustained receive pressure asks the host for a temporary economy profile");
