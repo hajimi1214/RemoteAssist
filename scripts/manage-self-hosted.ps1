@@ -334,7 +334,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
         EnvFile = $EnvFile
         ComposeFile = $ComposeFile
       }
-      Write-Host "Role reconciliation completed. Follow docs/database.md to verify the recovery before explicitly starting services; this menu did not start or stop any service."
+      Write-Host "Role recovery result: PASS. The existing provisioner completed its transactional role/ownership/grant checks for the confirmed target. This does not verify migrations or signaling health. Follow docs/database.md before explicitly starting services; this menu did not start or stop any service."
     }
     "CheckDns" {
       $domain = Read-ManageInput "Public DNS hostname"
@@ -389,7 +389,7 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
     if ($SelectedAction -ceq "Restore") {
       Write-Host "Restore did not finish cleanly. Database data may already be restored if role synchronization failed. Do not retry until you inspect the target database and follow docs/database.md Restore recovery instructions."
     } elseif ($SelectedAction -ceq "ReconcileRoles") {
-      Write-Host "Roles-only recovery did not complete. No archive was replayed and no service lifecycle action was run. Inspect the selected target and follow docs/database.md before retrying."
+      Write-Host "Role recovery result: NOT VERIFIED. No archive was replayed and no service lifecycle action was run. Inspect Docker, the selected target, and docs/database.md; after correcting the cause, explicitly choose option 17 to retry if appropriate. No automatic retry was performed."
     } elseif ($SelectedAction -ceq "CheckDns") {
       Write-Host "DNS preflight did not pass. Check the fully qualified domain, expected A/AAAA addresses, and system DNS resolver. This check made no deployment or system changes."
     } elseif ($SelectedAction -ceq "Start") {

@@ -169,7 +169,7 @@ try {
     Assert-ManageFixture ($reconcile.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $reconcile.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Roles-only recovery changed the selected deployment paths."
     Assert-ManageFixture ($reconcile.RemainingResponses -eq 0) "Roles-only recovery did not consume all explicit confirmations and the menu exit."
     $reconcileText = [string]::Join("`n", [string[]]@($reconcile.Output | ForEach-Object { [string]$_ }))
-    Assert-ManageFixture ($reconcileText.Contains("Role reconciliation completed.") -and $reconcileText.Contains("did not start or stop any service")) "Roles-only recovery did not report its fixed result and lifecycle boundary."
+    Assert-ManageFixture ($reconcileText.Contains("Role recovery result: PASS.") -and $reconcileText.Contains("does not verify migrations or signaling health") -and $reconcileText.Contains("did not start or stop any service")) "Roles-only recovery did not report its verified result and lifecycle boundary."
     Assert-ManageFixture (@($reconcile.Calls | ForEach-Object { [string]$_.script } | Where-Object { $_ -in @("restore-postgres", "signaling", "signaling-migrate", "start-self-hosted", "stop-self-hosted") }).Count -eq 0) "Roles-only recovery replayed data or changed service lifecycle."
 
     $mismatchedDatabase = Invoke-ManageFixture @("17", "STOPPED", "recovery_db", "other_db", "0")
@@ -183,7 +183,7 @@ try {
     $failedReconcile = Invoke-ManageFixture @("17", "STOPPED", $databaseName, $databaseName, "RECONCILE", "0") -FailScriptName "reconcile-postgres-roles"
     Assert-ManageFixture ($null -eq $failedReconcile.Failure -and $failedReconcile.Calls.Count -eq 1) "A failed roles-only command did not return safely to the menu."
     $failedReconcileText = [string]::Join("`n", [string[]]@($failedReconcile.Output | ForEach-Object { [string]$_ }))
-    Assert-ManageFixture ($failedReconcileText.Contains("Roles-only recovery did not complete.") -and !$failedReconcileText.Contains($secretMarker)) "A roles-only command failure did not show fixed safe guidance."
+    Assert-ManageFixture ($failedReconcileText.Contains("Role recovery result: NOT VERIFIED.") -and $failedReconcileText.Contains("explicitly choose option 17 to retry") -and !$failedReconcileText.Contains($secretMarker)) "A roles-only command failure did not show fixed safe retry guidance."
     Assert-ManageFixture ($failedReconcile.RemainingResponses -eq 0) "A failed roles-only command did not return to the menu for an explicit exit."
     Write-Host "PASS roles-only PostgreSQL recovery requires stopped-service and exact target confirmations"
     return
