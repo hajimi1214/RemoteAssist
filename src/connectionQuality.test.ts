@@ -151,6 +151,26 @@ test("capture and render-submit pressure follow the high-frame-rate deadline",()
   assert.equal(thirtyFps.observe(lowRate(2)),"Sharp");
 });
 
+test("sender queue pressure tracks frame pacing without changing legacy thresholds",()=>{
+  const sixtyFps=new AdaptiveVideoPolicy("Sharp");
+  const highRate={sendQueueMs:30,targetFramerate:60};
+  assert.equal(sixtyFps.observe(highRate),"Sharp");
+  assert.equal(sixtyFps.observe(highRate),"Balanced");
+  assert.equal(sixtyFps.observe(highRate),"Balanced");
+  assert.equal(sixtyFps.observe(highRate),"Constrained");
+
+  const thirtyFps=new AdaptiveVideoPolicy("Sharp");
+  const lowRate={sendQueueMs:30,targetFramerate:30};
+  assert.equal(thirtyFps.observe(lowRate),"Sharp");
+  assert.equal(thirtyFps.observe(lowRate),"Sharp");
+
+  const withoutFrameRate=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(withoutFrameRate.observe({sendQueueMs:50}),"Sharp");
+  assert.equal(withoutFrameRate.observe({sendQueueMs:50}),"Sharp");
+  assert.equal(withoutFrameRate.observe({sendQueueMs:51}),"Sharp");
+  assert.equal(withoutFrameRate.observe({sendQueueMs:51}),"Balanced");
+});
+
 test("sustained outbound dropped frames lower quality and healthy windows recover it",()=>{
   const policy=new AdaptiveVideoPolicy();
   const dropped={droppedFramePercent:18};

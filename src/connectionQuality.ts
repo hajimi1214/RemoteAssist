@@ -80,11 +80,13 @@ export class AdaptiveVideoPolicy {
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
     const targetFramerate = finiteNonnegative(sample.targetFramerate);
-    const frameBudgetPressureThresholdMs = targetFramerate != null && targetFramerate > 0
-      ? Math.min(50, 800 / targetFramerate)
-      : 50;
+    const frameBudgetMs = targetFramerate != null && targetFramerate > 0 ? 1000 / targetFramerate : 62.5;
+    const frameBudgetPressureThresholdMs = Math.min(50, frameBudgetMs * 0.8);
     const captureReplyPressureThreshold = Math.min(captureReplyPressureThresholdMs, frameBudgetPressureThresholdMs);
     const renderSubmitPressureThreshold = Math.min(renderSubmitPressureThresholdMs, frameBudgetPressureThresholdMs);
+    const sendQueuePressureThreshold = Math.min(50, frameBudgetMs * 1.5);
+    const sendQueueEconomyThreshold = Math.min(120, frameBudgetMs * 4);
+    const sendQueueSevereThreshold = Math.min(250, frameBudgetMs * 8);
     const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
     const droppedFramePercent = observedDropPercent != null && observedDropPercent <= 100 ? observedDropPercent : undefined;
     const encoderPressure = (encodeMs != null && encodeMs > frameBudgetPressureThresholdMs) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
@@ -106,14 +108,14 @@ export class AdaptiveVideoPolicy {
     // normal hysteresis window. Recovery still uses the regular good-sample gate.
     const severeBandwidth = bandwidth != null && bandwidth < 300_000;
     const severeRemoteLoss = remotePacketLossPercent != null && remotePacketLossPercent >= 25;
-    const severeQueue = sendQueue != null && sendQueue >= 250;
+    const severeQueue = sendQueue != null && sendQueue >= sendQueueSevereThreshold;
     const severeEncoder = encodeMs != null && encodeMs >= 120;
     const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
       (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs) ||
       (captureGpuP95 != null && captureGpuP95 >= captureGpuSevereThresholdMs);
     if (severeBandwidth || severeRemoteLoss || severeQueue || severeEncoder || severeCapture) {
       const currentRank = qualityRank[this.current];
-      const steps = severeBandwidth || severeRemoteLoss || (sendQueue != null && sendQueue >= 500) || severeEncoder || severeCapture ? 2 : 1;
+      const steps = severeBandwidth || severeRemoteLoss || (sendQueue != null && sendQueue >= sendQueueSevereThreshold * 2) || severeEncoder || severeCapture ? 2 : 1;
       this.current = qualityLevels[Math.max(0, currentRank - steps)];
       this.candidate = undefined;
       this.samples = 0;
@@ -131,9 +133,9 @@ export class AdaptiveVideoPolicy {
       (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThreshold) ||
       (captureGpuP95 != null && captureGpuP95 > captureGpuPressureThresholdMs);
     if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (rtt != null && rtt > 500) ||
-      (sendQueue != null && sendQueue > 120) || capturePressure) {
+      (sendQueue != null && sendQueue > sendQueueEconomyThreshold) || capturePressure) {
       desired = "Economy";
-    } else if (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
+    } else if (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > sendQueuePressureThreshold)) {
       desired = "Constrained";
     } else if ((sendQueue == null || sendQueue < 25) && bandwidth != null && bandwidth >= 6_000_000 && rtt != null && rtt >= 0 && rtt < 120) {
       desired = "Sharp";
