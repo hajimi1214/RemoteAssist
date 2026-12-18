@@ -8,6 +8,7 @@ const directCandidateTypes = new Set(["host", "srflx", "prflx"]);
 export interface ConnectionSample {
   rttMs?: number;
   availableOutgoingBitrate?: number;
+  remotePacketLossPercent?: number;
   // Mean RTP packetizer-to-socket delay from consecutive sender samples.
   sendQueueMs?: number;
   encodeMs?: number;
@@ -70,6 +71,8 @@ export class AdaptiveVideoPolicy {
     const bandwidth = finiteNonnegative(sample.availableOutgoingBitrate);
     const rtt = typeof sample.rttMs === "number" && Number.isFinite(sample.rttMs) && sample.rttMs >= 0 ? sample.rttMs : undefined;
     const sendQueue = finiteNonnegative(sample.sendQueueMs);
+    const observedRemotePacketLoss = finiteNonnegative(sample.remotePacketLossPercent);
+    const remotePacketLossPercent = observedRemotePacketLoss != null && observedRemotePacketLoss <= 100 ? observedRemotePacketLoss : undefined;
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
     const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
@@ -85,25 +88,26 @@ export class AdaptiveVideoPolicy {
     }
     const captureReplyP95 = newCaptureTiming ? finiteNonnegative(sample.captureReplyP95Ms) : undefined;
     const renderSubmitP95 = newCaptureTiming ? finiteNonnegative(sample.renderSubmitP95Ms) : undefined;
-    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || encodeMs != null || droppedFramePercent != null || constrained;
+    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || remotePacketLossPercent != null || encodeMs != null || droppedFramePercent != null || constrained;
     if (hasCaptureTimingRevision && validCaptureTimingRevision && !newCaptureTiming && !hasNetworkSignal) return this.current;
     // Severe sender-side pressure is a latency event, not a cosmetic quality
     // preference: lower the ceiling immediately instead of waiting for the
     // normal hysteresis window. Recovery still uses the regular good-sample gate.
     const severeBandwidth = bandwidth != null && bandwidth < 300_000;
+    const severeRemoteLoss = remotePacketLossPercent != null && remotePacketLossPercent >= 25;
     const severeQueue = sendQueue != null && sendQueue >= 250;
     const severeEncoder = encodeMs != null && encodeMs >= 120;
     const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
       (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs);
-    if (severeBandwidth || severeQueue || severeEncoder || severeCapture) {
+    if (severeBandwidth || severeRemoteLoss || severeQueue || severeEncoder || severeCapture) {
       const currentRank = qualityRank[this.current];
-      const steps = severeBandwidth || (sendQueue != null && sendQueue >= 500) || severeEncoder || severeCapture ? 2 : 1;
+      const steps = severeBandwidth || severeRemoteLoss || (sendQueue != null && sendQueue >= 500) || severeEncoder || severeCapture ? 2 : 1;
       this.current = qualityLevels[Math.max(0, currentRank - steps)];
       this.candidate = undefined;
       this.samples = 0;
       return this.current;
     }
-    if (bandwidth == null && rtt == null && sendQueue == null && encodeMs == null && droppedFramePercent == null &&
+    if (bandwidth == null && rtt == null && sendQueue == null && remotePacketLossPercent == null && encodeMs == null && droppedFramePercent == null &&
       captureReplyP95 == null && renderSubmitP95 == null && !constrained) {
       this.candidate = undefined;
       this.samples = 0;
@@ -113,10 +117,10 @@ export class AdaptiveVideoPolicy {
     let desired = this.current;
     const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThresholdMs) ||
       (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThresholdMs);
-    if ((bandwidth != null && bandwidth < 900_000) || (rtt != null && rtt > 500) ||
+    if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (rtt != null && rtt > 500) ||
       (sendQueue != null && sendQueue > 120) || capturePressure) {
       desired = "Economy";
-    } else if (constrained || encoderPressure || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
+    } else if (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > 50)) {
       desired = "Constrained";
     } else if ((sendQueue == null || sendQueue < 25) && bandwidth != null && bandwidth >= 6_000_000 && rtt != null && rtt >= 0 && rtt < 120) {
       desired = "Sharp";
@@ -124,7 +128,7 @@ export class AdaptiveVideoPolicy {
       desired = "Balanced";
     }
     // A pressure tier is a ceiling, never a reason to upgrade from Economy.
-    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (sendQueue != null && sendQueue >= 25))) desired=this.current;
+    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (sendQueue != null && sendQueue >= 25))) desired=this.current;
     if (desired === this.current) {
       this.candidate = undefined;
       this.samples = 0;

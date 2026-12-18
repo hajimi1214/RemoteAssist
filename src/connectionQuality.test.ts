@@ -139,6 +139,17 @@ test("sustained outbound dropped frames lower quality and healthy windows recove
   assert.equal(policy.observe(healthy),"Balanced");
 });
 
+test("sender adapts to repeated remote packet loss and treats severe loss as immediate pressure",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(policy.observe({remotePacketLossPercent:8}),"Sharp");
+  assert.equal(policy.observe({remotePacketLossPercent:8}),"Balanced");
+  assert.equal(policy.observe({remotePacketLossPercent:15}),"Balanced");
+  assert.equal(policy.observe({remotePacketLossPercent:15}),"Constrained");
+  const severe=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(severe.observe({remotePacketLossPercent:25}),"Constrained");
+  assert.equal(new AdaptiveVideoPolicy().observe({remotePacketLossPercent:101}),"Balanced");
+});
+
 test("mild CPU or bandwidth pressure preserves full-size text while severe pressure reduces resolution",()=>{
   assert.equal(videoEncoding("Constrained","text").scaleResolutionDownBy,1);
   assert.equal(videoEncoding("Constrained","motion").maxFramerate,45);

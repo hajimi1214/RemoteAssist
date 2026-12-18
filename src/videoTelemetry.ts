@@ -24,6 +24,7 @@ export interface VideoTelemetry {
   fps?: number;
   bitrateKbps?: number;
   packetLossPercent?: number;
+  remotePacketLossPercent?: number;
   jitterMs?: number;
   rttMs?: number;
   qualityLimitation?: string;
@@ -46,6 +47,7 @@ export interface VideoTelemetry {
 }
 
 interface Counters { timestamp: number; bytes: number; frames?: number; received?: number; lost?: number; processingTime?: number; bufferDelay?: number; bufferCount?: number; dropped?: number; freezes?: number; sendDelay?: number; sent?: number }
+interface RemoteInboundCounters { timestamp:number; packetsReceived:number; packetsLost:number }
 function numeric(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -53,6 +55,7 @@ function numeric(value: unknown): number | undefined {
 // Store counters only, never addresses, SDP, video frames, or input contents.
 export class VideoStatsSampler {
   private previous = new Map<string, Counters>();
+  private previousRemoteInbound = new Map<string, RemoteInboundCounters>();
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
 
@@ -62,6 +65,7 @@ export class VideoStatsSampler {
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
     const next = new Map<string, Counters>();
+    const nextRemoteInbound = new Map<string, RemoteInboundCounters>();
     let bitrate = 0; let measuredBitrate = false;
     let fps = 0; let measuredFps = false;
     let lost = 0; let received = 0; let measuredLoss = false;
@@ -70,7 +74,21 @@ export class VideoStatsSampler {
     let encodedFramesForDropRate=0;let droppedFramesForDropRate=0;let invalidDropRate=false;
     let videoReportCount=0;let dropRateReportCount=0;
     let receiveVideoReportCount=0;let freezeDeltaReports=0;let freezeDelta=0;let invalidFreezeDelta=false;
+    let remoteInboundReportCount=0;let validRemoteInboundReports=0;let intervalRemoteReceived=0;let intervalRemoteLost=0;let invalidRemoteInbound=false;
     stats.forEach((report) => {
+      if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
+        remoteInboundReportCount++;
+        const timestamp=numeric(report.timestamp),packetsReceived=numeric(report.packetsReceived),packetsLost=numeric(report.packetsLost);
+        if(timestamp==null||packetsReceived==null||packetsLost==null){invalidRemoteInbound=true;return;}
+        const current={timestamp,packetsReceived,packetsLost};
+        nextRemoteInbound.set(report.id,current);
+        const before=this.previousRemoteInbound.get(report.id);
+        if(!before||timestamp<=before.timestamp||packetsReceived<before.packetsReceived||packetsLost<before.packetsLost){invalidRemoteInbound=true;return;}
+        intervalRemoteReceived+=packetsReceived-before.packetsReceived;
+        intervalRemoteLost+=packetsLost-before.packetsLost;
+        validRemoteInboundReports++;
+        return;
+      }
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") || (report.kind ?? report.mediaType) !== "video") return;
       videoReportCount++;
       if(direction==="receive")receiveVideoReportCount++;
@@ -139,6 +157,7 @@ export class VideoStatsSampler {
       const freezes=numeric(report.freezeCount); if(freezes!=null) result.freezes=freezes;
       const target=numeric(report.targetBitrate);if(target!=null){encoderTarget+=target;measuredTarget=true;}
     });
+    if(direction==="send")this.previousRemoteInbound=nextRemoteInbound;
     if(direction==="send"){
       const previous=this.previousEncoderObservation;
       const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
@@ -163,6 +182,9 @@ export class VideoStatsSampler {
     if(measuredBitrate)result.bitrateKbps=Math.round(bitrate);
     if(measuredFps)result.fps=Math.round(fps*10)/10;
     if(measuredLoss && received+lost>0)result.packetLossPercent=Math.round(1000*lost/(received+lost))/10;
+    if(direction==="send"&&!invalidRemoteInbound&&remoteInboundReportCount>0&&validRemoteInboundReports===remoteInboundReportCount&&intervalRemoteReceived+intervalRemoteLost>=10){
+      result.remotePacketLossPercent=Math.round(1000*intervalRemoteLost/(intervalRemoteReceived+intervalRemoteLost))/10;
+    }
     if(processedFrames>0)result[direction === "send" ? "encodeMs" : "decodeMs"]=Math.round(processingTime*10000/processedFrames)/10;
     if(bufferCount>0)result.jitterBufferMs=Math.round(bufferDelay*10000/bufferCount)/10;
     if(measuredDropped)result.framesDropped=dropped;

@@ -389,7 +389,10 @@ test("host lowers frame rate when successive WebRTC windows report dropped frame
     };
     try{
       host=(await startedHost(pc,new FakeSocket(),[],value=>telemetry.push(value))).host;
+      await settle();
       assert.equal(pc.appliedVideoFramerates.at(-1),60);
+      fireTimeouts(1_500);
+      await settle();
       await sample();
       assert.equal(telemetry.at(-1)?.droppedFramePercent,undefined,"the first statistics record establishes a baseline");
       await sample();
@@ -398,6 +401,45 @@ test("host lowers frame rate when successive WebRTC windows report dropped frame
       await sample();
       assert.equal(telemetry.at(-1)?.droppedFramePercent,40);
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"sustained dropped frames apply the constrained sender profile");
+    }finally{
+      host?.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("host lowers sender frame rate after repeated remote-inbound packet loss reports",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000,timestamp=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const outbound={id:"outbound-video",type:"outbound-rtp",kind:"video",timestamp,bytesSent:1_000,framesEncoded:30};
+    const remoteInbound={id:"remote-video",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:100,packetsLost:0};
+    pc.stats.set(outbound.id,outbound);pc.stats.set(remoteInbound.id,remoteInbound);
+    const telemetry:VideoTelemetry[]=[];
+    let host:HostPeer|undefined;
+    const sample=async()=>{
+      const previousSampleCount=telemetry.length;
+      now+=1_500;timestamp+=1_500;outbound.timestamp=timestamp;outbound.bytesSent+=10_000;outbound.framesEncoded+=30;
+      remoteInbound.timestamp=timestamp;remoteInbound.packetsReceived+=90;remoteInbound.packetsLost+=10;
+      for(let attempt=0;attempt<4&&telemetry.length===previousSampleCount;attempt++){fireTimeouts(1_500);await settle();}
+      assert.ok(telemetry.length>previousSampleCount,"the fake stats timer must publish each requested sample window");
+    };
+    try{
+      host=(await startedHost(pc,new FakeSocket(),[],value=>telemetry.push(value))).host;
+      await settle();
+      assert.equal(pc.appliedVideoFramerates.at(-1),60);
+      fireTimeouts(1_500);
+      await settle();
+      await sample();
+      assert.equal(telemetry.at(-1)?.remotePacketLossPercent,10);
+      assert.equal(pc.appliedVideoFramerates.at(-1),60,"one remote loss report cannot change sender quality");
+      await sample();
+      assert.equal(telemetry.at(-1)?.remotePacketLossPercent,10);
+      assert.equal(pc.appliedVideoFramerates.at(-1),30,"sustained remote loss lowers the sender profile");
     }finally{
       host?.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");

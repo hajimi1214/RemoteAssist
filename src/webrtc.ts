@@ -731,6 +731,7 @@ export class HostPeer extends SessionPeer {
           this.policy.observe({
             ...network,
             sendQueueMs:telemetry.sendQueueMs,
+            remotePacketLossPercent:telemetry.remotePacketLossPercent,
             encodeMs:telemetry.encodeMs,
             droppedFramePercent:telemetry.droppedFramePercent,
             captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
