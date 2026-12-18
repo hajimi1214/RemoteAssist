@@ -17,6 +17,7 @@ export interface VideoTelemetry {
   encoderImplementation?: string;
   encoderPowerEfficient?: boolean;
   encoderObservationChanged?: boolean;
+  encoderObservationChanges?: number;
   decoderImplementation?: string;
   width?: number;
   height?: number;
@@ -51,6 +52,7 @@ function numeric(value: unknown): number | undefined {
 export class VideoStatsSampler {
   private previous = new Map<string, Counters>();
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
+  private encoderObservationChanges = 0;
 
   sample(stats: RTCStatsReport, direction: "send" | "receive"): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...connectionRouteDetails(stats) };
@@ -128,12 +130,14 @@ export class VideoStatsSampler {
             (codec!==undefined&&previous.codec!==undefined&&codec!==previous.codec)||
             (implementation!==undefined&&previous.implementation!==undefined&&implementation!==previous.implementation)||
             (powerEfficient!==undefined&&previous.powerEfficient!==undefined&&powerEfficient!==previous.powerEfficient);
+          if(result.encoderObservationChanged)this.encoderObservationChanges++;
         }
         this.previousEncoderObservation={
           codec:codec??previous?.codec,
           implementation:implementation??previous?.implementation,
           powerEfficient:powerEfficient??previous?.powerEfficient,
         };
+        result.encoderObservationChanges=this.encoderObservationChanges;
       }
     }
     this.previous=next;

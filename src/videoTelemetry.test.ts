@@ -87,10 +87,18 @@ test("observes sender codec and encoder-report transitions with one per-sample c
     ["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,codecId:"codec",encoderImplementation:implementation,powerEfficientEncoder:efficiency}],
     ["codec",{id:"codec",type:"codec",mimeType:`video/${codec}`}],
   ]) as unknown as RTCStatsReport;
-  assert.equal(sampler.sample(make(1,"H264","NVENC",true),"send").encoderObservationChanged,undefined);
-  assert.equal(sampler.sample(make(2,"H264","NVENC",true),"send").encoderObservationChanged,false);
-  assert.equal(sampler.sample(make(3,"VP9","software",false),"send").encoderObservationChanged,true);
-  assert.equal(sampler.sample(make(4,"VP9","software",false),"send").encoderObservationChanged,false);
+  const first=sampler.sample(make(1,"H264","NVENC",true),"send");
+  const stable=sampler.sample(make(2,"H264","NVENC",true),"send");
+  const changed=sampler.sample(make(3,"VP9","software",false),"send");
+  const stableAfterChange=sampler.sample(make(4,"VP9","software",false),"send");
+  assert.equal(first.encoderObservationChanged,undefined);
+  assert.equal(first.encoderObservationChanges,0);
+  assert.equal(stable.encoderObservationChanged,false);
+  assert.equal(stable.encoderObservationChanges,0);
+  assert.equal(changed.encoderObservationChanged,true);
+  assert.equal(changed.encoderObservationChanges,1);
+  assert.equal(stableAfterChange.encoderObservationChanged,false);
+  assert.equal(stableAfterChange.encoderObservationChanges,1);
 });
 
 test("sanitizes browser implementation strings before diagnostic export",()=>{

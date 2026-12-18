@@ -53,10 +53,11 @@ test("diagnostic export labels missing or unsafe service versions as unknown", (
 test("diagnostic export preserves optional encoder efficiency without inferring hardware acceleration",()=>{
   const efficient=createDiagnosticReport({direction:"send",route:"Unknown",encoderPowerEfficient:true},"0.16.0-alpha");
   const unknown=createDiagnosticReport({direction:"send",route:"Unknown"},"0.16.0-alpha");
-  const changed=createDiagnosticReport({direction:"send",route:"Unknown",encoderObservationChanged:true},"0.16.0-alpha");
+  const changed=createDiagnosticReport({direction:"send",route:"Unknown",encoderObservationChanged:true,encoderObservationChanges:2},"0.16.0-alpha");
   assert.match(efficient,/浏览器报告编码器能效：是/);
   assert.match(unknown,/浏览器报告编码器能效：不可用/);
   assert.match(changed,/浏览器编码器观测变化：是/);
+  assert.match(changed,/本会话编码器观测变化累计：2 次/);
   assert.doesNotMatch(efficient,/硬件编码/);
 });
 
