@@ -27,8 +27,13 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
 function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
   for (let index = 0; index < rects.length; index++) {
     for (let candidate = index + 1; candidate < rects.length; candidate++) {
-      const first = damageRegion(rects[index]), second = damageRegion(rects[candidate]);
-      if (canMergeDamageRects(first, second)) return true;
+      const first = rects[index], second = rects[candidate];
+      const left = Math.min(first.x, second.x), top = Math.min(first.y, second.y);
+      const right = Math.max(first.x + first.width, second.x + second.width);
+      const bottom = Math.max(first.y + first.height, second.y + second.height);
+      const extraPixels = Math.max(0, (right - left) * (bottom - top) -
+        first.width * first.height - second.width * second.height);
+      if (extraPixels <= maxExtraPixelsPerMerge) return true;
     }
   }
   return false;
