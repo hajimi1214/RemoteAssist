@@ -78,7 +78,9 @@ class RemoteIceQueue {
 
   hasNewIceUfrags(sdp?: string | null) {
     const next = localIceUfrags(sdp);
-    return next.size > 0 && (this.remoteUfrags.size === 0 || [...next].some(ufrag => !this.remoteUfrags.has(ufrag)));
+    if (next.size === 0 || this.remoteUfrags.size === 0) return next.size > 0;
+    for (const ufrag of next) if (!this.remoteUfrags.has(ufrag)) return true;
+    return false;
   }
 
   private matchesCurrentDescription(candidate: RTCIceCandidateInit) {
@@ -103,7 +105,7 @@ class RemoteIceQueue {
   }
 
   setRemoteDescription(sdp?: string | null) {
-    this.remoteUfrags = new Set(sdp?.match(/^a=ice-ufrag:([^\r\n]+)/gm)?.map(line => line.slice("a=ice-ufrag:".length)) ?? []);
+    this.remoteUfrags = localIceUfrags(sdp);
     this.remoteDescriptionSet = true;
     this.pending = this.pending.filter(candidate => this.matchesCurrentDescription(candidate));
   }
@@ -121,7 +123,12 @@ function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {
 }
 
 function localIceUfrags(sdp?: string | null): Set<string> {
-  return new Set(sdp?.match(/^a=ice-ufrag:([^\r\n]+)/gm)?.map(line => line.slice("a=ice-ufrag:".length)) ?? []);
+  const ufrags = new Set<string>();
+  if (!sdp) return ufrags;
+  const pattern = /^a=ice-ufrag:([^\r\n]+)/gm;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(sdp)) !== null) if (match[1]) ufrags.add(match[1]);
+  return ufrags;
 }
 
 abstract class SessionPeer {
