@@ -481,8 +481,14 @@ export class HostPeer extends SessionPeer {
   setPreference(preference: VideoPreference) {
     this.preference=preference;
     this.appliedProfile="";
-    if(this.videoTrack)this.videoTrack.contentHint=preference==="motion"?"motion":preference==="text"?"text":"detail";
+    this.applyVideoContentHint();
     void this.applyVideoProfile();
+  }
+  private applyVideoContentHint() {
+    if(!this.videoTrack)return;
+    this.videoTrack.contentHint=this.qualityMode==="smooth"||this.qualityMode==="game"
+      ? "motion"
+      : this.preference==="motion"?"motion":this.preference==="text"?"text":"detail";
   }
   setCaptureTiming(summary: CaptureTimingSummary) {
     this.captureTiming=summary;
@@ -501,7 +507,8 @@ export class HostPeer extends SessionPeer {
       this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle",iceCandidatePoolSize:1});
       stream.getTracks().forEach(track=>{
         if(track.kind==="video"){
-          this.videoTrack=track;track.contentHint=this.preference==="motion"?"motion":this.preference==="text"?"text":"detail";
+          this.videoTrack=track;
+          this.applyVideoContentHint();
           // Seed encoding ceilings in the first offer, not several seconds after media starts.
           const transceiver=this.pc!.addTransceiver(track,{direction:"sendonly",streams:[stream],sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
           this.videoSender=transceiver.sender;
@@ -540,7 +547,7 @@ export class HostPeer extends SessionPeer {
             if(automatic&&mode!=="auto"&&mode!=="economy")return;
             if(isQualityMode(mode) && (mode!=="game" || this.options.gameInput)){
               this.qualityMode=mode;this.qualityModeAutomatic=automatic;this.appliedProfile="";this.encoderEfficiency.reset();
-              if(this.videoTrack)this.videoTrack.contentHint=mode==="smooth"||mode==="game"?"motion":"detail";
+              this.applyVideoContentHint();
               void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendReliable({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied,automatic:this.qualityModeAutomatic});});
             }
             return;

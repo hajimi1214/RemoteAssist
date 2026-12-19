@@ -207,14 +207,18 @@ async function until(predicate: () => boolean) {
   assert.ok(predicate(), "expected asynchronous peer operation to reach its checkpoint");
 }
 
-function hostStream(): MediaStream {
+function hostStreamWithTrack() {
   const track = {
     kind: "video",
     readyState: "live",
     contentHint: "",
     getSettings: () => ({ width: 1920, height: 1080, frameRate: 60 }),
   } as unknown as MediaStreamTrack;
-  return { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream;
+  return { stream: { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream, track };
+}
+
+function hostStream(): MediaStream {
+  return hostStreamWithTrack().stream;
 }
 
 function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["handleSignal"]>[0] {
@@ -235,10 +239,11 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   });
   const delivered: string[] = [];
   const gate = new InputEventGate(token, () => true, 120, async command => { delivered.push(command); });
-  await host.start(hostStream(), gate);
+  const source = hostStreamWithTrack();
+  await host.start(source.stream, gate);
   await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-initial\r\n" } });
   pc.emitState("connected");
-  return { host, delivered, input: pc.channels.find(channel => channel.label === "input")!, token };
+  return { host, delivered, input: pc.channels.find(channel => channel.label === "input")!, token, track: source.track };
 }
 
 test("host orders supported H.264 ahead of fallback codecs before creating its first offer", async () => {
@@ -256,6 +261,28 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
     assert.equal(pc.configuration.iceCandidatePoolSize, 1);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
     host.close();
+  });
+});
+
+test("host keeps encoder content hints aligned with quality mode and user preference", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const started = await startedHost(pc, new FakeSocket());
+    try {
+      assert.equal((started.track as MediaStreamTrack & { contentHint?: string }).contentHint, "detail");
+      started.host.setPreference("text");
+      assert.equal((started.track as MediaStreamTrack & { contentHint?: string }).contentHint, "text");
+      started.input.onmessage?.({ data: JSON.stringify({ type: "quality_mode", sessionToken: started.token, ts: Date.now(), payload: { mode: "smooth", automatic: false } }) } as MessageEvent);
+      await settle();
+      assert.equal((started.track as MediaStreamTrack & { contentHint?: string }).contentHint, "motion");
+      started.host.setPreference("text");
+      assert.equal((started.track as MediaStreamTrack & { contentHint?: string }).contentHint, "motion");
+      started.input.onmessage?.({ data: JSON.stringify({ type: "quality_mode", sessionToken: started.token, ts: Date.now(), payload: { mode: "auto", automatic: false } }) } as MessageEvent);
+      await settle();
+      assert.equal((started.track as MediaStreamTrack & { contentHint?: string }).contentHint, "text");
+    } finally {
+      started.host.close();
+    }
   });
 });
 
