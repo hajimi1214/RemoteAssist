@@ -96,12 +96,12 @@ test("automatic receiver quality reacts to sustained WebView presentation pressu
   assert.equal(policy.observe(healthy,14_000),"auto");
 });
 
-test("automatic receiver quality reacts to long-tail presentation stalls even when P95 stays healthy",()=>{
+test("automatic receiver quality reacts to a long presentation pause with fewer than one hundred samples",()=>{
   const policy=new ReceiveQualityPolicy();
-  const pressured={presentationFps:30,presentationIntervalP95Ms:35,presentationIntervalP99Ms:240,presentationIntervalMaxMs:600};
+  const pressured={presentationFps:30,presentationIntervalP95Ms:35,presentationIntervalMaxMs:600};
   assert.equal(policy.observe(pressured,0),undefined);
   assert.equal(policy.observe(pressured,2_000),"economy");
-  const healthy={presentationFps:30,presentationIntervalP95Ms:25,presentationIntervalP99Ms:35,presentationIntervalMaxMs:80};
+  const healthy={presentationFps:30,presentationIntervalP95Ms:25,presentationIntervalMaxMs:80};
   for(const time of [4_000,6_000,8_000,10_000,12_000])assert.equal(policy.observe(healthy,time),undefined);
   assert.equal(policy.observe(healthy,14_000),"auto");
 });

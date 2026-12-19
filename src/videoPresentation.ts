@@ -1,7 +1,8 @@
 export const PRESENTATION_WINDOW_MS = 2_000;
 export const PRESENTATION_WINDOW_SAMPLES = 300;
 const MIN_PRESENTATION_SAMPLES = 10;
-const MIN_TAIL_PRESENTATION_SAMPLES = 100;
+const MIN_MAX_PRESENTATION_SAMPLES = 20;
+const MIN_P99_PRESENTATION_SAMPLES = 100;
 const SUMMARY_INTERVAL_MS = 1_000;
 
 export interface VideoPresentationSummary {
@@ -71,10 +72,8 @@ export class VideoPresentationWindow {
       fps: Math.round(presentedFrames * 1000 / elapsed * 10) / 10,
       intervalP50Ms: percentileSorted(intervals, .5),
       intervalP95Ms: percentileSorted(intervals, .95),
-      ...(intervals.length >= MIN_TAIL_PRESENTATION_SAMPLES ? {
-        intervalP99Ms: percentileSorted(intervals, .99),
-        intervalMaxMs: Math.round(intervals[intervals.length - 1] * 10) / 10,
-      } : {}),
+      ...(intervals.length >= MIN_P99_PRESENTATION_SAMPLES ? { intervalP99Ms: percentileSorted(intervals, .99) } : {}),
+      ...(intervals.length >= MIN_MAX_PRESENTATION_SAMPLES ? { intervalMaxMs: Math.round(intervals[intervals.length - 1] * 10) / 10 } : {}),
     };
   }
 }

@@ -38,6 +38,19 @@ test("presentation window stays bounded and drops measurements after callbacks s
   assert.equal(window.add(5000, 501), undefined);
 });
 
+test("longest presentation interval remains available below the P99 sample threshold",()=>{
+  const window=new VideoPresentationWindow();
+  let sample;
+  let now=0;
+  for(let frame=0;frame<36;frame++){
+    now+=frame===20?500:33.3;
+    sample=window.add(now,frame+1)??sample;
+  }
+  assert.ok(sample?.samples!=null&&sample.samples>=20&&sample.samples<100);
+  assert.equal(sample?.intervalP99Ms,undefined);
+  assert.equal(sample?.intervalMaxMs,500);
+});
+
 test("presentation sample ring stays fixed-size and reclaims expired entries during long sessions", () => {
   const window = new VideoPresentationWindow();
   const storage = window as unknown as { sampleTimes: Float64Array; frameCounts: Float64Array; sampleCount: number };
