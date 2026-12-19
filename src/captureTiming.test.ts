@@ -52,7 +52,7 @@ test("capture timing parser rejects malformed, inconsistent, or oversized host r
 });
 
 test("capture runtime telemetry validates request classes, response bytes and failure counters",()=>{
-  const summary={samples:0,capture:{windowMs:5000,requests:300,pixelFrames:80,fullFrames:2,deltaFrames:78,cursorPackets:10,emptyResponses:210,failedRequests:0,deltaRectangles:92,frameResponseBytes:20_000_000,fullFrameEquivalentBytes:50_000_000,pixelFps:16,fullFramePercent:2.5,textureUploadPath:"bgra-direct" as const}};
+  const summary={samples:0,capture:{windowMs:5000,requests:300,pixelFrames:80,fullFrames:2,deltaFrames:78,cursorPackets:10,emptyResponses:210,failedRequests:0,deltaRectangles:92,frameResponseBytes:20_000_000,fullFrameEquivalentBytes:50_000_000,textureUploadCalls:180,textureUploadBytes:18_000_000,pixelFps:16,fullFramePercent:2.5,textureUploadPath:"bgra-direct" as const}};
   assert.deepEqual(parseCaptureTiming(summary),summary);
   const {frameResponseBytes:_legacyField,fullFrameEquivalentBytes:_legacyBaseline,...legacyCapture}=summary.capture;
   const legacy={samples:0,capture:legacyCapture};
@@ -71,6 +71,8 @@ test("capture runtime telemetry validates request classes, response bytes and fa
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,fullFrameEquivalentBytes:-1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,pixelFps:16.1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadPath:"unknown"}}),undefined);
+  assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadCalls:-1}}),undefined);
+  assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadBytes:1_000_000_000_001}}),undefined);
 });
 
 test("GPU image timings stay bounded and require enough samples for tail percentiles",()=>{

@@ -15,6 +15,8 @@ export interface CaptureRuntimeSummary {
   deltaRectangles: number;
   frameResponseBytes?: number;
   fullFrameEquivalentBytes?: number;
+  textureUploadCalls?: number;
+  textureUploadBytes?: number;
   pixelFps?: number;
   fullFramePercent?: number;
   textureUploadPath?: "bgra-direct" | "rgba-swizzle";
@@ -197,6 +199,12 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
   const fullFrameEquivalentBytes = sample.fullFrameEquivalentBytes;
   if (fullFrameEquivalentBytes !== undefined
     && (!Number.isSafeInteger(fullFrameEquivalentBytes) || (fullFrameEquivalentBytes as number) < 0 || (fullFrameEquivalentBytes as number) > 1_000_000_000_000)) return undefined;
+  const textureUploadCalls = sample.textureUploadCalls;
+  if (textureUploadCalls !== undefined
+    && (!Number.isSafeInteger(textureUploadCalls) || (textureUploadCalls as number) < 0 || (textureUploadCalls as number) > 1_000_000)) return undefined;
+  const textureUploadBytes = sample.textureUploadBytes;
+  if (textureUploadBytes !== undefined
+    && (!Number.isSafeInteger(textureUploadBytes) || (textureUploadBytes as number) < 0 || (textureUploadBytes as number) > 1_000_000_000_000)) return undefined;
   const pixelFps = sample.pixelFps;
   const fullFramePercent = sample.fullFramePercent;
   if (pixelFps !== undefined && (typeof pixelFps !== "number" || !Number.isFinite(pixelFps) || pixelFps < 0 || pixelFps > 1000)) return undefined;
@@ -210,6 +218,8 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
   return { windowMs: sample.windowMs, requests, pixelFrames, fullFrames, deltaFrames, cursorPackets,
     emptyResponses, failedRequests, deltaRectangles, ...(frameResponseBytes !== undefined ? { frameResponseBytes: frameResponseBytes as number } : {}),
     ...(fullFrameEquivalentBytes !== undefined ? { fullFrameEquivalentBytes: fullFrameEquivalentBytes as number } : {}),
+    ...(textureUploadCalls !== undefined ? { textureUploadCalls: textureUploadCalls as number } : {}),
+    ...(textureUploadBytes !== undefined ? { textureUploadBytes: textureUploadBytes as number } : {}),
     ...(pixelFps !== undefined ? { pixelFps } : {}),
     ...(fullFramePercent !== undefined ? { fullFramePercent } : {}),
     ...(textureUploadPath !== undefined ? { textureUploadPath } : {}) };

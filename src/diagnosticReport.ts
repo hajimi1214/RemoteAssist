@@ -70,6 +70,10 @@ export function createDiagnosticReport(
     const capture = sample.captureTiming.capture;
     if (capture) {
       if (capture.textureUploadPath) report.push("GPU 纹理上传路径：" + (capture.textureUploadPath === "bgra-direct" ? "BGRA 直接上传" : "RGBA 上传 + Shader 通道转换"));
+      if (capture.textureUploadCalls != null && capture.textureUploadBytes != null) {
+        const uploadMebibytes = capture.textureUploadBytes / (1024 * 1024);
+        report.push("WebGL 纹理子上传：" + capture.textureUploadCalls + " 次 / " + number(uploadMebibytes, "MiB", 2));
+      }
       report.push(`主机采集窗口：${number(capture.windowMs, "ms")} · 请求 ${capture.requests} · 像素帧 ${capture.pixelFrames} · 全帧 ${capture.fullFrames} · 增量 ${capture.deltaFrames} · 区域 ${capture.deltaRectangles} · 光标包 ${capture.cursorPackets} · 空响应 ${capture.emptyResponses} · 失败 ${capture.failedRequests}`);
       if(capture.frameResponseBytes!=null){
         const mebibytes=capture.frameResponseBytes/(1024*1024);

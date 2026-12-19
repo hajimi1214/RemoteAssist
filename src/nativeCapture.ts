@@ -41,7 +41,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   const runtimeStats: CaptureRuntimeSummary = {
     windowMs: 1, requests: 0, pixelFrames: 0, fullFrames: 0, deltaFrames: 0,
     cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0,
-    frameResponseBytes: 0, fullFrameEquivalentBytes: 0
+    frameResponseBytes: 0, fullFrameEquivalentBytes: 0, textureUploadCalls: 0, textureUploadBytes: 0
   };
   runtimeStats.textureUploadPath = uploadPlan.swizzleChannels ? "rgba-swizzle" : "bgra-direct";
   const resetRuntimeStats = () => {
@@ -52,6 +52,8 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     runtimeStats.failedRequests = 0; runtimeStats.deltaRectangles = 0;
     runtimeStats.frameResponseBytes = 0;
     runtimeStats.fullFrameEquivalentBytes = 0;
+    runtimeStats.textureUploadCalls = 0;
+    runtimeStats.textureUploadBytes = 0;
   };
   const reportTimings = () => {
     const now = performance.now();
@@ -124,7 +126,11 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       let gpuQueryEnded = false;
       try {
         gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
-        for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
+        for (const rect of frame.rects) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
+          runtimeStats.textureUploadCalls = (runtimeStats.textureUploadCalls ?? 0) + 1;
+          runtimeStats.textureUploadBytes = (runtimeStats.textureUploadBytes ?? 0) + rect.pixels.byteLength;
+        }
         cursor = nextCursor;
         if (baseline) { baseline.width = width; baseline.height = height; baseline.sequence = frame.sequence; }
         else baseline = { width, height, sequence: frame.sequence };
