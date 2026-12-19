@@ -1306,7 +1306,7 @@ test("controller slows pointer pacing after remote input limiting and restores w
 });
 
 test("controller bounds queued pointer data and flushes the latest position after backpressure clears", async () => {
-  await withBrowserGlobals(async () => {
+  await withBrowserGlobals(async fireTimeouts => {
     const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
     let nowMs = 0;
     Object.defineProperty(performance, "now", { configurable: true, value: () => nowMs });
@@ -1318,6 +1318,7 @@ test("controller bounds queued pointer data and flushes the latest position afte
       await controller.handleSignal(offer("session", "host-pointer-backpressure"));
       pc.emitState("connected");
       await settle();
+      const input = pc.channels.find(channel => channel.label === "input")!;
       const pointer = pc.channels.find(channel => channel.label === "pointer")!;
       const move = (x: number) => ({ type: "mouse_move" as const, sessionToken: "controller-token", ts: Date.now(), payload: { x, y: 1 } });
 
@@ -1330,8 +1331,24 @@ test("controller bounds queued pointer data and flushes the latest position afte
 
       pointer.bufferedAmount = 1_000;
       pointer.onbufferedamountlow?.();
+      assert.equal(pointer.sent.length, 1, "the queued move respects the reduced 60Hz pace after local backpressure clears");
+      nowMs = 16;
+      fireTimeouts(4);
+      assert.equal(pointer.sent.length, 1, "backpressure recovery does not send before the bounded interval");
+      nowMs = 17;
+      fireTimeouts(5);
       assert.equal(pointer.sent.length, 2);
       assert.deepEqual(pointer.sent.at(-1)?.payload, { x: 2, y: 1 });
+
+      pointer.readyState = "closed";
+      input.bufferedAmount = 2_049;
+      nowMs = 34;
+      assert.equal(controller.sendInput(move(3)), true);
+      assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 0, "the ordered fallback channel also queues motion while congested");
+      input.bufferedAmount = 1_000;
+      input.onbufferedamountlow?.();
+      assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 1);
+      assert.deepEqual(input.sent.find(message => message.type === "mouse_move")?.payload, { x: 3, y: 1 });
     } finally {
       controller.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);

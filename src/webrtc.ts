@@ -1066,12 +1066,20 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     const pointerChannel=(event.type==="mouse_move"||event.type==="mouse_relative")&&this.pointerChannel?.readyState==="open"?this.pointerChannel:undefined;
     if(pointerChannel){
-      if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER)return false;
+      if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER){
+        this.pointerRateLimitBackoff.noteLimited(performance.now());
+        this.applyPointerPacing();
+        return false;
+      }
       try{pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));return true;}
       catch{this.fail("input_channel_failed");return false;}
     }else{
       if(event.type==="mouse_relative")return false;
-      if(event.type==="mouse_move"&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER)return false;
+      if(event.type==="mouse_move"&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
+        this.pointerRateLimitBackoff.noteLimited(performance.now());
+        this.applyPointerPacing();
+        return false;
+      }
       return this.sendReliable({...event,sequence:++this.inputSequence});
     }
   }
