@@ -1729,6 +1729,7 @@ test("controller includes only fresh presented FPS in authenticated keepalive fe
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60}})} as MessageEvent);
       await settle();
       controller.observePresentation({samples:60,presentedFrames:61,fps:60.4,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      assert.equal(input.sent.at(-1)?.presentationTargetFps,60,"a fresh presentation sample is sent immediately against the last confirmed sender target");
       (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
       const freshPing=input.sent.at(-1)!;
       assert.equal(freshPing.type,"ping");

@@ -892,6 +892,7 @@ export class ControllerPeer extends SessionPeer {
   private latestRemoteSenderEncodingAt=0;
   private latestPresentationFps?:number;
   private latestPresentationFpsAt=0;
+  private lastPresentationFeedbackAt=0;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
   private qualitySupported=false;
@@ -908,7 +909,13 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
       this.latestPresentationFps=summary.fps;
-      this.latestPresentationFpsAt=performance.now();
+      const now=performance.now();
+      this.latestPresentationFpsAt=now;
+      const targetFps=this.latestRemoteSenderEncoding?.targetFps;
+      if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
+        this.lastPresentationFeedbackAt=now;
+        this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationFps:summary.fps,presentationTargetFps:targetFps});
+      }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;
     const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
@@ -1011,6 +1018,7 @@ export class ControllerPeer extends SessionPeer {
             if(senderEncoding?.targetFps!==this.latestRemoteSenderEncoding?.targetFps){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
+              this.lastPresentationFeedbackAt=0;
             }
             this.latestRemoteSenderEncoding=senderEncoding;
             this.latestRemoteSenderEncodingAt=this.latestRemoteSenderEncoding?performance.now():0;
@@ -1156,6 +1164,7 @@ export class ControllerPeer extends SessionPeer {
     this.latestRemoteSenderEncodingAt=0;
     this.latestPresentationFps=undefined;
     this.latestPresentationFpsAt=0;
+    this.lastPresentationFeedbackAt=0;
     this.receiveBufferPolicy.reset();
     const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
     if(restoreAutomaticQuality)this.appliedAutomaticReceiveQuality=undefined;
