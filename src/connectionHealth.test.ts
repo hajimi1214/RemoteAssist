@@ -52,6 +52,13 @@ test("encoder efficiency telemetry is exposed without claiming hardware accelera
   assert.equal(connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:false,sendQueueMs:65}).title,"发送排队较高");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",encoderPowerEfficient:false}).severity,"pending");
 });
+test("sender health surfaces a browser target below the configured bitrate ceiling",()=>{
+  const advice=connectionHealth({direction:"send",route:"P2P",targetBitrateKbps:8_000,encoderTargetKbps:4_000});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"浏览器编码目标低于上限");
+  assert.match(advice.detail,/网络拥塞/);
+  assert.match(advice.detail,/硬件编码证明/);
+});
 test("trends retain only bounded numeric aggregates and age out stale data",()=>{
   let points=[] as ReturnType<typeof appendTrend>;
   for(let i=0;i<100;i++)points=appendTrend(points,{direction:"receive",route:"P2P",rttMs:i,bitrateKbps:Infinity},i*2000);

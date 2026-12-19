@@ -17,6 +17,8 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   if(receive&&presentationTail&&((presentationTail.intervalP99Ms??0)>=200||(presentationTail.intervalMaxMs??0)>=500))return{severity:"warning",title:"画面呈现出现长尾停顿",detail:"WebView 最近的少数呈现间隔明显变长；自动画质可能已暂时降档。可观察画面是否恢复，并检查接收设备的解码与 GPU 负载。"};
   if((!receive&&(sample.sendQueueMs??0)>50)||(receive&&(sample.jitterBufferMs??0)>120))return{severity:"warning",title:receive?"接收缓冲较高":"发送排队较高",detail:receive?"可能存在网络抖动或接收端处理压力；先观察缓冲与实际画面是否同时改善。":"发送端数据正在排队，可能增加画面延迟；先减少其他下载，再观察排队是否下降。"};
   if((!receive&&(sample.qualityLimitation==="cpu"||(sample.encodeMs??0)>50))||(receive&&(sample.decodeMs??0)>50))return{severity:"warning",title:receive?"接收端解码压力较高":"电脑端编码压力较高",detail:receive?"当前接收设备处理视频较慢；可先尝试流畅模式或关闭占用 GPU 的应用。":"电脑端编码处理较慢；可先尝试流畅模式或关闭占用 GPU/CPU 的应用。"};
+  const configuredTarget=safe(sample.targetBitrateKbps), browserTarget=safe(sample.encoderTargetKbps);
+  if(!receive&&configuredTarget!=null&&configuredTarget>0&&browserTarget!=null&&browserTarget<configuredTarget*.7)return{severity:"warning",title:"浏览器编码目标低于上限",detail:"浏览器当前目标明显低于本地配置上限，可能正在响应网络拥塞、编码预算或浏览器策略；请结合实际码率、排队和丢包观察，不要将此统计解释为硬件编码证明。"};
   if((sample.rttMs??0)>250)return{severity:"warning",title:"网络往返较慢",detail:"长距离链路或中继可能增加延迟；此数值不是端到端操作延迟。"};
   if(sample.fps===0&&sample.bitrateKbps===0)return{severity:"normal",title:"当前画面更新较少",detail:"静止桌面可能没有新帧；仅凭低帧率无法判断是否卡顿。"};
   if(sample.bitrateKbps==null&&sample.fps==null&&sample.rttMs==null&&(receive||sample.encoderPowerEfficient==null))return{severity:"pending",title:"正在收集连接数据",detail:"获得连续采样后将显示趋势与状态提示。"};
