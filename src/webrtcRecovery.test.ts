@@ -393,6 +393,11 @@ test("controller surfaces fresh host encoder targets from authenticated heartbea
       await controller.handleSignal(offer("session","host-encoding-summary"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetBitrateKbps:9_000,encoderTargetKbps:9_000,encoderTargetRatioPercent:100}})} as MessageEvent);
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"uncorrelated pong cannot update remote encoding telemetry");
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
