@@ -47,30 +47,53 @@ type CaptureTimingSample = { replyMs: number; renderSubmitMs: number };
 export class CaptureTimingWindow {
   private readonly values: CaptureTimingSample[] = [];
   private readonly gpuImageValues: number[] = [];
+  private valueStart = 0;
+  private valueCount = 0;
+  private gpuImageStart = 0;
+  private gpuImageCount = 0;
 
   add(replyMs: number, renderSubmitMs: number): void {
     if (!Number.isFinite(replyMs) || replyMs < 0 || !Number.isFinite(renderSubmitMs) || renderSubmitMs < 0) return;
-    this.values.push({ replyMs, renderSubmitMs });
-    if (this.values.length > CAPTURE_TIMING_WINDOW) this.values.shift();
+    const index = (this.valueStart + this.valueCount) % CAPTURE_TIMING_WINDOW;
+    this.values[index] = { replyMs, renderSubmitMs };
+    if (this.valueCount < CAPTURE_TIMING_WINDOW) this.valueCount++;
+    else this.valueStart = (this.valueStart + 1) % CAPTURE_TIMING_WINDOW;
   }
 
   addGpuImageTime(milliseconds: number): void {
     if (!Number.isFinite(milliseconds) || milliseconds < 0 || milliseconds > 1_000) return;
-    this.gpuImageValues.push(milliseconds);
-    if (this.gpuImageValues.length > CAPTURE_TIMING_WINDOW) this.gpuImageValues.shift();
+    const index = (this.gpuImageStart + this.gpuImageCount) % CAPTURE_TIMING_WINDOW;
+    this.gpuImageValues[index] = milliseconds;
+    if (this.gpuImageCount < CAPTURE_TIMING_WINDOW) this.gpuImageCount++;
+    else this.gpuImageStart = (this.gpuImageStart + 1) % CAPTURE_TIMING_WINDOW;
   }
 
-  reset(): void { this.values.length = 0; this.gpuImageValues.length = 0; }
+  reset(): void {
+    this.values.length = 0;
+    this.gpuImageValues.length = 0;
+    this.valueStart = 0;
+    this.valueCount = 0;
+    this.gpuImageStart = 0;
+    this.gpuImageCount = 0;
+  }
 
   snapshot(): CaptureTimingSummary | undefined {
-    const hasCaptureSamples = this.values.length >= MIN_CAPTURE_TIMING_SAMPLES;
-    const hasGpuSamples = this.gpuImageValues.length >= MIN_CAPTURE_TIMING_SAMPLES;
+    const hasCaptureSamples = this.valueCount >= MIN_CAPTURE_TIMING_SAMPLES;
+    const hasGpuSamples = this.gpuImageCount >= MIN_CAPTURE_TIMING_SAMPLES;
     if (!hasCaptureSamples && !hasGpuSamples) return undefined;
-    const reply = hasCaptureSamples ? this.values.map(value => value.replyMs) : [];
-    const renderSubmit = hasCaptureSamples ? this.values.map(value => value.renderSubmitMs) : [];
-    const gpuImage = hasGpuSamples ? this.gpuImageValues.slice() : [];
+    const reply = hasCaptureSamples ? new Array<number>(this.valueCount) : [];
+    const renderSubmit = hasCaptureSamples ? new Array<number>(this.valueCount) : [];
+    for (let index = 0; index < this.valueCount; index++) {
+      const value = this.values[(this.valueStart + index) % CAPTURE_TIMING_WINDOW]!;
+      reply[index] = value.replyMs;
+      renderSubmit[index] = value.renderSubmitMs;
+    }
+    const gpuImage = hasGpuSamples ? new Array<number>(this.gpuImageCount) : [];
+    for (let index = 0; index < this.gpuImageCount; index++) {
+      gpuImage[index] = this.gpuImageValues[(this.gpuImageStart + index) % CAPTURE_TIMING_WINDOW]!;
+    }
     return {
-      samples: this.values.length,
+      samples: this.valueCount,
       ...(hasCaptureSamples ? { replyP50Ms: percentile(reply, .5), replyP95Ms: percentile(reply, .95) } : {}),
       ...(reply.length >= MIN_P99_TIMING_SAMPLES ? { replyP99Ms: percentile(reply, .99) } : {}),
       ...(reply.length >= MIN_MAX_TIMING_SAMPLES ? { replyMaxMs: Math.max(...reply) } : {}),
