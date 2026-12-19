@@ -7,6 +7,7 @@ import type { GuestServiceHealthConfirmation, ServiceHealthCheckCompletion } fro
 import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { ComponentType, LazyExoticComponent } from "react";
 import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
@@ -81,26 +82,22 @@ import { pages, friendlyError, remoteConnectionLabel, isRemoteFrameReady, connec
 import type { View } from "./ux";
 import { controlSessionEndNotice } from "./controlSessionEndNotice";
 
-const SettingsPage = lazy(async () => {
-  const module = await import("./SettingsPage");
-  return { default: module.SettingsPage };
-});
-const DeviceWorkspace = lazy(async () => {
-  const module = await import("./DeviceWorkspace");
-  return { default: module.DeviceWorkspace };
-});
-const DashboardPage = lazy(async () => {
-  const module = await import("./WorkflowPages");
-  return { default: module.DashboardPage };
-});
-const RemoteAssistWorkspace = lazy(async () => {
-  const module = await import("./WorkflowPages");
-  return { default: module.RemoteAssistWorkspace };
-});
-const AuthDialog = lazy(async () => {
-  const module = await import("./AuthDialog");
-  return { default: module.AuthDialog };
-});
+function lazyRoute<Route extends ComponentType<any>>(load: () => Promise<{default: Route}>, name: string) {
+  return lazy<Route>(async () => {
+    try {
+      return await load();
+    } catch {
+      const FailedRoute = (() => <StatusMessage error>无法加载{name}模块。请检查网络后手动重新加载应用。<button type="button" className="secondary-action" onClick={() => window.location.reload()}>重新加载应用</button></StatusMessage>) as unknown as Route;
+      return { default: FailedRoute };
+    }
+  });
+}
+
+const SettingsPage = lazyRoute(() => import("./SettingsPage").then(module => ({default: module.SettingsPage})), "设置");
+const DeviceWorkspace = lazyRoute(() => import("./DeviceWorkspace").then(module => ({default: module.DeviceWorkspace})), "设备列表");
+const DashboardPage = lazyRoute(() => import("./WorkflowPages").then(module => ({default: module.DashboardPage})), "主页");
+const RemoteAssistWorkspace = lazyRoute(() => import("./WorkflowPages").then(module => ({default: module.RemoteAssistWorkspace})), "远程协助");
+const AuthDialog = lazyRoute(() => import("./AuthDialog").then(module => ({default: module.AuthDialog})), "登录");
 function loadWebRtcModule() {
   return import("./webrtc.ts");
 }
