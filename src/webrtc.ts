@@ -458,6 +458,7 @@ export class HostPeer extends SessionPeer {
   private appliedProfile="";
   private appliedMaxBitrate?:number;
   private lastAppliedProfileBitrate?:number;
+  private lastAppliedProfileBitrateAt?:number;
   private qualityModeAutomatic=false;
   private policy=new AdaptiveVideoPolicy();
   private readonly bitrateCeiling=new AdaptiveBitrateCeiling();
@@ -752,7 +753,8 @@ export class HostPeer extends SessionPeer {
     try{
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
-      encoding.maxBitrate=rampVideoBitrateIncrease(this.lastAppliedProfileBitrate,encoding.maxBitrate);
+      const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
+      encoding.maxBitrate=rampVideoBitrateIncrease(this.lastAppliedProfileBitrate,encoding.maxBitrate,elapsedSinceLastBitrateUpdate);
       const parameters=this.videoSender.getParameters();
       if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onCaptureFrameRate?.(DEFAULT_CAPTURE_FPS);this.callbacks.onQuality?.("Browser managed");return false;}
       if(key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate)return true;
@@ -763,7 +765,7 @@ export class HostPeer extends SessionPeer {
       await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
       this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
-      this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.callbacks.onQuality?.(quality);return true;
+      this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed){this.callbacks.onCaptureFrameRate?.(DEFAULT_CAPTURE_FPS);this.callbacks.onQuality?.("Browser managed");}return false;}
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{

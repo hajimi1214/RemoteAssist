@@ -9,6 +9,13 @@ test("bandwidth recovery raises the applied cap in bounded steps", () => {
   assert.equal(rampVideoBitrateIncrease(7_000_000, 8_000_000), 8_000_000);
 });
 
+test("rapid repeated profile updates accrue only the elapsed recovery budget", () => {
+  assert.equal(rampVideoBitrateIncrease(2_000_000, 8_000_000, 150), 2_100_000);
+  assert.equal(rampVideoBitrateIncrease(2_000_000, 8_000_000, 750), 2_500_000);
+  assert.equal(rampVideoBitrateIncrease(2_000_000, 8_000_000, 3_000), 3_000_000);
+  assert.equal(rampVideoBitrateIncrease(2_000_000, 8_000_000, 0), 2_000_000);
+});
+
 test("bandwidth pressure lowers the bitrate immediately", () => {
   assert.equal(rampVideoBitrateIncrease(8_000_000, 3_000_000), 3_000_000);
 });
