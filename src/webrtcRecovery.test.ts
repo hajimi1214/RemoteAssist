@@ -306,6 +306,33 @@ test("explicit game mode drives native capture to 90 fps and economy pressure ca
   });
 });
 
+test("host follows fresh controller presentation feedback when setting sender and native capture FPS",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps),true);
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"quality_mode",sessionToken:started.token,ts:Date.now(),payload:{mode:"game",automatic:false}})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),90);
+
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationFps:60,presentationTargetFps:60})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),90,"feedback from the pre-game sender target cannot cap the newly selected profile");
+
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationFps:60,presentationTargetFps:90})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),62,"a stable 60 fps receiver caps game capture with two frames of headroom");
+      assert.equal(pc.appliedVideoFramerates.at(-1),62,"sender and native capture use the same receiver-aware target");
+
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:3,presentationFps:30,presentationTargetFps:62})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),32);
+      assert.equal(pc.appliedVideoFramerates.at(-1),32);
+    }finally{started.host.close();}
+  });
+});
+
 test("browser sender rejection keeps native capture at its 60 fps default",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
@@ -1648,6 +1675,47 @@ test("controller sends automatic economy when WebView presentation stays pressur
       nowMs=18_000;
       controller.observePresentation(summary);
       assert.equal(input.sent.some(message=>message.type==="quality_mode"),false,"manual quality remains authoritative");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("controller includes only fresh presented FPS in authenticated keepalive feedback",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-presentation-fps"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60}})} as MessageEvent);
+      await settle();
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60.4,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
+      const freshPing=input.sent.at(-1)!;
+      assert.equal(freshPing.type,"ping");
+      assert.equal(freshPing.presentationFps,60.4);
+      assert.equal(freshPing.presentationTargetFps,60);
+
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90}})} as MessageEvent);
+      await settle();
+      nowMs=1_100;
+      controller.observePresentation({samples:60,presentedFrames:61,fps:61,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
+      assert.equal(input.sent.at(-1)?.presentationTargetFps,90,"feedback is retagged with the latest sender target after an encoding change");
+
+      nowMs=7_000;
+      (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
+      const stalePing=input.sent.at(-1)!;
+      assert.equal(stalePing.type,"ping");
+      assert.equal("presentationFps" in stalePing,false);
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
