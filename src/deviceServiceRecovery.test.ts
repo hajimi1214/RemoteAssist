@@ -255,20 +255,28 @@ test("replacement remote video streams require a new presented frame before the 
   assert.ok(screen);
   screen.props.videoRef.current = { srcObject: null };
   const initialStreamKey = screen.props.sessionKey as string;
-  const staleFrameReadyCallback = screen.props.onFrameReady;
-  staleFrameReadyCallback(initialStreamKey);
-  tree = harness.render();
-  assert.match(text(tree), /画面已就绪/);
 
   harness.peer!.onRemoteStream({ id: "first-video-stream" });
   tree = harness.render();
   screen = elements(tree).find(element => element.type === "remote-screen");
   assert.ok(screen);
-  const replacementStreamKey = screen.props.sessionKey as string;
-  assert.notEqual(replacementStreamKey, initialStreamKey);
-  assert.match(text(tree), /已连接，等待首帧/);
+  const firstStreamKey = screen.props.sessionKey as string;
+  assert.notEqual(firstStreamKey, initialStreamKey);
+  const staleFrameReadyCallback = screen.props.onFrameReady;
+  staleFrameReadyCallback(firstStreamKey);
+  tree = harness.render();
+  assert.match(text(tree), /画面已就绪/);
 
-  staleFrameReadyCallback(initialStreamKey);
+  harness.peer!.onRemoteStream({ id: "replacement-video-stream" });
+  tree = harness.render();
+  screen = elements(tree).find(element => element.type === "remote-screen");
+  assert.ok(screen);
+  const replacementStreamKey = screen.props.sessionKey as string;
+  assert.notEqual(replacementStreamKey, firstStreamKey);
+  assert.match(text(tree), /已连接，等待首帧/);
+  assert.equal(harness.events.filter(event => event.action === "peer.sendInput" && event.input.type === "release_all").length, 1, "replacing a stream releases remote inputs before readiness is cleared");
+
+  staleFrameReadyCallback(firstStreamKey);
   tree = harness.render();
   assert.match(text(tree), /已连接，等待首帧/, "a late callback from the prior stream cannot restore readiness");
 

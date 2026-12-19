@@ -1327,6 +1327,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         }),
         onRemoteStream: stream => forCurrentGeneration(() => {
           if (videoRef.current) {
+            if(videoStreamSessionIdRef.current===joined.id)releaseInputs();
             videoStreamSessionIdRef.current = joined.id;
             videoRef.current.srcObject = stream;
             setFrameReadySessionId(null);
