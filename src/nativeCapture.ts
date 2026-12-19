@@ -11,7 +11,13 @@ import { captureAcquireTimeoutMs, MAX_CAPTURE_FPS } from "./framePacing";
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
   const canvas = document.createElement("canvas");
-  const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: true });
+  const gl = canvas.getContext("webgl", {
+    alpha: false,
+    antialias: false,
+    preserveDrawingBuffer: true,
+    desynchronized: true,
+    powerPreference: "high-performance",
+  });
   if (!gl) throw new Error("GPU canvas unavailable");
   const gpuTimer = createAsyncGpuTimer(gl);
   // Partial draws require the previous canvas pixels to survive presentation.
