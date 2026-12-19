@@ -31,6 +31,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
   import { canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
+  import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
   const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
   const pendingGuestServiceContinuationReason = { current: null };
   const canOfferDeviceReauthentication = () => false;
@@ -70,6 +71,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
     }
     close() { current().calls.push("peer.close"); current().events.push({ action: "peer.close" }); }
   }
+  const loadWebRtcModule = async () => ({ ControllerPeer });
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });

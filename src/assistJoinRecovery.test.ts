@@ -25,11 +25,12 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming } from "./firstFrameTiming.ts";
-  import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
+  import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
   import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   const signaling = { joinCodeSession: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args),
     connectDevice: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args) };
+  const loadWebRtcModule = async () => ({ ControllerPeer: class {} });
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
@@ -148,7 +149,7 @@ test("manual playback retry stays pending until a presented frame confirms recov
   let controls = bridge.controls!;
   const activeSession = { id: "session-1", controllerToken: "test-token" };
   controls.sessionRef.current = activeSession;
-  controls.videoRef.current = { play: () => Promise.resolve() };
+  controls.videoRef.current = { pause() {}, play: () => Promise.resolve() };
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
   controls.testWindow.setTimeout = (callback: () => void) => {
