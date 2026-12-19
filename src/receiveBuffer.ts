@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; presentationFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -10,6 +10,8 @@ const DEGRADED_MIN_DURATION_MS = 4_000;
 const HEALTHY_MIN_SAMPLES = 6;
 const HEALTHY_MIN_DURATION_MS = 10_000;
 const MAX_SAMPLE_GAP_MS = 5_000;
+const DEGRADED_JITTER_BUFFER_MS = 150;
+const HEALTHY_JITTER_BUFFER_MS = 80;
 
 type PolicySignal = "pressure" | "healthy" | "neutral";
 type Candidate = {state: "degrade" | "recover"; startedAtMs: number; samples: number};
@@ -128,6 +130,7 @@ export class ReceiveQualityPolicy {
     const packetLossPercent = sample?.packetLossPercent;
     const decodeMs = sample?.decodeMs;
     const droppedFramePercent = sample?.droppedFramePercent;
+    const jitterBufferMs = sample?.jitterBufferMs;
     const presentationFps = sample?.presentationFps;
     const presentationIntervalP95Ms = sample?.presentationIntervalP95Ms;
     const presentationIntervalP99Ms = sample?.presentationIntervalP99Ms;
@@ -136,12 +139,14 @@ export class ReceiveQualityPolicy {
     const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
     const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0;
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
+    const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0;
     const validPresentationFps = typeof presentationFps === "number" && Number.isFinite(presentationFps) && presentationFps >= 0;
     const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0;
     const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) && presentationIntervalP99Ms >= 0;
     const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) && presentationIntervalMaxMs >= 0;
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
+      (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
       (validPresentationFps && presentationFps < 20) || (validPresentationInterval && presentationIntervalP95Ms >= 100) ||
       (validPresentationP99 && presentationIntervalP99Ms >= 200) || (validPresentationMax && presentationIntervalMaxMs >= 500);
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
@@ -150,8 +155,9 @@ export class ReceiveQualityPolicy {
       (presentationIntervalP99Ms === undefined || (validPresentationP99 && presentationIntervalP99Ms < 100)) &&
       (presentationIntervalMaxMs === undefined || (validPresentationMax && presentationIntervalMaxMs < 250));
     const hasPresentationMetric = validPresentationFps || validPresentationInterval || validPresentationP99 || validPresentationMax;
-    const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || hasPresentationMetric) &&
+    const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric) &&
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&
+      (!validJitterBuffer || jitterBufferMs < HEALTHY_JITTER_BUFFER_MS) &&
       presentationHealthy;
     if (!pressure && !healthyWithPresentation) {
       this.candidate = undefined;
