@@ -111,42 +111,41 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       }
       const nextCursor = visibleCaptureCursor(frame.cursorX, frame.cursorY, width, height);
       const fullDraw = resized || frame.kind === "full" || !exactScissor;
-      const damage = fullDraw ? [] : captureDamage(frame.rects, cursor, nextCursor, width, height);
-      const recordFrame = () => {
-        if (frame.kind === "full") { runtimeStats.pixelFrames++; runtimeStats.fullFrames++; }
-        else if (frame.kind === "delta") { runtimeStats.pixelFrames++; runtimeStats.deltaFrames++; runtimeStats.deltaRectangles += frame.rects.length; }
-        else if (frame.kind === "cursor") runtimeStats.cursorPackets++;
-      };
-      const gpuQuery = gpuTimingActive && (fullDraw || damage.length > 0) ? gpuTimer?.begin() : undefined;
+      const damage = fullDraw ? undefined : captureDamage(frame.rects, cursor, nextCursor, width, height);
+      const gpuQuery = gpuTimingActive && (fullDraw || damage!.length > 0) ? gpuTimer?.begin() : undefined;
       let gpuQueryEnded = false;
-      const endGpuQuery = () => {
-        if (gpuQueryEnded) return;
-        gpuTimer?.end(gpuQuery);
-        gpuQueryEnded = true;
-      };
       try {
         gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
         for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, rect.pixels);
         cursor = nextCursor;
-        baseline = { width, height, sequence: frame.sequence };
-        if (!fullDraw && !damage.length) { recordFrame(); return false; }
+        if (baseline) { baseline.width = width; baseline.height = height; baseline.sequence = frame.sequence; }
+        else baseline = { width, height, sequence: frame.sequence };
+        if (!fullDraw && !damage!.length) {
+          if (frame.kind === "full") { runtimeStats.pixelFrames++; runtimeStats.fullFrames++; }
+          else if (frame.kind === "delta") { runtimeStats.pixelFrames++; runtimeStats.deltaFrames++; runtimeStats.deltaRectangles += frame.rects.length; }
+          else if (frame.kind === "cursor") runtimeStats.cursorPackets++;
+          return false;
+        }
         if (fullDraw) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         else {
           gl.enable(gl.SCISSOR_TEST);
-          for (const rect of damage) {
+          for (const rect of damage!) {
             gl.scissor(...damageScissor(rect, height));
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
           }
           gl.disable(gl.SCISSOR_TEST);
         }
-        endGpuQuery();
+        gpuTimer?.end(gpuQuery);
+        gpuQueryEnded = true;
         // Canvas capture snapshots the current bitmap when requestFrame is called.
         // Request only after drawing all damage to avoid publishing the prior image.
         requestFrame?.();
-        recordFrame();
+        if (frame.kind === "full") { runtimeStats.pixelFrames++; runtimeStats.fullFrames++; }
+        else if (frame.kind === "delta") { runtimeStats.pixelFrames++; runtimeStats.deltaFrames++; runtimeStats.deltaRectangles += frame.rects.length; }
+        else if (frame.kind === "cursor") runtimeStats.cursorPackets++;
         return true;
       } finally {
-        endGpuQuery();
+        if (!gpuQueryEnded) { gpuTimer?.end(gpuQuery); gpuQueryEnded = true; }
       }
     };
     const firstDeadline = performance.now() + 2500;
