@@ -916,7 +916,6 @@ export class ControllerPeer extends SessionPeer {
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.
         if(ev.track.kind==="video"){
           this.videoReceiver=ev.receiver;
-          this.updateReceiveBuffer(this.confirmedGameVideo);
           const stream=ev.streams[0];
           if(stream){
             const trackChanged=this.remoteVideoTrack!==ev.track;
