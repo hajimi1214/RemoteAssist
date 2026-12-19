@@ -124,8 +124,10 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     assert.match(renderedDiagnostics, /活动发送目标上限/);
     assert.match(renderedDiagnostics, /浏览器编码器目标估计/);
     assert.match(renderedDiagnostics, /81.3 %/);
-    const remoteTree=renderComponent({...props,sample:{...props.sample,direction:"receive",remoteTargetBitrateKbps:320,remoteEncoderTargetKbps:200,remoteEncoderTargetRatioPercent:62.5} as unknown as VideoTelemetry});
+    const remoteTree=renderComponent({...props,sample:{...props.sample,direction:"receive",remoteTargetFps:90,remoteTargetBitrateKbps:320,remoteEncoderTargetKbps:200,remoteEncoderTargetRatioPercent:62.5} as unknown as VideoTelemetry});
     const renderedRemoteDiagnostics=renderToStaticMarkup(remoteTree);
+    assert.match(renderedRemoteDiagnostics,/电脑端配置帧率目标/);
+    assert.match(renderedRemoteDiagnostics,/90 fps/);
     assert.match(renderedRemoteDiagnostics,/电脑端活动发送目标上限/);
     assert.ok(renderedRemoteDiagnostics.includes("电脑端编码目标 / 活动上限"));
     assert.match(renderedRemoteDiagnostics,/62.5 %/);

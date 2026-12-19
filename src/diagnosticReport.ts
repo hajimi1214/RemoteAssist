@@ -45,6 +45,7 @@ export function createDiagnosticReport(
     `浏览器编码器目标估计：${number(sample.encoderTargetKbps, "kbps", 0)}`,
     `浏览器编码器目标 / 活动上限：${number(sample.encoderTargetRatioPercent, "%")}`,
     `对端电脑发送目标上限：${number(sample.remoteTargetBitrateKbps, "kbps", 0)}`,
+    `对端电脑配置帧率目标：${number(sample.remoteTargetFps, "fps", 0)}`,
     `对端电脑编码器目标：${number(sample.remoteEncoderTargetKbps, "kbps", 0)}`,
     `对端电脑编码器目标 / 活动上限：${number(sample.remoteEncoderTargetRatioPercent, "%")}`,
     `RTT：${number(sample.rttMs, "ms")}`,

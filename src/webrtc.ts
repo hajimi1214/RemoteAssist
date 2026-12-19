@@ -3,7 +3,7 @@ import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
-import { DEFAULT_CAPTURE_FPS } from "./framePacing.ts";
+import { DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS } from "./framePacing.ts";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerPacingBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
@@ -72,6 +72,7 @@ function parseMessage(data: unknown): Record<string, unknown> | undefined {
 }
 
 interface SenderEncodingSummary {
+  targetFps?: number;
   targetBitrateKbps?: number;
   encoderTargetKbps?: number;
   encoderTargetRatioPercent?: number;
@@ -82,6 +83,7 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
   const sample=value as Record<string,unknown>;
   const bounded=(value:unknown,maximum:number)=>typeof value==="number"&&Number.isFinite(value)&&value>=0&&value<=maximum?value:undefined;
   const summary:SenderEncodingSummary={
+    targetFps:bounded(sample.targetFps,MAX_CAPTURE_FPS),
     targetBitrateKbps:bounded(sample.targetBitrateKbps,100_000),
     encoderTargetKbps:bounded(sample.encoderTargetKbps,100_000),
     encoderTargetRatioPercent:bounded(sample.encoderTargetRatioPercent,1_000),
@@ -561,7 +563,7 @@ export class HostPeer extends SessionPeer {
               ? this.latestSenderEncoding
               : undefined;
             this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
-              ...(senderEncoding?{senderEncoding:{targetBitrateKbps:senderEncoding.targetBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
+              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -813,6 +815,7 @@ export class HostPeer extends SessionPeer {
         }
         this.latestSenderEncoding={
           observedAt:performance.now(),
+          targetFps:this.appliedProfile?telemetry.targetFps:undefined,
           targetBitrateKbps:telemetry.targetBitrateKbps,
           encoderTargetKbps:telemetry.encoderTargetKbps,
           encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
@@ -1173,6 +1176,7 @@ export class ControllerPeer extends SessionPeer {
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
+          telemetry.remoteTargetFps=this.latestRemoteSenderEncoding.targetFps;
           telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;
           telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
           telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
