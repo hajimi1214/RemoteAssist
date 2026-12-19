@@ -6,7 +6,7 @@ import type { CaptureCursor } from "./captureDamage";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, MAX_CAPTURE_FPS } from "./framePacing";
+import { captureAcquireTimeoutMs, MAX_CAPTURE_FPS, startupCaptureAcquireTimeoutMs } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -149,11 +149,18 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       }
     };
     const firstDeadline = performance.now() + 2500;
+    let startupAttempts = 0;
     while (!stopped && !width && performance.now() < firstDeadline) {
       runtimeStats.requests++;
       let raw: ArrayBuffer;
-      try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps) }); }
+      try {
+        raw = await invoke<ArrayBuffer>("next_desktop_frame", {
+          sessionToken: token,
+          timeoutMs: startupCaptureAcquireTimeoutMs(fps, startupAttempts),
+        });
+      }
       catch { runtimeStats.failedRequests++; throw new Error("capture_frame_request_failed"); }
+      startupAttempts++;
       render(raw);
     }
     if (stopped || !width) throw new Error("desktop produced no frame");
