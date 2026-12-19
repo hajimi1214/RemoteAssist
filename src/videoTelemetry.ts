@@ -56,13 +56,17 @@ function numeric(value: unknown): number | undefined {
 // Store counters only, never addresses, SDP, video frames, or input contents.
 export class VideoStatsSampler {
   private previous = new Map<string, Counters>();
+  private next = new Map<string, Counters>();
   private previousRemoteInbound = new Map<string, RemoteInboundCounters>();
+  private nextRemoteInbound = new Map<string, RemoteInboundCounters>();
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
 
   reset(): void {
     this.previous.clear();
+    this.next.clear();
     this.previousRemoteInbound.clear();
+    this.nextRemoteInbound.clear();
     this.previousEncoderObservation = undefined;
     this.encoderObservationChanges = 0;
   }
@@ -72,8 +76,10 @@ export class VideoStatsSampler {
     const network = connectionSample(stats);
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
-    const next = new Map<string, Counters>();
-    const nextRemoteInbound = new Map<string, RemoteInboundCounters>();
+    const next = this.next;
+    next.clear();
+    const nextRemoteInbound = this.nextRemoteInbound;
+    nextRemoteInbound.clear();
     let bitrate = 0; let measuredBitrate = false;
     let fps = 0; let measuredFps = false;
     let lost = 0; let received = 0; let measuredLoss = false;
@@ -165,7 +171,11 @@ export class VideoStatsSampler {
       const freezes=numeric(report.freezeCount); if(freezes!=null) result.freezes=freezes;
       const target=numeric(report.targetBitrate);if(target!=null){encoderTarget+=target;measuredTarget=true;}
     });
-    if(direction==="send")this.previousRemoteInbound=nextRemoteInbound;
+    if(direction==="send"){
+      const previousRemoteInbound=this.previousRemoteInbound;
+      this.previousRemoteInbound=nextRemoteInbound;
+      this.nextRemoteInbound=previousRemoteInbound;
+    }
     if(direction==="send"){
       const previous=this.previousEncoderObservation;
       const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
@@ -186,7 +196,9 @@ export class VideoStatsSampler {
         result.encoderObservationChanges=this.encoderObservationChanges;
       }
     }
+    const previous=this.previous;
     this.previous=next;
+    this.next=previous;
     if(measuredBitrate)result.bitrateKbps=Math.round(bitrate);
     if(measuredFps)result.fps=Math.round(fps*10)/10;
     if(measuredLoss && received+lost>0)result.packetLossPercent=Math.round(1000*lost/(received+lost))/10;
