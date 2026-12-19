@@ -23,7 +23,7 @@ function Set-HealthEndpointDiagnostic([ref]$Diagnostic, [string]$Value) {
   if ($null -ne $Diagnostic) { $Diagnostic.Value = $Value }
 }
 
-function Get-HealthEndpointDiagnostic([string]$Output, [ref]$CertificateMetadata = $null) {
+function Get-HealthEndpointDiagnostic([string]$Output, [object]$CertificateMetadata = $null) {
   if ($null -ne $CertificateMetadata) { $CertificateMetadata.Value = $null }
   $lines = @($Output -split "`r?`n" | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
   if ($lines.Count -lt 1 -or $lines.Count -gt 2) { return "worker_failed" }
@@ -48,7 +48,7 @@ function Get-HealthEndpointDiagnostic([string]$Output, [ref]$CertificateMetadata
   return $diagnostic
 }
 
-function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic, [ref]$CertificateMetadata = $null) {
+function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic, [object]$CertificateMetadata = $null) {
   $process = $null
   $deadline = [DateTime]::UtcNow.AddSeconds(8)
   $started = $false
@@ -100,7 +100,11 @@ function Test-HealthEndpointWithDiagnostic([Uri]$Uri, [ref]$Diagnostic, [ref]$Ce
     }
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $null = $stderrTask.GetAwaiter().GetResult()
-    $healthDiagnostic = Get-HealthEndpointDiagnostic $stdout $CertificateMetadata
+    $healthDiagnostic = if ($null -ne $CertificateMetadata) {
+      Get-HealthEndpointDiagnostic $stdout $CertificateMetadata
+    } else {
+      Get-HealthEndpointDiagnostic $stdout
+    }
     if ($process.ExitCode -ne 0 -and $healthDiagnostic -eq "healthy") {
       $healthDiagnostic = "worker_failed"
       if ($null -ne $CertificateMetadata) { $CertificateMetadata.Value = $null }

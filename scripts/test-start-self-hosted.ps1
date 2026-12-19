@@ -323,7 +323,7 @@ function global:docker {
     elseif ($mockOutput -ceq "remoteassist_runtime_credentials_invalid") { Write-Output "remoteassist_runtime_credentials_invalid" }
     elseif ($mockOutput -ceq "remoteassist_preflight_unavailable") { Write-Output "remoteassist_preflight_unavailable" }
     elseif ($mockOutput -ceq "multiple_lines") { Write-Output "remoteassist_roles_ready"; Write-Output "unexpected diagnostic" }
-    elseif ($mockOutput -ceq "blank_line") { Write-Output "remoteassist_roles_ready"; Write-Output "" }
+    elseif ($mockOutput -ceq "blank_line") { Write-Output ("remoteassist_roles_ready" + [Environment]::NewLine + [Environment]::NewLine) }
     elseif ($mockOutput -ne "") { Write-Output $mockOutput }
   } else {
     $global:LASTEXITCODE = if ($phase -ceq $env:REMOTEASSIST_START_SELF_HOSTED_FAIL_PHASE) { 23 } else { 0 }
