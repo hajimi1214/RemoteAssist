@@ -1331,6 +1331,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             videoStreamSessionIdRef.current = joined.id;
             videoRef.current.srcObject = stream;
             setFrameReadySessionId(null);
+            setTelemetry(previous => {
+              if (!previous?.presentation) return previous;
+              const { presentation: _stalePresentation, ...current } = previous;
+              return current;
+            });
             const revision=remoteStreamRevisionRef.current+1;
             remoteStreamRevisionRef.current=revision;
             setRemoteStreamRevision(revision);
@@ -1694,7 +1699,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       presentationRef.current = undefined;
       presentationAtRef.current = 0;
     };
-  }, [session?.id]);
+  }, [session?.id, remoteStreamRevision]);
 
   useEffect(() => {
     const onVisibility = () => {
