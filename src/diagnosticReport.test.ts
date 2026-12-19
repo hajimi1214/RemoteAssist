@@ -58,6 +58,29 @@ test("diagnostic export labels missing or unsafe service versions as unknown", (
   assert.equal(unsafe.includes("token=secret"), false);
 });
 
+test("diagnostic export labels the RGBA shader fallback upload path", () => {
+  const report = createDiagnosticReport({
+    direction: "send",
+    route: "Unknown",
+    captureTiming: {
+      samples: 0,
+      capture: {
+        windowMs: 1,
+        requests: 0,
+        pixelFrames: 0,
+        fullFrames: 0,
+        deltaFrames: 0,
+        cursorPackets: 0,
+        emptyResponses: 0,
+        failedRequests: 0,
+        deltaRectangles: 0,
+        textureUploadPath: "rgba-swizzle",
+      },
+    },
+  }, "0.16.0-alpha");
+  assert.ok(report.includes("GPU 纹理上传路径：RGBA 上传 + Shader 通道转换"));
+});
+
 test("diagnostic export preserves optional encoder efficiency without inferring hardware acceleration",()=>{
   const efficient=createDiagnosticReport({direction:"send",route:"Unknown",encoderPowerEfficient:true},"0.16.0-alpha");
   const unknown=createDiagnosticReport({direction:"send",route:"Unknown"},"0.16.0-alpha");
