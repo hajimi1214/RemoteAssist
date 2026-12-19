@@ -15,6 +15,15 @@ export interface VideoPresentationSummary {
   intervalMaxMs?: number;
 }
 
+export function isCurrentVideoPresentation(
+  observedRevision: number,
+  currentRevision: number,
+  observedStream: object | null,
+  currentStream: object | null,
+): boolean {
+  return observedRevision === currentRevision && observedStream === currentStream;
+}
+
 /** Measures WebView video-frame callbacks. It does not measure panel scanout or input-to-photon delay. */
 export class VideoPresentationWindow {
   private readonly sampleTimes = new Float64Array(PRESENTATION_WINDOW_SAMPLES);

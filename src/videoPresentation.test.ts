@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PRESENTATION_WINDOW_SAMPLES, VideoPresentationWindow } from "./videoPresentation.ts";
+import { isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, VideoPresentationWindow } from "./videoPresentation.ts";
+
+test("a presentation callback belongs only to its captured stream revision",()=>{
+  const original={id:"original-stream"};
+  const replacement={id:"replacement-stream"};
+  assert.equal(isCurrentVideoPresentation(3,3,original,original),true);
+  assert.equal(isCurrentVideoPresentation(3,4,original,original),false);
+  assert.equal(isCurrentVideoPresentation(3,3,original,replacement),false);
+});
 
 test("presentation callback samples report cadence and a bounded tail distribution", () => {
   const window = new VideoPresentationWindow();

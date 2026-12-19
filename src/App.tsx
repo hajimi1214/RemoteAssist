@@ -24,7 +24,7 @@ import { SessionsPage } from "./pages";
 import { BrandMark, Icon, RemoteScreen, StatusMessage, ConnectionDiagnostics } from "./ui";
 import type { IconName } from "./ui";
 import type { VideoTelemetry } from "./videoTelemetry";
-import { VideoPresentationWindow } from "./videoPresentation";
+import { isCurrentVideoPresentation, VideoPresentationWindow } from "./videoPresentation";
 import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
@@ -1666,10 +1666,12 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     }) | null;
     if (!video?.requestVideoFrameCallback) return;
     const presentation = new VideoPresentationWindow();
+    const observedStreamRevision=remoteStreamRevisionRef.current;
+    const observedStream=video.srcObject;
     let stopped = false;
     let callbackHandle: number | undefined;
     const onFrame = (now: number, metadata: { presentedFrames: number }) => {
-      if (stopped) return;
+      if (stopped||!isCurrentVideoPresentation(observedStreamRevision,remoteStreamRevisionRef.current,observedStream,video.srcObject)) return;
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
         markVideoRecoverySucceeded(resumedSessionId);
