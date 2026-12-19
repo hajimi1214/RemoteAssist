@@ -1095,3 +1095,47 @@ test("automatic receive quality recovers from packet loss when freeze counters a
     }
   });
 });
+
+test("controller sends automatic economy when WebView presentation stays pressured",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const summary={samples:10,presentedFrames:12,fps:12,intervalP50Ms:80,intervalP95Ms:120};
+    try{
+      await controller.handleSignal(offer("session","host-presentation-pressure"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-"+"token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      controller.observePresentation(summary);
+      nowMs=2_000;
+      controller.observePresentation(summary);
+      const economy=input.sent.at(-1)?.payload as {mode?:string;automatic?:boolean};
+      assert.equal(economy.mode,"economy");
+      assert.equal(economy.automatic,true);
+
+      const healthy={...summary,fps:30,intervalP95Ms:25};
+      for(const time of [4_000,6_000,8_000,10_000,12_000]){nowMs=time;controller.observePresentation(healthy);}
+      nowMs=14_000;
+      controller.observePresentation(healthy);
+      const recovered=input.sent.at(-1)?.payload as {mode?:string;automatic?:boolean};
+      assert.equal(recovered.mode,"auto");
+      assert.equal(recovered.automatic,true);
+
+      assert.equal(controller.setQualityMode("sharp"),true);
+      input.sent.length=0;
+      nowMs=16_000;
+      controller.observePresentation(summary);
+      nowMs=18_000;
+      controller.observePresentation(summary);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"),false,"manual quality remains authoritative");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
