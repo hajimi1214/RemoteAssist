@@ -533,11 +533,11 @@ export class HostPeer extends SessionPeer {
         });
       };
       this.installPeerHandlers();
+      await this.applyVideoProfile();
+      if(this.closed)return;
       const offer=await this.pc.createOffer();
       if(this.closed)return;
       await this.pc.setLocalDescription(offer);
-      if(this.closed)return;
-      await this.applyVideoProfile();
       if(this.closed)return;
       const localDescription=this.pc.localDescription;
       this.sendSignal("offer",{type:localDescription?.type??offer.type,sdp:localDescription?.sdp??offer.sdp});
