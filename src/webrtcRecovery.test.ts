@@ -1156,6 +1156,40 @@ test("controller forwards each remote video stream once and ignores duplicate tr
   });
 });
 
+test("a replacement remote video track resets receive pressure and restores automatic quality",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-track-replacement-quality"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      const pressure={samples:35,presentedFrames:36,fps:12,intervalP50Ms:80,intervalP95Ms:120,intervalMaxMs:150};
+      controller.observePresentation(pressure);
+      nowMs=2_000;
+      controller.observePresentation(pressure);
+      assert.equal((input.sent.at(-1)?.payload as {mode?:string;automatic?:boolean}).mode,"economy");
+      input.sent.length=0;
+      const stream={id:"replacement-stream"} as unknown as MediaStream;
+      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[stream]} as unknown as RTCTrackEvent);
+      const restored=input.sent.find(message=>message.type==="quality_mode");
+      assert.equal((restored?.payload as {mode?:string;automatic?:boolean}).mode,"auto");
+      assert.equal((restored?.payload as {mode?:string;automatic?:boolean}).automatic,true);
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);
+      else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller raises receive buffer after a fresh WebRTC freeze-counter delta",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

@@ -892,6 +892,14 @@ export class ControllerPeer extends SessionPeer {
     const target=this.receiveBufferPolicy.target(game);
     try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target;return target; } catch {return undefined;}
   }
+  private resetReceiveMediaPolicies(){
+    this.receiveBufferPolicy.reset();
+    const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
+    this.appliedAutomaticReceiveQuality=undefined;
+    this.updateReceiveBuffer(this.confirmedGameVideo);
+    if(restoreAutomaticQuality&&this.desiredQuality==="auto"&&this.qualitySupported&&this.sendQualityMode("auto",true))
+      this.appliedAutomaticReceiveQuality="auto";
+  }
 
   protected async processSignal(msg:SignalMessage){
     if(msg.type==="offer"){
@@ -916,6 +924,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoTrack=ev.track;
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
+            this.resetReceiveMediaPolicies();
             this.callbacks.onRemoteStream?.(stream);
           }else{
             if(this.remoteStreamlessTrack===ev.track)return;
@@ -923,6 +932,7 @@ export class ControllerPeer extends SessionPeer {
             const streamless=new MediaStream([ev.track]);
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
+            this.resetReceiveMediaPolicies();
             this.callbacks.onRemoteStream?.(streamless);
           }
         }
