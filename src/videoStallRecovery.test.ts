@@ -4,6 +4,7 @@ import {
   VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
+  cancelPendingVideoPlaybackRetry,
   canDismissVideoStallRecovery,
   restartVideoPlayback,
   watchRemoteVideoTrackLifecycle,
@@ -23,6 +24,23 @@ test("a recovered video notice stays dismissible while failure notices keep reco
   assert.equal(canDismissVideoStallRecovery("frozen"), false);
   assert.equal(canDismissVideoStallRecovery("track-ended"), false);
   assert.equal(canDismissVideoStallRecovery(null), false);
+});
+
+test("cancelling a pending playback retry clears its timeout and pending state", () => {
+  const gate = new VideoPlaybackRetryGate();
+  assert.ok(gate.begin());
+  let timeoutCleared = false;
+  let pending = true;
+
+  assert.equal(cancelPendingVideoPlaybackRetry(
+    gate,
+    () => { timeoutCleared = true; },
+    () => { pending = false; },
+  ), true);
+  assert.equal(timeoutCleared, true);
+  assert.equal(pending, false);
+  assert.equal(gate.pending, false);
+  assert.equal(cancelPendingVideoPlaybackRetry(gate, () => {}, () => { pending = false; }), false);
 });
 
 test("video playback retry gate rejects duplicate begin while pending", () => {

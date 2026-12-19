@@ -78,6 +78,17 @@ export class VideoPlaybackRetryGate {
   }
 }
 
+export function cancelPendingVideoPlaybackRetry(
+  gate: VideoPlaybackRetryGate | null,
+  clearFrameTimeout: () => void,
+  clearPending: () => void,
+): boolean {
+  clearFrameTimeout();
+  if (!gate?.cancel()) return false;
+  clearPending();
+  return true;
+}
+
 export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
   return state === "frozen" || state === "track-ended" || state === "track-resuming" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
 }

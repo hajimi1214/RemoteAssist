@@ -30,7 +30,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, canDismissVideoStallRecovery, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, watchRemoteVideoTrackLifecycle, type VideoStallFailureKind, type VideoStallRecoveryWatcher, type RemoteVideoTrackLifecycleWatcher } from "./videoStallRecovery.ts";
+import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, cancelPendingVideoPlaybackRetry, canDismissVideoStallRecovery, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, watchRemoteVideoTrackLifecycle, type VideoStallFailureKind, type VideoStallRecoveryWatcher, type RemoteVideoTrackLifecycleWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1086,6 +1086,12 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     videoStallRecoveryRef.current=next;
     setVideoStallRecovery(next);
   }
+  function cancelPendingPlaybackRetry(){
+    cancelPendingVideoPlaybackRetry(videoPlaybackRetryGateRef.current,()=>{
+      window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
+      videoPlaybackRetryFrameTimerRef.current=undefined;
+    },()=>setVideoPlaybackRetryPending(false));
+  }
   function markVideoRecoverySucceeded(sessionId:string){
     if(sessionRef.current?.id!==sessionId)return;
     const previousRecovery=videoStallRecoveryRef.current;
@@ -1103,6 +1109,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       return;
     }
     if(state==="ended"){
+      cancelPendingPlaybackRetry();
       updateVideoStallRecovery("track-ended");
       return;
     }
@@ -1329,8 +1336,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (status !== "connected") {
             setFrameReadySessionId(null);
             updateVideoStallRecovery(null);
-            setVideoPlaybackRetryPending(false);
-            videoPlaybackRetryGateRef.current?.cancel();
+            cancelPendingPlaybackRetry();
             videoStallWatcherRef.current?.stop();
             videoStallWatcherRef.current=null;
           }
@@ -1691,8 +1697,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
         videoPlaybackRetryFrameTimerRef.current=undefined;
         updateVideoStallRecovery(null);
-        setVideoPlaybackRetryPending(false);
-        videoPlaybackRetryGateRef.current?.cancel();
+        cancelPendingPlaybackRetry();
       }
     };
     window.addEventListener("blur", releaseInputs);
