@@ -18,7 +18,7 @@ const stubs = new Map([
   ["./sessionJournal", "export const createSessionRecorder = () => ({ connected() {}, finish() {} });"],
   ["./webrtc", `export class HostPeer { constructor(...args) { return ${bridgeSource}.createPeer(...args); } }`],
   ["./inputEvents", "export class InputEventGate {}"],
-  ["./nativeCapture.ts", `export const startNativeStream = () => ${bridgeSource}.startNativeStream();`],
+  ["./nativeCapture.ts", `export const startNativeStream = (...args) => ${bridgeSource}.startNativeStream(...args);`],
   ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
     export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
     export const waitForDirectHostResume = retrySignalingResume;`],
@@ -53,6 +53,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
   let clearCalls = 0;
   let createCalls = 0;
   let captureStarts = 0;
+  let captureFailure: (() => void) | undefined;
   const sockets: FakeSocket[] = [];
   const events: string[] = [];
   let sendFails = false;
@@ -110,6 +111,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     get createCalls() { return createCalls; },
     get clearCalls() { return clearCalls; },
     get captureStarts() { return captureStarts; },
+    failCapture() { assert.ok(captureFailure); captureFailure(); },
     get iceRequests() { return iceConfigurationCalls; },
     get iceSignals() { return iceSignals; },
     resolveIceConfiguration() { resolveIceConfiguration?.({ iceServers: [{ urls: ["stun:relay.example.test"] }] }); },
@@ -134,9 +136,10 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
         close() { closed = true; events.push("peer.close"); },
       };
     },
-    async startNativeStream() {
+    async startNativeStream(_controllerToken: string, onFailure?: () => void) {
       if (!captureEnabled) throw new Error("unexpected_capture_start");
       captureStarts++;
+      captureFailure = onFailure;
       events.push("capture.start");
       return { stream: {}, setFrameRate() {}, stop() { events.push("capture.stop"); } };
     },
@@ -206,6 +209,25 @@ test("preloads authenticated ICE configuration alongside the first authorized ho
   assert.ok(harness.events.includes("peer.ice.ready"));
   assert.equal(harness.iceRequests, 2, "ICE restart must fetch fresh server credentials");
   assert.ok(harness.events.includes("peer.ice.restart.ready"));
+});
+
+test("native capture failure ends one-time-code sharing with a manual recovery notice", async t => {
+  const harness = installHarness(t, false, false, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+  await settle();
+
+  assert.equal(harness.captureStarts, 1);
+  harness.failCapture();
+  await settle();
+  await settle();
+
+  const state = harness.render();
+  assert.equal(state.code, null);
+  assert.equal(state.error, "屏幕采集已中断，本次共享和远程输入已停止。请检查被控桌面状态，再重新生成操控码；不会自动重连。");
+  assert.ok(harness.events.includes("socket.close"));
+  assert.ok(harness.events.includes("http.disconnect"));
 });
 
 test("stopping an authorized host aborts its in-flight ICE configuration request", async t => {

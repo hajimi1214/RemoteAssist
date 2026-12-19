@@ -321,7 +321,12 @@ export function useCodeAssistHost(
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });
         return;
       }
-      current.captureStart = startNativeStream(accepted.controllerToken, () => { void stop("Capture stopped").catch(() => undefined); }, (summary: CaptureTimingSummary) => current.peer?.setCaptureTiming(summary));
+      current.captureStart = startNativeStream(accepted.controllerToken, () => {
+        void stop(
+          "Capture stopped",
+          "屏幕采集已中断，本次共享和远程输入已停止。请检查被控桌面状态，再重新生成操控码；不会自动重连。"
+        ).catch(() => undefined);
+      }, (summary: CaptureTimingSummary) => current.peer?.setCaptureTiming(summary));
       let capture: Awaited<ReturnType<typeof startNativeStream>>;
       try { capture = await current.captureStart; }
       finally { current.captureStart = undefined; }
