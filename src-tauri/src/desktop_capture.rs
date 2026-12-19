@@ -69,7 +69,22 @@ impl Capture {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let frame = desktop.frame(&stop, request.timeout_ms);
+                let frame = match desktop.frame(&stop, request.timeout_ms) {
+                    Err(error) if should_reopen_after_capture_error(&error) => {
+                        if stop.load(Ordering::Acquire) {
+                            Err("capture_cancelled".into())
+                        } else {
+                            match Desktop::open() {
+                                Ok(reopened) => {
+                                    desktop = reopened;
+                                    desktop.frame(&stop, request.timeout_ms)
+                                }
+                                Err(_) => Err("desktop_capture_reopen_failed".into()),
+                            }
+                        }
+                    }
+                    result => result,
+                };
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -87,6 +102,10 @@ impl Capture {
     pub fn requester(&self) -> SyncSender<FrameRequest> {
         self.requests.clone()
     }
+}
+
+fn should_reopen_after_capture_error(error: &str) -> bool {
+    error == "desktop_capture_access_lost"
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -112,6 +131,17 @@ mod tests {
         assert_eq!(acquire_slice_timeout_ms(Duration::from_millis(500)), 100);
         assert_eq!(acquire_slice_timeout_ms(Duration::from_millis(80)), 80);
         assert_eq!(acquire_slice_timeout_ms(Duration::from_micros(500)), 1);
+    }
+
+    #[test]
+    fn only_dxgi_access_loss_reopens_the_duplication_session() {
+        assert!(should_reopen_after_capture_error(
+            "desktop_capture_access_lost"
+        ));
+        assert!(!should_reopen_after_capture_error(
+            "desktop_capture_interrupted"
+        ));
+        assert!(!should_reopen_after_capture_error("capture_cancelled"));
     }
 
     #[test]
@@ -1151,6 +1181,9 @@ impl Desktop {
                 {
                     if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
                         continue;
+                    }
+                    if error.code() == DXGI_ERROR_ACCESS_LOST {
+                        return Err("desktop_capture_access_lost".into());
                     }
                     return Err("desktop_capture_interrupted".into());
                 }
