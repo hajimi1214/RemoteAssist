@@ -469,7 +469,7 @@ export class HostPeer extends SessionPeer {
       const servers=await this.freshIceServers();
       if(this.closed)return;
       if(!stream.getVideoTracks().some(track=>track.readyState==="live"))throw new Error("capture_ended");
-      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
+      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle",iceCandidatePoolSize:1});
       stream.getTracks().forEach(track=>{
         if(track.kind==="video"){
           this.videoTrack=track;track.contentHint=this.preference==="motion"?"motion":this.preference==="text"?"text":"detail";
@@ -822,7 +822,7 @@ export class ControllerPeer extends SessionPeer {
       this.beginNegotiation();
       const servers=await this.freshIceServers();
       if(this.closed)return;
-      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle"});
+      this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle",iceCandidatePoolSize:1});
       this.installPeerHandlers();
       this.pc.ontrack=(ev)=>{
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.

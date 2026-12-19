@@ -221,7 +221,7 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   }, {
     inputSessionToken: token,
     loadIceServers: async () => [],
-    createPeerConnection: () => pc as unknown as RTCPeerConnection,
+    createPeerConnection: configuration => { Object.assign(pc.configuration, configuration); return pc as unknown as RTCPeerConnection; },
   });
   const delivered: string[] = [];
   const gate = new InputEventGate(token, () => true, 120, async command => { delivered.push(command); });
@@ -243,6 +243,7 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
 
     assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/AV1", "video/red", "video/rtx"]);
     assert.deepEqual(pc.channelOptions.map(options => options.priority), ["high", "high"]);
+    assert.equal(pc.configuration.iceCandidatePoolSize, 1);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
     host.close();
   });
