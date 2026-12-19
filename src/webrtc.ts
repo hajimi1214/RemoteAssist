@@ -447,6 +447,7 @@ export class HostPeer extends SessionPeer {
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
   private qualityTimer?: number;
+  private qualityGeneration=0;
   private heartbeatTimer?: number;
   private lastHeartbeat=0;
   private preference: VideoPreference;
@@ -579,7 +580,6 @@ export class HostPeer extends SessionPeer {
       if(this.closed)return;
       const localDescription=this.pc.localDescription;
       this.sendSignal("offer",{type:localDescription?.type??offer.type,sdp:localDescription?.sdp??offer.sdp});
-      this.startQualityMonitor();
     } catch {
       if(!this.closed)this.fail("negotiation_failed");
     }
@@ -608,7 +608,11 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override async onTransportSuspended(){
+    this.qualityGeneration++;
+    if(this.qualityTimer!=null)window.clearTimeout(this.qualityTimer);
+    this.qualityTimer=undefined;
     this.statsSampler.reset();
+    this.callbacks.onTelemetry?.(null);
     this.latestSenderEncoding=undefined;
     this.policy=new AdaptiveVideoPolicy(this.policy.current);
     this.encoderEfficiency.reset();
@@ -678,11 +682,13 @@ export class HostPeer extends SessionPeer {
     finally { if(attempt.preparation===preparation)attempt.preparation=undefined; }
   }
   protected override onTransportConnected(){
+    this.startQualityMonitor();
     if(this.inputChannel?.readyState==="open")this.startHeartbeatMonitor();
   }
   protected override onTransportResumed(){
     this.restartAttempt=undefined;
     this.lastHeartbeat=performance.now();
+    this.startQualityMonitor();
     this.startHeartbeatMonitor();
   }
   private startHeartbeatMonitor(){
@@ -765,75 +771,76 @@ export class HostPeer extends SessionPeer {
     return this.qualityMode === "auto" ? capVideoQuality(this.policy.current, this.encoderEfficiency.qualityCap) : this.policy.current;
   }
   private startQualityMonitor(){
+    if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
+    const generation=this.qualityGeneration;
     const sample=async()=>{
-      if(this.closed||!this.pc||!this.videoSender)return;
+      if(this.closed||generation!==this.qualityGeneration||!this.transportReady||!this.pc||this.pc.connectionState!=="connected"||!this.videoSender)return;
       try {
-        if(this.pc.connectionState==="connected"){
-          const stats=await this.pc.getStats();if(this.closed)return;
-          const route=connectionRouteDetails(stats);
-          this.callbacks.onRelayStatus?.(route.route);
-          const network=connectionSample(stats);
+        const stats=await this.pc.getStats();
+        if(this.closed||generation!==this.qualityGeneration||!this.transportReady||this.pc.connectionState!=="connected")return;
+        const route=connectionRouteDetails(stats);
+        this.callbacks.onRelayStatus?.(route.route);
+        const network=connectionSample(stats);
+        this.clearStaleOutgoingBandwidth();
+        const measuredBandwidth=network.availableOutgoingBitrate;
+        if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>0){
+          this.availableOutgoingBitrateAt=performance.now();
+          this.bitrateCeiling.observe(measuredBandwidth);
+        }else{
+          this.bitrateCeiling.observe(undefined);
           this.clearStaleOutgoingBandwidth();
-          const measuredBandwidth=network.availableOutgoingBitrate;
-          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>0){
-            this.availableOutgoingBitrateAt=performance.now();
-            this.bitrateCeiling.observe(measuredBandwidth);
-          }else{
-            this.bitrateCeiling.observe(undefined);
-            this.clearStaleOutgoingBandwidth();
-          }
-          const telemetry=this.statsSampler.sample(stats,"send",network,route);
-          const targetSettings=this.videoTrack?.getSettings();
-          const preTarget=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-          if(this.bitrateCeiling.current!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.bitrateCeiling.current);
-          const preProfileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
-          if(preProfileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.appliedMaxBitrate);
-          const targetRatio=telemetry.encoderTargetKbps!=null&&preTarget.maxBitrate>0
-            ? telemetry.encoderTargetKbps*1000/preTarget.maxBitrate
-            : undefined;
-          this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
-          const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-          if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
-          const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
-          if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
-          telemetry.qualityMode=this.qualityMode;
-          telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
-          if(telemetry.encoderTargetKbps!=null&&target.maxBitrate>0){
-            const ratioPercent=telemetry.encoderTargetKbps*1000/target.maxBitrate*100;
-            if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
-          }
-          this.latestSenderEncoding={
-            observedAt:performance.now(),
-            targetBitrateKbps:telemetry.targetBitrateKbps,
-            encoderTargetKbps:telemetry.encoderTargetKbps,
-            encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
-          };
-          this.callbacks.onTelemetry?.(telemetry);
-          const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
-          this.policy.observe({
-            ...network,
-            sendQueueMs:telemetry.sendQueueMs,
-            remotePacketLossPercent:telemetry.remotePacketLossPercent,
-            encodeMs:telemetry.encodeMs,
-            targetFramerate:target.maxFramerate,
-            droppedFramePercent:telemetry.droppedFramePercent,
-            captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
-            captureReplyP95Ms:captureTiming?.replyP95Ms,
-            renderSubmitP95Ms:captureTiming?.renderSubmitP95Ms,
-            captureGpuP95Ms:captureTiming?.gpuImageTiming?.p95Ms,
-          });
-          await this.applyVideoProfile();
         }
+        const telemetry=this.statsSampler.sample(stats,"send",network,route);
+        const targetSettings=this.videoTrack?.getSettings();
+        const preTarget=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
+        if(this.bitrateCeiling.current!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.bitrateCeiling.current);
+        const preProfileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
+        if(preProfileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.appliedMaxBitrate);
+        const targetRatio=telemetry.encoderTargetKbps!=null&&preTarget.maxBitrate>0
+          ? telemetry.encoderTargetKbps*1000/preTarget.maxBitrate
+          : undefined;
+        this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
+        const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
+        if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
+        const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
+        if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
+        telemetry.qualityMode=this.qualityMode;
+        telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
+        if(telemetry.encoderTargetKbps!=null&&target.maxBitrate>0){
+          const ratioPercent=telemetry.encoderTargetKbps*1000/target.maxBitrate*100;
+          if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
+        }
+        this.latestSenderEncoding={
+          observedAt:performance.now(),
+          targetBitrateKbps:telemetry.targetBitrateKbps,
+          encoderTargetKbps:telemetry.encoderTargetKbps,
+          encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
+        };
+        this.callbacks.onTelemetry?.(telemetry);
+        const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
+        this.policy.observe({
+          ...network,
+          sendQueueMs:telemetry.sendQueueMs,
+          remotePacketLossPercent:telemetry.remotePacketLossPercent,
+          encodeMs:telemetry.encodeMs,
+          targetFramerate:target.maxFramerate,
+          droppedFramePercent:telemetry.droppedFramePercent,
+          captureTimingRevision:captureTiming?this.captureTimingRevision:undefined,
+          captureReplyP95Ms:captureTiming?.replyP95Ms,
+          renderSubmitP95Ms:captureTiming?.renderSubmitP95Ms,
+          captureGpuP95Ms:captureTiming?.gpuImageTiming?.p95Ms,
+        });
+        await this.applyVideoProfile();
       }catch{
-        if(!this.closed){
+        if(!this.closed&&generation===this.qualityGeneration&&this.transportReady){
           if(this.clearStaleOutgoingBandwidth())await this.applyVideoProfile();
-          if(!this.closed)this.callbacks.onQuality?.("Browser managed");
+          if(!this.closed&&generation===this.qualityGeneration&&this.transportReady)this.callbacks.onQuality?.("Browser managed");
         }
       }finally{
-        if(!this.closed)this.qualityTimer=window.setTimeout(()=>void sample(),1_500);
+        if(!this.closed&&generation===this.qualityGeneration&&this.transportReady&&this.pc?.connectionState==="connected")this.qualityTimer=window.setTimeout(()=>void sample(),1_500);
       }
     };
-    void sample();
+    this.qualityTimer=window.setTimeout(()=>{this.qualityTimer=undefined;void sample();},1_500);
   }
 }
 
@@ -843,6 +850,7 @@ export class ControllerPeer extends SessionPeer {
   private inputSequence=0;
   private pingTimer?:number;
   private telemetryTimer?:number;
+  private telemetryGeneration=0;
   private heartbeat?:HeartbeatTracker;
   private readonly pointerRateLimitBackoff=new PointerPacingBackoff();
   private readonly pointer=new LatestPointer<RemoteInputEvent>((event)=>this.deliverInput(event));
@@ -998,7 +1006,6 @@ export class ControllerPeer extends SessionPeer {
       await this.pc.setLocalDescription(answer);
       if(this.closed)return;
       this.sendSignal("answer",answer);
-      this.startTelemetry();
     }else if(msg.type==="ice"&&msg.payload){
       await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
     }
@@ -1097,6 +1104,9 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.telemetryGeneration++;
+    if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
+    this.telemetryTimer=undefined;
     this.statsSampler.reset();
     this.pointerRateLimitBackoff.reset();
     this.pointer.discard();
@@ -1123,6 +1133,7 @@ export class ControllerPeer extends SessionPeer {
   }
   protected override onTransportConnected(){
     if(this.inputChannel?.readyState==="open")this.startLatencyProbe();
+    this.startTelemetry();
   }
   protected override onTransportResumed(){
     this.remoteRestartGeneration=undefined;
@@ -1134,6 +1145,7 @@ export class ControllerPeer extends SessionPeer {
       this.appliedAutomaticReceiveQuality=this.sendQualityMode("auto")?"auto":undefined;
     }
     this.startLatencyProbe();
+    this.startTelemetry();
   }
   private startLatencyProbe(){
     if(!this.transportReady||this.closed)return;
@@ -1149,31 +1161,33 @@ export class ControllerPeer extends SessionPeer {
     this.pingTimer=window.setInterval(probe,HEARTBEAT_INTERVAL_MS);
   }
   private startTelemetry(){
+    if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
+    const generation=this.telemetryGeneration;
+    const pc=this.pc;
     const sample=async()=>{
-      if(this.closed||!this.pc)return;
+      if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
       try{
-        if(this.pc.connectionState==="connected"){
-          const stats=await this.pc.getStats();if(this.closed)return;
-          const telemetry=this.statsSampler.sample(stats,"receive");
-          telemetry.captureTiming=this.latestCaptureTiming;
-          if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
-            telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;
-            telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
-            telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
-          }
-          this.receiveBufferPolicy.observe(telemetry);
-          telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
-          if(this.desiredQuality==="auto"&&this.qualitySupported){
-            const automaticMode=this.receiveQualityPolicy.observe(telemetry);
-            if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
-              this.appliedAutomaticReceiveQuality=automaticMode;
-            }
-          }
-          this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
+        const stats=await pc.getStats();
+        if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
+        const telemetry=this.statsSampler.sample(stats,"receive");
+        telemetry.captureTiming=this.latestCaptureTiming;
+        if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
+          telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;
+          telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
+          telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
         }
+        this.receiveBufferPolicy.observe(telemetry);
+        telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
+        if(this.desiredQuality==="auto"&&this.qualitySupported){
+          const automaticMode=this.receiveQualityPolicy.observe(telemetry);
+          if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
+            this.appliedAutomaticReceiveQuality=automaticMode;
+          }
+        }
+        this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
       }catch{/* Statistics are best effort and cannot grant or resume input. */}
-      finally{if(!this.closed)this.telemetryTimer=window.setTimeout(()=>void sample(),2_000);}
+      finally{if(!this.closed&&generation===this.telemetryGeneration&&this.transportReady&&pc.connectionState==="connected")this.telemetryTimer=window.setTimeout(()=>void sample(),2_000);}
     };
-    void sample();
+    this.telemetryTimer=window.setTimeout(()=>{this.telemetryTimer=undefined;void sample();},2_000);
   }
 }

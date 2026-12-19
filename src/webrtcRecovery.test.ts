@@ -1190,6 +1190,85 @@ test("a replacement remote video track resets receive pressure and restores auto
   });
 });
 
+test("controller ignores in-flight receive stats from an earlier transport after recovery",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    let resolveStale!:(stats:RTCStatsReport)=>void;
+    let statsCalls=0;
+    pc.getStats=()=>{
+      statsCalls++;
+      if(statsCalls===1)return new Promise(resolve=>{resolveStale=resolve;});
+      return Promise.resolve(new Map() as unknown as RTCStatsReport);
+    };
+    const samples:(VideoTelemetry|null)[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-stats-generation"));
+      pc.emitState("connected");
+      await settle();
+      assert.equal(statsCalls,0,"the first receive sample waits for a complete statistics interval");
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,1,"telemetry sampling begins when the media transport connects");
+
+      pc.emitState("disconnected");
+      await settle();
+      assert.equal(samples.at(-1),null,"suspension clears the current telemetry");
+      pc.emitState("connected");
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,2,"a new transport generation starts its own sample");
+      const resumedSampleCount=samples.length;
+      assert.notEqual(samples.at(-1),null);
+
+      resolveStale(new Map() as unknown as RTCStatsReport);
+      await settle();
+      assert.equal(samples.length,resumedSampleCount,"the older getStats completion cannot overwrite resumed telemetry");
+    }finally{controller.close();}
+  });
+});
+
+test("host clears telemetry and ignores sender stats when transport suspends",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    let resolveStale!:(stats:RTCStatsReport)=>void;
+    let statsCalls=0;
+    pc.getStats=()=>{
+      statsCalls++;
+      return new Promise(resolve=>{resolveStale=resolve;});
+    };
+    const telemetry:(VideoTelemetry|null)[]=[];
+    const token="host-token";
+    const host=new HostPeer("session",token,new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>telemetry.push(sample)},{
+      inputSessionToken:token,
+      loadIceServers:async()=>[],
+      createPeerConnection:()=>pc as unknown as RTCPeerConnection,
+    });
+    try{
+      await host.start(hostStream(),new InputEventGate(token,()=>true));
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-initial\r\n"}});
+      pc.emitState("connected");
+      await settle();
+      assert.equal(statsCalls,0,"the first sender sample waits for a complete statistics interval");
+      fireTimeouts(1_500);
+      await settle();
+      assert.equal(statsCalls,1);
+
+      pc.emitState("disconnected");
+      await settle();
+      assert.equal(telemetry.at(-1),null,"the host clears stale sender telemetry during recovery");
+      const suspendedCount=telemetry.length;
+      resolveStale(new Map() as unknown as RTCStatsReport);
+      await settle();
+      assert.equal(telemetry.length,suspendedCount,"a late sender sample cannot repopulate telemetry after suspension");
+    }finally{host.close();}
+  });
+});
+
 test("receive telemetry starts a fresh counter baseline after video track replacement",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
