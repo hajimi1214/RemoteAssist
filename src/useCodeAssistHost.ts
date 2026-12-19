@@ -300,6 +300,10 @@ export function useCodeAssistHost(
     current.activating = true;
     try {
       const captureModulePromise = import("./nativeCapture.ts");
+      const iceServerPreload = preloadIceConfiguration(signal =>
+        signaling.iceConfiguration(latestAuth.current.accessToken, signal));
+      current.iceServerPreload = iceServerPreload;
+      let initialIceServerLoad = true;
       current.authorization = invoke<{ controllerToken: string; expiresAt: string }>("accept_code_capture", {
         serverUrl: signaling.serviceURL(), sessionId: current.code.id,
         hostToken: current.code.hostToken, requestId: current.requestId
@@ -311,10 +315,6 @@ export function useCodeAssistHost(
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });
         return;
       }
-      const iceServerPreload = preloadIceConfiguration(signal =>
-        signaling.iceConfiguration(latestAuth.current.accessToken, signal));
-      current.iceServerPreload = iceServerPreload;
-      let initialIceServerLoad = true;
       const { startNativeStream } = await captureModulePromise;
       if (current.stopped || running.current !== current) {
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });

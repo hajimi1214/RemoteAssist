@@ -196,7 +196,7 @@ test("preloads authenticated ICE configuration alongside the first authorized ho
   harness.ping();
   await settle();
 
-  assert.ok(harness.events.indexOf("native.accepted") < harness.events.indexOf("ice.config.start"));
+  assert.ok(harness.events.indexOf("ice.config.start") < harness.events.indexOf("native.accepted"));
   assert.ok(harness.events.indexOf("ice.config.start") < harness.events.indexOf("capture.start"));
   assert.ok(!harness.events.includes("peer.ice.ready"));
 
@@ -234,6 +234,8 @@ test("activation failure remains visible after successful native cleanup", async
   assert.equal(state.error, "操控码连接准备失败，请重新生成操控码后再试。");
   assert.equal(state.code, null);
   assert.equal(harness.clearCalls, 2);
+  assert.equal(harness.iceRequests, 1);
+  assert.equal(harness.iceSignals[0]!.aborted, true, "failed authorization aborts the parallel ICE configuration request");
   assert.equal(harness.sockets[0].closed, true);
 });
 

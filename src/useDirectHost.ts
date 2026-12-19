@@ -231,6 +231,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         try { await handshake.ready; }
         finally { session.cancelReady = undefined; }
         if (!live(session) || !latest.current) return;
+        const iceServerPreload = preloadIceConfiguration(signal =>
+          signaling.iceConfiguration(latest.current!.accessToken, signal));
+        session.iceServerPreload = iceServerPreload;
+        let initialIceServerLoad = true;
         session.authorization = invoke<{ controllerToken: string; expiresAt: string }>("accept_direct_capture", {
           serverUrl: signaling.serviceURL(), accessToken: latest.current.accessToken,
           deviceId: device.id, sessionId: pending.id, hostToken: pending.hostToken, requestId: session.requestId
@@ -242,11 +246,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         const { startNativeStream } = await captureModulePromise;
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
-        const iceServerPreload = preloadIceConfiguration(signal =>
-          signaling.iceConfiguration(latest.current!.accessToken, signal));
         const peerModulePromise = import("./webrtc.ts");
-        session.iceServerPreload = iceServerPreload;
-        let initialIceServerLoad = true;
         let peer: HostPeer | undefined;
         session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
