@@ -6,9 +6,17 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
 ): ReceiverCodec[] | undefined {
   if (!senderCodecs?.some(codec => codec.mimeType.toLowerCase() === "video/h264")) return;
   if (!receiverCodecs) return;
-  const h264 = receiverCodecs.filter(codec => codec.mimeType.toLowerCase() === "video/h264");
+  const h264 = receiverCodecs
+    .filter(codec => codec.mimeType.toLowerCase() === "video/h264")
+    .sort((left, right) => h264HardwarePreferenceScore(left) - h264HardwarePreferenceScore(right));
   if (h264.length === 0) return;
   return [...h264, ...receiverCodecs.filter(codec => codec.mimeType.toLowerCase() !== "video/h264")];
+}
+
+function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {
+  const fmtp = codec.sdpFmtpLine?.toLowerCase() ?? "";
+  return (fmtp.includes("packetization-mode=1") ? 0 : 2) +
+    (fmtp.includes("profile-level-id=42e01f") ? 0 : 1);
 }
 
 export function applyH264VideoCodecPreference<SenderCodec extends VideoCodecCapability, ReceiverCodec extends VideoCodecCapability>(
