@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerRateLimitBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerPacingBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 
 test("late pong is correlated with its probe after a newer ping", () => {
   const heartbeats = new HeartbeatTracker(0);
@@ -153,7 +153,7 @@ test("relative game motion is paced at 80Hz while staying below the input event 
 });
 
 test("pointer-rate backoff lasts five clean seconds and extends on repeated limits",()=>{
-  const pacing=new PointerRateLimitBackoff();
+  const pacing=new PointerPacingBackoff();
   const base=RELATIVE_POINTER_INTERVAL_MS;
   assert.equal(pacing.interval(base,0),base);
   pacing.noteLimited(0);
@@ -165,6 +165,22 @@ test("pointer-rate backoff lasts five clean seconds and extends on repeated limi
   assert.equal(pacing.interval(base,POINTER_RATE_LIMIT_RECOVERY_MS+4_001),base);
   pacing.reset();
   assert.equal(pacing.interval(base,5_000),base);
+});
+
+test("channel backpressure slows pointer retries only until each channel drains",()=>{
+  const pacing=new PointerPacingBackoff();
+  const base=RELATIVE_POINTER_INTERVAL_MS;
+  pacing.noteBackpressure("pointer");
+  pacing.noteBackpressure("input");
+  assert.equal(pacing.interval(base,0),RATE_LIMITED_POINTER_INTERVAL_MS);
+  pacing.clearBackpressure("pointer");
+  assert.equal(pacing.interval(base,0),RATE_LIMITED_POINTER_INTERVAL_MS,"the other channel remains backpressured");
+  pacing.clearBackpressure("input");
+  assert.equal(pacing.interval(base,0),base,"normal motion pacing resumes as soon as both channels drain");
+  pacing.noteBackpressure("pointer");
+  pacing.noteLimited(0);
+  pacing.clearBackpressure("pointer");
+  assert.equal(pacing.interval(base,1),RATE_LIMITED_POINTER_INTERVAL_MS,"server rate-limit feedback keeps its independent recovery window");
 });
 
 test("changing pointer pacing recalculates a pending timer without early sends",()=>{

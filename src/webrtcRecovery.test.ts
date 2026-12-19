@@ -1306,7 +1306,7 @@ test("controller slows pointer pacing after remote input limiting and restores w
 });
 
 test("controller bounds queued pointer data and flushes the latest position after backpressure clears", async () => {
-  await withBrowserGlobals(async fireTimeouts => {
+  await withBrowserGlobals(async () => {
     const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
     let nowMs = 0;
     Object.defineProperty(performance, "now", { configurable: true, value: () => nowMs });
@@ -1331,13 +1331,7 @@ test("controller bounds queued pointer data and flushes the latest position afte
 
       pointer.bufferedAmount = 1_000;
       pointer.onbufferedamountlow?.();
-      assert.equal(pointer.sent.length, 1, "the queued move respects the reduced 60Hz pace after local backpressure clears");
-      nowMs = 16;
-      fireTimeouts(4);
-      assert.equal(pointer.sent.length, 1, "backpressure recovery does not send before the bounded interval");
-      nowMs = 17;
-      fireTimeouts(5);
-      assert.equal(pointer.sent.length, 2);
+      assert.equal(pointer.sent.length, 2, "draining the pointer channel restores normal pacing and flushes the latest position");
       assert.deepEqual(pointer.sent.at(-1)?.payload, { x: 2, y: 1 });
 
       pointer.readyState = "closed";

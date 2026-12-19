@@ -3,7 +3,7 @@ import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerRateLimitBackoff } from "./transportTiming.ts";
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerPacingBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import type { VideoPresentationSummary } from "./videoPresentation.ts";
@@ -844,7 +844,7 @@ export class ControllerPeer extends SessionPeer {
   private pingTimer?:number;
   private telemetryTimer?:number;
   private heartbeat?:HeartbeatTracker;
-  private readonly pointerRateLimitBackoff=new PointerRateLimitBackoff();
+  private readonly pointerRateLimitBackoff=new PointerPacingBackoff();
   private readonly pointer=new LatestPointer<RemoteInputEvent>((event)=>this.deliverInput(event));
   private readonly relativePointer=new LatestPointer<RemoteInputEvent>(
     event=>this.deliverInput(event), RELATIVE_POINTER_INTERVAL_MS, undefined, undefined, undefined,
@@ -1060,14 +1060,15 @@ export class ControllerPeer extends SessionPeer {
   }
   private watchPointerBuffer(channel:RTCDataChannel){
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
-    channel.onbufferedamountlow=()=>{if(!this.closed){this.pointer.flush();this.relativePointer.flush();}};
+    const source=channel.label==="pointer"?"pointer":"input";
+    channel.onbufferedamountlow=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     const pointerChannel=(event.type==="mouse_move"||event.type==="mouse_relative")&&this.pointerChannel?.readyState==="open"?this.pointerChannel:undefined;
     if(pointerChannel){
       if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER){
-        this.pointerRateLimitBackoff.noteLimited(performance.now());
+        this.pointerRateLimitBackoff.noteBackpressure("pointer");
         this.applyPointerPacing();
         return false;
       }
@@ -1076,7 +1077,7 @@ export class ControllerPeer extends SessionPeer {
     }else{
       if(event.type==="mouse_relative")return false;
       if(event.type==="mouse_move"&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
-        this.pointerRateLimitBackoff.noteLimited(performance.now());
+        this.pointerRateLimitBackoff.noteBackpressure("input");
         this.applyPointerPacing();
         return false;
       }

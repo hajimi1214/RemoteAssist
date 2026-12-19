@@ -7,21 +7,25 @@ export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 80;
 export const RATE_LIMITED_POINTER_INTERVAL_MS = 1000 / 60;
 export const POINTER_RATE_LIMIT_RECOVERY_MS = 5_000;
 
-export class PointerRateLimitBackoff {
+export class PointerPacingBackoff {
   private limitedUntil = -Infinity;
+  private readonly backpressuredChannels = new Set<"input" | "pointer">();
 
   noteLimited(now: number): void {
     if (!Number.isFinite(now) || now < 0) return;
     this.limitedUntil = Math.max(this.limitedUntil, now + POINTER_RATE_LIMIT_RECOVERY_MS);
   }
 
+  noteBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.add(channel); }
+  clearBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.delete(channel); }
+
   interval(defaultIntervalMs: number, now: number): number {
-    return Number.isFinite(now) && now < this.limitedUntil
+    return this.backpressuredChannels.size > 0 || (Number.isFinite(now) && now < this.limitedUntil)
       ? Math.max(defaultIntervalMs, RATE_LIMITED_POINTER_INTERVAL_MS)
       : defaultIntervalMs;
   }
 
-  reset(): void { this.limitedUntil = -Infinity; }
+  reset(): void { this.limitedUntil = -Infinity; this.backpressuredChannels.clear(); }
 }
 
 // Monotonic time and individually correlated probes support RTTs longer than
