@@ -427,7 +427,7 @@ export class HostPeer extends SessionPeer {
   private appliedProfile="";
   private appliedMaxBitrate?:number;
   private qualityModeAutomatic=false;
-  private readonly policy=new AdaptiveVideoPolicy();
+  private policy=new AdaptiveVideoPolicy();
   private readonly bitrateCeiling=new AdaptiveBitrateCeiling();
   private lastInputWarning=-Infinity;
   private rejectedInputs=0;
@@ -571,6 +571,10 @@ export class HostPeer extends SessionPeer {
   }
   protected override async onTransportSuspended(){
     this.statsSampler.reset();
+    this.policy=new AdaptiveVideoPolicy(this.policy.current);
+    this.bitrateCeiling.reset();
+    this.appliedProfile="";
+    this.appliedMaxBitrate=undefined;
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer=undefined;
     if(this.inputGate&&this.inputSessionToken){
