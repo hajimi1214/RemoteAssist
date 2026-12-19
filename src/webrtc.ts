@@ -570,6 +570,7 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override async onTransportSuspended(){
+    this.statsSampler.reset();
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer=undefined;
     if(this.inputGate&&this.inputSessionToken){
@@ -968,6 +969,7 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.statsSampler.reset();
     this.pointerRateLimitBackoff.reset();
     this.pointer.discard();
     this.relativePointer.discard();

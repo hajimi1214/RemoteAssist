@@ -150,6 +150,21 @@ test("observes sender codec and encoder-report transitions with one per-sample c
   assert.equal(stableAfterChange.encoderObservationChanges,1);
 });
 
+test("reset discards stale RTP counters and encoder observations after transport suspension",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,implementation:string)=>new Map([
+    ["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded:timestamp,codecId:"codec",encoderImplementation:implementation}],
+    ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}],
+  ]) as unknown as RTCStatsReport;
+  sampler.sample(make(1_000,"encoder-a"),"send");
+  sampler.sample(make(2_000,"encoder-b"),"send");
+  sampler.reset();
+  const afterReset=sampler.sample(make(10,"encoder-c"),"send");
+  assert.equal(afterReset.encoderObservationChanged,undefined);
+  assert.equal(afterReset.encoderObservationChanges,0);
+  assert.equal(afterReset.bitrateKbps,undefined);
+});
+
 test("sanitizes browser implementation strings before diagnostic export",()=>{
   const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,framesEncoded:1,encoderImplementation:"encoder\nAuthorization: secret"}]]) as unknown as RTCStatsReport;
   assert.equal(new VideoStatsSampler().sample(stats,"send").encoderImplementation,"browser-reported implementation (details omitted)");

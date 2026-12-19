@@ -60,6 +60,13 @@ export class VideoStatsSampler {
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
 
+  reset(): void {
+    this.previous.clear();
+    this.previousRemoteInbound.clear();
+    this.previousEncoderObservation = undefined;
+    this.encoderObservationChanges = 0;
+  }
+
   sample(stats: RTCStatsReport, direction: "send" | "receive"): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...connectionRouteDetails(stats) };
     const network = connectionSample(stats);
