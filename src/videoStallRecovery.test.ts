@@ -4,6 +4,7 @@ import {
   VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
+  canDismissVideoStallRecovery,
   restartVideoPlayback,
   watchRemoteVideoTrackLifecycle,
   type VideoStallRecoveryEvent,
@@ -16,6 +17,13 @@ import {
 
 const acceptsNativeVideo = (video: HTMLVideoElement): VideoStallRecoveryVideo => video;
 void acceptsNativeVideo;
+
+test("a recovered video notice stays dismissible while failure notices keep recovery actions", () => {
+  assert.equal(canDismissVideoStallRecovery("recovered"), true);
+  assert.equal(canDismissVideoStallRecovery("frozen"), false);
+  assert.equal(canDismissVideoStallRecovery("track-ended"), false);
+  assert.equal(canDismissVideoStallRecovery(null), false);
+});
 
 test("video playback retry gate rejects duplicate begin while pending", () => {
   const gate = new VideoPlaybackRetryGate();

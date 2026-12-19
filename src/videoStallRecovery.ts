@@ -90,6 +90,10 @@ export function videoStallFailureNotice(state: VideoStallFailureKind): string {
   return "";
 }
 
+export function canDismissVideoStallRecovery(state: VideoStallFailureKind): boolean {
+  return state === "recovered";
+}
+
 export interface VideoStallRecoveryVideo {
   currentTime?: number;
   addEventListener(type: VideoStallRecoveryEvent, listener: EventListener): void;
