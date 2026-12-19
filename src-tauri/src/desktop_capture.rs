@@ -245,6 +245,54 @@ mod tests {
     }
 
     #[test]
+    fn staging_cache_reuses_the_alternate_format_until_dimensions_change() {
+        let mut desc = D3D11_TEXTURE2D_DESC {
+            Width: 2560,
+            Height: 1600,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ..Default::default()
+        };
+        assert_eq!(
+            staging_selection(
+                (2560, 1600),
+                Some(DXGI_FORMAT_B8G8R8A8_UNORM),
+                Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+                &desc,
+            ),
+            StagingSelection::Current,
+        );
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        assert_eq!(
+            staging_selection(
+                (2560, 1600),
+                Some(DXGI_FORMAT_B8G8R8A8_UNORM),
+                Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+                &desc,
+            ),
+            StagingSelection::Alternate,
+        );
+        desc.Format = DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        assert_eq!(
+            staging_selection(
+                (2560, 1600),
+                Some(DXGI_FORMAT_B8G8R8A8_UNORM),
+                Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+                &desc,
+            ),
+            StagingSelection::Allocate,
+        );
+        assert_eq!(
+            staging_selection(
+                (1920, 1200),
+                Some(DXGI_FORMAT_B8G8R8A8_UNORM),
+                Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+                &desc,
+            ),
+            StagingSelection::Allocate,
+        );
+    }
+
+    #[test]
     fn tight_bgra8_region_span_requires_full_width_and_exact_stride() {
         let region = RECT {
             left: 0,
@@ -859,9 +907,36 @@ struct Desktop {
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
+    alternate_staging: Option<ID3D11Texture2D>,
     dimensions: (u32, u32),
     staging_format: Option<DXGI_FORMAT>,
+    alternate_staging_format: Option<DXGI_FORMAT>,
     sequence: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StagingSelection {
+    Current,
+    Alternate,
+    Allocate,
+}
+
+fn staging_selection(
+    dimensions: (u32, u32),
+    current_format: Option<DXGI_FORMAT>,
+    alternate_format: Option<DXGI_FORMAT>,
+    source: &D3D11_TEXTURE2D_DESC,
+) -> StagingSelection {
+    if dimensions != (source.Width, source.Height) {
+        return StagingSelection::Allocate;
+    }
+    if current_format == Some(source.Format) {
+        StagingSelection::Current
+    } else if alternate_format == Some(source.Format) {
+        StagingSelection::Alternate
+    } else {
+        StagingSelection::Allocate
+    }
 }
 
 fn staging_needs_rebuild(
@@ -1198,8 +1273,10 @@ impl Desktop {
                             context: context.ok_or("d3d_unavailable")?,
                             duplication,
                             staging: None,
+                            alternate_staging: None,
                             dimensions: (0, 0),
                             staging_format: None,
+                            alternate_staging_format: None,
                             sequence: 0,
                         });
                     }
@@ -1303,20 +1380,7 @@ impl Desktop {
         };
         let hdr_sc_rgb = source_bytes_per_pixel == 8;
         let layout_changed = staging_needs_rebuild(self.dimensions, self.staging_format, &desc);
-        if layout_changed {
-            let mut staging = None;
-            let mut cpu = desc;
-            cpu.Usage = D3D11_USAGE_STAGING;
-            cpu.BindFlags = 0;
-            cpu.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            cpu.MiscFlags = 0;
-            self.device
-                .CreateTexture2D(&cpu, None, Some(&mut staging))
-                .map_err(|_| "capture_buffer_failed")?;
-            self.staging = staging;
-            self.dimensions = (desc.Width, desc.Height);
-            self.staging_format = Some(desc.Format);
-        }
+        self.ensure_staging(&desc)?;
         // A new source layout requires a full pixel baseline even at the same
         // dimensions; never apply fresh-format damage over the previous image.
         let regions = if layout_changed {
@@ -1462,6 +1526,46 @@ impl Desktop {
         debug_assert_eq!(bytes.len(), packet_size);
         self.sequence = sequence;
         Ok(bytes)
+    }
+
+    fn ensure_staging(&mut self, source: &D3D11_TEXTURE2D_DESC) -> Result<(), String> {
+        match staging_selection(
+            self.dimensions,
+            self.staging_format,
+            self.alternate_staging_format,
+            source,
+        ) {
+            StagingSelection::Current => return Ok(()),
+            StagingSelection::Alternate => {
+                std::mem::swap(&mut self.staging, &mut self.alternate_staging);
+                std::mem::swap(&mut self.staging_format, &mut self.alternate_staging_format);
+                return Ok(());
+            }
+            StagingSelection::Allocate => {}
+        }
+
+        let dimensions_changed = self.dimensions != (source.Width, source.Height);
+        let mut cpu = *source;
+        cpu.Usage = D3D11_USAGE_STAGING;
+        cpu.BindFlags = 0;
+        cpu.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        cpu.MiscFlags = 0;
+        let mut created = None;
+        unsafe { self.device.CreateTexture2D(&cpu, None, Some(&mut created)) }
+            .map_err(|_| "capture_buffer_failed")?;
+        let created = created.ok_or("capture_buffer_failed")?;
+
+        if dimensions_changed {
+            self.alternate_staging = None;
+            self.alternate_staging_format = None;
+        } else {
+            self.alternate_staging = self.staging.take();
+            self.alternate_staging_format = self.staging_format.take();
+        }
+        self.staging = Some(created);
+        self.staging_format = Some(source.Format);
+        self.dimensions = (source.Width, source.Height);
+        Ok(())
     }
 
     unsafe fn changed_region(
