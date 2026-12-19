@@ -34,6 +34,8 @@ impl FrameRequest {
 const DEFAULT_ACQUIRE_TIMEOUT_MS: u32 = 40;
 const MAX_FRAME_WAIT_MS: u32 = 500;
 const MAX_ACQUIRE_SLICE_MS: u32 = 100;
+const MAX_DESKTOP_REOPEN_ATTEMPTS: usize = 3;
+const DESKTOP_REOPEN_RETRY_DELAY_MS: u64 = 25;
 
 pub fn bounded_acquire_timeout_ms(requested_ms: Option<u32>) -> u32 {
     requested_ms
@@ -74,7 +76,7 @@ impl Capture {
                         if stop.load(Ordering::Acquire) {
                             Err("capture_cancelled".into())
                         } else {
-                            match Desktop::open() {
+                            match reopen_desktop(&stop) {
                                 Ok(reopened) => {
                                     desktop = reopened;
                                     desktop.frame(&stop, request.timeout_ms)
@@ -111,6 +113,22 @@ fn should_reopen_after_capture_error(error: &str) -> bool {
             | "desktop_capture_device_removed"
             | "desktop_capture_device_reset"
     )
+}
+
+fn reopen_desktop(cancelled: &AtomicBool) -> Result<Desktop, String> {
+    for attempt in 0..MAX_DESKTOP_REOPEN_ATTEMPTS {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("capture_cancelled".into());
+        }
+        match Desktop::open() {
+            Ok(desktop) => return Ok(desktop),
+            Err(_) if attempt + 1 < MAX_DESKTOP_REOPEN_ATTEMPTS => {
+                std::thread::sleep(Duration::from_millis(DESKTOP_REOPEN_RETRY_DELAY_MS));
+            }
+            Err(_) => return Err("desktop_capture_reopen_failed".into()),
+        }
+    }
+    Err("desktop_capture_reopen_failed".into())
 }
 impl Drop for Capture {
     fn drop(&mut self) {
