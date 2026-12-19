@@ -26,7 +26,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, shouldOfferConnectionDiagnostics, transportFailure } from "./ux.ts";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming } from "./firstFrameTiming.ts";
-  import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
+  import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, canDismissVideoStallRecovery, canRecoverFromPresentedVideoFrame, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
   import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   const signaling = { joinCodeSession: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args),
