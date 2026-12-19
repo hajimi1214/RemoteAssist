@@ -31,6 +31,12 @@ export interface RemoteInputEvent {
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
+const utf8 = new TextEncoder();
+const validInputTypes = new Set<string>([
+  "mouse_move", "mouse_relative", "mouse_down", "mouse_up", "mouse_wheel",
+  "key_down", "key_up", "text_input", "quality_mode", "release_all",
+  "ping", "pong", "disconnect",
+]);
 
 export class InputEventGate {
   private hits: number[] = [];
@@ -134,7 +140,7 @@ export class InputEventGate {
 
   private parse(raw: unknown): RemoteInputEvent {
     const encoded = JSON.stringify(raw);
-    if (!encoded || new TextEncoder().encode(encoded).byteLength > maxInputMessageBytes) {
+    if (!encoded || utf8.encode(encoded).byteLength > maxInputMessageBytes) {
       throw new Error("input_message_too_large");
     }
     if (!this.isAuthorized()) {
@@ -158,7 +164,11 @@ export class InputEventGate {
 
   private checkRate(): void {
     const now = this.monotonicNow();
-    this.hits = this.hits.filter((seen) => now - seen < 1000);
+    let write = 0;
+    for (const seen of this.hits) {
+      if (now - seen < 1000) this.hits[write++] = seen;
+    }
+    this.hits.length = write;
     if (this.hits.length >= this.maxPerSecond) {
       throw new Error("input_rate_limited");
     }
@@ -213,21 +223,7 @@ export function keyInput(type: "key_down" | "key_up", sessionToken: string, ev: 
 }
 
 function validType(value: string): value is InputEventType {
-  return [
-    "mouse_move",
-    "mouse_relative",
-    "mouse_down",
-    "mouse_up",
-    "mouse_wheel",
-    "key_down",
-    "key_up",
-    "text_input",
-    "quality_mode",
-    "release_all",
-    "ping",
-    "pong",
-    "disconnect"
-  ].includes(value);
+  return validInputTypes.has(value);
 }
 
 function validatePayload(event: RemoteInputEvent): void {
