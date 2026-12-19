@@ -467,8 +467,9 @@ verify_persistent_api_data() {
 
 verify_backup_restore() {
 	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password wrapper_root postgres_password jwt_secret refresh_secret turn_secret
-	local database_exists restored_records dump_header login_payload login_response access_token devices_response
+	local database_exists source_migrations restored_migrations restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
+	source_migrations="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
 
 	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
 	password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
@@ -769,8 +770,9 @@ verify_backup_restore() {
 		printf 'FAIL production restore wrapper left a temporary archive in the PostgreSQL container\n' >&2
 		exit 1
 	fi
-	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
-	if [[ "$restored_records" != '5:1:1' ]]; then
+	restored_migrations="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
+	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
+	if [[ "$restored_migrations" != "$source_migrations" || "$restored_records" != '1:1' ]]; then
 		printf 'FAIL restored database did not contain the expected migrations, account and device\n' >&2
 		exit 1
 	fi
