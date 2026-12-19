@@ -8,6 +8,8 @@ import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
 import type { QualityMode } from "./qualityMode.ts";
+
+type PriorityDataChannelInit = RTCDataChannelInit & { priority?: "very-low" | "low" | "medium" | "high" };
 import { clampGameDelta, validGameDelta } from "./gameInput.ts";
 import { ReceiveBufferPolicy, ReceiveQualityPolicy } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
@@ -481,8 +483,8 @@ export class HostPeer extends SessionPeer {
           } catch {}
         } else this.pc!.addTrack(track,stream);
       });
-      this.inputChannel=this.pc.createDataChannel("input",{ordered:true});
-      this.pointerChannel=this.pc.createDataChannel("pointer",{ordered:false,maxRetransmits:0});
+      this.inputChannel=this.pc.createDataChannel("input",{ordered:true,priority:"high"} as PriorityDataChannelInit);
+      this.pointerChannel=this.pc.createDataChannel("pointer",{ordered:false,maxRetransmits:0,priority:"high"} as PriorityDataChannelInit);
       this.installInputFailureHandlers();
       this.inputChannel.onopen=()=>{
         this.inputOpened();

@@ -33,6 +33,7 @@ class FakePeerConnection {
   ontrack: ((event: RTCTrackEvent) => void) | null = null;
   ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
   readonly channels: FakeChannel[] = [];
+  readonly channelOptions: RTCDataChannelInit[] = [];
   readonly offerOptions: (RTCOfferOptions | undefined)[] = [];
   readonly codecPreferenceCalls: RTCRtpCodec[][] = [];
   readonly negotiationSteps: string[] = [];
@@ -64,9 +65,10 @@ class FakePeerConnection {
   setConfiguration(configuration: RTCConfiguration) { Object.assign(this.configuration, configuration); }
   addTransceiver() { return { sender: this.sender, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } }; }
   addTrack() { return {} as RTCRtpSender; }
-  createDataChannel(label: string) {
+  createDataChannel(label: string, options?: RTCDataChannelInit) {
     const channel = new FakeChannel(label);
     this.channels.push(channel);
+    this.channelOptions.push(options ?? {});
     return channel as unknown as RTCDataChannel;
   }
   async createOffer(options?: RTCOfferOptions): Promise<Description> {
@@ -240,6 +242,7 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
     const { host } = await startedHost(pc, new FakeSocket());
 
     assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/AV1", "video/red", "video/rtx"]);
+    assert.deepEqual(pc.channelOptions.map(options => options.priority), ["high", "high"]);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
     host.close();
   });
