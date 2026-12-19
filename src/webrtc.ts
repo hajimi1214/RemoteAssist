@@ -17,6 +17,7 @@ import { parseCaptureTiming } from "./captureTiming.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import { PeerRecoveryWindow } from "./peerRecovery.ts";
 import { applyH264VideoCodecPreference } from "./videoCodecPreference.ts";
+import { capVideoQuality, EncoderEfficiencyPolicy } from "./encoderEfficiency.ts";
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -436,6 +437,7 @@ export class HostPeer extends SessionPeer {
   private captureTimingAt=0;
   private captureTimingRevision=0;
   private availableOutgoingBitrateAt?:number;
+  private readonly encoderEfficiency = new EncoderEfficiencyPolicy();
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
 
@@ -514,7 +516,7 @@ export class HostPeer extends SessionPeer {
             const automatic=payload?.automatic===true;
             if(automatic&&mode!=="auto"&&mode!=="economy")return;
             if(isQualityMode(mode) && (mode!=="game" || this.options.gameInput)){
-              this.qualityMode=mode;this.qualityModeAutomatic=automatic;this.appliedProfile="";
+              this.qualityMode=mode;this.qualityModeAutomatic=automatic;this.appliedProfile="";this.encoderEfficiency.reset();
               if(this.videoTrack)this.videoTrack.contentHint=mode==="smooth"||mode==="game"?"motion":"detail";
               void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendReliable({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied,automatic:this.qualityModeAutomatic});});
             }
@@ -574,6 +576,7 @@ export class HostPeer extends SessionPeer {
   protected override async onTransportSuspended(){
     this.statsSampler.reset();
     this.policy=new AdaptiveVideoPolicy(this.policy.current);
+    this.encoderEfficiency.reset();
     this.bitrateCeiling.reset();
     this.appliedProfile="";
     this.appliedMaxBitrate=undefined;
@@ -694,7 +697,7 @@ export class HostPeer extends SessionPeer {
   }
   private async updateVideoProfile():Promise<boolean>{
     if(this.closed||!this.videoSender||!this.videoTrack)return false;
-    const quality=this.policy.current;
+    const quality=this.effectiveVideoQuality();
     const settings=this.videoTrack.getSettings();
     const now=performance.now();
     this.clearStaleOutgoingBandwidth(now);
@@ -722,6 +725,9 @@ export class HostPeer extends SessionPeer {
     this.bitrateCeiling.reset();
     return true;
   }
+  private effectiveVideoQuality(){
+    return this.qualityMode === "auto" ? capVideoQuality(this.policy.current, this.encoderEfficiency.qualityCap) : this.policy.current;
+  }
   private startQualityMonitor(){
     const sample=async()=>{
       if(this.closed||!this.pc||!this.videoSender)return;
@@ -740,10 +746,11 @@ export class HostPeer extends SessionPeer {
             this.clearStaleOutgoingBandwidth();
           }
           const telemetry=this.statsSampler.sample(stats,"send");
+          this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient});
           const targetSettings=this.videoTrack?.getSettings();
-          const target=sessionEncoding(this.qualityMode,this.policy.current,targetSettings,this.preference);
+          const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
           if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
-          const profileKey=[this.policy.current,this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
+          const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
           if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
           telemetry.qualityMode=this.qualityMode;
           telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);

@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { capVideoQuality, EncoderEfficiencyPolicy } from "./encoderEfficiency.ts";
+
+test("non-power-efficient encoder observations cap only sustained automatic quality pressure", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  assert.equal(policy.observe({ powerEfficient: false }, 0), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_499), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_500), "Balanced");
+  assert.equal(capVideoQuality("Sharp", policy.qualityCap), "Balanced");
+  assert.equal(capVideoQuality("Constrained", policy.qualityCap), "Constrained");
+});
+
+test("missing or invalid efficiency observations do not manufacture a cap or recovery", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  assert.equal(policy.observe({ powerEfficient: false }, 0), undefined);
+  assert.equal(policy.observe(undefined, 1_500), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_500), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 3_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, Number.NaN), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 4_500), "Balanced");
+});
+
+test("power-efficient recovery clears the cap only after a fresh sustained window", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  policy.observe({ powerEfficient: false }, 0);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_500), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 2_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 4_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 6_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 8_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 10_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 11_999), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 12_000), undefined);
+});
+
+test("reset removes a pending cap and does not retain stale recovery samples", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  policy.observe({ powerEfficient: false }, 0);
+  policy.observe({ powerEfficient: false }, 1_500);
+  policy.observe({ powerEfficient: true }, 2_000);
+  policy.reset();
+  assert.equal(policy.qualityCap, undefined);
+  assert.equal(policy.observe({ powerEfficient: true }, 12_000), undefined);
+});

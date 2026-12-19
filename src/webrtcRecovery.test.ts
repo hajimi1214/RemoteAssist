@@ -401,6 +401,46 @@ test("host lowers frame rate when encoding misses its target budget without a li
   });
 });
 
+test("host caps automatic sharp quality after sustained non-power-efficient encoder reports", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    let timestamp = 1_000;
+    let framesEncoded = 1;
+    let bytesSent = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 20_000_000, currentRoundTripTime: .03 });
+    const outbound = { id: "outbound-video", type: "outbound-rtp", kind: "video", timestamp, bytesSent, framesEncoded, powerEfficientEncoder: false };
+    pc.stats.set(outbound.id, outbound);
+    let host: HostPeer | undefined;
+    const sample = async () => {
+      now += 1_500;
+      timestamp += 1_500;
+      framesEncoded += 30;
+      bytesSent += 10_000;
+      Object.assign(outbound, { timestamp, bytesSent, framesEncoded });
+      fireTimeouts(1_500);
+      await settle();
+    };
+    try {
+      host = (await startedHost(pc, new FakeSocket())).host;
+      assert.equal(pc.appliedVideoBitrates.at(-1), 8_000_000, "the initial automatic profile is Balanced for a 1080p source");
+      await sample();
+      await sample();
+      await sample();
+      assert.equal(pc.appliedVideoBitrates.at(-1), 8_000_000, "non-power-efficient reports cap the automatic profile instead of applying Sharp");
+    } finally {
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
 test("host lowers frame rate when successive WebRTC windows report dropped frames",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
