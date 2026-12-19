@@ -240,13 +240,13 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           deviceId: device.id, sessionId: pending.id, hostToken: pending.hostToken, requestId: session.requestId
         });
         const captureModulePromise = import("./nativeCapture");
+        const peerModulePromise = import("./webrtc.ts");
         let result: { controllerToken: string; expiresAt: string };
         try { result = await session.authorization; }
         finally { session.authorization = undefined; }
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         const { startNativeStream } = await captureModulePromise;
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
-        const peerModulePromise = import("./webrtc.ts");
         let peer: HostPeer | undefined;
         session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
