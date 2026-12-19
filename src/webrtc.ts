@@ -953,12 +953,15 @@ export class ControllerPeer extends SessionPeer {
           const stream=ev.streams[0];
           if(stream){
             const trackChanged=this.remoteVideoTrack!==ev.track;
+            const streamChanged=this.remoteVideoStream!==stream;
             const duplicate=this.remoteVideoStream===stream&&!trackChanged;
             this.remoteVideoStream=stream;
             this.remoteVideoTrack=ev.track;
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
-            if(trackChanged){
+            if(trackChanged||streamChanged){
+              this.latestPresentationFps=undefined;
+              this.latestPresentationFpsAt=0;
               this.statsSampler.reset();
               this.resetReceiveMediaPolicies();
               this.callbacks.onTelemetry?.(null);
@@ -967,11 +970,14 @@ export class ControllerPeer extends SessionPeer {
           }else{
             if(this.remoteStreamlessTrack===ev.track)return;
             const trackChanged=this.remoteVideoTrack!==ev.track;
+            const streamChanged=this.remoteVideoStream!==undefined;
             this.remoteStreamlessTrack=ev.track;
             const streamless=new MediaStream([ev.track]);
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
-            if(trackChanged){
+            if(trackChanged||streamChanged){
+              this.latestPresentationFps=undefined;
+              this.latestPresentationFpsAt=0;
               this.statsSampler.reset();
               this.resetReceiveMediaPolicies();
               this.callbacks.onTelemetry?.(null);

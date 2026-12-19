@@ -1230,6 +1230,37 @@ test("controller forwards each remote video stream once and ignores duplicate tr
   });
 });
 
+test("controller drops old receiver FPS feedback when the remote video stream changes",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-presentation-reset"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const initialProbe=input.sent.find(message=>message.type==="ping")?.probeId;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:initialProbe,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60}})} as MessageEvent);
+      await settle();
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
+      assert.equal(input.sent.at(-1)?.presentationFps,60);
+
+      const replacement={id:"replacement-stream"} as unknown as MediaStream;
+      const track={kind:"video"} as unknown as MediaStreamTrack;
+      pc.ontrack?.({track,receiver:{} as RTCRtpReceiver,streams:[replacement]} as unknown as RTCTrackEvent);
+      (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
+      assert.equal("presentationFps" in input.sent.at(-1)!,false);
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("a replacement remote video track resets receive pressure and restores automatic quality",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
