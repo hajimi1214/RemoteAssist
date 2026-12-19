@@ -43,6 +43,8 @@ export class InputEventGate {
   private deliveryTail: Promise<void> = Promise.resolve();
   private pendingNativeEvents = 0;
   private overflowRevocationStarted = false;
+  private pendingPointerEvent?: RemoteInputEvent;
+  private pointerDrain?: Promise<void>;
 
   constructor(
     expectedSessionToken: string,
@@ -53,6 +55,7 @@ export class InputEventGate {
   ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver;this.monotonicNow=monotonicNow; }
 
   async suspend(): Promise<void> {
+    this.pendingPointerEvent = undefined;
     this.pointerOrder.suspend();
     await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
   }
@@ -72,10 +75,35 @@ export class InputEventGate {
       return;
     }
     if (event.type === "release_all") {
+      this.pendingPointerEvent = undefined;
       await this.deliverInOrder("release_remote_inputs", { sessionToken: event.sessionToken }, true, true);
       return;
     }
+    if (event.type === "mouse_move") {
+      return this.enqueuePointerEvent(event);
+    }
+    if (["mouse_down", "mouse_up", "text_input", "disconnect"].includes(event.type)) {
+      this.pendingPointerEvent = undefined;
+    }
     await this.deliverInOrder("send_input_event", { event });
+  }
+
+  private enqueuePointerEvent(event: RemoteInputEvent): Promise<void> {
+    this.pendingPointerEvent = event;
+    if (!this.pointerDrain) {
+      this.pointerDrain = this.drainPointerEvents().finally(() => {
+        this.pointerDrain = undefined;
+      });
+    }
+    return this.pointerDrain;
+  }
+
+  private async drainPointerEvents(): Promise<void> {
+    while (this.pendingPointerEvent) {
+      const event = this.pendingPointerEvent;
+      this.pendingPointerEvent = undefined;
+      await this.deliverInOrder("send_input_event", { event });
+    }
   }
 
   private deliverInOrder(command: string, args?: Record<string, unknown>, requiresLiveAuthorization = true, releaseBarrier = false): Promise<unknown> {

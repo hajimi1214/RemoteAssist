@@ -56,6 +56,49 @@ test("native input delivery is serialized and queued events recheck live authori
   assert.equal(calls.length,1);
 });
 
+test("queued mouse movement keeps only the newest coordinate without reordering native input",async()=>{
+  const calls:Array<{command:string;args?:Record<string,unknown>}> = [];
+  let finishFirst:(()=>void)|undefined;
+  const firstDelivery=new Promise<void>(resolve=>{finishFirst=resolve;});
+  let signalFirstStarted:(()=>void)|undefined;
+  const firstStarted=new Promise<void>(resolve=>{signalFirstStarted=resolve;});
+  const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{
+    calls.push({command,args});
+    if(calls.length===1){signalFirstStarted?.();await firstDelivery;}
+  });
+  const move=(sequence:number,x:number)=>({type:"mouse_move" as const,sessionToken:"session-secret",ts:Date.now(),sequence,payload:{x,y:20}});
+
+  const first=gate.accept(move(1,10));
+  await firstStarted;
+  const second=gate.accept(move(2,11));
+  const third=gate.accept(move(3,12));
+  finishFirst?.();
+  await Promise.all([first,second,third]);
+
+  assert.deepEqual(calls.map(call=>(call.args?.event as {sequence:number}).sequence),[1,3]);
+});
+
+test("a release barrier drops a pending mouse move but remains ordered after the in-flight move",async()=>{
+  const calls:Array<{command:string;args?:Record<string,unknown>}> = [];
+  let finishFirst:(()=>void)|undefined;
+  const firstDelivery=new Promise<void>(resolve=>{finishFirst=resolve;});
+  let signalFirstStarted:(()=>void)|undefined;
+  const firstStarted=new Promise<void>(resolve=>{signalFirstStarted=resolve;});
+  const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{
+    calls.push({command,args});
+    if(calls.length===1){signalFirstStarted?.();await firstDelivery;}
+  });
+  const move=(sequence:number,x:number)=>({type:"mouse_move" as const,sessionToken:"session-secret",ts:Date.now(),sequence,payload:{x,y:20}});
+  const first=gate.accept(move(1,10));
+  await firstStarted;
+  const pendingMove=gate.accept(move(2,11));
+  const mouseUp=gate.accept({type:"mouse_up",sessionToken:"session-secret",ts:Date.now(),sequence:3,payload:{x:11,y:20,button:0}});
+  finishFirst?.();
+  await Promise.all([first,pendingMove,mouseUp]);
+
+  assert.deepEqual(calls.map(call=>call.args?.event ? (call.args.event as {type:string}).type : call.command),["mouse_move","mouse_up"]);
+});
+
 test("native IPC backlog fails closed and releases all held inputs instead of dropping an up edge",async()=>{
   const calls:Array<{command:string;args?:Record<string,unknown>}> = [];
   let authorized=true;
