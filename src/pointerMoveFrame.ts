@@ -8,8 +8,8 @@ export class LatestFrame<T> {
 
   constructor(
     private readonly send: (value: T) => void,
-    private readonly schedule: FrameScheduler = callback => window.requestAnimationFrame(callback),
-    private readonly cancel: (frameId: number) => void = frameId => window.cancelAnimationFrame(frameId)
+    private readonly schedule: FrameScheduler = callback => window.setTimeout(callback, 0),
+    private readonly cancel: (frameId: number) => void = frameId => window.clearTimeout(frameId)
   ) {}
 
   push(value: T): void {
