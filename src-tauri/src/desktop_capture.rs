@@ -194,6 +194,14 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_cursor_updates_are_not_published_as_duplicate_packets() {
+        assert!(cursor_packet_needed(None, (10, 20)));
+        assert!(!cursor_packet_needed(Some((10, 20)), (10, 20)));
+        assert!(cursor_packet_needed(Some((10, 20)), (11, 20)));
+        assert!(cursor_packet_needed(Some((-1, -1)), (10, 20)));
+    }
+
+    #[test]
     fn percentile_ms_uses_nearest_rank_and_rejects_invalid_inputs() {
         let samples: Vec<f64> = (1..=100).map(f64::from).collect();
         assert_eq!(percentile_ms(&samples, 0.50), Some(50.0));
@@ -912,6 +920,7 @@ struct Desktop {
     staging_format: Option<DXGI_FORMAT>,
     alternate_staging_format: Option<DXGI_FORMAT>,
     sequence: u32,
+    last_cursor: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -945,6 +954,10 @@ fn staging_needs_rebuild(
     source: &D3D11_TEXTURE2D_DESC,
 ) -> bool {
     dimensions != (source.Width, source.Height) || format != Some(source.Format)
+}
+
+fn cursor_packet_needed(previous: Option<(i32, i32)>, current: (i32, i32)) -> bool {
+    previous != Some(current)
 }
 const FULL_V1: u32 = 0x4000_0000;
 const DELTA_V1: u32 = 0x8000_0000;
@@ -1278,6 +1291,7 @@ impl Desktop {
                             staging_format: None,
                             alternate_staging_format: None,
                             sequence: 0,
+                            last_cursor: None,
                         });
                     }
                     out += 1;
@@ -1324,7 +1338,13 @@ impl Desktop {
                 } else if info.LastPresentTime == 0 && self.dimensions != (0, 0) {
                     // DXGI can wake only for a cursor update. Avoid a full 4K GPU
                     // readback/IPC copy when the existing desktop texture is valid.
-                    Ok(self.header(16))
+                    let cursor = self.cursor_position();
+                    if cursor_packet_needed(self.last_cursor, cursor) {
+                        self.last_cursor = Some(cursor);
+                        Ok(self.header_with_cursor(16, cursor))
+                    } else {
+                        Ok(Vec::new())
+                    }
                 } else {
                     self.copy(resource.ok_or("capture_resource_missing"), &info)
                 };
@@ -1405,6 +1425,8 @@ impl Desktop {
             .sequence
             .checked_add(1)
             .ok_or("capture_sequence_exhausted")?;
+        let cursor = self.cursor_position();
+        self.last_cursor = Some(cursor);
         let staging = self.staging.as_ref().ok_or("capture_buffer_failed")?;
         if full {
             self.context.CopyResource(staging, &texture);
@@ -1435,7 +1457,7 @@ impl Desktop {
             .map(|region| rect_area(region) as usize * 4)
             .sum::<usize>();
         let packet_size = if full { 20 } else { 28 + regions.len() * 16 } + pixel_bytes;
-        let mut bytes = self.header(packet_size);
+        let mut bytes = self.header_with_cursor(packet_size, cursor);
         bytes[0..4]
             .copy_from_slice(&(desc.Width | if full { FULL_V1 } else { DELTA_V1 }).to_le_bytes());
         bytes.extend_from_slice(&sequence.to_le_bytes());
@@ -1623,17 +1645,25 @@ impl Desktop {
         )
     }
 
-    unsafe fn header(&self, capacity: usize) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(capacity);
-        bytes.extend_from_slice(&self.dimensions.0.to_le_bytes());
-        bytes.extend_from_slice(&self.dimensions.1.to_le_bytes());
+    fn cursor_position(&self) -> (i32, i32) {
         let mut cursor = CURSORINFO {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
-        let shown = GetCursorInfo(&mut cursor).is_ok() && cursor.flags == CURSOR_SHOWING;
-        bytes.extend_from_slice(&(if shown { cursor.ptScreenPos.x } else { -1 }).to_le_bytes());
-        bytes.extend_from_slice(&(if shown { cursor.ptScreenPos.y } else { -1 }).to_le_bytes());
+        let shown = unsafe { GetCursorInfo(&mut cursor).is_ok() } && cursor.flags == CURSOR_SHOWING;
+        if shown {
+            (cursor.ptScreenPos.x, cursor.ptScreenPos.y)
+        } else {
+            (-1, -1)
+        }
+    }
+
+    fn header_with_cursor(&self, capacity: usize, cursor_position: (i32, i32)) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(capacity);
+        bytes.extend_from_slice(&self.dimensions.0.to_le_bytes());
+        bytes.extend_from_slice(&self.dimensions.1.to_le_bytes());
+        bytes.extend_from_slice(&cursor_position.0.to_le_bytes());
+        bytes.extend_from_slice(&cursor_position.1.to_le_bytes());
         bytes
     }
 }
