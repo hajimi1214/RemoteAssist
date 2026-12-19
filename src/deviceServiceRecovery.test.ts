@@ -58,7 +58,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
     close() { this.readyState = 3; current().calls.push("socket.close"); current().events.push({ action: "socket.close" }); }
   }
   class ControllerPeer {
-    constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; }
+    constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; this.onRemoteStream = callbacks.onRemoteStream; }
+    onRemoteStream;
     setPeerSignalingAvailable(available) { current().events.push({ action: "peer.setPeerSignalingAvailable", available }); }
     suspendSignaling() { return true; }
     sendInput(input) {
@@ -74,7 +75,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const loadWebRtcModule = async () => ({ ControllerPeer });
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
-  const createSessionRecorder = () => ({ finish() {}, targetName() {} });
+  const createSessionRecorder = () => ({ finish() {}, connected() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
   const window = {
     addEventListener() {},
@@ -169,7 +170,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     failOnRelease: false,
     releaseFailureTriggered: false,
     socket: null as { readyState: number; open(): void; message(data: string): void; onopen: (() => void) | null; onmessage: ((event: { data: string }) => void) | null; onclose: ((event: { code: number }) => void) | null } | null,
-    peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void } | null,
+    peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void; onState(status: string): void; onRemoteStream(stream: unknown): void } | null,
     async connect() {
       this.calls.push("connect");
       if (options.failure) throw options.failure;
@@ -244,6 +245,39 @@ function text(node: unknown): string {
 function button(tree: ElementNode, label: string) {
   return elements(tree).find(element => element.type === "button" && text(element.props.children) === label);
 }
+
+test("replacement remote video streams require a new presented frame before the session is ready", async () => {
+  const harness = createHarness();
+  let tree = await harness.connectAndReady();
+  harness.peer!.onState("connected");
+  tree = harness.render();
+  let screen = elements(tree).find(element => element.type === "remote-screen");
+  assert.ok(screen);
+  screen.props.videoRef.current = { srcObject: null };
+  const initialStreamKey = screen.props.sessionKey as string;
+  const staleFrameReadyCallback = screen.props.onFrameReady;
+  staleFrameReadyCallback(initialStreamKey);
+  tree = harness.render();
+  assert.match(text(tree), /画面已就绪/);
+
+  harness.peer!.onRemoteStream({ id: "first-video-stream" });
+  tree = harness.render();
+  screen = elements(tree).find(element => element.type === "remote-screen");
+  assert.ok(screen);
+  const replacementStreamKey = screen.props.sessionKey as string;
+  assert.notEqual(replacementStreamKey, initialStreamKey);
+  assert.match(text(tree), /已连接，等待首帧/);
+
+  staleFrameReadyCallback(initialStreamKey);
+  tree = harness.render();
+  assert.match(text(tree), /已连接，等待首帧/, "a late callback from the prior stream cannot restore readiness");
+
+  screen = elements(tree).find(element => element.type === "remote-screen");
+  assert.ok(screen);
+  screen.props.onFrameReady(replacementStreamKey);
+  tree = harness.render();
+  assert.match(text(tree), /画面已就绪/, "the replacement stream becomes ready after its own frame callback");
+});
 
 test("same-account service closure offers settings only after disconnect and keeps manual reconnect", async () => {
   const harness = createHarness();

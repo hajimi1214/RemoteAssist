@@ -1067,6 +1067,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStreamSessionIdRef = useRef<string | null>(null);
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
   const [remoteStreamRevision, setRemoteStreamRevision] = useState(0);
+  const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
@@ -1328,7 +1329,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (videoRef.current) {
             videoStreamSessionIdRef.current = joined.id;
             videoRef.current.srcObject = stream;
-            setRemoteStreamRevision(revision=>revision+1);
+            setFrameReadySessionId(null);
+            const revision=remoteStreamRevisionRef.current+1;
+            remoteStreamRevisionRef.current=revision;
+            setRemoteStreamRevision(revision);
             watchFirstPresentedFrame(videoRef.current, stream, joined.id);
           }
         }),
@@ -1725,7 +1729,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         ? "仍在等待对方电脑响应。请让对方保持远程协助页面打开；如果返回后再次连接，请让对方生成新操控码。"
         : "仍在等待这台电脑就绪。请确认目标电脑在线、RemoteAssist 客户端正在运行且已登录；可返回设备列表后手动重试。"}</p>}
       {showFirstFrameWaitNotice&&<div className="notice-banner" role="status" aria-live="polite"><span>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</span>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>结束连接并打开诊断</button>}</div>}
-        <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?.id} onFrameReady={frameSessionId=>{if(sessionRef.current?.id===frameSessionId)setFrameReadySessionId(frameSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
+        <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?`${session.id}:${remoteStreamRevision}`:undefined} onFrameReady={frameSessionKey=>{const currentSessionId=sessionRef.current?.id;if(currentSessionId&&frameSessionKey===`${currentSessionId}:${remoteStreamRevisionRef.current}`)setFrameReadySessionId(currentSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
         {videoStallRecovery&&session&&<div className="notice-banner video-stall-recovery-notice" role="status" aria-live="polite"><span>{videoStallRecovery==="recovered"?"远程画面已恢复。":videoStallRecovery==="track-ended"?"远程视频轨道已结束，播放重试无法恢复它。请断开并手动重新连接。":videoStallRecovery==="track-resuming"?"远程视频轨道已恢复，正在等待实际显示的新画面。":videoStallRecovery==="playback-failed"?"浏览器未能恢复远程视频播放。":videoPlaybackRetryPending?"正在按你的请求恢复视频播放；等待首个新画面。":videoStallRecovery==="retry-timeout"?"手动重试播放后仍未收到新画面；你可以再次重试，或断开后返回设备。":"检测到视频暂时未前进。你可以手动重试播放；若仍未恢复，可断开后再手动连接。"}</span>{canDismissVideoStallRecovery(videoStallRecovery)?<button type="button" className="secondary-action" onClick={()=>updateVideoStallRecovery(null)}>关闭提示</button>:<>{videoStallRecovery!=="track-ended"&&<button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待新画面…":"手动重试播放"}</button>}<button type="button" className="secondary-action" onClick={()=>{releaseInputs();disconnect("Stopped by controller",generationRef.current,true);onBack(controlFailureNotice);}}>断开并返回设备</button></>}</div>}
        <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div></dl>
       {telemetry?.encoderObservationChanges != null && telemetry.encoderObservationChanges > 0 && <p className="field-hint">本会话观察到浏览器编码器统计变化 {telemetry.encoderObservationChanges} 次；此计数不代表硬件编码。</p>}

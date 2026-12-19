@@ -896,8 +896,11 @@ export class ControllerPeer extends SessionPeer {
       this.installPeerHandlers();
       this.pc.ontrack=(ev)=>{
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.
-        if(ev.track.kind==="video"){this.videoReceiver=ev.receiver;this.updateReceiveBuffer(this.confirmedGameVideo);}
-        this.callbacks.onRemoteStream?.(ev.streams[0]??new MediaStream([ev.track]));
+        if(ev.track.kind==="video"){
+          this.videoReceiver=ev.receiver;
+          this.updateReceiveBuffer(this.confirmedGameVideo);
+          this.callbacks.onRemoteStream?.(ev.streams[0]??new MediaStream([ev.track]));
+        }
       };
       this.pc.ondatachannel=(ev)=>{
         if(ev.channel.label==="pointer"&&!this.pointerChannel){this.pointerChannel=ev.channel;this.watchPointerBuffer(ev.channel);return;}
