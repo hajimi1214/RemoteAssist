@@ -331,7 +331,7 @@ test("host adapts bitrate downward immediately, smooths recovery and clears stal
       await sample(500_000);
       assert.equal(pc.appliedVideoBitrates.length, updateCount, `small upward changes do not churn sender parameters: ${pc.appliedVideoBitrates.join(",")}`);
       await sample(0);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "zero bandwidth sets a zero-bps sender cap");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "a zero estimate triggers economy quality without disabling sender recovery traffic");
       await sample(undefined, true, 6_000);
       assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "an expired bandwidth cap is cleared when stats resume failing");
     } finally {

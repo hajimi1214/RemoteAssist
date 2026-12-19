@@ -758,6 +758,7 @@ export class HostPeer extends SessionPeer {
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
     this.availableOutgoingBitrateAt=undefined;
     this.bitrateCeiling.reset();
+    this.appliedMaxBitrate=undefined;
     return true;
   }
   private effectiveVideoQuality(){
@@ -774,7 +775,7 @@ export class HostPeer extends SessionPeer {
           const network=connectionSample(stats);
           this.clearStaleOutgoingBandwidth();
           const measuredBandwidth=network.availableOutgoingBitrate;
-          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>=0){
+          if(typeof measuredBandwidth==="number"&&Number.isFinite(measuredBandwidth)&&measuredBandwidth>0){
             this.availableOutgoingBitrateAt=performance.now();
             this.bitrateCeiling.observe(measuredBandwidth);
           }else{
