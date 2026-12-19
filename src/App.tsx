@@ -1180,14 +1180,14 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   useEffect(()=>{
     const video=videoRef.current;
     const activeSessionId=session?.id;
-    if(!video||!activeSessionId||!frameReady||!documentVisible)return;
+    if(!video||!activeSessionId||!documentVisible)return;
     const stream=video.srcObject as MediaStream|null;
     const tracks=stream?.getVideoTracks()??[];
     const track=tracks.find(candidate=>candidate.readyState==="live")??tracks[tracks.length-1];
     if(!track)return;
     const watcher=watchRemoteVideoTrackLifecycle(track,state=>{
       if(document.hidden||sessionRef.current?.id!==activeSessionId)return;
-      if(state==="muted")videoStallWatcherRef.current?.reportStall();
+      if(state==="muted"&&frameReady)videoStallWatcherRef.current?.reportStall();
       else if(state==="ended")updateVideoStallRecovery("track-ended");
     });
     remoteVideoTrackWatcherRef.current=watcher;
