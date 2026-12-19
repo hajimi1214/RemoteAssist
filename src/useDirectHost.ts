@@ -241,6 +241,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         });
         const captureModulePromise = import("./nativeCapture");
         const peerModulePromise = import("./webrtc.ts");
+        void captureModulePromise.catch(() => undefined);
+        void peerModulePromise.catch(() => undefined);
         let result: { controllerToken: string; expiresAt: string };
         try { result = await session.authorization; }
         finally { session.authorization = undefined; }

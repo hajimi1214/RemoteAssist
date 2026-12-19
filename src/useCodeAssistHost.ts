@@ -300,6 +300,7 @@ export function useCodeAssistHost(
     current.activating = true;
     try {
       const captureModulePromise = import("./nativeCapture.ts");
+      void captureModulePromise.catch(() => undefined);
       const iceServerPreload = preloadIceConfiguration(signal =>
         signaling.iceConfiguration(latestAuth.current.accessToken, signal));
       current.iceServerPreload = iceServerPreload;
