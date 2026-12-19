@@ -425,7 +425,7 @@ test("host lowers sender bitrate immediately but requires three good BWE samples
       assert.equal(pc.appliedVideoBitrates.at(-1), reducedCeiling, "two large BWE samples do not jump past the filtered ceiling");
       await sample(8_000_000);
       const restoredCeiling = pc.appliedVideoBitrates.at(-1);
-      assert.ok(typeof restoredCeiling === "number" && restoredCeiling > reducedCeiling, "the third consecutive higher BWE sample permits the sender ceiling to rise");
+      assert.equal(restoredCeiling, 2_920_000, "the third consecutive higher BWE sample raises the sender ceiling in a bounded recovery step");
       await sample(2_400_000);
       const reducedAgain = pc.appliedVideoBitrates.at(-1);
       assert.ok(typeof reducedAgain === "number" && reducedAgain < restoredCeiling, "a fresh low sample lowers the restored ceiling immediately");
@@ -620,7 +620,7 @@ test("host caps automatic sharp quality after sustained non-power-efficient enco
       await sample();
       await sample();
       await sample();
-      assert.equal(pc.appliedVideoBitrates.at(-1), 16_000_000, "healthy high-bandwidth telemetry lets automatic quality reach Sharp");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 12_000_000, "automatic quality begins a bounded bitrate ramp toward Sharp");
       powerEfficientEncoder = false;
       await sample();
       assert.equal(pc.appliedVideoBitrates.at(-1), 16_000_000, "one non-power-efficient report does not cap a transient observation");
