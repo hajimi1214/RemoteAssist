@@ -20,15 +20,17 @@ test("quality status distinguishes automatic receive adaptation from manual econ
   assert.equal(qualityModeStatusLabel("sharp",true),"清晰");
 });
 
-test("game profile targets 1440p60 at full size and respects source dimensions",()=>{
+test("game profile targets 1440p90 at full size and respects source dimensions",()=>{
   const full=sessionEncoding("game","Sharp",{width:3840,height:2160});
-  assert.equal(full.scaleResolutionDownBy,1.5);assert.equal(full.maxFramerate,60);assert.equal(full.maxBitrate,18_000_000);
+  assert.equal(full.scaleResolutionDownBy,1.5);assert.equal(full.maxFramerate,90);assert.equal(full.maxBitrate,24_000_000);
   const native=sessionEncoding("game","Sharp",{width:2560,height:1440});
-  assert.equal(native.scaleResolutionDownBy,1);assert.equal(native.maxBitrate,18_000_000);
+  assert.equal(native.scaleResolutionDownBy,1);assert.equal(native.maxFramerate,90);assert.equal(native.maxBitrate,24_000_000);
   const smaller=sessionEncoding("game","Sharp",{width:1280,height:720});
-  assert.equal(smaller.scaleResolutionDownBy,1);assert.equal(smaller.maxBitrate,4_500_000);
+  assert.equal(smaller.scaleResolutionDownBy,1);assert.equal(smaller.maxBitrate,6_000_000);
   const tall=sessionEncoding("game","Sharp",{width:1440,height:2560});
-  assert.equal(tall.scaleResolutionDownBy,2560/1440);assert.equal(tall.maxBitrate,5_695_313);
+  assert.equal(tall.scaleResolutionDownBy,2560/1440);assert.equal(tall.maxBitrate,7_593_750);
+  const balanced=sessionEncoding("game","Balanced",{width:1920,height:1080});
+  assert.equal(balanced.maxFramerate,90);assert.equal(balanced.maxBitrate,12_000_000);
   const constrained=sessionEncoding("game","Constrained",{width:3840,height:2160});
   assert.equal(constrained.scaleResolutionDownBy,3);assert.equal(constrained.maxFramerate,45);assert.equal(constrained.maxBitrate,2_500_000);
 });

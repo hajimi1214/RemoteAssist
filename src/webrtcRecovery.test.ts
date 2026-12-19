@@ -286,6 +286,26 @@ test("host keeps encoder content hints aligned with quality mode and user prefer
   });
 });
 
+test("explicit game mode drives native capture to 90 fps and economy pressure can lower it",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps),true);
+    try{
+      assert.equal(captureFrameRates.at(-1),60,"startup remains at the default 60 fps ceiling");
+      started.input.onmessage?.({data:JSON.stringify({type:"quality_mode",sessionToken:started.token,ts:Date.now(),payload:{mode:"game",automatic:false}})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),90,"only the explicit game profile raises native capture pacing");
+      assert.equal(pc.appliedVideoFramerates.at(-1),90);
+
+      started.input.onmessage?.({data:JSON.stringify({type:"quality_mode",sessionToken:started.token,ts:Date.now(),payload:{mode:"economy",automatic:true}})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),30,"quality pressure can lower the native capture request rate");
+      assert.equal(pc.appliedVideoFramerates.at(-1),30);
+    }finally{started.host.close();}
+  });
+});
+
 test("host still caps native capture frame rate when the browser rejects sender parameters", async () => {
   await withBrowserGlobals(async () => {
     const pc = new FakePeerConnection({ iceServers: [] });

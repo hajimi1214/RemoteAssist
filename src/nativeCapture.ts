@@ -7,7 +7,7 @@ import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./c
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, MAX_CAPTURE_FPS, startupCaptureAcquireTimeoutMs } from "./framePacing";
+import { captureAcquireTimeoutMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, startupCaptureAcquireTimeoutMs } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -97,7 +97,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     // These capability queries happen once at setup, never in the per-frame GPU path.
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture setup failed");
     let width = 0, height = 0, gpuTimingActive = false;
-    let fps = MAX_CAPTURE_FPS;
+    let fps = DEFAULT_CAPTURE_FPS;
     let baseline: CaptureBaseline | null = null;
     let cursor: CaptureCursor = null;
     const exactScissor = partialDraws && (gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ?? 0) >= 16;

@@ -93,3 +93,7 @@ The GPU timer measures asynchronous GPU execution between the timer-query marker
 ## Historical repository baseline
 
 The prior repository record measured a different 2560×1600 sample with 120 packets, 1 full and 119 delta, and approximately 97.3% less payload than full-frame equivalents. Prior package hashes and test counts in earlier sections of `STATUS.md` describe their recorded source revisions and are historical, not this run's build output.
+
+## Current workspace DXGI smoke
+
+An explicit visible-desktop smoke on a 2560×1600 Windows primary output captured 120 requested frames (2 full, 118 delta, 0 empty timeouts). It transferred 646,456,864 packet bytes versus 1,966,082,400 full-frame-equivalent bytes, with DXGI reply P50/P95/P99/max of 4.05/8.28/11.33/501.84 ms. The 1,095 ms request window yielded about 109.6 sequential capture replies per second; this is a short native Desktop Duplication burst, not a sustained video frame rate or WebRTC performance result. It does not establish input-to-display latency, an A/B speedup, 90 fps operation, or behavior on another GPU. No frame pixels were retained.

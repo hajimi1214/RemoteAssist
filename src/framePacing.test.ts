@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureAcquireTimeoutMs, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS } from "./framePacing.ts";
+import { captureAcquireTimeoutMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS } from "./framePacing.ts";
 
 test("DXGI acquire timeout follows the requested sender frame interval", () => {
   assert.equal(captureAcquireTimeoutMs(60), 17);
+  assert.equal(captureAcquireTimeoutMs(90), 12);
+  assert.equal(captureAcquireTimeoutMs(120), 12);
+  assert.equal(captureAcquireTimeoutMs(240), 12);
   assert.equal(captureAcquireTimeoutMs(45), 23);
   assert.equal(captureAcquireTimeoutMs(30), 34);
   assert.equal(captureAcquireTimeoutMs(15), 67);
+  assert.equal(DEFAULT_CAPTURE_FPS,60);
+  assert.equal(MAX_CAPTURE_FPS,90);
   assert.equal(captureAcquireTimeoutMs(0), 17);
   assert.equal(captureAcquireTimeoutMs(Number.NaN), 17);
 });
@@ -16,10 +21,12 @@ test("steady-state capture uses a bounded event wait independent of sender frame
   assert.equal(captureAcquireTimeoutMs(60, true), 500);
   assert.equal(captureAcquireTimeoutMs(15, true), 500);
   assert.equal(captureAcquireTimeoutMs(60), 17);
+  assert.equal(captureAcquireTimeoutMs(90), 12);
 });
 
 test("startup capture keeps three fast attempts, then backs off empty IPC polls", () => {
   assert.equal(startupCaptureAcquireTimeoutMs(60, 0), 17);
+  assert.equal(startupCaptureAcquireTimeoutMs(90, 0), 12);
   assert.equal(startupCaptureAcquireTimeoutMs(60, 2), 17);
   assert.equal(startupCaptureAcquireTimeoutMs(60, 3), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
   assert.equal(startupCaptureAcquireTimeoutMs(15, 99), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);

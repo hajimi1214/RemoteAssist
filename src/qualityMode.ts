@@ -18,8 +18,8 @@ export function compatibleQualityMode(mode: QualityMode, gameInputSupported: boo
 export function sessionEncoding(mode: QualityMode, quality: VideoQuality, source: VideoSourceSize = {}, preference: VideoPreference = "auto") {
   if (mode === "game") {
     const [width, height, maxFramerate, maxBitrate] = {
-      Sharp: [2560, 1440, 60, 18_000_000],
-      Balanced: [1600, 900, 60, 7_000_000],
+      Sharp: [2560, 1440, 90, 24_000_000],
+      Balanced: [1600, 900, 90, 12_000_000],
       Constrained: [1280, 720, 45, 2_500_000],
       Economy: [960, 540, 30, 850_000],
     }[quality];
