@@ -105,7 +105,12 @@ impl Capture {
 }
 
 fn should_reopen_after_capture_error(error: &str) -> bool {
-    error == "desktop_capture_access_lost"
+    matches!(
+        error,
+        "desktop_capture_access_lost"
+            | "desktop_capture_device_removed"
+            | "desktop_capture_device_reset"
+    )
 }
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -137,6 +142,12 @@ mod tests {
     fn only_dxgi_access_loss_reopens_the_duplication_session() {
         assert!(should_reopen_after_capture_error(
             "desktop_capture_access_lost"
+        ));
+        assert!(should_reopen_after_capture_error(
+            "desktop_capture_device_removed"
+        ));
+        assert!(should_reopen_after_capture_error(
+            "desktop_capture_device_reset"
         ));
         assert!(!should_reopen_after_capture_error(
             "desktop_capture_interrupted"
@@ -1184,6 +1195,12 @@ impl Desktop {
                     }
                     if error.code() == DXGI_ERROR_ACCESS_LOST {
                         return Err("desktop_capture_access_lost".into());
+                    }
+                    if error.code() == DXGI_ERROR_DEVICE_REMOVED {
+                        return Err("desktop_capture_device_removed".into());
+                    }
+                    if error.code() == DXGI_ERROR_DEVICE_RESET {
+                        return Err("desktop_capture_device_reset".into());
                     }
                     return Err("desktop_capture_interrupted".into());
                 }
