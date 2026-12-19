@@ -1111,6 +1111,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     }
     if(state==="ended"){
       cancelPendingPlaybackRetry();
+      setFrameReadySessionId(null);
+      releaseInputs();
       updateVideoStallRecovery("track-ended");
       return;
     }
