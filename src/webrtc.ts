@@ -1,7 +1,7 @@
 import { InputEventGate } from "./inputEvents.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
-import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRoute, connectionSample } from "./connectionQuality.ts";
+import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerRateLimitBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
@@ -734,7 +734,8 @@ export class HostPeer extends SessionPeer {
       try {
         if(this.pc.connectionState==="connected"){
           const stats=await this.pc.getStats();if(this.closed)return;
-          this.callbacks.onRelayStatus?.(connectionRoute(stats));
+          const route=connectionRouteDetails(stats);
+          this.callbacks.onRelayStatus?.(route.route);
           const network=connectionSample(stats);
           this.clearStaleOutgoingBandwidth();
           const measuredBandwidth=network.availableOutgoingBitrate;
@@ -745,7 +746,7 @@ export class HostPeer extends SessionPeer {
             this.bitrateCeiling.observe(undefined);
             this.clearStaleOutgoingBandwidth();
           }
-          const telemetry=this.statsSampler.sample(stats,"send",network);
+          const telemetry=this.statsSampler.sample(stats,"send",network,route);
           this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient});
           const targetSettings=this.videoTrack?.getSettings();
           const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);

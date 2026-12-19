@@ -71,8 +71,13 @@ export class VideoStatsSampler {
     this.encoderObservationChanges = 0;
   }
 
-  sample(stats: RTCStatsReport, direction: "send" | "receive", network: ConnectionSample = connectionSample(stats)): VideoTelemetry {
-    const result: VideoTelemetry = { direction, ...connectionRouteDetails(stats) };
+  sample(
+    stats: RTCStatsReport,
+    direction: "send" | "receive",
+    network: ConnectionSample = connectionSample(stats),
+    route: ReturnType<typeof connectionRouteDetails> = connectionRouteDetails(stats),
+  ): VideoTelemetry {
+    const result: VideoTelemetry = { direction, ...route };
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
     const next = this.next;
