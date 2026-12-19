@@ -338,19 +338,10 @@ verify_existing_volume_role_upgrade() {
 	fi
 	records_before="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c "SELECT (SELECT count(*) FROM users) || ':' || (SELECT count(*) FROM devices)")"
 
-	# Convert the initialized disposable database to the ownership state used by
-	# pre-role-split volumes while preserving the migration records and API data.
+	# Convert every object owned by the split roles to the bootstrap-owned state
+	# used by pre-role-split volumes before removing those roles.
 	compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-ALTER SCHEMA public OWNER TO ra_bootstrap;
-DO $legacy$
-DECLARE
-	app_table RECORD;
-BEGIN
-	FOR app_table IN SELECT schemaname, tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-		EXECUTE format('ALTER TABLE %I.%I OWNER TO ra_bootstrap', app_table.schemaname, app_table.tablename);
-	END LOOP;
-END
-$legacy$;
+REASSIGN OWNED BY ra_app, ra_migrator TO ra_bootstrap;
 DROP INDEX IF EXISTS public.idx_refresh_tokens_active_device;
 ALTER TABLE public.refresh_tokens DROP COLUMN IF EXISTS device_id;
 ALTER TABLE public.users DROP COLUMN IF EXISTS access_token_version;
