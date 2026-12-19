@@ -30,7 +30,7 @@ import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
 import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
-import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, cancelPendingVideoPlaybackRetry, canDismissVideoStallRecovery, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, watchRemoteVideoTrackLifecycle, type VideoStallFailureKind, type VideoStallRecoveryWatcher, type RemoteVideoTrackLifecycleWatcher } from "./videoStallRecovery.ts";
+import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, cancelPendingVideoPlaybackRetry, canDismissVideoStallRecovery, canRecoverFromPresentedVideoFrame, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, watchRemoteVideoTrackLifecycle, type VideoStallFailureKind, type VideoStallRecoveryWatcher, type RemoteVideoTrackLifecycleWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
 import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
@@ -1095,6 +1095,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   function markVideoRecoverySucceeded(sessionId:string){
     if(sessionRef.current?.id!==sessionId)return;
     const previousRecovery=videoStallRecoveryRef.current;
+    if(!canRecoverFromPresentedVideoFrame(previousRecovery))return;
     const outcome=videoStallFrameOutcome(previousRecovery);
     if(outcome!=="recovered"||previousRecovery==="recovered")return;
     window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);

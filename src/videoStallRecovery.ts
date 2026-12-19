@@ -93,6 +93,10 @@ export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStall
   return state === "frozen" || state === "track-ended" || state === "track-resuming" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
 }
 
+export function canRecoverFromPresentedVideoFrame(state: VideoStallFailureKind): boolean {
+  return state !== "track-ended";
+}
+
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
   if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";
   if (state === "track-ended") return "远程视频轨道已结束；请断开后返回设备列表并手动重新连接。";

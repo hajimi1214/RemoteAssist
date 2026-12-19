@@ -4,6 +4,7 @@ import {
   VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS,
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
+  canRecoverFromPresentedVideoFrame,
   cancelPendingVideoPlaybackRetry,
   canDismissVideoStallRecovery,
   restartVideoPlayback,
@@ -24,6 +25,12 @@ test("a recovered video notice stays dismissible while failure notices keep reco
   assert.equal(canDismissVideoStallRecovery("frozen"), false);
   assert.equal(canDismissVideoStallRecovery("track-ended"), false);
   assert.equal(canDismissVideoStallRecovery(null), false);
+});
+
+test("a late presented frame cannot reopen recovery after the remote track ended", () => {
+  assert.equal(canRecoverFromPresentedVideoFrame("track-ended"), false);
+  assert.equal(canRecoverFromPresentedVideoFrame("frozen"), true);
+  assert.equal(canRecoverFromPresentedVideoFrame("playback-failed"), true);
 });
 
 test("cancelling a pending playback retry clears its timeout and pending state", () => {
