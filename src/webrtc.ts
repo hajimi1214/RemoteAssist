@@ -817,9 +817,9 @@ export class ControllerPeer extends SessionPeer {
     return this.sendQualityMode(mode);
   }
 
-  observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms">): void {
+  observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||this.desiredQuality!=="auto"||!this.qualitySupported)return;
-    const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationIntervalP95Ms:summary.intervalP95Ms});
+    const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
     if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true))
       this.appliedAutomaticReceiveQuality=automaticMode;
   }
