@@ -3,6 +3,7 @@ import { parseCaptureFrame } from "./captureFrame";
 import type { CaptureBaseline } from "./captureFrame";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
+import { captureFragmentShaderSource, captureUploadPlan } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
@@ -20,12 +21,16 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   });
   if (!gl) throw new Error("GPU canvas unavailable");
   const gpuTimer = createAsyncGpuTimer(gl);
+  const bgraExtension = gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null;
+  const uploadPlan = captureUploadPlan(gl.RGBA, bgraExtension);
   // Partial draws require the previous canvas pixels to survive presentation.
   const partialDraws = gl.getContextAttributes()?.preserveDrawingBuffer === true;
   const shaders: WebGLShader[] = [];
   const shader = (type: number, source: string) => {
     const value = gl.createShader(type); if (!value) throw new Error("GPU shader unavailable");
-    shaders.push(value); gl.shaderSource(value, source); gl.compileShader(value);
+    shaders.push(value);
+    const shaderSource = type === gl.FRAGMENT_SHADER ? captureFragmentShaderSource(source, uploadPlan) : source;
+    gl.shaderSource(value, shaderSource); gl.compileShader(value);
     if (!gl.getShaderParameter(value, gl.COMPILE_STATUS)) throw new Error("GPU shader unavailable");
     return value;
   };
@@ -104,7 +109,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (resized) {
         width = nextWidth; height = nextHeight; canvas.width = width; canvas.height = height; gl.viewport(0,0,width,height);
         // Reallocate only on a real display-size change, not on every frame.
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, uploadPlan.format, gl.UNSIGNED_BYTE, null);
         // A display-size change is rare; checking allocation errors here avoids a
         // synchronous GPU query after every ordinary upload and draw.
         if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture allocation failed");
@@ -116,7 +121,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       let gpuQueryEnded = false;
       try {
         gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
-        for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, rect.pixels);
+        for (const rect of frame.rects) gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
         cursor = nextCursor;
         if (baseline) { baseline.width = width; baseline.height = height; baseline.sequence = frame.sequence; }
         else baseline = { width, height, sequence: frame.sequence };
