@@ -1049,6 +1049,9 @@ export class ControllerPeer extends SessionPeer {
     }
   }
   override close(){
+    this.remoteVideoStream=undefined;
+    this.remoteVideoTrack=undefined;
+    this.remoteStreamlessTrack=undefined;
     this.pointerRateLimitBackoff.reset();
     this.pointer.close();
     this.relativePointer.close();
