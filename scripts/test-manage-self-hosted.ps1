@@ -578,7 +578,7 @@ try {
     Assert-ManageFixture ($null -eq $declined.Failure -and ($declined.Calls.script -join ",") -ceq "start-self-hosted") "A non-matching confirmation did not cancel the role upgrade."
     Assert-ManageFixture ($declined.RemainingResponses -eq 0) "Confirmation cancellation did not return cleanly to the menu."
     $failedUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $archive, "ROLE-UPGRADE", "D", "", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $failureMessage -FailSecondScriptName "upgrade-postgres-roles"
-    Assert-ManageFixture ($null -eq $failedUpgrade.Failure) "A failed role upgrade did not offer read-only diagnosis and return to the menu."
+    Assert-ManageFixture ($null -eq $failedUpgrade.Failure) "A failed role upgrade did not offer read-only diagnosis and return to the menu. Failure=$([string]$failedUpgrade.Failure); Calls=$($failedUpgrade.Calls.script -join ','); Prompts=$($failedUpgrade.Prompts -join ' | '); Output=$([string]::Join(' | ', [string[]]@($failedUpgrade.Output | ForEach-Object { [string]$_ })))"
     Assert-ManageFixture (($failedUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not proceed only to explicitly requested read-only diagnosis."
     Assert-ManageFixture ($failedUpgrade.RemainingResponses -eq 0) "Failed-upgrade diagnosis left an unhandled prompt."
     $failedUpgradeText = [string]::Join("`n", [string[]]@($failedUpgrade.Output | ForEach-Object { [string]$_ }))
@@ -715,8 +715,8 @@ try {
   Assert-ManageFixture ($null -eq $failedBackupRecovery.Failure) "Failed backup creation did not return to read-only diagnosis."
   Assert-ManageFixture (($failedBackupRecovery.Calls.script -join ",") -ceq "start-self-hosted,backup-postgres,status-self-hosted,logs-self-hosted") "Failed backup creation did not stop before upgrade and run only requested diagnosis."
   Assert-ManageFixture ($failedBackupRecovery.RemainingResponses -eq 0) "Failed backup recovery left an unhandled prompt."
-  $failedRoleUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $roleUpgradeArchive, "ROLE-UPGRADE", "D", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage -FailSecondScriptName "upgrade-postgres-roles"
-  Assert-ManageFixture ($null -eq $failedRoleUpgrade.Failure) "A failed role upgrade did not allow read-only diagnosis and return to the menu."
+  $failedRoleUpgrade = Invoke-ManageFixture -Responses @("3", "", "U", $roleUpgradeArchive, "ROLE-UPGRADE", "D", "", "", "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage $roleUpgradeFailureMessage -FailSecondScriptName "upgrade-postgres-roles"
+  Assert-ManageFixture ($null -eq $failedRoleUpgrade.Failure) "A failed role upgrade did not allow read-only diagnosis and return to the menu. Failure=$([string]$failedRoleUpgrade.Failure); Calls=$($failedRoleUpgrade.Calls.script -join ','); Prompts=$($failedRoleUpgrade.Prompts -join ' | '); Remaining=$($failedRoleUpgrade.RemainingResponses); Output=$([string]::Join(' | ', [string[]]@($failedRoleUpgrade.Output | ForEach-Object { [string]$_ })))"
   Assert-ManageFixture (($failedRoleUpgrade.Calls.script -join ",") -ceq "start-self-hosted,upgrade-postgres-roles,status-self-hosted,logs-self-hosted") "A failed role upgrade did not stop at the explicit read-only diagnosis path."
   $failedRoleUpgradeText = [string]::Join("`n", [string[]]@($failedRoleUpgrade.Output | ForEach-Object { [string]$_ }))
   Assert-ManageFixture ($failedRoleUpgradeText.Contains("backup/upgrade step did not report success") -and $failedRoleUpgradeText.Contains("Diagnosis collection: COMPLETE")) "A failed role upgrade did not show actionable status/log recovery feedback."
