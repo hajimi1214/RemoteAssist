@@ -72,7 +72,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   };
   try {
     const vertex = shader(gl.VERTEX_SHADER, "attribute vec2 p; varying vec2 uv; void main(){uv=vec2((p.x+1.)*.5,(1.-p.y)*.5);gl_Position=vec4(p,0.,1.);}");
-    const fragment = shader(gl.FRAGMENT_SHADER, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 uv; uniform sampler2D frame; uniform vec2 cursor; uniform vec2 dimensions; uniform bool cursorVisible; void main(){vec4 c=texture2D(frame,uv);if(!cursorVisible){gl_FragColor=vec4(c.b,c.g,c.r,1.);return;}vec2 d=(uv-cursor)*dimensions;bool arrow=d.x>=0.&&d.y>=0.&&d.x<12.&&d.y<20.&&d.x<d.y*.65;gl_FragColor=arrow?vec4(vec3(d.x<1.5||d.y-d.x/0.65<2.?0.:1.),1.):vec4(c.b,c.g,c.r,1.);}");
+    const fragment = shader(gl.FRAGMENT_SHADER, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 uv; uniform sampler2D frame; uniform vec2 cursor; uniform vec2 dimensions; uniform bool cursorVisible; void main(){vec4 c=texture2D(frame,uv);if(cursorVisible){vec2 d=(uv-cursor)*dimensions;bool arrow=d.x>=0.&&d.y>=0.&&d.x<12.&&d.y<20.&&d.x<d.y*.65;gl_FragColor=arrow?vec4(vec3(d.x<1.5||d.y-d.x/0.65<2.?0.:1.),1.):vec4(c.b,c.g,c.r,1.);}else{gl_FragColor=vec4(c.b,c.g,c.r,1.);}}");
     program = gl.createProgram(); if (!program) throw new Error("GPU program unavailable");
     gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("GPU program unavailable"); gl.useProgram(program);
