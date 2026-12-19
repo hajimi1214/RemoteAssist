@@ -202,6 +202,30 @@ mod tests {
     }
 
     #[test]
+    fn absolute_cursor_coordinates_are_localized_to_the_primary_output() {
+        assert_eq!(
+            local_cursor_position((-1800, 100), (-1920, 0), (1920, 1080)),
+            (120, 100)
+        );
+        assert_eq!(
+            local_cursor_position((220, 840), (100, 40), (1920, 1080)),
+            (120, 800)
+        );
+        assert_eq!(
+            local_cursor_position((99, 40), (100, 40), (1920, 1080)),
+            (-1, -1)
+        );
+        assert_eq!(
+            local_cursor_position((2020, 40), (100, 40), (1920, 1080)),
+            (-1, -1)
+        );
+        assert_eq!(
+            local_cursor_position((i32::MIN, 0), (i32::MAX, 0), (1920, 1080)),
+            (-1, -1)
+        );
+    }
+
+    #[test]
     fn percentile_ms_uses_nearest_rank_and_rejects_invalid_inputs() {
         let samples: Vec<f64> = (1..=100).map(f64::from).collect();
         assert_eq!(percentile_ms(&samples, 0.50), Some(50.0));
@@ -917,6 +941,7 @@ struct Desktop {
     staging: Option<ID3D11Texture2D>,
     alternate_staging: Option<ID3D11Texture2D>,
     dimensions: (u32, u32),
+    desktop_origin: (i32, i32),
     staging_format: Option<DXGI_FORMAT>,
     alternate_staging_format: Option<DXGI_FORMAT>,
     sequence: u32,
@@ -958,6 +983,24 @@ fn staging_needs_rebuild(
 
 fn cursor_packet_needed(previous: Option<(i32, i32)>, current: (i32, i32)) -> bool {
     previous != Some(current)
+}
+
+fn local_cursor_position(
+    screen_position: (i32, i32),
+    desktop_origin: (i32, i32),
+    dimensions: (u32, u32),
+) -> (i32, i32) {
+    let Some(x) = screen_position.0.checked_sub(desktop_origin.0) else {
+        return (-1, -1);
+    };
+    let Some(y) = screen_position.1.checked_sub(desktop_origin.1) else {
+        return (-1, -1);
+    };
+    if x < 0 || y < 0 || x as u32 >= dimensions.0 || y as u32 >= dimensions.1 {
+        (-1, -1)
+    } else {
+        (x, y)
+    }
 }
 const FULL_V1: u32 = 0x4000_0000;
 const DELTA_V1: u32 = 0x8000_0000;
@@ -1288,6 +1331,10 @@ impl Desktop {
                             staging: None,
                             alternate_staging: None,
                             dimensions: (0, 0),
+                            desktop_origin: (
+                                desc.DesktopCoordinates.left,
+                                desc.DesktopCoordinates.top,
+                            ),
                             staging_format: None,
                             alternate_staging_format: None,
                             sequence: 0,
@@ -1652,7 +1699,11 @@ impl Desktop {
         };
         let shown = unsafe { GetCursorInfo(&mut cursor).is_ok() } && cursor.flags == CURSOR_SHOWING;
         if shown {
-            (cursor.ptScreenPos.x, cursor.ptScreenPos.y)
+            local_cursor_position(
+                (cursor.ptScreenPos.x, cursor.ptScreenPos.y),
+                self.desktop_origin,
+                self.dimensions,
+            )
         } else {
             (-1, -1)
         }
