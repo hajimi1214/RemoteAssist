@@ -410,11 +410,12 @@ test("host caps automatic sharp quality after sustained non-power-efficient enco
     let timestamp = 1_000;
     let framesEncoded = 1;
     let bytesSent = 1_000;
+    let powerEfficientEncoder = true;
     Object.defineProperty(performance, "now", { configurable: true, value: () => now });
     const pc = new FakePeerConnection({ iceServers: [] });
     pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
     pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 20_000_000, currentRoundTripTime: .03 });
-    const outbound = { id: "outbound-video", type: "outbound-rtp", kind: "video", timestamp, bytesSent, framesEncoded, powerEfficientEncoder: false };
+    const outbound = { id: "outbound-video", type: "outbound-rtp", kind: "video", timestamp, bytesSent, framesEncoded, powerEfficientEncoder };
     pc.stats.set(outbound.id, outbound);
     let host: HostPeer | undefined;
     const sample = async () => {
@@ -422,17 +423,23 @@ test("host caps automatic sharp quality after sustained non-power-efficient enco
       timestamp += 1_500;
       framesEncoded += 30;
       bytesSent += 10_000;
-      Object.assign(outbound, { timestamp, bytesSent, framesEncoded });
+      Object.assign(outbound, { timestamp, bytesSent, framesEncoded, powerEfficientEncoder });
       fireTimeouts(1_500);
       await settle();
     };
     try {
       host = (await startedHost(pc, new FakeSocket())).host;
+      await settle();
       assert.equal(pc.appliedVideoBitrates.at(-1), 8_000_000, "the initial automatic profile is Balanced for a 1080p source");
       await sample();
       await sample();
       await sample();
-      assert.equal(pc.appliedVideoBitrates.at(-1), 8_000_000, "non-power-efficient reports cap the automatic profile instead of applying Sharp");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 16_000_000, "healthy high-bandwidth telemetry lets automatic quality reach Sharp");
+      powerEfficientEncoder = false;
+      await sample();
+      assert.equal(pc.appliedVideoBitrates.at(-1), 16_000_000, "one non-power-efficient report does not cap a transient observation");
+      await sample();
+      assert.equal(pc.appliedVideoBitrates.at(-1), 8_000_000, "sustained non-power-efficient reports cap the automatic profile at Balanced");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
