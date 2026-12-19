@@ -770,7 +770,7 @@ verify_backup_restore() {
 		exit 1
 	fi
 	restored_records="$(compose exec -T postgres psql -X -U ra_bootstrap -d "$recovery_database" -At -c "SELECT (SELECT count(*) FROM schema_migrations) || ':' || (SELECT count(*) FROM users WHERE username = '$username') || ':' || (SELECT count(*) FROM devices d JOIN users u ON u.id = d.user_id WHERE u.username = '$username' AND d.id = '$device_id' AND d.device_fingerprint = '$fingerprint')")"
-	if [[ "$restored_records" != '3:1:1' ]]; then
+	if [[ "$restored_records" != '5:1:1' ]]; then
 		printf 'FAIL restored database did not contain the expected migrations, account and device\n' >&2
 		exit 1
 	fi
