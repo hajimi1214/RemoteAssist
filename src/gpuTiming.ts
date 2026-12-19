@@ -75,9 +75,9 @@ export class AsyncGpuTimer {
   collect(): number[] {
     if (this.disabled || this.pendingQueries.length === 0) return [];
     try {
-      const availableQueries = new Set(this.pendingQueries.filter(query =>
-        this.extension.getQueryObjectEXT(query, this.extension.QUERY_RESULT_AVAILABLE_EXT) === true));
-      if (availableQueries.size === 0) return [];
+      const hasAvailableQuery = this.pendingQueries.some(query =>
+        this.extension.getQueryObjectEXT(query, this.extension.QUERY_RESULT_AVAILABLE_EXT) === true);
+      if (!hasAvailableQuery) return [];
       if (this.gl.getParameter(this.extension.GPU_DISJOINT_EXT) === true) {
         this.clearPending();
         return [];
@@ -85,7 +85,7 @@ export class AsyncGpuTimer {
       const remaining: GpuQuery[] = [];
       const measurements: number[] = [];
       for (const query of this.pendingQueries) {
-        if (!availableQueries.has(query)) {
+        if (this.extension.getQueryObjectEXT(query, this.extension.QUERY_RESULT_AVAILABLE_EXT) !== true) {
           remaining.push(query);
           continue;
         }
