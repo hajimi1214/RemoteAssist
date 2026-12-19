@@ -16,7 +16,7 @@ test("diagnostic export includes measured media, capture and presentation fields
       renderSubmitP50Ms: 1, renderSubmitP95Ms: 3, renderSubmitP99Ms: 4, renderSubmitMaxMs: 5,
       gpuImageTiming: { samples: 100, p50Ms: 0.8, p95Ms: 1.2, p99Ms: 1.8, maxMs: 2.4 },
       capture: { windowMs: 2000, requests: 120, pixelFrames: 110, fullFrames: 2, deltaFrames: 108,
-        cursorPackets: 5, emptyResponses: 5, failedRequests: 0, deltaRectangles: 120, frameResponseBytes: 20_971_520, fullFrameEquivalentBytes: 41_943_040, pixelFps: 55, fullFramePercent: 1.82 } },
+        cursorPackets: 5, emptyResponses: 5, failedRequests: 0, deltaRectangles: 120, frameResponseBytes: 20_971_520, fullFrameEquivalentBytes: 41_943_040, pixelFps: 55, fullFramePercent: 1.82, textureUploadPath: "bgra-direct" } },
     presentation: { samples: 99, presentedFrames: 100, fps: 59.9, intervalP50Ms: 16.7, intervalP95Ms: 18,
       intervalP99Ms: 20, intervalMaxMs: 22 }
   };

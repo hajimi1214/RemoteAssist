@@ -43,6 +43,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     cursorPackets: 0, emptyResponses: 0, failedRequests: 0, deltaRectangles: 0,
     frameResponseBytes: 0, fullFrameEquivalentBytes: 0
   };
+  runtimeStats.textureUploadPath = uploadPlan.swizzleChannels ? "rgba-swizzle" : "bgra-direct";
   const resetRuntimeStats = () => {
     runtimeStats.windowMs = 1;
     runtimeStats.requests = 0; runtimeStats.pixelFrames = 0;

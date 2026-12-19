@@ -17,6 +17,7 @@ export interface CaptureRuntimeSummary {
   fullFrameEquivalentBytes?: number;
   pixelFps?: number;
   fullFramePercent?: number;
+  textureUploadPath?: "bgra-direct" | "rgba-swizzle";
 }
 
 export interface CaptureTimingSummary {
@@ -204,11 +205,14 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
   const expectedFullFramePercent = pixelFrames ? Math.round(fullFrames * 10_000 / pixelFrames) / 100 : 0;
   if (pixelFps !== undefined && pixelFps !== expectedFps) return undefined;
   if (fullFramePercent !== undefined && fullFramePercent !== expectedFullFramePercent) return undefined;
+  const textureUploadPath = sample.textureUploadPath;
+  if (textureUploadPath !== undefined && textureUploadPath !== "bgra-direct" && textureUploadPath !== "rgba-swizzle") return undefined;
   return { windowMs: sample.windowMs, requests, pixelFrames, fullFrames, deltaFrames, cursorPackets,
     emptyResponses, failedRequests, deltaRectangles, ...(frameResponseBytes !== undefined ? { frameResponseBytes: frameResponseBytes as number } : {}),
     ...(fullFrameEquivalentBytes !== undefined ? { fullFrameEquivalentBytes: fullFrameEquivalentBytes as number } : {}),
     ...(pixelFps !== undefined ? { pixelFps } : {}),
-    ...(fullFramePercent !== undefined ? { fullFramePercent } : {}) };
+    ...(fullFramePercent !== undefined ? { fullFramePercent } : {}),
+    ...(textureUploadPath !== undefined ? { textureUploadPath } : {}) };
 }
 
 function percentile(values: number[], fraction: number): number {

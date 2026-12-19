@@ -69,6 +69,7 @@ export function createDiagnosticReport(
     report.push(`GPU 图像更新 P50/P95/P99/最大：${number(gpu?.p50Ms, "ms")} / ${number(gpu?.p95Ms, "ms")} / ${number(gpu?.p99Ms, "ms")} / ${number(gpu?.maxMs, "ms")}`);
     const capture = sample.captureTiming.capture;
     if (capture) {
+      if (capture.textureUploadPath) report.push("GPU 纹理上传路径：" + (capture.textureUploadPath === "bgra-direct" ? "BGRA 直接上传" : "RGBA 上传 + Shader 通道转换"));
       report.push(`主机采集窗口：${number(capture.windowMs, "ms")} · 请求 ${capture.requests} · 像素帧 ${capture.pixelFrames} · 全帧 ${capture.fullFrames} · 增量 ${capture.deltaFrames} · 区域 ${capture.deltaRectangles} · 光标包 ${capture.cursorPackets} · 空响应 ${capture.emptyResponses} · 失败 ${capture.failedRequests}`);
       if(capture.frameResponseBytes!=null){
         const mebibytes=capture.frameResponseBytes/(1024*1024);
