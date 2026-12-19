@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; presentationFps?: number; presentationIntervalP95Ms?: number};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -128,22 +128,31 @@ export class ReceiveQualityPolicy {
     const packetLossPercent = sample?.packetLossPercent;
     const decodeMs = sample?.decodeMs;
     const droppedFramePercent = sample?.droppedFramePercent;
+    const presentationFps = sample?.presentationFps;
+    const presentationIntervalP95Ms = sample?.presentationIntervalP95Ms;
     const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
     const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
     const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0;
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
+    const validPresentationFps = typeof presentationFps === "number" && Number.isFinite(presentationFps) && presentationFps >= 0;
+    const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0;
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
-      (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15);
+      (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
+      (validPresentationFps && presentationFps < 20) || (validPresentationInterval && presentationIntervalP95Ms >= 100);
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
-    const healthy = freezeCounterHealthy && (validLoss || validDecode || validDropped) &&
-      (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5);
-    if (!pressure && !healthy) {
+    const presentationHealthy = (presentationFps === undefined || (validPresentationFps && presentationFps >= 25)) &&
+      (presentationIntervalP95Ms === undefined || (validPresentationInterval && presentationIntervalP95Ms < 50));
+    const hasPresentationMetric = validPresentationFps || validPresentationInterval;
+    const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || hasPresentationMetric) &&
+      (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&
+      presentationHealthy;
+    if (!pressure && !healthyWithPresentation) {
       this.candidate = undefined;
       return;
     }
 
     const state = this.reduced ? "recover" : "degrade";
-    if (!(this.reduced ? healthy : pressure)) {
+    if (!(this.reduced ? healthyWithPresentation : pressure)) {
       this.candidate = undefined;
       return;
     }

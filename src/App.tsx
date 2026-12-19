@@ -1641,6 +1641,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       if (summary) {
         presentationRef.current = summary;
         presentationAtRef.current = now;
+        peerRef.current?.observePresentation(summary);
         setTelemetry(previous => previous ? { ...previous, presentation: summary } : previous);
         clearTimeout(presentationExpiry.current);
         presentationExpiry.current = setTimeout(() => {

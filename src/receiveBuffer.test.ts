@@ -86,6 +86,16 @@ test("automatic receiver quality lowers on sustained freezes and recovers only a
   assert.equal(policy.observe({freezeDelta:0,decodeMs:20,droppedFramePercent:0},20_000),"auto");
 });
 
+test("automatic receiver quality reacts to sustained WebView presentation pressure",()=>{
+  const policy=new ReceiveQualityPolicy();
+  const pressured={presentationFps:12,presentationIntervalP95Ms:120};
+  assert.equal(policy.observe(pressured,0),undefined);
+  assert.equal(policy.observe(pressured,2_000),"economy");
+  const healthy={presentationFps:30,presentationIntervalP95Ms:25};
+  for(const time of [4_000,6_000,8_000,10_000,12_000])assert.equal(policy.observe(healthy,time),undefined);
+  assert.equal(policy.observe(healthy,14_000),"auto");
+});
+
 test("invalid or missing receive quality stats never force a mode or complete recovery",()=>{
   const policy=new ReceiveQualityPolicy();
   assert.equal(policy.observe({freezeDelta:NaN,decodeMs:Infinity,droppedFramePercent:101},0),undefined);

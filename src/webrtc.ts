@@ -6,6 +6,7 @@ import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerRateLimitBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import type { VideoPresentationSummary } from "./videoPresentation.ts";
 import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./qualityMode.ts";
 import type { QualityMode } from "./qualityMode.ts";
 
@@ -800,6 +801,13 @@ export class ControllerPeer extends SessionPeer {
     this.appliedAutomaticReceiveQuality=mode==="auto"?"auto":undefined;
     if(!this.qualitySupported)return false;
     return this.sendQualityMode(mode);
+  }
+
+  observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms">): void {
+    if(this.closed||this.desiredQuality!=="auto"||!this.qualitySupported)return;
+    const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationIntervalP95Ms:summary.intervalP95Ms});
+    if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true))
+      this.appliedAutomaticReceiveQuality=automaticMode;
   }
 
   private sendQualityMode(mode:QualityMode,automatic=false):boolean {
