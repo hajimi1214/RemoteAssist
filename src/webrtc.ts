@@ -847,6 +847,9 @@ export class ControllerPeer extends SessionPeer {
   );
   private gameSupported=false;
   private videoReceiver?: RTCRtpReceiver;
+  private remoteVideoStream?: MediaStream;
+  private remoteVideoTrack?: MediaStreamTrack;
+  private remoteStreamlessTrack?: MediaStreamTrack;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -899,7 +902,22 @@ export class ControllerPeer extends SessionPeer {
         if(ev.track.kind==="video"){
           this.videoReceiver=ev.receiver;
           this.updateReceiveBuffer(this.confirmedGameVideo);
-          this.callbacks.onRemoteStream?.(ev.streams[0]??new MediaStream([ev.track]));
+          const stream=ev.streams[0];
+          if(stream){
+            const duplicate=this.remoteVideoStream===stream&&this.remoteVideoTrack===ev.track;
+            this.remoteVideoStream=stream;
+            this.remoteVideoTrack=ev.track;
+            this.remoteStreamlessTrack=undefined;
+            if(duplicate)return;
+            this.callbacks.onRemoteStream?.(stream);
+          }else{
+            if(this.remoteStreamlessTrack===ev.track)return;
+            this.remoteStreamlessTrack=ev.track;
+            const streamless=new MediaStream([ev.track]);
+            this.remoteVideoStream=streamless;
+            this.remoteVideoTrack=ev.track;
+            this.callbacks.onRemoteStream?.(streamless);
+          }
         }
       };
       this.pc.ondatachannel=(ev)=>{

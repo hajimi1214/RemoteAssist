@@ -151,6 +151,10 @@ async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => voi
   const oldClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
   const oldSender = Object.getOwnPropertyDescriptor(globalThis, "RTCRtpSender");
   const oldReceiver = Object.getOwnPropertyDescriptor(globalThis, "RTCRtpReceiver");
+  const oldMediaStream = Object.getOwnPropertyDescriptor(globalThis, "MediaStream");
+  class FakeMediaStream {
+    constructor(readonly tracks: MediaStreamTrack[]) {}
+  }
   const scheduled = new Map<number, { callback: () => void; delay: number }>();
   let timer = 0;
   const fireTimeouts = (elapsedMs: number) => {
@@ -174,6 +178,7 @@ async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => voi
     },
   });
   Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeSocket });
+  Object.defineProperty(globalThis, "MediaStream", { configurable: true, value: FakeMediaStream });
   try { await run(fireTimeouts); }
   finally {
     if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
@@ -188,6 +193,8 @@ async function withBrowserGlobals(run: (fireTimeouts: (elapsedMs: number) => voi
     else delete globals.RTCRtpSender;
     if (oldReceiver) Object.defineProperty(globalThis, "RTCRtpReceiver", oldReceiver);
     else delete globals.RTCRtpReceiver;
+    if (oldMediaStream) Object.defineProperty(globalThis, "MediaStream", oldMediaStream);
+    else delete globals.MediaStream;
   }
 }
 
@@ -1098,6 +1105,27 @@ test("controller receive-buffer policies stay peer-local and reset across transp
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
       else Reflect.deleteProperty(performance, "now");
     }
+  });
+});
+
+test("controller forwards each remote video stream once and ignores duplicate track events",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const streams: MediaStream[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onRemoteStream:stream=>streams.push(stream)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-stream-events"));
+      const first={id:"first-stream"} as unknown as MediaStream;
+      const second={id:"second-stream"} as unknown as MediaStream;
+      const firstTrack={kind:"video"} as unknown as MediaStreamTrack;
+      const secondTrack={kind:"video"} as unknown as MediaStreamTrack;
+      pc.ontrack?.({track:{kind:"audio"},receiver:{} as RTCRtpReceiver,streams:[first]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:firstTrack,receiver:{} as RTCRtpReceiver,streams:[first]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:firstTrack,receiver:{} as RTCRtpReceiver,streams:[first]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:secondTrack,receiver:{} as RTCRtpReceiver,streams:[first]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:secondTrack,receiver:{} as RTCRtpReceiver,streams:[second]} as unknown as RTCTrackEvent);
+      assert.deepEqual(streams,[first,first,second],"audio and exact duplicate events are ignored while a new track or stream remains observable");
+    }finally{controller.close();}
   });
 });
 
