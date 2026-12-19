@@ -754,8 +754,15 @@ export class HostPeer extends SessionPeer {
             this.clearStaleOutgoingBandwidth();
           }
           const telemetry=this.statsSampler.sample(stats,"send",network,route);
-          this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient});
           const targetSettings=this.videoTrack?.getSettings();
+          const preTarget=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
+          if(this.bitrateCeiling.current!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.bitrateCeiling.current);
+          const preProfileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
+          if(preProfileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.appliedMaxBitrate);
+          const targetRatio=telemetry.encoderTargetKbps!=null&&preTarget.maxBitrate>0
+            ? telemetry.encoderTargetKbps*1000/preTarget.maxBitrate
+            : undefined;
+          this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
           const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
           if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
           const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");

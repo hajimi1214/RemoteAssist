@@ -5,9 +5,12 @@ const CAP_MIN_SAMPLES = 2;
 const CAP_MIN_DURATION_MS = 1_500;
 const RECOVERY_MIN_SAMPLES = 6;
 const RECOVERY_MIN_DURATION_MS = 10_000;
+const TARGET_UNDERSHOOT_RATIO = 0.7;
+const TARGET_RECOVERY_RATIO = 0.85;
 
 export interface EncoderEfficiencySample {
   powerEfficient?: boolean;
+  targetRatio?: number;
 }
 
 type Candidate = "cap" | "recover";
@@ -24,9 +27,13 @@ export class EncoderEfficiencyPolicy {
       return this.cap;
     }
     const powerEfficient = sample?.powerEfficient;
+    const targetRatio = sample?.targetRatio;
+    const validTargetRatio = typeof targetRatio === "number" && Number.isFinite(targetRatio) && targetRatio >= 0;
+    const targetUndershoot = validTargetRatio && targetRatio < TARGET_UNDERSHOOT_RATIO;
+    const targetHealthy = validTargetRatio && targetRatio >= TARGET_RECOVERY_RATIO;
     const state: Candidate | undefined = this.cap === undefined
-      ? powerEfficient === false ? "cap" : undefined
-      : powerEfficient === true ? "recover" : undefined;
+      ? (powerEfficient === false || targetUndershoot) ? "cap" : undefined
+      : (powerEfficient === true && !targetUndershoot) || (powerEfficient === undefined && targetHealthy) ? "recover" : undefined;
     if (!state) {
       this.candidate = undefined;
       return this.cap;

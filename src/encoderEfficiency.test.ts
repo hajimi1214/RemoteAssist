@@ -43,3 +43,21 @@ test("reset removes a pending cap and does not retain stale recovery samples", (
   assert.equal(policy.qualityCap, undefined);
   assert.equal(policy.observe({ powerEfficient: true }, 12_000), undefined);
 });
+
+test("sustained browser target undershoot caps automatic quality and recovers conservatively", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  assert.equal(policy.observe({ targetRatio: 0.6 }, 0), undefined);
+  assert.equal(policy.observe({ targetRatio: 0.69 }, 1_500), "Balanced");
+  for (const time of [2_000, 4_000, 6_000, 8_000, 10_000]) {
+    assert.equal(policy.observe({ targetRatio: 0.9 }, time), "Balanced");
+  }
+  assert.equal(policy.observe({ targetRatio: 0.9 }, 12_000), undefined);
+});
+
+test("invalid browser target ratios never manufacture an encoder cap", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  for (const targetRatio of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    assert.equal(policy.observe({ targetRatio }, 0), undefined);
+  }
+  assert.equal(policy.qualityCap, undefined);
+});
