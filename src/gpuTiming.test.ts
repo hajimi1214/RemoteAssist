@@ -8,7 +8,7 @@ type TestQuery = { available: boolean; nanoseconds: number };
 function timerHarness() {
   const queries: TestQuery[] = [];
   const deleted: TestQuery[] = [];
-  const state = { disjoint: false, checks: 0 };
+  const state = { disjoint: false, checks: 0, availabilityChecks: 0 };
   const extension: DisjointTimerQueryExtension = {
     TIME_ELAPSED_EXT: 1,
     GPU_DISJOINT_EXT: 2,
@@ -21,9 +21,13 @@ function timerHarness() {
     },
     beginQueryEXT: () => undefined,
     endQueryEXT: () => undefined,
-    getQueryObjectEXT: (query, parameter) => parameter === extension.QUERY_RESULT_AVAILABLE_EXT
-      ? (query as TestQuery).available
-      : (query as TestQuery).nanoseconds,
+    getQueryObjectEXT: (query, parameter) => {
+      if (parameter === extension.QUERY_RESULT_AVAILABLE_EXT) {
+        state.availabilityChecks++;
+        return (query as TestQuery).available;
+      }
+      return (query as TestQuery).nanoseconds;
+    },
     deleteQueryEXT: query => { deleted.push(query as TestQuery); },
   };
   const gl = { getParameter: () => { state.checks++; return state.disjoint; } } as unknown as WebGLRenderingContext;
@@ -45,6 +49,19 @@ test("GPU timer samples intermittently and reads only completed queries", () => 
   assert.deepEqual(timer.collect(), [1.75]);
   assert.equal(harness.state.checks, 1);
   assert.deepEqual(harness.deleted, [query]);
+});
+
+test("GPU timer polls each pending query availability once per collection", () => {
+  const harness = timerHarness();
+  const timer = harness.timer(1, 2);
+  const first = timer.begin() as TestQuery;
+  timer.end(first);
+  assert.equal(timer.collect().length, 0);
+  assert.equal(harness.state.availabilityChecks, 1);
+  first.available = true;
+  first.nanoseconds = 500_000;
+  assert.deepEqual(timer.collect(), [0.5]);
+  assert.equal(harness.state.availabilityChecks, 2);
 });
 
 test("GPU timer bounds pending work and drops disjoint measurements", () => {
