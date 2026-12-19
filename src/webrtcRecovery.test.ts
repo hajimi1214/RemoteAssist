@@ -1343,6 +1343,15 @@ test("controller bounds queued pointer data and flushes the latest position afte
       input.onbufferedamountlow?.();
       assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 1);
       assert.deepEqual(input.sent.find(message => message.type === "mouse_move")?.payload, { x: 3, y: 1 });
+
+      pointer.readyState = "open";
+      pointer.bufferedAmount = 2_049;
+      nowMs = 50;
+      assert.equal(controller.sendInput(move(4)), true);
+      pointer.readyState = "closed";
+      pointer.onclose?.();
+      assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 2, "closing a congested pointer channel clears its pacing state and retries through the reliable channel");
+      assert.deepEqual(input.sent.filter(message => message.type === "mouse_move").at(-1)?.payload, { x: 4, y: 1 });
     } finally {
       controller.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);

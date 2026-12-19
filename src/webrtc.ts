@@ -1062,6 +1062,7 @@ export class ControllerPeer extends SessionPeer {
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     const source=channel.label==="pointer"?"pointer":"input";
     channel.onbufferedamountlow=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();}};
+    if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
