@@ -101,6 +101,10 @@ fn should_reopen_after_capture_error(error: &str) -> bool {
     )
 }
 
+fn continued_capture_sequence(previous: u32, reopened: u32) -> u32 {
+    previous.max(reopened)
+}
+
 fn frame_with_recovery(
     desktop: &mut Desktop,
     cancelled: &AtomicBool,
@@ -116,7 +120,9 @@ fn frame_with_recovery(
         if cancelled.load(Ordering::Acquire) {
             return Err("capture_cancelled".into());
         }
+        let previous_sequence = desktop.sequence;
         *desktop = reopen_desktop(cancelled)?;
+        desktop.sequence = continued_capture_sequence(previous_sequence, desktop.sequence);
         frame = desktop.frame(cancelled, timeout_ms);
     }
     frame
@@ -178,6 +184,13 @@ mod tests {
             "desktop_capture_interrupted"
         ));
         assert!(!should_reopen_after_capture_error("capture_cancelled"));
+    }
+
+    #[test]
+    fn reopened_desktop_preserves_the_monotonic_frame_sequence() {
+        assert_eq!(continued_capture_sequence(17, 0), 17);
+        assert_eq!(continued_capture_sequence(17, 21), 21);
+        assert_eq!(continued_capture_sequence(0, 0), 0);
     }
 
     #[test]
