@@ -1331,6 +1331,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             videoStreamSessionIdRef.current = joined.id;
             videoRef.current.srcObject = stream;
             setFrameReadySessionId(null);
+            clearTimeout(presentationExpiry.current);
+            presentationExpiry.current = undefined;
+            presentationRef.current = undefined;
+            presentationAtRef.current = 0;
             setTelemetry(previous => {
               if (!previous?.presentation) return previous;
               const { presentation: _stalePresentation, ...current } = previous;
