@@ -1190,6 +1190,50 @@ test("a replacement remote video track resets receive pressure and restores auto
   });
 });
 
+test("receive telemetry starts a fresh counter baseline after video track replacement",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const inbound={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,packetsReceived:0,packetsLost:0,jitter:0,freezeCount:0};
+    pc.stats.set(inbound.id,inbound);
+    const samples:Array<VideoTelemetry|null>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const sampleAt=async(time:number)=>{
+      nowMs=time;
+      inbound.timestamp=time;inbound.bytesReceived+=10_000;inbound.framesDecoded+=30;inbound.packetsReceived+=40;
+      fireTimeouts(2_000);
+      await settle();
+      return samples.filter((sample):sample is VideoTelemetry=>sample!==null).at(-1);
+    };
+    try{
+      await controller.handleSignal(offer("session","host-track-stats-baseline"));
+      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[{id:"first-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      await sampleAt(2_000);
+      const firstInterval=await sampleAt(4_000);
+      assert.equal(firstInterval?.fps,15,"the first track reports its own decoded-frame interval");
+      samples.length=0;
+      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[{id:"replacement-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      assert.deepEqual(samples,[null],"track replacement invalidates stale telemetry immediately");
+      const replacementBaseline=await sampleAt(6_000);
+      assert.equal(replacementBaseline?.fps,undefined,"the first sample of the replacement track only seeds its baseline");
+      assert.equal(replacementBaseline?.bitrateKbps,undefined);
+      assert.equal(replacementBaseline?.freezeDelta,undefined);
+      const replacementInterval=await sampleAt(8_000);
+      assert.equal(replacementInterval?.fps,15,"subsequent rates are computed within the replacement track only");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);
+      else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller raises receive buffer after a fresh WebRTC freeze-counter delta",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

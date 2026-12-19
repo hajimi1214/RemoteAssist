@@ -919,20 +919,30 @@ export class ControllerPeer extends SessionPeer {
           this.updateReceiveBuffer(this.confirmedGameVideo);
           const stream=ev.streams[0];
           if(stream){
-            const duplicate=this.remoteVideoStream===stream&&this.remoteVideoTrack===ev.track;
+            const trackChanged=this.remoteVideoTrack!==ev.track;
+            const duplicate=this.remoteVideoStream===stream&&!trackChanged;
             this.remoteVideoStream=stream;
             this.remoteVideoTrack=ev.track;
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
-            this.resetReceiveMediaPolicies();
+            if(trackChanged){
+              this.statsSampler.reset();
+              this.resetReceiveMediaPolicies();
+              this.callbacks.onTelemetry?.(null);
+            }
             this.callbacks.onRemoteStream?.(stream);
           }else{
             if(this.remoteStreamlessTrack===ev.track)return;
+            const trackChanged=this.remoteVideoTrack!==ev.track;
             this.remoteStreamlessTrack=ev.track;
             const streamless=new MediaStream([ev.track]);
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
-            this.resetReceiveMediaPolicies();
+            if(trackChanged){
+              this.statsSampler.reset();
+              this.resetReceiveMediaPolicies();
+              this.callbacks.onTelemetry?.(null);
+            }
             this.callbacks.onRemoteStream?.(streamless);
           }
         }
