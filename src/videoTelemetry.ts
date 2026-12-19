@@ -1,5 +1,5 @@
 import { connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
-import type { IceCandidateType } from "./connectionQuality.ts";
+import type { ConnectionSample, IceCandidateType } from "./connectionQuality.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import type { VideoPresentationSummary } from "./videoPresentation.ts";
 
@@ -71,9 +71,8 @@ export class VideoStatsSampler {
     this.encoderObservationChanges = 0;
   }
 
-  sample(stats: RTCStatsReport, direction: "send" | "receive"): VideoTelemetry {
+  sample(stats: RTCStatsReport, direction: "send" | "receive", network: ConnectionSample = connectionSample(stats)): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...connectionRouteDetails(stats) };
-    const network = connectionSample(stats);
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
     const next = this.next;

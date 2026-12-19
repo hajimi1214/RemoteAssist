@@ -13,6 +13,11 @@ test("computes interval bitrate fps and loss instead of cumulative percentages",
   assert.equal(measured.bitrateKbps,2000); assert.equal(measured.fps,25); assert.equal(measured.packetLossPercent,5);
   assert.equal(measured.jitterMs,12);assert.equal(measured.codec,"VP8");assert.equal(measured.width,1920);
 });
+test("accepts a previously computed network sample",()=>{
+  const sampler=new VideoStatsSampler();
+  const measured=sampler.sample(report(1000,100000,30,100,0),"receive",{rttMs:37});
+  assert.equal(measured.rttMs,37);
+});
 test("counter reset or source replacement does not produce negative bitrate/fps",()=>{
   const sampler=new VideoStatsSampler();sampler.sample(report(1000,90000,30,100,10),"receive");
   assert.equal(sampler.sample(report(2000,200,1,2,0),"receive").bitrateKbps,undefined);

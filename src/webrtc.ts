@@ -745,7 +745,7 @@ export class HostPeer extends SessionPeer {
             this.bitrateCeiling.observe(undefined);
             this.clearStaleOutgoingBandwidth();
           }
-          const telemetry=this.statsSampler.sample(stats,"send");
+          const telemetry=this.statsSampler.sample(stats,"send",network);
           this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient});
           const targetSettings=this.videoTrack?.getSettings();
           const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
