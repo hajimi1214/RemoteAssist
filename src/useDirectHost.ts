@@ -250,7 +250,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         const { startNativeStream } = await captureModulePromise;
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         let peer: HostPeer | undefined;
-        session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，请重新连接。"), (summary: CaptureTimingSummary) => {
+        session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，当前远程访问已停止且输入授权已撤销。请确认被控电脑桌面已解锁，再从设备列表手动重新连接；不会自动连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
           captureTiming = summary;
           peer?.setCaptureTiming(summary);

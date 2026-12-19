@@ -42,7 +42,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
   let cleanupPending: Promise<void> | undefined;
   let cleanupSucceeded = 0;
   let cleanupFailed = 0;
-  let status = { active: true, name: "Controller", error: "设备信令已断开，已停止远程访问。" };
+  let status = { active: true, name: "Controller", error: "屏幕采集已中断，当前远程访问已停止且输入授权已撤销。请确认被控电脑桌面已解锁，再从设备列表手动重新连接；不会自动连接。" };
   const cleanup = () => stopDirectHostSession(value, {
     markStopping: () => events.push("mark-stopping"),
     clearNativeCapture: () => {
@@ -79,7 +79,7 @@ test("direct host cleanup clears immediately, waits for startup, then clears aga
   assert.equal(clearCount, 2);
   assert.equal(cleanupSucceeded, 1);
   assert.equal(cleanupFailed, 0);
-  assert.deepEqual(status, { active: false, name: "", error: "设备信令已断开，已停止远程访问。" });
+  assert.deepEqual(status, { active: false, name: "", error: "屏幕采集已中断，当前远程访问已停止且输入授权已撤销。请确认被控电脑桌面已解锁，再从设备列表手动重新连接；不会自动连接。" });
   assert.ok(events.indexOf("late-capture.stop") < events.indexOf("clear-2"));
 });
 
