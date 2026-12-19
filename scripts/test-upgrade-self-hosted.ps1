@@ -349,7 +349,7 @@ func main() {
   $success = Invoke-UpgradeFixture
   Assert-UpgradeFixture ($null -eq $success.Failure) "A successful mocked upgrade failed: $($success.Failure.Exception.Message)"
   $actualPhases = Get-UpgradeFixturePhases $success.Events
-  $expectedPhases = @("verify", "backup", "preflight", "build", "stop", "migrate", "start")
+  $expectedPhases = @("verify", "engine", "backup", "preflight", "build", "stop", "migrate", "start")
   Assert-UpgradeFixture (($actualPhases -join ",") -ceq ($expectedPhases -join ",")) "Upgrade phases ran out of order. Expected '$($expectedPhases -join ',')'; got '$($actualPhases -join ',')'."
   Assert-UpgradeSessionWarning $success.Events $true "Successful upgrade"
   Assert-UpgradeFixture (@($success.Events | Where-Object phase -CEQ "health").Count -eq 0) "Upgrade unexpectedly probed an HTTPS endpoint when -HealthCheckUrl was omitted."
@@ -421,7 +421,7 @@ func main() {
   $healthSuccess = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl
   Assert-UpgradeFixture ($null -eq $healthSuccess.Failure) "Upgrade with a successful HTTPS health endpoint failed: $($healthSuccess.Failure.Exception.Message)"
   $healthSuccessPhases = Get-UpgradeFixturePhases $healthSuccess.Events
-  Assert-UpgradeFixture (($healthSuccessPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "The external endpoint was not checked exactly after the final Compose startup phase."
+  Assert-UpgradeFixture (($healthSuccessPhases -join ",") -ceq "verify,engine,backup,preflight,build,stop,migrate,start,health") "The external endpoint was not checked exactly after the final Compose startup phase."
   $healthEvent = @($healthSuccess.Events | Where-Object phase -CEQ "health")
   Assert-UpgradeFixture ($healthEvent.Count -eq 1 -and $healthEvent[0].method -ceq "GET" -and $healthEvent[0].url -ceq $healthUrl) "Upgrade did not make exactly one anonymous HTTPS health GET."
   Assert-UpgradeFixture ($healthEvent[0].allowAutoRedirect -ceq "False" -and $healthEvent[0].useDefaultCredentials -ceq "False" -and $healthEvent[0].credentialsNull -ceq "True" -and $healthEvent[0].authorizationPresent -ceq "False") "The endpoint check followed redirects or sent credentials."
@@ -435,7 +435,7 @@ func main() {
     $failedHealth = Invoke-UpgradeFixture -HealthCheckUrl $healthUrl -HealthFailure $failureCase.Failure -HealthStatus $failureCase.Status
     Assert-UpgradeFixture ($null -ne $failedHealth.Failure) "Upgrade accepted endpoint $($failureCase.Name)."
     $failedHealthPhases = Get-UpgradeFixturePhases $failedHealth.Events
-    Assert-UpgradeFixture (($failedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "Endpoint $($failureCase.Name) did not fail after startup or issued follow-up operations."
+    Assert-UpgradeFixture (($failedHealthPhases -join ",") -ceq "verify,engine,backup,preflight,build,stop,migrate,start,health") "Endpoint $($failureCase.Name) did not fail after startup or issued follow-up operations."
     Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "Endpoint $($failureCase.Name) failure did not retain the verified backup."
     $failedHealthText = [string]::Join("`n", [string[]]$failedHealth.Output) + [string]$failedHealth.Failure.Exception.Message
     Assert-UpgradeFixture ($failedHealthText -match "External HTTPS /healthz verification failed" -and $failedHealthText -match "does not automatically stop or roll back services") "Endpoint $($failureCase.Name) lacked partial-start/no-rollback guidance."
@@ -455,7 +455,7 @@ func main() {
   Assert-UpgradeFixture ($null -ne $blockedHealth.Failure) "Upgrade accepted an HTTPS worker that never returned."
   Assert-UpgradeFixture ($blockedHealthClock.Elapsed.TotalSeconds -lt 10) "A blocked HTTPS worker exceeded the eight-second hard endpoint deadline plus cleanup margin (elapsed=$([math]::Round($blockedHealthClock.Elapsed.TotalSeconds, 2))s)."
   $blockedHealthPhases = Get-UpgradeFixturePhases $blockedHealth.Events
-  Assert-UpgradeFixture (($blockedHealthPhases -join ",") -ceq "verify,backup,preflight,build,stop,migrate,start,health") "A blocked HTTPS worker did not remain the final upgrade action."
+  Assert-UpgradeFixture (($blockedHealthPhases -join ",") -ceq "verify,engine,backup,preflight,build,stop,migrate,start,health") "A blocked HTTPS worker did not remain the final upgrade action."
   Assert-UpgradeFixture ((Test-Path -LiteralPath $fixtureBackupFile -PathType Leaf) -and (Get-Item -LiteralPath $fixtureBackupFile).Length -ge 5) "A blocked HTTPS probe did not retain the verified backup."
   $blockedHealthText = [string]::Join("`n", [string[]]$blockedHealth.Output) + [string]$blockedHealth.Failure.Exception.Message
   Assert-UpgradeFixture ($blockedHealthText -match "External HTTPS /healthz verification failed" -and $blockedHealthText -match "does not automatically stop or roll back services") "A blocked HTTPS probe lacked safe no-rollback guidance."
@@ -474,7 +474,7 @@ func main() {
     $preflightFailure = Invoke-UpgradeFixture -PreflightResult $case.Result
     Assert-UpgradeFixture ($null -ne $preflightFailure.Failure) "The wrapper accepted the '$($case.Name)' role preflight result."
     $preflightPhases = Get-UpgradeFixturePhases $preflightFailure.Events
-    Assert-UpgradeFixture (($preflightPhases -join ",") -ceq "verify,backup,preflight") "The '$($case.Name)' result reached build, stop, migration, or startup."
+    Assert-UpgradeFixture (($preflightPhases -join ",") -ceq "verify,engine,backup,preflight") "The '$($case.Name)' result reached build, stop, migration, or startup."
     Assert-UpgradeSessionWarning $preflightFailure.Events $false "The '$($case.Name)' role-preflight failure"
     $failureText = [string]::Join("`n", [string[]]$preflightFailure.Output) + [string]$preflightFailure.Failure.Exception.Message
     Assert-UpgradeFixture ($failureText -match $case.Hint) "The '$($case.Name)' diagnostic omitted its expected recovery classification."
@@ -485,7 +485,7 @@ func main() {
   }
   $exceptionalPreflight = Invoke-UpgradeFixture -FailPhase "preflight"
   Assert-UpgradeFixture ($null -ne $exceptionalPreflight.Failure) "The wrapper accepted a role-preflight command failure."
-  Assert-UpgradeFixture ((Get-UpgradeFixturePhases $exceptionalPreflight.Events) -join "," -ceq "verify,backup,preflight") "A failed role-preflight command reached a later upgrade phase."
+  Assert-UpgradeFixture ((Get-UpgradeFixturePhases $exceptionalPreflight.Events) -join "," -ceq "verify,engine,backup,preflight") "A failed role-preflight command reached a later upgrade phase."
   Assert-UpgradeSessionWarning $exceptionalPreflight.Events $false "Exceptional role-preflight failure"
   $exceptionText = [string]::Join("`n", [string[]]$exceptionalPreflight.Output) + [string]$exceptionalPreflight.Failure.Exception.Message
   Assert-UpgradeFixture ($exceptionText -match "preflight|role.*check|inspection") "The role-preflight command failure omitted recovery guidance."
@@ -494,11 +494,11 @@ func main() {
 
   $failureExpectations = @(
     @{ Phase = "verify"; Through = "verify"; Hint = "No backup or service changes were attempted" },
-    @{ Phase = "backup"; Through = "verify,backup"; Hint = "Signaling was not stopped" },
-    @{ Phase = "build"; Through = "verify,backup,preflight,build"; Hint = "The deployment was not stopped" },
-    @{ Phase = "stop"; Through = "verify,backup,preflight,build,stop"; Hint = "Do not run migrations yet" },
-    @{ Phase = "migrate"; Through = "verify,backup,preflight,build,stop,migrate"; Hint = "No automatic rollback was attempted" },
-    @{ Phase = "start"; Through = "verify,backup,preflight,build,stop,migrate,start"; Hint = "does not automatically stop or roll back services" }
+    @{ Phase = "backup"; Through = "verify,engine,backup"; Hint = "Signaling was not stopped" },
+    @{ Phase = "build"; Through = "verify,engine,backup,preflight,build"; Hint = "The deployment was not stopped" },
+    @{ Phase = "stop"; Through = "verify,engine,backup,preflight,build,stop"; Hint = "Do not run migrations yet" },
+    @{ Phase = "migrate"; Through = "verify,engine,backup,preflight,build,stop,migrate"; Hint = "No automatic rollback was attempted" },
+    @{ Phase = "start"; Through = "verify,engine,backup,preflight,build,stop,migrate,start"; Hint = "does not automatically stop or roll back services" }
   )
   foreach ($case in $failureExpectations) {
     if (Test-Path -LiteralPath $fixtureBackupFile) { Remove-Item -LiteralPath $fixtureBackupFile -Force }
