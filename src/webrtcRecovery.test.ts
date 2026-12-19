@@ -694,7 +694,7 @@ test("host wires fresh native GPU timing into sender frame-rate adaptation",asyn
     const pc=new FakePeerConnection({iceServers:[]});
     let host:HostPeer|undefined;
     const sample=async(p95Ms:number)=>{
-      host!.setCaptureTiming({samples:10,gpuImageTiming:{samples:10,p50Ms:p95Ms/2,p95Ms}});
+      host!.setCaptureTiming({samples:20,gpuImageTiming:{samples:20,p50Ms:p95Ms/2,p95Ms}});
       now+=1_500;fireTimeouts(1_500);await settle();
     };
     try{

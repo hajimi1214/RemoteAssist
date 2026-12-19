@@ -4,10 +4,22 @@ import { CAPTURE_TIMING_WINDOW, CaptureTimingWindow, parseCaptureTiming } from "
 
 test("capture timings report bounded p50, p95, p99 and maximum only after enough changed frames",()=>{
   const timing=new CaptureTimingWindow();
-  for(let value=0;value<9;value++)timing.add(value,value*2);
+  for(let value=0;value<19;value++)timing.add(value,value*2);
   assert.equal(timing.snapshot(),undefined);
-  timing.add(9,18);
-  assert.deepEqual(timing.snapshot(),{samples:10,replyP50Ms:4,replyP95Ms:9,renderSubmitP50Ms:8,renderSubmitP95Ms:18});
+  timing.add(19,38);
+  assert.deepEqual(timing.snapshot(),{samples:20,replyP50Ms:9,replyP95Ms:18,replyMaxMs:19,renderSubmitP50Ms:18,renderSubmitP95Ms:36,renderSubmitMaxMs:38});
+});
+
+test("capture P95 waits until one exceptional frame no longer defines the tail",()=>{
+  const timing=new CaptureTimingWindow();
+  for(let value=0;value<18;value++)timing.add(value,value);
+  timing.add(556,556);
+  assert.equal(timing.snapshot(),undefined);
+  timing.add(18,18);
+  const summary=timing.snapshot();
+  assert.equal(summary?.replyP95Ms,18);
+  assert.equal(summary?.renderSubmitP95Ms,18);
+  assert.equal(summary?.replyMaxMs,556);
 });
 
 test("capture timing history stays bounded and ignores invalid measurements",()=>{
@@ -35,8 +47,8 @@ test("capture timing exposes maximum latency before the P99 sample threshold",()
 
 test("capture timing windows reset so idle windows cannot reuse stale frame timings",()=>{
   const timing=new CaptureTimingWindow();
-  for(let value=0;value<10;value++)timing.add(value,value);
-  assert.equal(timing.snapshot()?.samples,10);
+  for(let value=0;value<20;value++)timing.add(value,value);
+  assert.equal(timing.snapshot()?.samples,20);
   timing.reset();
   assert.equal(timing.snapshot(),undefined);
 });
@@ -77,12 +89,14 @@ test("capture runtime telemetry validates request classes, response bytes and fa
 
 test("GPU image timings stay bounded and require enough samples for tail percentiles",()=>{
   const window=new CaptureTimingWindow();
-  for(let sample=1;sample<=10;sample++)window.addGpuImageTime(sample);
+  for(let sample=1;sample<20;sample++)window.addGpuImageTime(sample);
+  assert.equal(window.snapshot(),undefined);
+  window.addGpuImageTime(19);
   let summary=window.snapshot();
   assert.equal(summary?.samples,0);
-  assert.deepEqual(summary?.gpuImageTiming,{samples:10,p50Ms:5,p95Ms:10});
+  assert.deepEqual(summary?.gpuImageTiming,{samples:20,p50Ms:10,p95Ms:19});
   assert.deepEqual(parseCaptureTiming(summary),summary);
-  for(let sample=11;sample<=100;sample++)window.addGpuImageTime(sample);
+  for(let sample=21;sample<=100;sample++)window.addGpuImageTime(sample);
   window.addGpuImageTime(Number.NaN);
   window.addGpuImageTime(-1);
   summary=window.snapshot();
