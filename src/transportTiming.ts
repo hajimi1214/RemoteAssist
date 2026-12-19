@@ -121,6 +121,19 @@ export class LatestPointer<T> {
     this.lastSent = now;
   }
 
+  flushWith(send: (value: T) => boolean | void): boolean {
+    if (this.scheduled != null) this.cancel(this.scheduled);
+    this.scheduled = undefined;
+    if (this.closed) return false;
+    const value = this.value;
+    if (value === undefined) return true;
+    this.value = undefined;
+    const now = this.now();
+    if (now - this.queuedAt >= this.maxAgeMs || send(value) === false) return false;
+    this.lastSent = now;
+    return true;
+  }
+
   private scheduleRetry(ms: number): void {
     this.scheduled = this.schedule(() => { this.scheduled = undefined; this.flush(); }, ms);
   }

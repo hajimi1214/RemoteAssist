@@ -530,9 +530,6 @@ export class HostPeer extends SessionPeer {
         if(!this.transportReady)return;
         const msg=parseMessage(ev.data);if(!msg)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
-        // Relative motion uses the unordered pointer channel; only reliable
-        // mouse button edges are handled on this channel.
-        if(msg.type==="mouse_relative")return;
         void gate.accept(msg).then(()=>{
           this.trackRemoteSessionToken(msg);
           if(this.closed)return;
@@ -1002,7 +999,9 @@ export class ControllerPeer extends SessionPeer {
     if(event.type==="mouse_move"){this.relativePointer.discard();this.pointer.push(event);return true;}
     // A key/wheel/quality message is independent of camera displacement. Clearing
     // on every key edge discarded pending motion while moving and aiming together.
-    if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.relativePointer.discard();
+    if((event.type==="mouse_down"||event.type==="mouse_up")&&event.payload?.relative===true){
+      this.relativePointer.flushWith(motion=>this.sendReliable({...motion,sequence:++this.inputSequence}));
+    }else if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.relativePointer.discard();
     if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.pointer.discard();
     return this.deliverInput(event);
   }

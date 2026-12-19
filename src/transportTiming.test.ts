@@ -39,6 +39,28 @@ test("pointer burst sends first and final positions, not stale queued movement",
   assert.deepEqual(sent,[1,3]);
 });
 
+test("a button barrier can flush pending coalesced motion through an ordered transport", () => {
+  let now = 0;
+  let callback: (() => void) | undefined;
+  const pointerSent: number[] = [];
+  const orderedSent: number[] = [];
+  const queue = new LatestPointer<number>(value => { pointerSent.push(value); }, 20, () => now,
+    fn => { callback = fn; return 1 as unknown as ReturnType<typeof setTimeout>; },
+    () => { callback = undefined; });
+
+  queue.push(1);
+  now = 1;
+  queue.push(2);
+  assert.deepEqual(pointerSent, [1]);
+  assert.equal(queue.flushWith(value => { orderedSent.push(value); return true; }), true);
+  assert.deepEqual(orderedSent, [2]);
+  assert.equal(callback, undefined);
+  now = 30;
+  queue.flush();
+  assert.deepEqual(pointerSent, [1]);
+  queue.close();
+});
+
 test("pointer pacing can deliver a fresh position within a 60Hz frame without exceeding the input gate",()=>{
   assert.ok(POINTER_INTERVAL_MS<1000/60);assert.ok(1000/POINTER_INTERVAL_MS<=100);
   let now=0;const sent:number[]=[];

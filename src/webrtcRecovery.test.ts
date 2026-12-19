@@ -212,7 +212,7 @@ function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["han
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
@@ -220,6 +220,7 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
     onCaptureFrameRate,
   }, {
     inputSessionToken: token,
+    gameInput,
     loadIceServers: async () => [],
     createPeerConnection: configuration => { Object.assign(pc.configuration, configuration); return pc as unknown as RTCPeerConnection; },
   });
@@ -1153,6 +1154,55 @@ test("controller slows pointer pacing after remote input limiting and restores w
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
     }
+  });
+});
+
+test("game button edges send the pending relative delta over the ordered input channel first",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-game-pointer-order"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
+      await settle();
+      const move=(dx:number)=>({type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx,dy:1}});
+      assert.equal(controller.sendInput(move(1)),true);
+      nowMs=1;
+      assert.equal(controller.sendInput(move(2)),true);
+      assert.equal(pointer.sent.length,1);
+      nowMs=2;
+      assert.equal(controller.sendInput({type:"mouse_down",sessionToken:"controller-token",ts:Date.now(),payload:{button:0,relative:true}}),true);
+
+      const orderedPointerEvents=input.sent.filter(message=>message.type==="mouse_relative"||message.type==="mouse_down");
+      assert.deepEqual(orderedPointerEvents.map(message=>message.type),["mouse_relative","mouse_down"]);
+      assert.equal((orderedPointerEvents[0].payload as Record<string,number>).dx,2);
+      assert.ok(Number(orderedPointerEvents[0].sequence)<Number(orderedPointerEvents[1].sequence));
+      fireTimeouts(100);
+      assert.equal(pointer.sent.length,1,"the queued delta is not replayed on the unordered channel after the click");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("host accepts the ordered relative-motion barrier before a game click",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host,delivered,input,token}=await startedHost(pc,new FakeSocket(),[],undefined,undefined,true);
+    try{
+      input.onmessage?.({data:JSON.stringify({type:"mouse_relative",sessionToken:token,ts:Date.now(),sequence:1,payload:{dx:2,dy:-1}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"mouse_down",sessionToken:token,ts:Date.now(),sequence:2,payload:{button:0,relative:true}})} as MessageEvent);
+      await settle();
+      assert.deepEqual(delivered,["send_input_event","send_input_event"]);
+    }finally{host.close();}
   });
 });
 
