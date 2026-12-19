@@ -306,6 +306,21 @@ test("explicit game mode drives native capture to 90 fps and economy pressure ca
   });
 });
 
+test("browser sender rejection keeps native capture at its 60 fps default",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    pc.rejectVideoParameters=true;
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps),true);
+    try{
+      assert.equal(pc.appliedVideoFramerates.length,0,"the fake browser rejects the requested game sender parameters");
+      assert.ok(captureFrameRates.length>0);
+      assert.equal(captureFrameRates.at(-1),60,"native capture returns to the baseline until a sender profile is accepted");
+      assert.equal(captureFrameRates.includes(90),false,"an unsupported sender target must not keep native capture at 90 fps");
+    }finally{started.host.close();}
+  });
+});
+
 test("host still caps native capture frame rate when the browser rejects sender parameters", async () => {
   await withBrowserGlobals(async () => {
     const pc = new FakePeerConnection({ iceServers: [] });

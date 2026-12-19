@@ -3,6 +3,7 @@ import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
+import { DEFAULT_CAPTURE_FPS } from "./framePacing.ts";
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerPacingBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
@@ -747,9 +748,8 @@ export class HostPeer extends SessionPeer {
     try{
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
-      this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       const parameters=this.videoSender.getParameters();
-      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
+      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onCaptureFrameRate?.(DEFAULT_CAPTURE_FPS);this.callbacks.onQuality?.("Browser managed");return false;}
       if(key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate)return true;
       if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
         encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
@@ -757,8 +757,9 @@ export class HostPeer extends SessionPeer {
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
       await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
+      this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.callbacks.onQuality?.(quality);return true;
-    }catch{this.appliedProfile="";if(!this.closed)this.callbacks.onQuality?.("Browser managed");return false;}
+    }catch{this.appliedProfile="";if(!this.closed){this.callbacks.onCaptureFrameRate?.(DEFAULT_CAPTURE_FPS);this.callbacks.onQuality?.("Browser managed");}return false;}
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
