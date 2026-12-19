@@ -2,6 +2,8 @@ export interface BgraTextureFormatExtension {
   BGRA_EXT?: number;
 }
 
+export const BGRA_TEXTURE_FORMAT = 0x80e1;
+
 export interface CaptureUploadPlan {
   format: number;
   swizzleChannels: boolean;
@@ -9,7 +11,7 @@ export interface CaptureUploadPlan {
 
 export function captureUploadPlan(rgbaFormat: number, bgraExtension: BgraTextureFormatExtension | null): CaptureUploadPlan {
   const bgraFormat = bgraExtension?.BGRA_EXT;
-  if (typeof bgraFormat === "number" && Number.isInteger(bgraFormat) && bgraFormat > 0) {
+  if (bgraFormat === BGRA_TEXTURE_FORMAT) {
     return { format: bgraFormat, swizzleChannels: false };
   }
   return { format: rgbaFormat, swizzleChannels: true };

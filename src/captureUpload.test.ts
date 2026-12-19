@@ -18,6 +18,10 @@ test("falls back to RGBA upload and shader swizzling when BGRA is unavailable", 
     format: 0x1908,
     swizzleChannels: true,
   });
+  assert.deepEqual(captureUploadPlan(0x1908, { BGRA_EXT: 0x1234 }), {
+    format: 0x1908,
+    swizzleChannels: true,
+  });
 });
 
 test("removes shader channel reversal only for BGRA upload", () => {
