@@ -3,7 +3,7 @@ import { parseCaptureFrame } from "./captureFrame";
 import type { CaptureBaseline } from "./captureFrame";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
-import { captureFragmentShaderSource, captureUploadPlan } from "./captureUpload";
+import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
@@ -21,8 +21,8 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   });
   if (!gl) throw new Error("GPU canvas unavailable");
   const gpuTimer = createAsyncGpuTimer(gl);
-  const bgraExtension = gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null;
-  const uploadPlan = captureUploadPlan(gl.RGBA, bgraExtension);
+  const uploadPlan = captureUploadPlanFromExtension(gl.RGBA, () =>
+    gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null);
   // Partial draws require the previous canvas pixels to survive presentation.
   const partialDraws = gl.getContextAttributes()?.preserveDrawingBuffer === true;
   const shaders: WebGLShader[] = [];

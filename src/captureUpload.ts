@@ -17,6 +17,17 @@ export function captureUploadPlan(rgbaFormat: number, bgraExtension: BgraTexture
   return { format: rgbaFormat, swizzleChannels: true };
 }
 
+export function captureUploadPlanFromExtension(
+  rgbaFormat: number,
+  readExtension: () => BgraTextureFormatExtension | null,
+): CaptureUploadPlan {
+  try {
+    return captureUploadPlan(rgbaFormat, readExtension());
+  } catch {
+    return captureUploadPlan(rgbaFormat, null);
+  }
+}
+
 export function captureFragmentShaderSource(source: string, plan: CaptureUploadPlan): string {
   return plan.swizzleChannels ? source : source.replaceAll("vec4(c.b,c.g,c.r,1.)", "vec4(c.rgb,1.)");
 }

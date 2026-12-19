@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureFragmentShaderSource, captureUploadPlan } from "./captureUpload.ts";
+import { captureFragmentShaderSource, captureUploadPlan, captureUploadPlanFromExtension } from "./captureUpload.ts";
 
 test("uses the BGRA texture format without shader swizzling when the extension is valid", () => {
   assert.deepEqual(captureUploadPlan(0x1908, { BGRA_EXT: 0x80e1 }), {
@@ -32,4 +32,13 @@ test("removes shader channel reversal only for BGRA upload", () => {
 
   assert.equal(captureFragmentShaderSource(source, bgraPlan), "vec4(c.rgb,1.);vec4(c.rgb,1.)");
   assert.equal(captureFragmentShaderSource(source, rgbaPlan), source);
+});
+
+test("a throwing WebGL extension query falls back to RGBA without aborting capture setup", () => {
+  assert.deepEqual(captureUploadPlanFromExtension(0x1908, () => {
+    throw new Error("synthetic extension query failure");
+  }), {
+    format: 0x1908,
+    swizzleChannels: true,
+  });
 });
