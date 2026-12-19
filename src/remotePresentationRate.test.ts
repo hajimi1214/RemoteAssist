@@ -27,3 +27,12 @@ test("future timestamps and reset state cannot keep a stale capture cap", () => 
   policy.reset();
   assert.equal(policy.limit(90, 2_001), 90);
 });
+
+test("an increased sender profile probes afresh instead of remaining trapped by a low prior cadence", () => {
+  const policy = new RemotePresentationRatePolicy();
+  assert.equal(policy.limit(30, 0), 30);
+  policy.observe(30, 100);
+  assert.equal(policy.limit(60, 200), 60);
+  policy.observe(30, 300);
+  assert.equal(policy.limit(60, 400), 32);
+});
