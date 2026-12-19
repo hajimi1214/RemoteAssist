@@ -467,9 +467,10 @@ verify_persistent_api_data() {
 
 verify_backup_restore() {
 	local username password fingerprint device_id recovery_database backup_path replacement_path migration_password signaling_password wrapper_root postgres_password jwt_secret refresh_secret turn_secret
-	local database_exists source_migrations restored_migrations restored_records dump_header login_payload login_response access_token devices_response
+	local database_exists source_migrations source_migration_count restored_migrations restored_records dump_header login_payload login_response access_token devices_response
 	require_project_ownership
 	source_migrations="$(compose exec -T postgres psql -X -U ra_bootstrap -d ra_acceptance -At -c 'SELECT version FROM schema_migrations ORDER BY version')"
+	source_migration_count="$(awk 'END { print NR }' <<<"$source_migrations")"
 
 	username="$(sed -n 's/^ACCEPTANCE_USERNAME=//p' "$environment_file")"
 	password="$(sed -n 's/^ACCEPTANCE_PASSWORD=//p' "$environment_file")"
@@ -595,7 +596,7 @@ verify_backup_restore() {
 		container_files="$(docker exec "$drift_postgres_id" find /tmp -maxdepth 1 -type f \
 			\( -name 'remoteassist-backup-*.dump' -o -name 'remoteassist-restore-*.dump' \) -print 2>/dev/null | LC_ALL=C sort)" || return 1
 		checksum="$(sha256sum -- "$backup_path")" || return 1
-		[[ -n "$target" && "$source" == 3:1:1:* ]] || return 1
+		[[ -n "$target" && "$source" == "${source_migration_count}:1:1:"* ]] || return 1
 		printf '%s\n' "$target" "$source" "$container_files" "$checksum"
 	}
 	assert_drift_backup_paths_absent() {
