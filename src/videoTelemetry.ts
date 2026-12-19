@@ -44,6 +44,8 @@ export interface VideoTelemetry {
   targetBitrateKbps?: number;
   /** Browser encoder's current target estimate, when exposed by getStats. */
   encoderTargetKbps?: number;
+  /** Browser encoder target as a percentage of the active configured ceiling. */
+  encoderTargetRatioPercent?: number;
   qualityMode?: "auto" | "sharp" | "smooth" | "economy" | "game";
 }
 

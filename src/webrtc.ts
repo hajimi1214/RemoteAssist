@@ -769,6 +769,10 @@ export class HostPeer extends SessionPeer {
           if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
           telemetry.qualityMode=this.qualityMode;
           telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
+          if(telemetry.encoderTargetKbps!=null&&target.maxBitrate>0){
+            const ratioPercent=telemetry.encoderTargetKbps*1000/target.maxBitrate*100;
+            if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
+          }
           this.callbacks.onTelemetry?.(telemetry);
           const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
           this.policy.observe({

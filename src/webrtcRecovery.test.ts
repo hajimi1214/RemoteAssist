@@ -346,6 +346,34 @@ test("host lowers sender bitrate immediately but requires three good BWE samples
   });
 });
 
+test("host telemetry reports browser encoder target relative to the active bandwidth ceiling", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 400_000 });
+    pc.stats.set("outbound", { id: "outbound", type: "outbound-rtp", kind: "video", timestamp: 1_000, bytesSent: 10_000, targetBitrate: 200_000 });
+    const telemetry: VideoTelemetry[] = [];
+    let host: HostPeer | undefined;
+    try {
+      host = (await startedHost(pc, new FakeSocket(), [], value => telemetry.push(value))).host;
+      fireTimeouts(1_500);
+      await settle();
+      assert.equal(telemetry.at(-1)?.targetBitrateKbps, 320);
+      assert.equal(telemetry.at(-1)?.encoderTargetKbps, 200);
+      assert.equal(telemetry.at(-1)?.encoderTargetRatioPercent, 62.5);
+    } finally {
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
 test("host lowers frame rate when encoding misses its target budget without a limitation reason", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });

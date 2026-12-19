@@ -43,6 +43,7 @@ export function createDiagnosticReport(
     `当前编码/解码帧率：${number(sample.fps, "fps")}`,
     `当前码率：${number(sample.bitrateKbps, "kbps")}`,
     `浏览器编码器目标估计：${number(sample.encoderTargetKbps, "kbps", 0)}`,
+    `浏览器编码器目标 / 活动上限：${number(sample.encoderTargetRatioPercent, "%")}`,
     `RTT：${number(sample.rttMs, "ms")}`,
     `连接发起至首帧呈现：${number(sample.connectToFirstPresentedFrameMs, "ms", 0)}`,
     `丢包：${number(sample.packetLossPercent, "%")}`,
