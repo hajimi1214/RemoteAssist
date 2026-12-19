@@ -48,11 +48,13 @@ class FakePeerConnection {
   rejectRestartOffer = false;
   deferredRestartOffer?: { promise: Promise<Description>; resolve: (value: Description) => void };
   deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
+  rejectVideoParameters = false;
   private deliveredChannels = false;
   private restartOffers = 0;
   private readonly sender = {
     getParameters: () => ({ encodings: [{}] }),
     setParameters: async (parameters: RTCRtpSendParameters) => {
+      if (this.rejectVideoParameters) throw new Error("synthetic sender parameter rejection");
       const bitrate = parameters.encodings?.[0]?.maxBitrate;
       const framerate = parameters.encodings?.[0]?.maxFramerate;
       if (bitrate != null) this.appliedVideoBitrates.push(bitrate);
@@ -246,6 +248,19 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
     assert.deepEqual(pc.channelOptions.map(options => options.priority), ["high", "high"]);
     assert.equal(pc.configuration.iceCandidatePoolSize, 1);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
+    host.close();
+  });
+});
+
+test("host still caps native capture frame rate when the browser rejects sender parameters", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.rejectVideoParameters = true;
+    const captureFrameRates: number[] = [];
+    const { host } = await startedHost(pc, new FakeSocket(), [], undefined, fps => captureFrameRates.push(fps));
+
+    assert.ok(captureFrameRates.includes(60), "the capture source receives the selected profile's frame-rate ceiling");
+    assert.equal(pc.appliedVideoFramerates.length, 0, "the browser sender profile remains unapplied");
     host.close();
   });
 });

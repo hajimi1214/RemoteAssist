@@ -732,10 +732,11 @@ export class HostPeer extends SessionPeer {
     const bandwidthCeiling=this.bitrateCeiling.current;
     const key=[quality,this.preference,this.qualityMode,settings.width,settings.height].join(":");
     try{
-      const parameters=this.videoSender.getParameters();
-      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
+      this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
+      const parameters=this.videoSender.getParameters();
+      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onQuality?.("Browser managed");return false;}
       if(key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate)return true;
       if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
         encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
@@ -743,7 +744,6 @@ export class HostPeer extends SessionPeer {
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
       await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
-      this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed)this.callbacks.onQuality?.("Browser managed");return false;}
   }
