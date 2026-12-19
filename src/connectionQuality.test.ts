@@ -128,6 +128,10 @@ test("adapts to sustained encoder time even when the browser omits its CPU limit
 });
 
 test("encoder pressure follows the active frame budget rather than a fixed millisecond threshold",()=>{
+  const ninetyFps=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(ninetyFps.observe({encodeMs:9,targetFramerate:90}),"Sharp");
+  assert.equal(ninetyFps.observe({encodeMs:9,targetFramerate:90}),"Constrained","90 fps pressure is detected against its tighter per-frame encode budget");
+
   const sixtyFps=new AdaptiveVideoPolicy("Sharp");
   assert.equal(sixtyFps.observe({encodeMs:14,targetFramerate:60}),"Sharp");
   assert.equal(sixtyFps.observe({encodeMs:14,targetFramerate:60}),"Constrained");
