@@ -12,8 +12,10 @@ use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorInfo, CURSORINFO, CURSOR_SHOWING, MONITORINFOF_PRIMARY,
+};
 
 pub struct Capture {
     requests: SyncSender<FrameRequest>,
@@ -223,6 +225,14 @@ mod tests {
             local_cursor_position((i32::MIN, 0), (i32::MAX, 0), (1920, 1080)),
             (-1, -1)
         );
+    }
+
+    #[test]
+    fn display_selection_requires_the_system_primary_monitor_flag() {
+        assert!(is_primary_monitor(MONITORINFOF_PRIMARY));
+        assert!(is_primary_monitor(MONITORINFOF_PRIMARY | 0x10));
+        assert!(!is_primary_monitor(0));
+        assert!(!is_primary_monitor(0x10));
     }
 
     #[test]
@@ -1002,6 +1012,10 @@ fn local_cursor_position(
         (x, y)
     }
 }
+
+fn is_primary_monitor(flags: u32) -> bool {
+    flags & MONITORINFOF_PRIMARY != 0
+}
 const FULL_V1: u32 = 0x4000_0000;
 const DELTA_V1: u32 = 0x8000_0000;
 const MAX_CHANGE_RECTS: usize = 256;
@@ -1274,14 +1288,19 @@ fn write_bgra8_rows(
 impl Desktop {
     fn open() -> Result<Self, String> {
         unsafe {
-            let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
             let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|_| "dxgi_unavailable")?;
             let mut index = 0;
             while let Ok(adapter) = factory.EnumAdapters1(index) {
                 let mut out = 0;
                 while let Ok(output) = adapter.EnumOutputs(out) {
                     let desc = output.GetDesc().map_err(|_| "display_unavailable")?;
-                    if desc.Monitor == primary && desc.AttachedToDesktop.as_bool() {
+                    let mut monitor_info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    let is_primary = GetMonitorInfoW(desc.Monitor, &mut monitor_info).as_bool()
+                        && is_primary_monitor(monitor_info.dwFlags);
+                    if is_primary && desc.AttachedToDesktop.as_bool() {
                         let mut device = None;
                         let mut context = None;
                         D3D11CreateDevice(
