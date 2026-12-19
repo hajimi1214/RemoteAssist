@@ -1,6 +1,7 @@
 export const CAPTURE_TIMING_WINDOW = 300;
 const MIN_CAPTURE_TIMING_SAMPLES = 10;
-const MIN_TAIL_TIMING_SAMPLES = 100;
+const MIN_MAX_TIMING_SAMPLES = 20;
+const MIN_P99_TIMING_SAMPLES = 100;
 
 export interface CaptureRuntimeSummary {
   windowMs: number;
@@ -71,9 +72,11 @@ export class CaptureTimingWindow {
     return {
       samples: this.values.length,
       ...(hasCaptureSamples ? { replyP50Ms: percentile(reply, .5), replyP95Ms: percentile(reply, .95) } : {}),
-      ...(reply.length >= MIN_TAIL_TIMING_SAMPLES ? { replyP99Ms: percentile(reply, .99), replyMaxMs: Math.max(...reply) } : {}),
+      ...(reply.length >= MIN_P99_TIMING_SAMPLES ? { replyP99Ms: percentile(reply, .99) } : {}),
+      ...(reply.length >= MIN_MAX_TIMING_SAMPLES ? { replyMaxMs: Math.max(...reply) } : {}),
       ...(hasCaptureSamples ? { renderSubmitP50Ms: percentile(renderSubmit, .5), renderSubmitP95Ms: percentile(renderSubmit, .95) } : {}),
-      ...(renderSubmit.length >= MIN_TAIL_TIMING_SAMPLES ? { renderSubmitP99Ms: percentile(renderSubmit, .99), renderSubmitMaxMs: Math.max(...renderSubmit) } : {}),
+      ...(renderSubmit.length >= MIN_P99_TIMING_SAMPLES ? { renderSubmitP99Ms: percentile(renderSubmit, .99) } : {}),
+      ...(renderSubmit.length >= MIN_MAX_TIMING_SAMPLES ? { renderSubmitMaxMs: Math.max(...renderSubmit) } : {}),
       ...(hasGpuSamples ? { gpuImageTiming: summarizeGpuImageTimes(gpuImage) } : {}),
     };
   }
@@ -92,10 +95,14 @@ export function parseCaptureTiming(value: unknown): CaptureTimingSummary | undef
   if (hasBase && (replyP50Ms > replyP95Ms || renderSubmitP50Ms > renderSubmitP95Ms)) return undefined;
   const tailFields = [sample.replyP99Ms, sample.replyMaxMs, sample.renderSubmitP99Ms, sample.renderSubmitMaxMs];
   const hasTail = tailFields.some(field => field !== undefined);
-  if (hasTail && ((sample.samples as number) < MIN_TAIL_TIMING_SAMPLES
-      || !tailFields.every(field => typeof field === "number" && Number.isFinite(field) && field >= 0 && field <= 10_000))) return undefined;
+  const hasP99 = sample.replyP99Ms !== undefined || sample.renderSubmitP99Ms !== undefined;
+  const validTailFields = tailFields.every(field => field === undefined ||
+    (typeof field === "number" && Number.isFinite(field) && field >= 0 && field <= 10_000));
+  if (hasTail && ((sample.samples as number) < (hasP99 ? MIN_P99_TIMING_SAMPLES : MIN_MAX_TIMING_SAMPLES) || !validTailFields)) return undefined;
   const [replyP99Ms, replyMaxMs, renderSubmitP99Ms, renderSubmitMaxMs] = hasTail ? tailFields as number[] : [];
-  if (hasTail && (replyP95Ms > replyP99Ms || replyP99Ms > replyMaxMs || renderSubmitP95Ms > renderSubmitP99Ms || renderSubmitP99Ms > renderSubmitMaxMs)) return undefined;
+  if (hasTail && ((replyP99Ms !== undefined && (replyP95Ms > replyP99Ms || (replyMaxMs !== undefined && replyP99Ms > replyMaxMs))) ||
+      (renderSubmitP99Ms !== undefined && (renderSubmitP95Ms > renderSubmitP99Ms || (renderSubmitMaxMs !== undefined && renderSubmitP99Ms > renderSubmitMaxMs))) ||
+      (replyMaxMs !== undefined && replyMaxMs < replyP95Ms) || (renderSubmitMaxMs !== undefined && renderSubmitMaxMs < renderSubmitP95Ms))) return undefined;
   const capture = parseCaptureRuntimeSummary(sample.capture);
   if (sample.capture !== undefined && !capture) return undefined;
   const gpuImageTiming = parseGpuImageTiming(sample.gpuImageTiming);
@@ -104,7 +111,10 @@ export function parseCaptureTiming(value: unknown): CaptureTimingSummary | undef
   return {
     samples: sample.samples as number,
     ...(hasBase ? { replyP50Ms, replyP95Ms, renderSubmitP50Ms, renderSubmitP95Ms } : {}),
-    ...(hasTail ? { replyP99Ms, replyMaxMs, renderSubmitP99Ms, renderSubmitMaxMs } : {}),
+    ...(replyP99Ms !== undefined ? { replyP99Ms } : {}),
+    ...(replyMaxMs !== undefined ? { replyMaxMs } : {}),
+    ...(renderSubmitP99Ms !== undefined ? { renderSubmitP99Ms } : {}),
+    ...(renderSubmitMaxMs !== undefined ? { renderSubmitMaxMs } : {}),
     ...(gpuImageTiming ? { gpuImageTiming } : {}),
     ...(capture ? { capture } : {})
   };
@@ -121,7 +131,7 @@ function parseGpuImageTiming(value: unknown): GpuImageTimingSummary | undefined 
   if (p50Ms > p95Ms) return undefined;
   const tail = [sample.p99Ms, sample.maxMs];
   const hasTail = tail.some(field => field !== undefined);
-  if (hasTail && ((sample.samples as number) < MIN_TAIL_TIMING_SAMPLES
+  if (hasTail && ((sample.samples as number) < MIN_P99_TIMING_SAMPLES
     || !tail.every(field => typeof field === "number" && Number.isFinite(field) && field >= 0 && field <= 1_000))) return undefined;
   const [p99Ms, maxMs] = hasTail ? tail as number[] : [];
   if (hasTail && (p95Ms > p99Ms || p99Ms > maxMs)) return undefined;
@@ -138,7 +148,7 @@ function summarizeGpuImageTimes(values: number[]): GpuImageTimingSummary {
     samples: values.length,
     p50Ms: percentile(values, .5),
     p95Ms: percentile(values, .95),
-    ...(values.length >= MIN_TAIL_TIMING_SAMPLES ? {
+    ...(values.length >= MIN_P99_TIMING_SAMPLES ? {
       p99Ms: percentile(values, .99),
       maxMs: Math.max(...values),
     } : {}),

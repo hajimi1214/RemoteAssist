@@ -22,6 +22,17 @@ test("capture timing history stays bounded and ignores invalid measurements",()=
   assert.equal(result?.replyMaxMs,300);
 });
 
+test("capture timing exposes maximum latency before the P99 sample threshold",()=>{
+  const timing=new CaptureTimingWindow();
+  for(let value=0;value<20;value++)timing.add(value,value*2);
+  const summary=timing.snapshot();
+  assert.equal(summary?.replyP99Ms,undefined);
+  assert.equal(summary?.replyMaxMs,19);
+  assert.equal(summary?.renderSubmitP99Ms,undefined);
+  assert.equal(summary?.renderSubmitMaxMs,38);
+  assert.deepEqual(parseCaptureTiming(summary),summary);
+});
+
 test("capture timing windows reset so idle windows cannot reuse stale frame timings",()=>{
   const timing=new CaptureTimingWindow();
   for(let value=0;value<10;value++)timing.add(value,value);
