@@ -70,6 +70,24 @@ function parseMessage(data: unknown): Record<string, unknown> | undefined {
   } catch { /* Invalid peer input is ignored. */ }
 }
 
+interface SenderEncodingSummary {
+  targetBitrateKbps?: number;
+  encoderTargetKbps?: number;
+  encoderTargetRatioPercent?: number;
+}
+
+function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const sample=value as Record<string,unknown>;
+  const bounded=(value:unknown,maximum:number)=>typeof value==="number"&&Number.isFinite(value)&&value>=0&&value<=maximum?value:undefined;
+  const summary:SenderEncodingSummary={
+    targetBitrateKbps:bounded(sample.targetBitrateKbps,100_000),
+    encoderTargetKbps:bounded(sample.encoderTargetKbps,100_000),
+    encoderTargetRatioPercent:bounded(sample.encoderTargetRatioPercent,1_000),
+  };
+  return Object.values(summary).some(value=>value!==undefined)?summary:undefined;
+}
+
 class RemoteIceQueue {
   private pending: RTCIceCandidateInit[] = [];
   private remoteUfrags = new Set<string>();
@@ -445,6 +463,7 @@ export class HostPeer extends SessionPeer {
   private captureTimingRevision=0;
   private availableOutgoingBitrateAt?:number;
   private readonly encoderEfficiency = new EncoderEfficiencyPolicy();
+  private latestSenderEncoding?: SenderEncodingSummary & { observedAt: number };
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
 
@@ -532,7 +551,11 @@ export class HostPeer extends SessionPeer {
           if(msg.type==="ping"){
             this.lastHeartbeat=performance.now();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
-            this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming});
+            const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
+              ? this.latestSenderEncoding
+              : undefined;
+            this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
+              ...(senderEncoding?{senderEncoding:{targetBitrateKbps:senderEncoding.targetBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -582,6 +605,7 @@ export class HostPeer extends SessionPeer {
   }
   protected override async onTransportSuspended(){
     this.statsSampler.reset();
+    this.latestSenderEncoding=undefined;
     this.policy=new AdaptiveVideoPolicy(this.policy.current);
     this.encoderEfficiency.reset();
     this.bitrateCeiling.reset();
@@ -773,6 +797,12 @@ export class HostPeer extends SessionPeer {
             const ratioPercent=telemetry.encoderTargetKbps*1000/target.maxBitrate*100;
             if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
           }
+          this.latestSenderEncoding={
+            observedAt:performance.now(),
+            targetBitrateKbps:telemetry.targetBitrateKbps,
+            encoderTargetKbps:telemetry.encoderTargetKbps,
+            encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
+          };
           this.callbacks.onTelemetry?.(telemetry);
           const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
           this.policy.observe({
@@ -824,6 +854,8 @@ export class ControllerPeer extends SessionPeer {
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
   private latestCaptureTiming?: CaptureTimingSummary;
+  private latestRemoteSenderEncoding?: SenderEncodingSummary;
+  private latestRemoteSenderEncodingAt=0;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
   private qualitySupported=false;
@@ -889,6 +921,12 @@ export class ControllerPeer extends SessionPeer {
           }
           if(parsed?.type!=="pong"||parsed.sessionToken!==this.sessionToken||!this.heartbeat)return;
           this.latestCaptureTiming=parseCaptureTiming(parsed.captureTiming);
+          const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
+          if(rtt!=null){
+            this.latestRemoteSenderEncoding=parseSenderEncodingSummary(parsed.senderEncoding);
+            this.latestRemoteSenderEncodingAt=this.latestRemoteSenderEncoding?performance.now():0;
+            this.callbacks.onLatency?.(rtt);
+          }
           const supported=parsed.qualityControlVersion===1;
           this.gameSupported=parsed.gameInputVersion===1;
           this.callbacks.onGameSupport?.(this.gameSupported);
@@ -900,8 +938,6 @@ export class ControllerPeer extends SessionPeer {
           this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true,automatic:parsed.qualityModeAutomatic===true&&(negotiatedMode==="auto"||negotiatedMode==="economy")});
           if(first)this.setQualityMode(this.desiredQuality??this.options.qualityMode??"auto");
           this.callbacks.onTextSupport?.(parsed.textInputVersion===1);
-          const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
-          if(rtt!=null)this.callbacks.onLatency?.(rtt);
         };
         const open=()=>{this.inputOpened();if(!this.closed&&this.transportReady)this.startLatencyProbe();};
         this.inputChannel.onopen=open;
@@ -1010,6 +1046,8 @@ export class ControllerPeer extends SessionPeer {
     this.pingTimer=undefined;
     this.heartbeat=undefined;
     this.latestCaptureTiming=undefined;
+    this.latestRemoteSenderEncoding=undefined;
+    this.latestRemoteSenderEncodingAt=0;
     this.receiveBufferPolicy.reset();
     const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
     if(restoreAutomaticQuality)this.appliedAutomaticReceiveQuality=undefined;
@@ -1058,6 +1096,11 @@ export class ControllerPeer extends SessionPeer {
           const stats=await this.pc.getStats();if(this.closed)return;
           const telemetry=this.statsSampler.sample(stats,"receive");
           telemetry.captureTiming=this.latestCaptureTiming;
+          if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
+            telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;
+            telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
+            telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
+          }
           this.receiveBufferPolicy.observe(telemetry);
           telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
           if(this.desiredQuality==="auto"&&this.qualitySupported){

@@ -46,6 +46,9 @@ export interface VideoTelemetry {
   encoderTargetKbps?: number;
   /** Browser encoder target as a percentage of the active configured ceiling. */
   encoderTargetRatioPercent?: number;
+  remoteTargetBitrateKbps?: number;
+  remoteEncoderTargetKbps?: number;
+  remoteEncoderTargetRatioPercent?: number;
   qualityMode?: "auto" | "sharp" | "smooth" | "economy" | "game";
 }
 

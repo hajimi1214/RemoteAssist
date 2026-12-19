@@ -360,17 +360,73 @@ test("host telemetry reports browser encoder target relative to the active bandw
     const telemetry: VideoTelemetry[] = [];
     let host: HostPeer | undefined;
     try {
-      host = (await startedHost(pc, new FakeSocket(), [], value => telemetry.push(value))).host;
+      const started = await startedHost(pc, new FakeSocket(), [], value => telemetry.push(value));
+      host = started.host;
       fireTimeouts(1_500);
       await settle();
       assert.equal(telemetry.at(-1)?.targetBitrateKbps, 320);
       assert.equal(telemetry.at(-1)?.encoderTargetKbps, 200);
       assert.equal(telemetry.at(-1)?.encoderTargetRatioPercent, 62.5);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1})} as MessageEvent);
+      await settle();
+      const pong=started.input.sent.find(message=>message.type==="pong");
+      assert.deepEqual(pong?.senderEncoding,{targetBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5});
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
       else Reflect.deleteProperty(performance, "now");
     }
+  });
+});
+
+test("controller surfaces fresh host encoder targets from authenticated heartbeat pong",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const telemetry:VideoTelemetry[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)telemetry.push(sample);}},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-encoding-summary"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5}})} as MessageEvent);
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,320);
+      assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,200);
+      assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,62.5);
+      now=7_000;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"stale host target telemetry expires locally");
+    }finally{controller.close();if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");}
+  });
+});
+
+test("controller rejects out-of-range host encoder telemetry",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const telemetry:VideoTelemetry[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)telemetry.push(sample);}},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-encoding-summary-invalid"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetBitrateKbps:1_000_000,encoderTargetKbps:-2,encoderTargetRatioPercent:10_000}})} as MessageEvent);
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined);
+      assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,undefined);
+      assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,undefined);
+    }finally{controller.close();}
   });
 });
 
