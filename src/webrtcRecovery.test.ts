@@ -1143,7 +1143,7 @@ test("controller sends automatic economy when WebView presentation stays pressur
     Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
     const pc=new FakePeerConnection({iceServers:[]});
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
-    const summary={samples:10,presentedFrames:12,fps:12,intervalP50Ms:80,intervalP95Ms:120};
+    const summary={samples:10,presentedFrames:12,fps:30,intervalP50Ms:33.3,intervalP95Ms:35,intervalP99Ms:240,intervalMaxMs:600};
     try{
       await controller.handleSignal(offer("session","host-presentation-pressure"));
       pc.emitState("connected");
@@ -1158,7 +1158,7 @@ test("controller sends automatic economy when WebView presentation stays pressur
       assert.equal(economy.mode,"economy");
       assert.equal(economy.automatic,true);
 
-      const healthy={...summary,fps:30,intervalP95Ms:25};
+      const healthy={...summary,intervalP95Ms:25,intervalP99Ms:35,intervalMaxMs:80};
       for(const time of [4_000,6_000,8_000,10_000,12_000]){nowMs=time;controller.observePresentation(healthy);}
       nowMs=14_000;
       controller.observePresentation(healthy);
