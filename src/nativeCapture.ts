@@ -86,7 +86,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.disable(gl.DITHER);
+    // Every capture pixel is four bytes, including HDR's tone-mapped output;
+    // four-byte row alignment is valid for every full or dirty rectangle.
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.disable(gl.DITHER);
     const dimensionsUniform = gl.getUniformLocation(program, "dimensions"), cursorUniform = gl.getUniformLocation(program, "cursor"), visibleUniform = gl.getUniformLocation(program, "cursorVisible");
     const maximumTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     // These capability queries happen once at setup, never in the per-frame GPU path.
