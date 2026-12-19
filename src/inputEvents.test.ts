@@ -135,17 +135,17 @@ test("relative mouse controls remain schema-bounded and authorization-gated",asy
   await assert.rejects(gate.accept({type:"mouse_down",sessionToken:"session-secret",ts:Date.now(),sequence:3,payload:{relative:true}}),/invalid_mouse_button/);
 });
 
-test("80Hz relative pointer leaves budget for 40 keyboard events",async()=>{
+test("90Hz relative pointer leaves budget for 30 keyboard events",async()=>{
   let delivered=0;
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{delivered++;});
-  for(let sequence=1;sequence<=80;sequence++){
+  for(let sequence=1;sequence<=90;sequence++){
     await gate.accept({type:"mouse_relative",sessionToken:"session-secret",ts:Date.now(),sequence,payload:{dx:1,dy:-1}});
   }
-  for(let index=0;index<40;index++){
+  for(let index=0;index<30;index++){
     await gate.accept({type:"key_down",sessionToken:"session-secret",ts:Date.now(),payload:{key:"a",code:"KeyA"}});
   }
   assert.equal(delivered,120);
-  await assert.rejects(gate.accept({type:"mouse_relative",sessionToken:"session-secret",ts:Date.now(),sequence:81,payload:{dx:1,dy:-1}}),/input_rate_limited/);
+  await assert.rejects(gate.accept({type:"mouse_relative",sessionToken:"session-secret",ts:Date.now(),sequence:91,payload:{dx:1,dy:-1}}),/input_rate_limited/);
 });
 
 test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
