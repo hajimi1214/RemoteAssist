@@ -244,7 +244,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         const iceServerPreload = preloadIceConfiguration(signal =>
           signaling.iceConfiguration(latest.current!.accessToken, signal));
-        const peerModulePromise = import("./webrtc");
+        const peerModulePromise = import("./webrtc.ts");
         session.iceServerPreload = iceServerPreload;
         let initialIceServerLoad = true;
         let peer: HostPeer | undefined;

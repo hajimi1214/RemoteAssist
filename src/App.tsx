@@ -102,7 +102,7 @@ const AuthDialog = lazy(async () => {
   return { default: module.AuthDialog };
 });
 function loadWebRtcModule() {
-  return import("./webrtc");
+  return import("./webrtc.ts");
 }
 
 const appVersion = "0.15.1-alpha";

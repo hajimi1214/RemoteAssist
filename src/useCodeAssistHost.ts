@@ -12,7 +12,7 @@ import {
   retrySignalingResume,
   waitForDirectHostResume,
 } from "./directHostWebSocketRecovery";
-import { startNativeStream } from "./nativeCapture";
+import type { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import { nativeDesktop } from "./platform";
 import { createSessionRecorder } from "./sessionJournal";
@@ -299,6 +299,7 @@ export function useCodeAssistHost(
     if (current.activating || current.stopped || running.current !== current) return;
     current.activating = true;
     try {
+      const captureModulePromise = import("./nativeCapture.ts");
       current.authorization = invoke<{ controllerToken: string; expiresAt: string }>("accept_code_capture", {
         serverUrl: signaling.serviceURL(), sessionId: current.code.id,
         hostToken: current.code.hostToken, requestId: current.requestId
@@ -314,6 +315,11 @@ export function useCodeAssistHost(
         signaling.iceConfiguration(latestAuth.current.accessToken, signal));
       current.iceServerPreload = iceServerPreload;
       let initialIceServerLoad = true;
+      const { startNativeStream } = await captureModulePromise;
+      if (current.stopped || running.current !== current) {
+        await invoke<void>("clear_direct_capture", { requestId: current.requestId });
+        return;
+      }
       current.captureStart = startNativeStream(accepted.controllerToken, () => { void stop("Capture stopped").catch(() => undefined); }, (summary: CaptureTimingSummary) => current.peer?.setCaptureTiming(summary));
       let capture: Awaited<ReturnType<typeof startNativeStream>>;
       try { capture = await current.captureStart; }

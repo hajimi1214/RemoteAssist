@@ -18,7 +18,7 @@ const stubs = new Map([
   ["./sessionJournal", "export const createSessionRecorder = () => ({ connected() {}, finish() {} });"],
   ["./webrtc", `export class HostPeer { constructor(...args) { return ${bridgeSource}.createPeer(...args); } }`],
   ["./inputEvents", "export class InputEventGate {}"],
-  ["./nativeCapture", `export const startNativeStream = () => ${bridgeSource}.startNativeStream();`],
+  ["./nativeCapture.ts", `export const startNativeStream = () => ${bridgeSource}.startNativeStream();`],
   ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
     export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
     export const waitForDirectHostResume = retrySignalingResume;`],
@@ -43,9 +43,9 @@ const registration = registerHooks({
     return nextLoad(url, context);
   },
 });
+after(() => registration.deregister());
 let useCodeAssistHost: typeof import("./useCodeAssistHost.ts").useCodeAssistHost;
-try { ({ useCodeAssistHost } = await import(hookURL)); }
-finally { registration.deregister(); }
+({ useCodeAssistHost } = await import(hookURL));
 
 function createHarness(cleanupFails = false, nextStartFails = false, captureEnabled = false, autoReady = true) {
   const slots: { value?: unknown; current?: unknown }[] = [];
