@@ -28,6 +28,12 @@ test("recent receive freezes surface a recovery hint without mislabeling sender 
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
 });
+test("receive health surfaces long-tail presentation stalls",()=>{
+  const advice=connectionHealth({direction:"receive",route:"P2P",presentation:{samples:120,presentedFrames:120,fps:30,intervalP50Ms:33.3,intervalP95Ms:35,intervalP99Ms:240,intervalMaxMs:600}});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"画面呈现出现长尾停顿");
+  assert.match(advice.detail,/自动画质/);
+});
 test("sender health explains remote RTCP packet loss separately from local queue pressure",()=>{
   assert.equal(connectionHealth({direction:"send",route:"P2P",remotePacketLossPercent:8}).title,"远端反馈存在丢包");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",remotePacketLossPercent:8}).severity,"pending");
