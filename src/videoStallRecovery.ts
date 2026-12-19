@@ -3,7 +3,47 @@ export const VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS = 5_000;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
-export type VideoStallFailureKind = "frozen" | "playback-failed" | "retry-timeout" | "recovered" | null;
+export type VideoStallFailureKind = "frozen" | "track-ended" | "playback-failed" | "retry-timeout" | "recovered" | null;
+export type RemoteVideoTrackLifecycleState = "muted" | "unmuted" | "ended";
+
+export interface RemoteVideoTrackLifecycleWatcher {
+  stop(): void;
+}
+
+export function watchRemoteVideoTrackLifecycle(
+  track: Pick<MediaStreamTrack, "muted" | "readyState" | "addEventListener" | "removeEventListener">,
+  onStateChange: (state: RemoteVideoTrackLifecycleState) => void,
+): RemoteVideoTrackLifecycleWatcher {
+  let stopped = false;
+  let ended = false;
+  const onMute: EventListener = () => {
+    if (!stopped && !ended) onStateChange("muted");
+  };
+  const onUnmute: EventListener = () => {
+    if (!stopped && !ended) onStateChange("unmuted");
+  };
+  const onEnded: EventListener = () => {
+    if (stopped || ended) return;
+    ended = true;
+    onStateChange("ended");
+  };
+
+  track.addEventListener("mute", onMute);
+  track.addEventListener("unmute", onUnmute);
+  track.addEventListener("ended", onEnded);
+  if (track.readyState === "ended") onEnded(new Event("ended"));
+  else if (track.muted) onMute(new Event("mute"));
+
+  return {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      track.removeEventListener("mute", onMute);
+      track.removeEventListener("unmute", onUnmute);
+      track.removeEventListener("ended", onEnded);
+    },
+  };
+}
 
 export function restartVideoPlayback(video: Pick<HTMLMediaElement, "pause" | "play">): Promise<void> {
   video.pause();
@@ -39,11 +79,12 @@ export class VideoPlaybackRetryGate {
 }
 
 export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
-  return state === "frozen" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
+  return state === "frozen" || state === "track-ended" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
 }
 
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
   if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";
+  if (state === "track-ended") return "远程视频轨道已结束；请断开后返回设备列表并手动重新连接。";
   if (state === "playback-failed") return "浏览器未能恢复远程视频播放；你已手动结束本次连接。";
   if (state === "retry-timeout") return "手动重试播放后仍未收到新画面；你已手动结束本次连接。";
   return "";

@@ -5,6 +5,7 @@ import {
   VIDEO_STALL_RECOVERY_DELAY_MS,
   VideoPlaybackRetryGate,
   restartVideoPlayback,
+  watchRemoteVideoTrackLifecycle,
   type VideoStallRecoveryEvent,
   type VideoStallRecoveryScheduler,
   type VideoStallRecoveryVideo,
@@ -81,10 +82,14 @@ test("video playback retry gate keeps a later attempt independent", () => {
 
 test("manual session return preserves the video recovery reason without suggesting auto-reconnect", () => {
   const freezeNotice = videoStallFailureNotice("frozen");
+  const endedNotice = videoStallFailureNotice("track-ended");
   const playbackNotice = videoStallFailureNotice("playback-failed");
   const retryTimeoutNotice = videoStallFailureNotice("retry-timeout");
   assert.match(freezeNotice, /视频长时间未前进/);
   assert.match(freezeNotice, /手动结束/);
+  assert.match(endedNotice, /视频轨道已结束/);
+  assert.match(endedNotice, /手动重新连接/);
+  assert.doesNotMatch(endedNotice, /自动重连|自动连接|切换服务/);
   assert.match(playbackNotice, /未能恢复远程视频播放/);
   assert.match(playbackNotice, /手动结束/);
   assert.match(retryTimeoutNotice, /手动重试播放后仍未收到新画面/);
@@ -94,10 +99,76 @@ test("manual session return preserves the video recovery reason without suggesti
   assert.equal(videoStallFailureNotice("recovered"), "");
   assert.doesNotMatch(`${freezeNotice}${playbackNotice}${retryTimeoutNotice}`, /自动重连|自动连接|切换服务/);
   assert.equal(videoStallFrameOutcome("frozen"), "recovered");
+  assert.equal(videoStallFrameOutcome("track-ended"), "recovered");
   assert.equal(videoStallFrameOutcome("playback-failed"), "recovered");
   assert.equal(videoStallFrameOutcome("retry-timeout"), "recovered");
   assert.equal(videoStallFrameOutcome("recovered"), "recovered");
   assert.equal(videoStallFrameOutcome(null), null);
+});
+
+function createRemoteVideoTrack({ muted = false, readyState = "live" as MediaStreamTrackState } = {}) {
+  const listeners = new Map<string, Set<EventListener>>();
+  const track = {
+    muted,
+    readyState,
+    addEventListener(type: string, listener: EventListener) {
+      const group = listeners.get(type) ?? new Set<EventListener>();
+      group.add(listener);
+      listeners.set(type, group);
+    },
+    removeEventListener(type: string, listener: EventListener) {
+      listeners.get(type)?.delete(listener);
+    },
+  };
+  return {
+    track: track as unknown as MediaStreamTrack,
+    emit(type: string) { for (const listener of listeners.get(type) ?? []) listener(new Event(type)); },
+    listenerCount(type: string) { return listeners.get(type)?.size ?? 0; },
+  };
+}
+
+test("remote track lifecycle reports mute and unmute, then treats ended as terminal", () => {
+  const remote = createRemoteVideoTrack();
+  const states: string[] = [];
+  const watcher = watchRemoteVideoTrackLifecycle(remote.track, state => states.push(state));
+
+  remote.emit("mute");
+  remote.emit("unmute");
+  remote.emit("ended");
+  remote.emit("unmute");
+  remote.emit("ended");
+  assert.deepEqual(states, ["muted", "unmuted", "ended"]);
+
+  watcher.stop();
+  assert.equal(remote.listenerCount("mute"), 0);
+  assert.equal(remote.listenerCount("unmute"), 0);
+  assert.equal(remote.listenerCount("ended"), 0);
+});
+
+test("remote track lifecycle reports an already muted or ended track once", () => {
+  const muted = createRemoteVideoTrack({ muted: true });
+  const mutedStates: string[] = [];
+  const mutedWatcher = watchRemoteVideoTrackLifecycle(muted.track, state => mutedStates.push(state));
+  assert.deepEqual(mutedStates, ["muted"]);
+  mutedWatcher.stop();
+
+  const ended = createRemoteVideoTrack({ readyState: "ended" });
+  const endedStates: string[] = [];
+  const endedWatcher = watchRemoteVideoTrackLifecycle(ended.track, state => endedStates.push(state));
+  ended.emit("unmute");
+  assert.deepEqual(endedStates, ["ended"]);
+  endedWatcher.stop();
+});
+
+test("stopping remote track lifecycle watching suppresses events", () => {
+  const remote = createRemoteVideoTrack();
+  const states: string[] = [];
+  const watcher = watchRemoteVideoTrackLifecycle(remote.track, state => states.push(state));
+  watcher.stop();
+  watcher.stop();
+  remote.emit("mute");
+  remote.emit("ended");
+  assert.deepEqual(states, []);
 });
 
 test("frame recovery outcome remains successful when presentation and stall callbacks race", () => {
