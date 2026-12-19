@@ -59,13 +59,13 @@ export class VideoPresentationWindow {
     const elapsed = this.sampleTimes[lastIndex] - this.sampleTimes[firstIndex];
     const presentedFrames = this.frameCounts[lastIndex] - this.frameCounts[firstIndex];
     if (elapsed <= 0 || presentedFrames <= 0 || now - this.sampleTimes[lastIndex] > 500) return undefined;
-    const intervals = new Array<number>(this.sampleCount - 1);
+    const intervals = new Float64Array(this.sampleCount - 1);
     for (let index = 1; index < this.sampleCount; index++) {
       const current = (firstIndex + index) % PRESENTATION_WINDOW_SAMPLES;
       const previous = (current + PRESENTATION_WINDOW_SAMPLES - 1) % PRESENTATION_WINDOW_SAMPLES;
       intervals[index - 1] = this.sampleTimes[current] - this.sampleTimes[previous];
     }
-    intervals.sort((left, right) => left - right);
+    intervals.sort();
     return {
       samples: intervals.length,
       presentedFrames,
@@ -78,6 +78,6 @@ export class VideoPresentationWindow {
   }
 }
 
-function percentileSorted(values: readonly number[], fraction: number): number {
+function percentileSorted(values: ArrayLike<number>, fraction: number): number {
   return Math.round(values[Math.max(0, Math.ceil(values.length * fraction) - 1)] * 10) / 10;
 }
