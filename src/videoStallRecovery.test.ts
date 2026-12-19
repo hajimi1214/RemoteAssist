@@ -341,6 +341,29 @@ test("reportStall starts one recoverable timer for external freeze reports", () 
   watcher.stop();
 });
 
+test("track resume cancels a pending freeze without claiming a frame was presented", () => {
+  const video = createVideo({ withFrameCallback: false });
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  watcher.reportStall();
+  const recoveryTimerHandle = timers.latestHandle();
+  watcher.reportResume();
+
+  assert.equal(watcher.getState(), "resuming");
+  assert.equal(timers.get(recoveryTimerHandle)?.cleared, true);
+  assert.deepEqual(states, ["pending", "resuming"]);
+  timers.fire(recoveryTimerHandle);
+  assert.equal(watcher.getState(), "resuming");
+  assert.deepEqual(states, ["pending", "resuming"]);
+  video.setCurrentTime(0.5);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "resuming", "clear"]);
+  watcher.stop();
+});
+
 test("timeupdate and currentTime progress are used only without frame callbacks", () => {
   const video = createVideo({ withFrameCallback: false });
   const timers = createManualScheduler();

@@ -1,9 +1,9 @@
 export const VIDEO_STALL_RECOVERY_DELAY_MS = 1_500;
 export const VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS = 5_000;
 
-export type VideoStallRecoveryState = "clear" | "pending" | "recoverable";
+export type VideoStallRecoveryState = "clear" | "pending" | "recoverable" | "resuming";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
-export type VideoStallFailureKind = "frozen" | "track-ended" | "playback-failed" | "retry-timeout" | "recovered" | null;
+export type VideoStallFailureKind = "frozen" | "track-ended" | "track-resuming" | "playback-failed" | "retry-timeout" | "recovered" | null;
 export type RemoteVideoTrackLifecycleState = "muted" | "unmuted" | "ended";
 
 export interface RemoteVideoTrackLifecycleWatcher {
@@ -79,7 +79,7 @@ export class VideoPlaybackRetryGate {
 }
 
 export function videoStallFrameOutcome(state: VideoStallFailureKind): VideoStallFailureKind {
-  return state === "frozen" || state === "track-ended" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
+  return state === "frozen" || state === "track-ended" || state === "track-resuming" || state === "playback-failed" || state === "retry-timeout" ? "recovered" : state;
 }
 
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
@@ -106,6 +106,7 @@ export interface VideoStallRecoveryScheduler {
 export interface VideoStallRecoveryWatcher {
   getState(): VideoStallRecoveryState;
   reportStall(): void;
+  reportResume(): void;
   stop(): void;
 }
 
@@ -145,7 +146,7 @@ export function watchPostFirstFrameVideoStall(
   };
 
   const reportStall = () => {
-    if (stopped || state !== "clear") return;
+    if (stopped || (state !== "clear" && state !== "resuming")) return;
     const generation = ++stallGeneration;
     state = "pending";
     stallTimerHandle = scheduler.setTimeout(() => {
@@ -178,6 +179,14 @@ export function watchPostFirstFrameVideoStall(
     clearStall();
     requestNextFrame();
   };
+  const reportResume = () => {
+    if (stopped || state === "clear") return;
+    if (hasStallTimer) scheduler.clearTimeout(stallTimerHandle);
+    hasStallTimer = false;
+    stallTimerHandle = undefined;
+    stallGeneration++;
+    setState("resuming");
+  };
 
   const stop = () => {
     if (stopped) return;
@@ -202,6 +211,7 @@ export function watchPostFirstFrameVideoStall(
   return {
     getState: () => state,
     reportStall,
+    reportResume,
     stop,
   };
 }

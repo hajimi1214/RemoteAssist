@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { createServer } from "vite";
+import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS } from "./videoStallRecovery.ts";
 
 type ElementNode = { type: unknown; props: Record<string, any> };
 const bridgeKey = Symbol.for("remoteassist.assistJoinRecovery.test");
@@ -63,7 +64,7 @@ const server = await createServer({
       const end = source.indexOf("type StoredAuth", start);
       assert.ok(start >= 0 && end > start, "locate the actual ControlComputer implementation");
       const controls = `globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].controls = {
-        markVideoRecoverySucceeded, retryStalledVideoPlayback, updateVideoStallRecovery, setStatus, setSession, setVideoStallRecovery, sessionRef, videoRef, testWindow: window
+        handleRemoteVideoTrackLifecycleState, markVideoRecoverySucceeded, retryStalledVideoPlayback, updateVideoStallRecovery, setStatus, setSession, setFrameReadySessionId, setVideoStallRecovery, sessionRef, videoRef, videoStallWatcherRef, testWindow: window
       };`;
       const implementation = source.slice(start, end).replace("\n  return (", `\n  ${controls}\n  return (`);
       return prefix + implementation + "\nexport { ControlComputer };";
@@ -185,6 +186,56 @@ test("manual playback retry stays pending until a presented frame confirms recov
   assert.match(text(tree), /远程画面已恢复。/);
   assert.equal(elements(tree).find(element => element.type === "button" && text(element.props.children) === "手动重试播放"), undefined);
   controls.updateVideoStallRecovery(null);
+});
+
+test("remote track resume waits for a presented frame and keeps manual recovery available", () => {
+  const harness = createHarness(new Error("unused synthetic join failure"));
+  harness.render();
+  let controls = bridge.controls!;
+  const activeSession = { id: "session-resume", controllerToken: "test-token" };
+  controls.sessionRef.current = activeSession;
+  controls.setSession(activeSession);
+  controls.setStatus("connected");
+  controls.setFrameReadySessionId(activeSession.id);
+  harness.render();
+  controls = bridge.controls!;
+
+  let watcherState = "pending";
+  let resumeCalls = 0;
+  controls.videoStallWatcherRef.current = {
+    getState: () => watcherState,
+    reportResume() { watcherState = "clear"; resumeCalls++; },
+    stop() {},
+  };
+  const timers = new Map<number, { callback: () => void; delayMs: number }>();
+  let nextTimer = 0;
+  controls.testWindow.setTimeout = (callback: () => void, delayMs: number) => {
+    const handle = ++nextTimer;
+    timers.set(handle, { callback, delayMs });
+    return handle;
+  };
+  controls.testWindow.clearTimeout = (handle: number) => { timers.delete(handle); };
+  controls.updateVideoStallRecovery("frozen");
+  controls.handleRemoteVideoTrackLifecycleState(activeSession.id, "unmuted", true);
+
+  let tree = harness.render();
+  controls = bridge.controls!;
+  assert.equal(resumeCalls, 1);
+  assert.match(text(tree), /远程视频轨道已恢复，正在等待实际显示的新画面。/);
+  const frameDeadline = timers.entries().next().value as [number, { callback: () => void; delayMs: number }] | undefined;
+  assert.ok(frameDeadline);
+  assert.equal(frameDeadline[1].delayMs, VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS);
+
+  timers.delete(frameDeadline[0]);
+  frameDeadline[1].callback();
+  tree = harness.render();
+  controls = bridge.controls!;
+  assert.match(text(tree), /检测到视频暂时未前进/);
+  assert.ok(elements(tree).some(element => element.type === "button" && text(element.props.children) === "手动重试播放"));
+
+  controls.markVideoRecoverySucceeded(activeSession.id);
+  tree = harness.render();
+  assert.match(text(tree), /远程画面已恢复。/);
 });
 
 for (const [label, failure] of [
