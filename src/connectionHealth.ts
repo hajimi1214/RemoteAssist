@@ -18,7 +18,7 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   if((sample.rttMs??0)>250)return{severity:"warning",title:"网络往返较慢",detail:"长距离链路或中继可能增加延迟；此数值不是端到端操作延迟。"};
   if(sample.fps===0&&sample.bitrateKbps===0)return{severity:"normal",title:"当前画面更新较少",detail:"静止桌面可能没有新帧；仅凭低帧率无法判断是否卡顿。"};
   if(sample.bitrateKbps==null&&sample.fps==null&&sample.rttMs==null&&(receive||sample.encoderPowerEfficient==null))return{severity:"pending",title:"正在收集连接数据",detail:"获得连续采样后将显示趋势与状态提示。"};
-  if(!receive&&sample.encoderPowerEfficient===false)return{severity:"normal",title:"浏览器未报告高能效编码路径",detail:"此统计不能单独判断是否使用硬件编码；若 CPU 占用或编码帧率不理想，可尝试流畅模式并比较后续采样。"};
+  if(!receive&&sample.encoderPowerEfficient===false)return{severity:"normal",title:"浏览器未报告高能效编码路径",detail:"此统计不能单独判断是否使用硬件编码；自动模式在持续收到该报告时会限制高档位以减少编码压力。若 CPU 占用或编码帧率仍不理想，可尝试流畅模式并比较后续采样。"};
   if(!receive&&sample.encoderPowerEfficient===true)return{severity:"normal",title:"浏览器报告高能效编码路径",detail:"这是浏览器提供的能效提示，不等于硬件编码保证；仍需结合编码耗时与帧率判断实际表现。"};
   return{severity:"normal",title:"当前采样未见明显压力",detail:"依据本机可用统计判断，仍以实际操作感受为准。"};
 }

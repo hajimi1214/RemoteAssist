@@ -38,6 +38,7 @@ test("encoder efficiency telemetry is exposed without claiming hardware accelera
   assert.equal(inefficient.severity,"normal");
   assert.match(inefficient.title,/未报告高能效/);
   assert.match(inefficient.detail,/不能单独判断是否使用硬件编码/);
+  assert.match(inefficient.detail,/自动模式/);
   const efficient=connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:true});
   assert.equal(efficient.severity,"normal");
   assert.match(efficient.detail,/不等于硬件编码保证/);
