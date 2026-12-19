@@ -1157,6 +1157,41 @@ test("controller slows pointer pacing after remote input limiting and restores w
   });
 });
 
+test("controller bounds queued pointer data and flushes the latest position after backpressure clears", async () => {
+  await withBrowserGlobals(async () => {
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let nowMs = 0;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => nowMs });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {}, {
+      createPeerConnection: () => pc as unknown as RTCPeerConnection,
+    });
+    try {
+      await controller.handleSignal(offer("session", "host-pointer-backpressure"));
+      pc.emitState("connected");
+      await settle();
+      const pointer = pc.channels.find(channel => channel.label === "pointer")!;
+      const move = (x: number) => ({ type: "mouse_move" as const, sessionToken: "controller-token", ts: Date.now(), payload: { x, y: 1 } });
+
+      assert.equal(controller.sendInput(move(1)), true);
+      assert.equal(pointer.sent.length, 1);
+      pointer.bufferedAmount = 2_049;
+      nowMs = 12;
+      assert.equal(controller.sendInput(move(2)), true);
+      assert.equal(pointer.sent.length, 1, "a congested unreliable channel does not accumulate stale positions");
+
+      pointer.bufferedAmount = 1_000;
+      pointer.onbufferedamountlow?.();
+      assert.equal(pointer.sent.length, 2);
+      assert.deepEqual(pointer.sent.at(-1)?.payload, { x: 2, y: 1 });
+    } finally {
+      controller.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
 test("game button edges send the pending relative delta over the ordered input channel first",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

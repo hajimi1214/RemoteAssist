@@ -59,7 +59,7 @@ export interface PeerOptions {
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_INPUT_BUFFER = 64 * 1024;
-const MAX_POINTER_BUFFER = 8 * 1024;
+const MAX_POINTER_BUFFER = 2 * 1024;
 const utf8 = new TextEncoder();
 
 function parseMessage(data: unknown): Record<string, unknown> | undefined {
