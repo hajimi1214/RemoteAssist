@@ -36,6 +36,7 @@ const MAX_FRAME_WAIT_MS: u32 = 500;
 const MAX_ACQUIRE_SLICE_MS: u32 = 100;
 const MAX_DESKTOP_REOPEN_ATTEMPTS: usize = 3;
 const DESKTOP_REOPEN_RETRY_DELAY_MS: u64 = 25;
+const MAX_DESKTOP_RECOVERY_CYCLES: usize = 2;
 
 pub fn bounded_acquire_timeout_ms(requested_ms: Option<u32>) -> u32 {
     requested_ms
@@ -71,22 +72,7 @@ impl Capture {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let frame = match desktop.frame(&stop, request.timeout_ms) {
-                    Err(error) if should_reopen_after_capture_error(&error) => {
-                        if stop.load(Ordering::Acquire) {
-                            Err("capture_cancelled".into())
-                        } else {
-                            match reopen_desktop(&stop) {
-                                Ok(reopened) => {
-                                    desktop = reopened;
-                                    desktop.frame(&stop, request.timeout_ms)
-                                }
-                                Err(_) => Err("desktop_capture_reopen_failed".into()),
-                            }
-                        }
-                    }
-                    result => result,
-                };
+                let frame = frame_with_recovery(&mut desktop, &stop, request.timeout_ms);
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -113,6 +99,27 @@ fn should_reopen_after_capture_error(error: &str) -> bool {
             | "desktop_capture_device_removed"
             | "desktop_capture_device_reset"
     )
+}
+
+fn frame_with_recovery(
+    desktop: &mut Desktop,
+    cancelled: &AtomicBool,
+    timeout_ms: u32,
+) -> Result<Vec<u8>, String> {
+    let mut frame = desktop.frame(cancelled, timeout_ms);
+    for _ in 0..MAX_DESKTOP_RECOVERY_CYCLES {
+        let should_reopen =
+            matches!(&frame, Err(error) if should_reopen_after_capture_error(error));
+        if !should_reopen {
+            return frame;
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err("capture_cancelled".into());
+        }
+        *desktop = reopen_desktop(cancelled)?;
+        frame = desktop.frame(cancelled, timeout_ms);
+    }
+    frame
 }
 
 fn reopen_desktop(cancelled: &AtomicBool) -> Result<Desktop, String> {
