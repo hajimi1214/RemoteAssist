@@ -5,6 +5,10 @@ export const CAPTURE_DELTA_V1 = 0x80000000;
 const maximumPixels = 33_177_600;
 const maximumRects = 64;
 
+export function shouldResyncCaptureFrame(error: unknown): boolean {
+  return error instanceof Error && ["stale_capture_packet", "delta_without_capture_baseline", "invalid_capture_delta_sequence"].includes(error.message);
+}
+
 export type CaptureBaseline = { width: number; height: number; sequence?: number };
 export type CaptureRect = { x: number; y: number; width: number; height: number; pixels: Uint8Array };
 export type CaptureFrame = CaptureBaseline & { kind: "full" | "delta" | "cursor"; cursorX: number; cursorY: number; rects: CaptureRect[] };

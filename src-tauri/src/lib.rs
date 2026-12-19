@@ -1493,11 +1493,12 @@ fn clear_direct_capture(request_id: String, state: State<'_, AppState>) -> Resul
 async fn next_desktop_frame(
     session_token: String,
     timeout_ms: Option<u32>,
+    force_full: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<tauri::ipc::Response, String> {
     #[cfg(not(windows))]
     {
-        let _ = (session_token, timeout_ms, state);
+        let _ = (session_token, timeout_ms, force_full, state);
         Err("windows_host_required".into())
     }
     #[cfg(windows)]
@@ -1523,11 +1524,15 @@ async fn next_desktop_frame(
             (lock.generation, capture.requester())
         };
         let acquire_timeout_ms = desktop_capture::bounded_acquire_timeout_ms(timeout_ms);
+        let force_full = force_full.unwrap_or(false);
         let data = tauri::async_runtime::spawn_blocking(move || {
             let (tx, rx) = std::sync::mpsc::channel();
-            sender
-                .try_send(desktop_capture::FrameRequest::new(tx, acquire_timeout_ms))
-                .map_err(|_| "capture_busy")?;
+            let request = if force_full {
+                desktop_capture::FrameRequest::full_frame(tx, acquire_timeout_ms)
+            } else {
+                desktop_capture::FrameRequest::new(tx, acquire_timeout_ms)
+            };
+            sender.try_send(request).map_err(|_| "capture_busy")?;
             rx.recv_timeout(Duration::from_secs(2))
                 .map_err(|_| "capture_timeout")?
         })

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { parseCaptureFrame } from "./captureFrame";
+import { parseCaptureFrame, shouldResyncCaptureFrame } from "./captureFrame";
 import type { CaptureBaseline } from "./captureFrame";
+import { CaptureResyncBudget } from "./captureResync";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
 import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./captureUpload";
@@ -99,6 +100,8 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     let width = 0, height = 0, gpuTimingActive = false;
     let fps = DEFAULT_CAPTURE_FPS;
     let baseline: CaptureBaseline | null = null;
+    let forceFullFrame = false;
+    const resyncBudget = new CaptureResyncBudget();
     let cursor: CaptureCursor = null;
     const exactScissor = partialDraws && (gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision ?? 0) >= 16;
     const render = (raw: ArrayBuffer, requestFrame?: () => void) => {
@@ -107,6 +110,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (raw.byteLength === 0) { runtimeStats.emptyResponses++; return false; }
       const frame = parseCaptureFrame(raw, baseline, maximumTexture);
       if (!frame) { runtimeStats.failedRequests++; return false; }
+      if (frame.kind === "full") { forceFullFrame = false; resyncBudget.reset(); }
       runtimeStats.fullFrameEquivalentBytes = (runtimeStats.fullFrameEquivalentBytes ?? 0) +
         (frame.kind === "cursor" ? 16 : 20 + frame.width * frame.height * 4);
       const nextWidth = frame.width, nextHeight = frame.height;
@@ -203,7 +207,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         const replyStarted = performance.now();
         runtimeStats.requests++;
         let raw: ArrayBuffer;
-        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true) }); }
+        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true), forceFull: forceFullFrame }); }
         catch { runtimeStats.failedRequests++; requestFailed = true; throw new Error("capture_frame_request_failed"); }
         const replyMs = performance.now() - replyStarted;
         const renderStarted = performance.now();
@@ -212,7 +216,13 @@ export async function startNativeStream(token: string, onFailure: () => void, on
           captureTiming.add(replyMs, performance.now() - renderStarted);
         }
         if (runtimeStats.requests >= 30) reportTimings();
-      } catch {
+      } catch (error) {
+        if (!requestFailed && shouldResyncCaptureFrame(error) && resyncBudget.consumeAttempt()) {
+          runtimeStats.failedRequests++;
+          forceFullFrame = true;
+          if (!stopped) schedulePull();
+          return;
+        }
         if (!requestFailed) runtimeStats.failedRequests++;
         reportTimings();
         if (!stopped) { stop(); onFailure(); }

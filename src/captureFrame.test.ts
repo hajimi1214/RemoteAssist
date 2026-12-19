@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CAPTURE_DELTA_V1, CAPTURE_FULL_V1, parseCaptureFrame } from "./captureFrame.ts";
+import { CAPTURE_DELTA_V1, CAPTURE_FULL_V1, parseCaptureFrame, shouldResyncCaptureFrame } from "./captureFrame.ts";
 function full(sequence = 1, width = 8, height = 6) {
   const raw = new ArrayBuffer(20 + width * height * 4), d = new DataView(raw);
   d.setUint32(0, CAPTURE_FULL_V1 | width, true); d.setUint32(4, height, true); d.setInt32(8, -1, true); d.setInt32(12, -1, true); d.setUint32(16, sequence, true);
@@ -27,6 +27,15 @@ test("delta is rejected without its exact baseline and stale full frames cannot 
   assert.throws(() => parseCaptureFrame(delta(undefined, 3, 2), base, 16384));
   assert.throws(() => parseCaptureFrame(delta(undefined, 4, 1), base, 16384));
   assert.throws(() => parseCaptureFrame(full(), base, 16384));
+});
+test("only delta baseline discontinuities request a full capture resync",()=>{
+  for(const reason of ["stale_capture_packet","delta_without_capture_baseline","invalid_capture_delta_sequence"]){
+    assert.equal(shouldResyncCaptureFrame(new Error(reason)),true);
+  }
+  for(const reason of ["invalid_capture_rect","invalid_capture_dimensions","capture_frame_request_failed"]){
+    assert.equal(shouldResyncCaptureFrame(new Error(reason)),false);
+  }
+  assert.equal(shouldResyncCaptureFrame("stale_capture_packet"),false);
 });
 test("a later full frame replaces a delta baseline and permits clean recovery and resizing", () => {
   const initial=parseCaptureFrame(full(),null,16384)!;

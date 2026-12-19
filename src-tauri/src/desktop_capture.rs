@@ -25,11 +25,24 @@ pub struct Capture {
 pub struct FrameRequest {
     reply: Sender<Result<Vec<u8>, String>>,
     timeout_ms: u32,
+    force_full: bool,
 }
 
 impl FrameRequest {
     pub fn new(reply: Sender<Result<Vec<u8>, String>>, timeout_ms: u32) -> Self {
-        Self { reply, timeout_ms }
+        Self {
+            reply,
+            timeout_ms,
+            force_full: false,
+        }
+    }
+
+    pub fn full_frame(reply: Sender<Result<Vec<u8>, String>>, timeout_ms: u32) -> Self {
+        Self {
+            reply,
+            timeout_ms,
+            force_full: true,
+        }
     }
 }
 
@@ -74,7 +87,11 @@ impl Capture {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let frame = frame_with_recovery(&mut desktop, &stop, request.timeout_ms);
+                let frame = if request.force_full && desktop.dimensions != (0, 0) {
+                    desktop.full_snapshot()
+                } else {
+                    frame_with_recovery(&mut desktop, &stop, request.timeout_ms)
+                };
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -162,6 +179,14 @@ mod tests {
         assert_eq!(bounded_acquire_timeout_ms(Some(34)), 34);
         assert_eq!(bounded_acquire_timeout_ms(Some(0)), 1);
         assert_eq!(bounded_acquire_timeout_ms(Some(1_000)), 500);
+    }
+
+    #[test]
+    fn frame_requests_distinguish_incremental_reads_from_full_baseline_resyncs() {
+        let (reply, _receiver) = mpsc::channel::<Result<Vec<u8>, String>>();
+        assert!(!FrameRequest::new(reply, 40).force_full);
+        let (reply, _receiver) = mpsc::channel::<Result<Vec<u8>, String>>();
+        assert!(FrameRequest::full_frame(reply, 40).force_full);
     }
 
     #[test]
@@ -1419,6 +1444,99 @@ impl Desktop {
             }
         }
     }
+    fn full_snapshot(&mut self) -> Result<Vec<u8>, String> {
+        let (width, height) = self.dimensions;
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 33_177_600 {
+            return Err("display_dimensions_unsupported".into());
+        }
+        let format = self.staging_format.ok_or("capture_buffer_failed")?;
+        let source_bytes_per_pixel = if matches!(
+            format,
+            DXGI_FORMAT_B8G8R8A8_UNORM
+                | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+                | DXGI_FORMAT_B8G8R8A8_TYPELESS
+        ) {
+            4usize
+        } else if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            8usize
+        } else {
+            return Err("display_format_unsupported".into());
+        };
+        let source_row_bytes = usize::try_from(width)
+            .ok()
+            .and_then(|value| value.checked_mul(source_bytes_per_pixel))
+            .ok_or("capture_stride_invalid")?;
+        let row_bytes = usize::try_from(width)
+            .ok()
+            .and_then(|value| value.checked_mul(4))
+            .ok_or("capture_stride_invalid")?;
+        let pixel_bytes = row_bytes
+            .checked_mul(height as usize)
+            .ok_or("capture_stride_invalid")?;
+        let packet_size = 20usize
+            .checked_add(pixel_bytes)
+            .ok_or("capture_buffer_failed")?;
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or("capture_sequence_exhausted")?;
+        let cursor = self.cursor_position();
+        let staging = self.staging.as_ref().ok_or("capture_buffer_failed")?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|_| "capture_map_failed")?;
+        let row_pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || row_pitch < source_row_bytes {
+            unsafe { self.context.Unmap(staging, 0) };
+            return Err("capture_stride_invalid".into());
+        }
+        let mapped_length = match row_pitch.checked_mul(height as usize) {
+            Some(length) => length,
+            None => {
+                unsafe { self.context.Unmap(staging, 0) };
+                return Err("capture_stride_invalid".into());
+            }
+        };
+        let mut bytes = self.header_with_cursor(packet_size, cursor);
+        bytes[0..4].copy_from_slice(&(width | FULL_V1).to_le_bytes());
+        bytes.extend_from_slice(&sequence.to_le_bytes());
+        bytes.reserve(pixel_bytes);
+        let destination = &mut bytes.spare_capacity_mut()[..pixel_bytes];
+        unsafe {
+            let source = std::slice::from_raw_parts(mapped.pData as *const u8, mapped_length);
+            if source_bytes_per_pixel == 4 {
+                write_bgra8_rows(
+                    source,
+                    0,
+                    row_pitch,
+                    row_bytes,
+                    height as usize,
+                    destination,
+                );
+            } else {
+                let table = hdr_lut();
+                for row_index in 0..height as usize {
+                    let source_start = row_index * row_pitch;
+                    let source_row = &source[source_start..source_start + source_row_bytes];
+                    let destination_start = row_index * row_bytes;
+                    write_hdr_rgba16_bgra8_row(
+                        source_row,
+                        &mut destination[destination_start..destination_start + row_bytes],
+                        table,
+                    );
+                }
+            }
+        }
+        unsafe { bytes.set_len(packet_size) };
+        unsafe { self.context.Unmap(staging, 0) };
+        self.sequence = sequence;
+        self.last_cursor = Some(cursor);
+        Ok(bytes)
+    }
+
     unsafe fn copy(
         &mut self,
         resource: Result<IDXGIResource, &str>,
