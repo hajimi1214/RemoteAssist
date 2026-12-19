@@ -52,8 +52,11 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
   const refs: Array<{ current: unknown }> = [];
   const props = {
     sample: {
-      direction: "receive",
+      direction: "send",
       route: "Unknown",
+      targetBitrateKbps: 8_000,
+      encoderTargetKbps: 6_500,
+      encoderTargetRatioPercent: 81.3,
       serviceAddress: "https://diagnostics-service.example.invalid",
       accountMarker: "SYNTHETIC_ACCOUNT_MARKER",
       deviceMarker: "SYNTHETIC_DEVICE_MARKER",
@@ -117,6 +120,10 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     assert.ok(fallback, "clipboard failure should expose the diagnostic text");
     assert.equal(fallback.props.readOnly, true);
     assert.equal(fallback.props.value, copiedText, "fallback must preserve the exact report sent to the clipboard API");
+    const renderedDiagnostics = renderToStaticMarkup(fallbackTree);
+    assert.match(renderedDiagnostics, /活动发送目标上限/);
+    assert.match(renderedDiagnostics, /浏览器编码器目标估计/);
+    assert.match(renderedDiagnostics, /81.3 %/);
 
     let selected = 0;
     fallback.props.onFocus({ currentTarget: { select: () => { selected++; } } });

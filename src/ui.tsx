@@ -74,6 +74,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile,se
     <div><dt>实际分辨率</dt><dd>{sample.width&&sample.height?`${sample.width} × ${sample.height}`:"待测量"}</dd></div>
     <div><dt>{sample.direction==="send"?"编码帧率":"解码帧率"}</dt><dd>{metric(sample.fps,"fps")}</dd></div>
     <div><dt>{sample.direction==="send"?"视频发送码率":"视频接收码率"}</dt><dd>{metric(sample.bitrateKbps,"kbps")}</dd></div>
+    {sample.direction==="send"&&<><div><dt>活动发送目标上限</dt><dd>{metric(sample.targetBitrateKbps,"kbps")}</dd></div><div><dt>浏览器编码器目标估计</dt><dd>{metric(sample.encoderTargetKbps,"kbps")}</dd></div><div><dt>编码器目标 / 活动上限</dt><dd>{metric(sample.encoderTargetRatioPercent,"%",1)}</dd></div></>}
     <div><dt>网络往返时间</dt><dd>{metric(sample.rttMs==null?undefined:Math.round(sample.rttMs),"ms")}</dd></div>
     <div><dt>连接发起至首帧呈现</dt><dd>{metric(sample.connectToFirstPresentedFrameMs,"ms")}</dd></div>
     {sample.direction==="send"?<><div><dt>平均编码耗时</dt><dd>{metric(sample.encodeMs,"ms")}</dd></div><div><dt>平均发送排队</dt><dd>{metric(sample.sendQueueMs,"ms")}</dd></div><div><dt>编码器限制</dt><dd>{sample.qualityLimitation?limits[sample.qualityLimitation]??"未知":"暂不可用"}</dd></div></>:<>
