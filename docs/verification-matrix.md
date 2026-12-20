@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-16 first-frame fallback when frame callbacks are unavailable
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Confirm the current stream is displaying fresh video without `requestVideoFrameCallback` | **AUTOMATED — focused recovery set 5/5 PASS; production build PASS** | The fallback listens to `timeupdate` and requires a newer `totalVideoFrames - droppedVideoFrames` count for the current stream revision; it does not infer FPS from playback time. The peer input gate and UI readiness share the same current-stream evidence. This proves synthetic logic only; packaged WebView, physical two-device recovery, and TLS/WSS remain **NOT VERIFIED**. |
+
 ## 2026-12-16 controller recovery frame gate
 
 | Area | Status | Evidence and limits |

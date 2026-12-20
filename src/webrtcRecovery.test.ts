@@ -4,6 +4,8 @@ import { InputEventGate } from "./inputEvents.ts";
 import { PEER_RECOVERY_WINDOW_MS } from "./peerRecovery.ts";
 import { ControllerPeer, HostPeer } from "./webrtc.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import { watchVideoPlaybackProgress } from "./videoPresentation.ts";
+import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
 
 type Description = RTCSessionDescriptionInit;
 
@@ -1056,6 +1058,75 @@ test("controller keeps input gated when media reports connected before peer sign
   });
 });
 
+test("playback timeupdate fallback reopens input only after fresh progress on the current stream", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {}, {
+      createPeerConnection: () => pc as unknown as RTCPeerConnection,
+    });
+    let listener: EventListener | undefined;
+    let revision = 1;
+    let quality = { totalVideoFrames: 0, droppedVideoFrames: 0 };
+    const video: VideoPlaybackProgressVideo = {
+      getVideoPlaybackQuality: () => quality, readyState: 2, videoWidth: 1920, videoHeight: 1080, paused: false, ended: false, seeking: false,
+      addEventListener(_type, callback) { listener = callback; },
+      removeEventListener() { listener = undefined; },
+    };
+    let stop = () => {};
+    const canInput = () => controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } });
+    const sample = (totalVideoFrames: number, droppedVideoFrames = 0) => { quality = { totalVideoFrames, droppedVideoFrames }; listener?.({} as Event); };
+    try {
+      await controller.handleSignal(offer("session", "host-playback-fallback"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(revision);
+      pc.emitState("connected");
+      await settle();
+      stop = watchVideoPlaybackProgress(video, displayedFrames => controller.observePlaybackFrameCount(displayedFrames, revision));
+      assert.equal(canInput(), false, "initial readiness and a frame-counter baseline cannot unlock input");
+      sample(0);
+      assert.equal(canInput(), false, "a repeated frame count is not fresh progress");
+      sample(1, 1);
+      assert.equal(canInput(), false, "an increase in dropped frames alone is not displayed-frame progress");
+      video.paused = true;
+      sample(2, 1);
+      assert.equal(canInput(), false, "a paused video cannot supply progress");
+      video.paused = false;
+      sample(3, 1);
+      assert.equal(canInput(), true, "playing video progress unlocks without receiver stats or frame callbacks");
+
+      controller.setPeerSignalingAvailable(false);
+      pc.emitState("disconnected");
+      assert.equal(controller.suspendSignaling(), true);
+      controller.resumeSignaling();
+      pc.emitState("connected");
+      sample(3, 1);
+      assert.equal(canInput(), false, "the offline peer cannot accept input");
+      await controller.handleSignal({ type: "peer_resumed", sessionId: "session", ts: Date.now() });
+      await settle();
+      sample(3, 1);
+      assert.equal(canInput(), false, "transport recovery cannot reuse the pre-suspension playback sample");
+      sample(4, 1);
+      assert.equal(canInput(), true);
+
+      revision = 2;
+      controller.setPresentationStreamRevision(revision);
+      controller.observePlaybackFrameCount(4, 1);
+      assert.equal(canInput(), false, "old-stream playback events cannot reopen a replacement");
+      sample(100);
+      assert.equal(canInput(), false, "each stream revision needs its own playback baseline");
+      sample(101);
+      assert.equal(canInput(), true);
+      sample(0);
+      assert.equal(canInput(), false, "a playback counter reset releases input and starts a fresh baseline");
+      sample(1);
+      assert.equal(canInput(), true, "fresh displayed-frame progress after the reset restores input");
+      stop();
+      controller.close();
+      assert.equal(controller.observePlaybackFrameCount(2, revision), false, "progress cannot revive a closed session");
+    } finally { stop(); controller.close(); }
+  });
+});
+
 test("peer loss during createOffer resumes the same ICE restart attempt without creating another offer", async () => {
   await withBrowserGlobals(async () => {
     let resolveOffer!: (value: Description) => void;
@@ -1369,6 +1440,8 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a frame while the current track is muted cannot open input");
       muted.emit("unmute");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"unmuting alone cannot reopen input before a fresh current-track frame");
+      controller.observeFirstFramePresented();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the generic callback cannot reuse a frame received while muted");
       controller.observePresentedVideoFrame(2,6);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"unmuting the current video track restores input");
       muted.emit("mute");

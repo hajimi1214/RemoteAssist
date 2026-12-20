@@ -42,6 +42,39 @@ export function cancelVideoPresentationCallback(video: VideoPresentationCallback
   }
 }
 
+export interface VideoPlaybackProgressVideo {
+  getVideoPlaybackQuality?: () => { totalVideoFrames: number; droppedVideoFrames: number };
+  readyState: number;
+  videoWidth: number;
+  videoHeight: number;
+  paused: boolean;
+  ended: boolean;
+  seeking: boolean;
+  addEventListener(type: "timeupdate", listener: EventListener): void;
+  removeEventListener(type: "timeupdate", listener: EventListener): void;
+}
+
+export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, onSample: (displayedFrames: number) => void): () => void {
+  let stopped = false;
+  const sample = () => {
+    if (stopped || video.paused || video.ended || video.seeking || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    try {
+      const quality = video.getVideoPlaybackQuality?.();
+      if (!quality) return;
+      const { totalVideoFrames, droppedVideoFrames } = quality;
+      if (!Number.isSafeInteger(totalVideoFrames) || !Number.isSafeInteger(droppedVideoFrames) || droppedVideoFrames < 0 || totalVideoFrames < droppedVideoFrames) return;
+      onSample(totalVideoFrames - droppedVideoFrames);
+    } catch {
+      return;
+    }
+  };
+  video.addEventListener("timeupdate", sample);
+  return () => {
+    stopped = true;
+    video.removeEventListener("timeupdate", sample);
+  };
+}
+
 export function isCurrentVideoPresentation(
   observedRevision: number,
   currentRevision: number,

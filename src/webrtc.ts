@@ -893,6 +893,8 @@ export class ControllerPeer extends SessionPeer {
   private presentedStreamRevision?:number;
   private latestPresentedFrameCount?:number;
   private requiredFrameCountAfter?:number;
+  private latestPlaybackFrameCount?:number;
+  private requiredPlaybackFrameCountAfter?:number;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -923,13 +925,30 @@ export class ControllerPeer extends SessionPeer {
     this.sendPresentationProbe(performance.now());
   }
 
-  observePresentedVideoFrame(frameCount:number,streamRevision:number):void {
-    if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return;
-    if(this.presentedStreamRevision!==streamRevision)return;
-    if(this.latestPresentedFrameCount!==undefined&&frameCount<=this.latestPresentedFrameCount)return;
+  observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
+    if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return false;
+    if(this.presentedStreamRevision!==streamRevision)return false;
+    if(this.latestPresentedFrameCount!==undefined&&frameCount<=this.latestPresentedFrameCount)return false;
     this.latestPresentedFrameCount=frameCount;
-    if(this.transportReady&&this.remoteVideoTrack&&this.hasRequiredPresentedFrame())
+    if(this.transportReady&&this.remoteVideoTrack&&this.hasRequiredPresentedFrame()){
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+      return !this.remoteVideoUnavailable;
+    }
+    return false;
+  }
+
+  observePlaybackFrameCount(displayedFrames:number,streamRevision:number):boolean {
+    if(this.closed||!Number.isSafeInteger(displayedFrames)||displayedFrames<0||!Number.isSafeInteger(streamRevision)||streamRevision<0||this.presentedStreamRevision!==streamRevision)return false;
+    const previous=this.latestPlaybackFrameCount;
+    this.latestPlaybackFrameCount=displayedFrames;
+    if(previous===undefined||displayedFrames<previous){
+      this.requiredPlaybackFrameCountAfter=displayedFrames;
+      if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
+      return false;
+    }
+    if(displayedFrames===previous||!this.transportReady||!this.remoteVideoTrack)return false;
+    if(this.hasRequiredVideoProgress())this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+    return !this.remoteVideoUnavailable;
   }
 
   setPresentationStreamRevision(streamRevision:number):void {
@@ -937,17 +956,25 @@ export class ControllerPeer extends SessionPeer {
     this.presentedStreamRevision=streamRevision;
     this.latestPresentedFrameCount=undefined;
     this.requiredFrameCountAfter=undefined;
+    this.latestPlaybackFrameCount=undefined;
+    this.requiredPlaybackFrameCountAfter=undefined;
     if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
   }
 
-  observeFirstFramePresented():void {
-    if(!this.transportReady||!this.remoteVideoTrack||!this.hasRequiredPresentedFrame())return;
+  observeFirstFramePresented():boolean {
+    if(!this.transportReady||!this.remoteVideoTrack||!this.hasRequiredPresentedFrame())return false;
     this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+    return !this.remoteVideoUnavailable;
   }
 
   private hasRequiredPresentedFrame(){
     return this.latestPresentedFrameCount!==undefined&&
       (this.requiredFrameCountAfter===undefined||this.latestPresentedFrameCount>this.requiredFrameCountAfter);
+  }
+
+  private hasRequiredVideoProgress(){
+    return this.hasRequiredPresentedFrame()||(this.latestPlaybackFrameCount!==undefined&&
+      this.requiredPlaybackFrameCountAfter!==undefined&&this.latestPlaybackFrameCount>this.requiredPlaybackFrameCountAfter);
   }
 
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
@@ -985,6 +1012,7 @@ export class ControllerPeer extends SessionPeer {
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
+    this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
     this.videoReceiver=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteVideoStream=undefined;
@@ -1001,13 +1029,18 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||this.remoteVideoTrack!==track)return;
     if(available){
       if(track.readyState==="ended"||track.muted)return;
-      if(this.remoteVideoAwaitingFreshFrame&&!freshFrame)return;
+      if(this.remoteVideoAwaitingFreshFrame&&!freshFrame){
+        this.requiredFrameCountAfter=this.latestPresentedFrameCount;
+        this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
+        return;
+      }
       this.remoteVideoUnavailable=false;
       this.remoteVideoAwaitingFreshFrame=false;
       return;
     }
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
+    this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
     if(this.remoteVideoUnavailable)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
@@ -1257,6 +1290,7 @@ export class ControllerPeer extends SessionPeer {
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
+    this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
     this.telemetryGeneration++;
     if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
     this.telemetryTimer=undefined;
@@ -1297,7 +1331,7 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.discard();
     this.relativePointer.discard();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
-    if(this.remoteVideoTrack&&this.hasRequiredPresentedFrame())
+    if(this.remoteVideoTrack&&this.hasRequiredVideoProgress())
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
     if(this.desiredQuality==="auto"&&this.qualitySupported){
       this.appliedAutomaticReceiveQuality=this.sendQualityMode("auto")?"auto":undefined;

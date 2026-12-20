@@ -60,9 +60,17 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   class ControllerPeer {
     constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; this.onRemoteStream = callbacks.onRemoteStream; }
     onRemoteStream;
-    setPresentationStreamRevision(_revision) {}
-    observePresentedVideoFrame(_frameCount, _revision) {}
-    observeFirstFramePresented() {}
+    presentationRevision = 0;
+    presentedFrameCount;
+    frameReady = false;
+    setPresentationStreamRevision(revision) { this.presentationRevision = revision; this.presentedFrameCount = undefined; this.frameReady = false; }
+    observePresentedVideoFrame(frameCount, revision) {
+      if (revision !== this.presentationRevision || !Number.isSafeInteger(frameCount) || frameCount < 1 || frameCount <= this.presentedFrameCount) return false;
+      this.presentedFrameCount = frameCount;
+      this.frameReady = true;
+      return true;
+    }
+    observeFirstFramePresented() { return this.frameReady; }
     setPresentationVisible(_visible) {}
     setPeerSignalingAvailable(available) { current().events.push({ action: "peer.setPeerSignalingAvailable", available }); }
     suspendSignaling() { return true; }
@@ -174,7 +182,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     failOnRelease: false,
     releaseFailureTriggered: false,
     socket: null as { readyState: number; open(): void; message(data: string): void; onopen: (() => void) | null; onmessage: ((event: { data: string }) => void) | null; onclose: ((event: { code: number }) => void) | null } | null,
-    peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void; onState(status: string): void; onRemoteStream(stream: unknown): void } | null,
+    peer: null as { sendInput(input: Record<string, unknown>): boolean; close(): void; onState(status: string): void; onRemoteStream(stream: unknown): void; presentationRevision: number; observePresentedVideoFrame(frameCount: number, revision: number): boolean } | null,
     async connect() {
       this.calls.push("connect");
       if (options.failure) throw options.failure;
@@ -269,6 +277,10 @@ test("replacement remote video streams require a new presented frame before the 
   const staleFrameReadyCallback = screen.props.onFrameReady;
   staleFrameReadyCallback(firstStreamKey);
   tree = harness.render();
+  assert.match(text(tree), /已连接，等待首帧/, "an old element frame cannot report the new stream ready");
+  assert.equal(harness.peer!.observePresentedVideoFrame(1, harness.peer!.presentationRevision), true);
+  staleFrameReadyCallback(firstStreamKey);
+  tree = harness.render();
   assert.match(text(tree), /画面已就绪/);
 
   harness.peer!.onRemoteStream({ id: "replacement-video-stream" });
@@ -285,6 +297,12 @@ test("replacement remote video streams require a new presented frame before the 
   assert.match(text(tree), /已连接，等待首帧/, "a late callback from the prior stream cannot restore readiness");
 
   screen = elements(tree).find(element => element.type === "remote-screen");
+  assert.ok(screen);
+  screen.props.onFrameReady(replacementStreamKey);
+  tree = harness.render();
+  assert.match(text(tree), /已连接，等待首帧/, "the replacement is not ready until its own stream frame arrives");
+  assert.equal(harness.peer!.observePresentedVideoFrame(1, harness.peer!.presentationRevision), true);
+  screen = elements(harness.render()).find(element => element.type === "remote-screen");
   assert.ok(screen);
   screen.props.onFrameReady(replacementStreamKey);
   tree = harness.render();

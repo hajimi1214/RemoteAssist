@@ -1,6 +1,48 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow } from "./videoPresentation.ts";
+import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow, watchVideoPlaybackProgress } from "./videoPresentation.ts";
+import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
+
+test("playback fallback samples timeupdate only while usable video is playing and stops cleanly", () => {
+  let listener: EventListener | undefined;
+  let quality = { totalVideoFrames: 10, droppedVideoFrames: 2 };
+  const video: VideoPlaybackProgressVideo = {
+    getVideoPlaybackQuality: () => quality, readyState: 2, videoWidth: 1920, videoHeight: 1080, paused: false, ended: false, seeking: false,
+    addEventListener(type, callback) { assert.equal(type, "timeupdate"); listener = callback; },
+    removeEventListener(type, callback) { assert.equal(type, "timeupdate"); assert.equal(listener, callback); listener = undefined; },
+  };
+  const samples: number[] = [];
+  const stop = watchVideoPlaybackProgress(video, displayedFrames => samples.push(displayedFrames));
+  assert.deepEqual(samples, [], "the fallback waits for a timeupdate event before sampling");
+  const queuedListener = listener!;
+  queuedListener({} as Event);
+  assert.deepEqual(samples, [8], "the first event establishes a displayed-frame baseline");
+  quality.totalVideoFrames = 11;
+  queuedListener({} as Event);
+  assert.deepEqual(samples, [8, 9]);
+  for (const blocked of [{ paused: true }, { seeking: true }, { ended: true }, { readyState: 1 }, { videoWidth: 0 }, { videoHeight: 0 }]) {
+    Object.assign(video, { paused: false, seeking: false, ended: false, readyState: 2, videoWidth: 1920, videoHeight: 1080 }, blocked);
+    queuedListener({} as Event);
+    assert.deepEqual(samples, [8, 9], "non-playing samples cannot report progress");
+  }
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  for (const invalid of [{ totalVideoFrames: Number.NaN, droppedVideoFrames: 0 }, { totalVideoFrames: 1, droppedVideoFrames: -1 }, { totalVideoFrames: 1, droppedVideoFrames: 2 }]) {
+    quality = invalid;
+    queuedListener({} as Event);
+    assert.deepEqual(samples, [8, 9], "invalid counters cannot report progress");
+  }
+  video.getVideoPlaybackQuality = () => { throw new Error("unsupported"); };
+  queuedListener({} as Event);
+  delete video.getVideoPlaybackQuality;
+  queuedListener({} as Event);
+  assert.deepEqual(samples, [8, 9], "unavailable playback-quality APIs cannot supply frame evidence");
+  stop();
+  assert.equal(listener, undefined);
+  video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 20, droppedVideoFrames: 0 });
+  queuedListener({} as Event);
+  assert.deepEqual(samples, [8, 9], "a queued event cannot report progress after cleanup");
+});
 
 test("presentation callback registration failures are contained and invalid handles are ignored",()=>{
   const callback=()=>{};
