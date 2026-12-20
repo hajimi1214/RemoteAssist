@@ -17,6 +17,7 @@ export interface VideoPresentationSummary {
 
 export interface VideoPresentationCallbackVideo {
   requestVideoFrameCallback?: (callback: (now: number, metadata: { presentedFrames: number }) => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
 }
 
 export function requestVideoPresentationCallback(
@@ -29,6 +30,15 @@ export function requestVideoPresentationCallback(
     return Number.isSafeInteger(handle) && handle >= 0 ? handle : undefined;
   } catch {
     return undefined;
+  }
+}
+
+export function cancelVideoPresentationCallback(video: VideoPresentationCallbackVideo, handle: number): void {
+  if (typeof video.cancelVideoFrameCallback !== "function" || !Number.isSafeInteger(handle) || handle < 0) return;
+  try {
+    video.cancelVideoFrameCallback(handle);
+  } catch {
+    return;
   }
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow } from "./videoPresentation.ts";
+import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow } from "./videoPresentation.ts";
 
 test("presentation callback registration failures are contained and invalid handles are ignored",()=>{
   const callback=()=>{};
@@ -8,6 +8,15 @@ test("presentation callback registration failures are contained and invalid hand
   assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>{throw new Error("temporarily unavailable");}},callback),undefined);
   assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>Number.NaN},callback),undefined);
   assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>0},callback),0);
+});
+
+test("presentation callback cleanup contains stale cancellation handles",()=>{
+  const cancelled:number[]=[];
+  cancelVideoPresentationCallback({cancelVideoFrameCallback:handle=>cancelled.push(handle)},7);
+  cancelVideoPresentationCallback({cancelVideoFrameCallback:()=>{throw new Error("stale callback");}},8);
+  cancelVideoPresentationCallback({},9);
+  cancelVideoPresentationCallback({cancelVideoFrameCallback:handle=>cancelled.push(handle)},Number.NaN);
+  assert.deepEqual(cancelled,[7]);
 });
 
 test("a presentation callback belongs only to its captured stream revision",()=>{
