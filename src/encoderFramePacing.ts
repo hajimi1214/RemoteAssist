@@ -1,0 +1,100 @@
+type EncoderFramePacingSample = {
+  targetFps: number;
+  encodeMs?: number;
+  droppedFramePercent?: number;
+};
+
+type CandidateState = "pressure" | "recovery";
+
+const MAX_SAMPLE_GAP_MS = 5_000;
+const PRESSURE_SAMPLES_REQUIRED = 2;
+const RECOVERY_SAMPLES_REQUIRED = 6;
+const RECOVERY_DURATION_MS = 10_000;
+const ENCODE_PRESSURE_RATIO = 1.15;
+const ENCODE_RECOVERY_RATIO = 0.65;
+const DROPPED_FRAME_PRESSURE_PERCENT = 15;
+const DROPPED_FRAME_RECOVERY_PERCENT = 2;
+const MIN_CAPTURE_FPS = 15;
+const MAX_CAPTURE_FPS = 120;
+const MAX_ENCODE_MS = 1_000;
+
+export class EncoderFramePacingPolicy {
+  private ceiling?: number;
+  private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
+  private lastObservedAtMs?: number;
+  private lastValidAtMs?: number;
+
+  observe(sample: EncoderFramePacingSample | undefined, observedAtMs: number): number | undefined {
+    if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
+      this.candidate = undefined;
+      return this.ceiling;
+    }
+    if (this.lastObservedAtMs !== undefined) {
+      const gapMs = observedAtMs - this.lastObservedAtMs;
+      if (gapMs <= 0) return this.ceiling;
+      if (gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+    }
+    this.lastObservedAtMs = observedAtMs;
+    if (!validSample(sample)) {
+      this.candidate = undefined;
+      this.expireStalePressure(observedAtMs);
+      return this.ceiling;
+    }
+    this.lastValidAtMs = observedAtMs;
+
+    const frameBudgetMs = 1_000 / sample.targetFps;
+    const pressured = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * ENCODE_PRESSURE_RATIO) ||
+      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT);
+    const recovered = (sample.encodeMs === undefined || sample.encodeMs <= frameBudgetMs * ENCODE_RECOVERY_RATIO) &&
+      (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT);
+    const state: CandidateState | undefined = this.ceiling === undefined
+      ? pressured ? "pressure" : undefined
+      : recovered ? "recovery" : undefined;
+    if (!state) {
+      this.candidate = undefined;
+      return this.ceiling;
+    }
+    if (this.candidate?.state === state) this.candidate.samples += 1;
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
+
+    if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
+      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * 0.8));
+      this.candidate = undefined;
+    } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
+      observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
+      this.ceiling = undefined;
+      this.candidate = undefined;
+    }
+    return this.ceiling;
+  }
+
+  limit(requestedFps: number, nowMs = performance.now()): number {
+    this.expireStalePressure(nowMs);
+    if (!Number.isFinite(requestedFps) || requestedFps <= 0 || this.ceiling === undefined) return requestedFps;
+    return Math.min(requestedFps, this.ceiling);
+  }
+
+  reset(): void {
+    this.ceiling = undefined;
+    this.candidate = undefined;
+    this.lastObservedAtMs = undefined;
+    this.lastValidAtMs = undefined;
+  }
+
+  private expireStalePressure(nowMs: number): void {
+    if (this.lastValidAtMs === undefined || !Number.isFinite(nowMs) || nowMs < this.lastValidAtMs ||
+      nowMs - this.lastValidAtMs <= MAX_SAMPLE_GAP_MS) return;
+    this.ceiling = undefined;
+    this.candidate = undefined;
+    this.lastValidAtMs = undefined;
+  }
+}
+
+function validSample(sample: EncoderFramePacingSample | undefined): sample is EncoderFramePacingSample {
+  if (!sample || !Number.isFinite(sample.targetFps) || sample.targetFps < 1 || sample.targetFps > MAX_CAPTURE_FPS) return false;
+  const hasEncode = sample.encodeMs !== undefined;
+  const hasDrop = sample.droppedFramePercent !== undefined;
+  if (!hasEncode && !hasDrop) return false;
+  if (hasEncode && (!Number.isFinite(sample.encodeMs) || sample.encodeMs! < 0 || sample.encodeMs! > MAX_ENCODE_MS)) return false;
+  return !hasDrop || (Number.isFinite(sample.droppedFramePercent) && sample.droppedFramePercent! >= 0 && sample.droppedFramePercent! <= 100);
+}

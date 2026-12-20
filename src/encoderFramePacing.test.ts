@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { EncoderFramePacingPolicy } from "./encoderFramePacing.ts";
+
+test("sustained encoder pressure reduces source pacing after two fresh windows", () => {
+  const policy = new EncoderFramePacingPolicy();
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 0), undefined);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500), 48);
+  assert.equal(policy.limit(60, 1_500), 48);
+});
+
+test("dropped-frame pressure can cap pacing when encode duration is unavailable", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 90, droppedFramePercent: 20 }, 0);
+  assert.equal(policy.observe({ targetFps: 90, droppedFramePercent: 20 }, 1_500), 72);
+});
+
+test("recovery requires six healthy windows spanning ten seconds", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500);
+  for (let index = 1; index <= 5; index++) {
+    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 1_500 + index * 2_000), 48);
+  }
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500), undefined);
+  assert.equal(policy.limit(60, 13_500), 60);
+});
+
+test("invalid, missing, stale and out-of-order evidence cannot alter active pressure", () => {
+  const policy = new EncoderFramePacingPolicy();
+  assert.equal(policy.observe(undefined, 0), undefined);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_000), undefined);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 900), undefined);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 2_000), 48);
+  assert.equal(policy.observe({ targetFps: 0, encodeMs: 20 }, 3_000), 48);
+  assert.equal(policy.observe(undefined, 4_000), 48);
+  assert.equal(policy.limit(60, 6_500), 48);
+  assert.equal(policy.limit(60, 7_001), 60, "expired encoder evidence releases the stale cap");
+});
+
+test("pressure ceilings never raise a low requested rate", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500);
+  assert.equal(policy.limit(30, 1_500), 30);
+  assert.equal(policy.limit(10, 1_500), 10);
+});

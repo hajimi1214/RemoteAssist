@@ -19,6 +19,7 @@ import type { CaptureTimingSummary } from "./captureTiming.ts";
 import { PeerRecoveryWindow } from "./peerRecovery.ts";
 import { applyH264VideoCodecPreference } from "./videoCodecPreference.ts";
 import { capVideoQuality, EncoderEfficiencyPolicy } from "./encoderEfficiency.ts";
+import { EncoderFramePacingPolicy } from "./encoderFramePacing.ts";
 import { rampVideoBitrateIncrease } from "./adaptiveBitrateRamp.ts";
 import { RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
 
@@ -472,6 +473,7 @@ export class HostPeer extends SessionPeer {
   private captureTimingRevision=0;
   private availableOutgoingBitrateAt?:number;
   private readonly encoderEfficiency = new EncoderEfficiencyPolicy();
+  private readonly encoderFramePacing = new EncoderFramePacingPolicy();
   private readonly remotePresentationRate = new RemotePresentationRatePolicy();
   private latestSenderEncoding?: SenderEncodingSummary & { observedAt: number };
   private inputGate?:InputEventGate;
@@ -764,10 +766,11 @@ export class HostPeer extends SessionPeer {
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
       encoding.maxFramerate=this.remotePresentationRate.limit(encoding.maxFramerate,now);
+      encoding.maxFramerate=this.encoderFramePacing.limit(encoding.maxFramerate,now);
       const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
       encoding.maxBitrate=rampVideoBitrateIncrease(this.lastAppliedProfileBitrate,encoding.maxBitrate,elapsedSinceLastBitrateUpdate);
       const parameters=this.videoSender.getParameters();
-      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onCaptureFrameRate?.(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now));this.callbacks.onQuality?.("Browser managed");return false;}
+      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onCaptureFrameRate?.(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");return false;}
       if(key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate&&this.appliedMaxFramerate===encoding.maxFramerate)return true;
       if(key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
         this.appliedMaxFramerate===encoding.maxFramerate&&encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
@@ -777,7 +780,7 @@ export class HostPeer extends SessionPeer {
       if(this.closed)return false;
       this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.appliedMaxFramerate=encoding.maxFramerate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
-    }catch{this.appliedProfile="";if(!this.closed){this.callbacks.onCaptureFrameRate?.(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,performance.now()));this.callbacks.onQuality?.("Browser managed");}return false;}
+    }catch{this.appliedProfile="";if(!this.closed){const now=performance.now();this.callbacks.onCaptureFrameRate?.(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");}return false;}
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
@@ -822,6 +825,8 @@ export class HostPeer extends SessionPeer {
         this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
         const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
         target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,performance.now());
+        this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent},performance.now());
+        target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,performance.now());
         if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
         const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
