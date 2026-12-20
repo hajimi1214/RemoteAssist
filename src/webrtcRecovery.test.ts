@@ -369,6 +369,23 @@ test("host still caps native capture frame rate when the browser rejects sender 
   });
 });
 
+test("host lowers native capture while the controller view is hidden and probes again when visible",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps));
+    try{
+      assert.equal(captureFrameRates.at(-1),60);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationVisible:false})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),5,"background keepalive lowers sender and native capture pacing");
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationVisible:true,presentationFps:60,presentationTargetFps:60})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),60,"foreground restore clears the background cap and probes afresh");
+    }finally{started.host.close();}
+  });
+});
+
 test("host adapts bitrate downward immediately, smooths recovery and clears stale limits after stats failure", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
@@ -1748,6 +1765,18 @@ test("controller includes only fresh presented FPS in authenticated keepalive fe
       const stalePing=input.sent.at(-1)!;
       assert.equal(stalePing.type,"ping");
       assert.equal("presentationFps" in stalePing,false);
+      nowMs=7_100;
+      controller.setPresentationVisible(false);
+      const hiddenPing=input.sent.at(-1)!;
+      assert.equal(hiddenPing.presentationVisible,false,"the foreground transition is sent immediately rather than waiting for a throttled timer");
+      assert.equal("presentationFps" in hiddenPing,false,"stale foreground FPS is not sent while hidden");
+      const hiddenCount=input.sent.length;
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16,intervalP99Ms:17,intervalMaxMs:18});
+      assert.equal(input.sent.length,hiddenCount,"background callbacks cannot reopen sender pacing");
+      controller.setPresentationVisible(true);
+      const visiblePing=input.sent.at(-1)!;
+      assert.equal(visiblePing.presentationVisible,true);
+      assert.equal("presentationFps" in visiblePing,false,"foreground restore asks for fresh feedback");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");

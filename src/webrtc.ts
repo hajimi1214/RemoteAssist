@@ -565,7 +565,11 @@ export class HostPeer extends SessionPeer {
           }
           if(msg.type==="ping"){
             this.lastHeartbeat=performance.now();
-            if(msg.presentationTargetFps===this.appliedMaxFramerate&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat))void this.applyVideoProfile();
+            const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
+              this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
+            if(visibilityChanged||
+              (msg.presentationVisible!==false&&msg.presentationTargetFps===this.appliedMaxFramerate&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
+              void this.applyVideoProfile();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
@@ -893,6 +897,7 @@ export class ControllerPeer extends SessionPeer {
   private latestPresentationFps?:number;
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
+  private presentationVisible=true;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
   private qualitySupported=false;
@@ -904,9 +909,17 @@ export class ControllerPeer extends SessionPeer {
     if(!this.qualitySupported)return false;
     return this.sendQualityMode(mode);
   }
+  setPresentationVisible(visible:boolean):void {
+    if(this.closed||this.presentationVisible===visible)return;
+    this.presentationVisible=visible;
+    this.latestPresentationFps=undefined;
+    this.latestPresentationFpsAt=0;
+    this.lastPresentationFeedbackAt=0;
+    this.sendPresentationProbe(performance.now());
+  }
 
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
-    if(this.closed)return;
+    if(this.closed||!this.presentationVisible)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
       this.latestPresentationFps=summary.fps;
       const now=performance.now();
@@ -1202,12 +1215,17 @@ export class ControllerPeer extends SessionPeer {
       if(this.closed)return;
       const now=performance.now();
       if(this.heartbeat!.expired(now)){this.fail("heartbeat_timeout");return;}
-      const presentationFps=this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=5_000?this.latestPresentationFps:undefined;
-      const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
-      this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat!.probe(now),...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+      this.sendPresentationProbe(now);
     };
     probe();
     this.pingTimer=window.setInterval(probe,HEARTBEAT_INTERVAL_MS);
+  }
+  private sendPresentationProbe(now:number){
+    if(this.closed||!this.transportReady||!this.heartbeat)return;
+    if(this.heartbeat.expired(now)){this.fail("heartbeat_timeout");return;}
+    const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=5_000?this.latestPresentationFps:undefined;
+    const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
+    this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
   private startTelemetry(){
     if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;

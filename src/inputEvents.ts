@@ -25,6 +25,7 @@ export interface RemoteInputEvent {
   sessionToken: string;
   ts: number;
   sequence?: number;
+  presentationVisible?: boolean;
   payload?: Record<string, unknown>;
 }
 
@@ -228,6 +229,9 @@ function validType(value: string): value is InputEventType {
 
 function validatePayload(event: RemoteInputEvent): void {
   const payload = event.payload ?? {};
+  if (event.type === "ping" && event.presentationVisible !== undefined && typeof event.presentationVisible !== "boolean") {
+    throw new Error("invalid_presentation_visibility");
+  }
   if (event.type === "quality_mode" && !isQualityMode(payload.mode)) throw new Error("invalid_quality_mode");
   if (event.type === "text_input" && (typeof payload.text !== "string" || !validRemoteText(payload.text))) throw new Error("invalid_text_payload");
   if (event.type.startsWith("mouse_")) {

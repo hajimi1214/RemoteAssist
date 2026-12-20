@@ -19,6 +19,28 @@ test("very low receiver presentation cadence can lower capture below the normal 
   assert.equal(slow.limit(90,1),12);
 });
 
+test("hidden presentation pins capture low and foreground restoration re-probes instead of trusting stale FPS",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  policy.observe(60,0);
+  assert.equal(policy.limit(90,1),62);
+  assert.equal(policy.setPresentationVisible(false,2_000),true);
+  assert.equal(policy.limit(90,2_001),5);
+  assert.equal(policy.observe(60,3_000),false,"background callbacks cannot raise the capture limit");
+  assert.equal(policy.setPresentationVisible(false,4_000),false);
+  assert.equal(policy.limit(90,4_001),5,"periodic hidden keepalives refresh the low cap");
+  assert.equal(policy.setPresentationVisible(true,5_000),true);
+  assert.equal(policy.limit(90,5_001),90,"foregrounding discards stale FPS and requests a fresh presentation sample");
+});
+
+test("quality resets during background presentation preserve the low capture ceiling",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  policy.setPresentationVisible(false,1_000);
+  policy.reset();
+  assert.equal(policy.limit(90,1_001),5);
+  policy.setPresentationVisible(true,2_000);
+  assert.equal(policy.limit(90,2_001),90);
+});
+
 test("receiver feedback expires and invalid samples cannot change the cap", () => {
   const policy = new RemotePresentationRatePolicy();
   policy.observe(30, 1_000);

@@ -7,6 +7,7 @@ const MIN_ADAPTIVE_CAPTURE_FPS = 5;
 const PRESENTATION_RATE_RECOVERY_SAMPLES = 3;
 
 export class RemotePresentationRatePolicy {
+  private presentationVisible = true;
   private presentationCeiling?: number;
   private observedAtMs?: number;
   private lastRequestedFps?: number;
@@ -14,7 +15,7 @@ export class RemotePresentationRatePolicy {
   private recoverySamples = 0;
 
   observe(fps: unknown, observedAtMs: number): boolean {
-    if (typeof fps !== "number" || !Number.isFinite(fps) || fps < MIN_REMOTE_PRESENTATION_FPS || fps > MAX_REMOTE_PRESENTATION_FPS ||
+    if (!this.presentationVisible || typeof fps !== "number" || !Number.isFinite(fps) || fps < MIN_REMOTE_PRESENTATION_FPS || fps > MAX_REMOTE_PRESENTATION_FPS ||
       !Number.isFinite(observedAtMs) || observedAtMs < 0 ||
       (this.observedAtMs !== undefined && observedAtMs <= this.observedAtMs)) {
       this.clearRecoveryCandidate();
@@ -47,6 +48,24 @@ export class RemotePresentationRatePolicy {
     return true;
   }
 
+  setPresentationVisible(visible: boolean, observedAtMs: number): boolean {
+    if (typeof visible !== "boolean" || !Number.isFinite(observedAtMs) || observedAtMs < 0) return false;
+    if (this.presentationVisible === visible) {
+      if (!visible) this.observedAtMs = observedAtMs;
+      return false;
+    }
+    this.presentationVisible = visible;
+    this.clearRecoveryCandidate();
+    if (visible) {
+      this.presentationCeiling = undefined;
+      this.observedAtMs = undefined;
+    } else {
+      this.presentationCeiling = MIN_ADAPTIVE_CAPTURE_FPS;
+      this.observedAtMs = observedAtMs;
+    }
+    return true;
+  }
+
   limit(requestedFps: number, nowMs: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0) return requestedFps;
     if (this.lastRequestedFps !== undefined && requestedFps > this.lastRequestedFps) {
@@ -61,8 +80,8 @@ export class RemotePresentationRatePolicy {
   }
 
   reset(): void {
-    this.presentationCeiling = undefined;
-    this.observedAtMs = undefined;
+    this.presentationCeiling = this.presentationVisible ? undefined : MIN_ADAPTIVE_CAPTURE_FPS;
+    this.observedAtMs = this.presentationVisible ? undefined : performance.now();
     this.lastRequestedFps = undefined;
     this.clearRecoveryCandidate();
   }
