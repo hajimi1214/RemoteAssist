@@ -1,0 +1,13 @@
+[package]
+name = "remoteassist-mf-h264-mft-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[[bin]]
+name = "mf-h264-mft-probe"
+path = "main.rs"
+
+[dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
