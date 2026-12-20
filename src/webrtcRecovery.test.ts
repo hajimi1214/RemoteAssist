@@ -1302,6 +1302,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for a live remote video track");
+      controller.setPresentationStreamRevision(1);
       controller.observePresentedVideoFrame(10,1);
       controller.observeFirstFramePresented();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation without a current video track cannot enable input");
