@@ -1028,6 +1028,7 @@ export class ControllerPeer extends SessionPeer {
           const stream=ev.streams[0];
           if(stream){
             const trackChanged=this.remoteVideoTrack!==ev.track;
+            const telemetryClearedByGate=trackChanged&&!this.remoteVideoUnavailable;
             const streamChanged=this.remoteVideoStream!==stream;
             const duplicate=this.remoteVideoStream===stream&&!trackChanged;
             this.remoteVideoStream=stream;
@@ -1041,12 +1042,13 @@ export class ControllerPeer extends SessionPeer {
               this.latestPresentationFpsAt=0;
               this.statsSampler.reset();
               this.resetReceiveMediaPolicies();
-              this.callbacks.onTelemetry?.(null);
+              if(!telemetryClearedByGate)this.callbacks.onTelemetry?.(null);
             }
             this.callbacks.onRemoteStream?.(stream);
           }else{
             if(this.remoteStreamlessTrack===ev.track)return;
             const trackChanged=this.remoteVideoTrack!==ev.track;
+            const telemetryClearedByGate=trackChanged&&!this.remoteVideoUnavailable;
             const streamChanged=this.remoteVideoStream!==undefined;
             this.remoteStreamlessTrack=ev.track;
             const streamless=new MediaStream([ev.track]);
@@ -1059,7 +1061,7 @@ export class ControllerPeer extends SessionPeer {
               this.latestPresentationFpsAt=0;
               this.statsSampler.reset();
               this.resetReceiveMediaPolicies();
-              this.callbacks.onTelemetry?.(null);
+              if(!telemetryClearedByGate)this.callbacks.onTelemetry?.(null);
             }
             this.callbacks.onRemoteStream?.(streamless);
           }
