@@ -135,6 +135,17 @@ class FakePeerConnection {
   }
 }
 
+function fakeVideoReceiver(stats = new Map<string, Record<string, unknown>>(), jitterBufferTarget?: number) {
+  const receiver: Record<string, unknown> = { getStats: async () => stats as unknown as RTCStatsReport };
+  if(jitterBufferTarget!=null)receiver.jitterBufferTarget=jitterBufferTarget;
+  return receiver as unknown as RTCRtpReceiver;
+}
+
+function emitLiveVideoTrack(pc: FakePeerConnection) {
+  const track = { kind: "video" as const, readyState: "live" as MediaStreamTrackState, muted: false } as unknown as MediaStreamTrack;
+  pc.ontrack?.({ track, receiver: fakeVideoReceiver(pc.stats), streams: [] } as unknown as RTCTrackEvent);
+}
+
 class FakeSocket {
   static OPEN = 1;
   readyState = FakeSocket.OPEN;
@@ -1012,6 +1023,7 @@ test("controller keeps input gated when media reports connected before peer sign
     controller.setPeerSignalingAvailable(false);
     await controller.handleSignal(offer("session", "host-initial"));
     assert.equal(pc.answerCount, 1);
+    emitLiveVideoTrack(pc);
     pc.emitState("connected");
     const input = pc.channels.find(channel => channel.label === "input")!;
     const before = input.sent.length;
@@ -1027,8 +1039,11 @@ test("controller keeps input gated when media reports connected before peer sign
 
     await controller.handleSignal({ type: "peer_resumed", sessionId: "session", ts: Date.now() });
     await settle();
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false,
+      "signaling recovery alone cannot reopen input before the current video produces a fresh frame");
+    controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), true,
-      "input resumes after both signaling roles are available and media remains connected");
+      "a fresh frame from the resumed video stream reopens input after both signaling roles are available");
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
       "the resumed transport sends a fresh release barrier");
     controller.close();
@@ -1167,8 +1182,8 @@ test("controller receive-buffer policies stay peer-local and reset across transp
       await first.handleSignal(offer("session", "host-first"));
       await second.handleSignal(offer("session", "host-second"));
 
-      const firstReceiver = { jitterBufferTarget: 99 } as unknown as RTCRtpReceiver;
-      const secondReceiver = { jitterBufferTarget: 99 } as unknown as RTCRtpReceiver;
+      const firstReceiver = fakeVideoReceiver(firstPc.stats,99);
+      const secondReceiver = fakeVideoReceiver(secondPc.stats,99);
       firstPc.ontrack?.({ track: { kind: "video" }, receiver: firstReceiver, streams: [] } as unknown as RTCTrackEvent);
       secondPc.ontrack?.({ track: { kind: "video" }, receiver: secondReceiver, streams: [] } as unknown as RTCTrackEvent);
       firstPc.emitState("connected");
@@ -1284,8 +1299,8 @@ test("controller clears an ended current video track and ignores stale ended tra
       const previous=endedTrack(),current=endedTrack();
       const previousStream={id:"previous-stream"} as unknown as MediaStream;
       const currentStream={id:"current-stream"} as unknown as MediaStream;
-      pc.ontrack?.({track:previous.track,receiver:{} as RTCRtpReceiver,streams:[previousStream]} as unknown as RTCTrackEvent);
-      pc.ontrack?.({track:current.track,receiver:{} as RTCRtpReceiver,streams:[currentStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:previous.track,receiver:fakeVideoReceiver(pc.stats),streams:[previousStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:current.track,receiver:fakeVideoReceiver(pc.stats),streams:[currentStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(streams,[previousStream,currentStream]);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a live remote video track enables input");
       previous.end();
@@ -1297,17 +1312,22 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal(input.sent.at(-1)?.type,"release_all","ending the current track releases held remote input");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input remains blocked while no live remote video track exists");
       const alreadyEnded=endedTrack("ended");
-      pc.ontrack?.({track:alreadyEnded.track,receiver:{} as RTCRtpReceiver,streams:[{id:"already-ended-stream"} as MediaStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:alreadyEnded.track,receiver:fakeVideoReceiver(pc.stats),streams:[{id:"already-ended-stream"} as MediaStream]} as unknown as RTCTrackEvent);
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0,"a track already ended at delivery cannot replace the cleared stream");
       const recovered=endedTrack();
       const recoveredStream={id:"recovered-stream"} as unknown as MediaStream;
-      pc.ontrack?.({track:recovered.track,receiver:{} as RTCRtpReceiver,streams:[recoveredStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:recovered.track,receiver:fakeVideoReceiver(pc.stats),streams:[recoveredStream]} as unknown as RTCTrackEvent);
+      controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
       const muted=endedTrack("live",true);
-      pc.ontrack?.({track:muted.track,receiver:{} as RTCRtpReceiver,streams:[{id:"muted-stream"} as MediaStream]} as unknown as RTCTrackEvent);
+      const mutedStream={id:"muted-stream"} as unknown as MediaStream;
+      pc.ontrack?.({track:muted.track,receiver:fakeVideoReceiver(pc.stats),streams:[mutedStream]} as unknown as RTCTrackEvent);
+      assert.equal(streams.at(-1),mutedStream,"an initially muted remote video stream is still attached to the viewer");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an initially muted track keeps input blocked");
       assert.equal(input.sent.at(-1)?.type,"release_all","replacing active video with a muted track releases held input");
       muted.emit("unmute");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"unmuting alone cannot reopen input before a fresh current-track frame");
+      controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"unmuting the current video track restores input");
       muted.emit("mute");
       assert.equal(input.sent.at(-1)?.type,"release_all","muting the current video track releases held input");
@@ -1388,15 +1408,19 @@ test("controller ignores in-flight receive stats from an earlier transport after
     const pc=new FakePeerConnection({iceServers:[]});
     let resolveStale!:(stats:RTCStatsReport)=>void;
     let statsCalls=0;
-    pc.getStats=()=>{
+    const receiver={
+      jitterBufferTarget:99,
+      getStats:()=>{
       statsCalls++;
       if(statsCalls===1)return new Promise(resolve=>{resolveStale=resolve;});
       return Promise.resolve(new Map() as unknown as RTCStatsReport);
-    };
+      },
+    } as unknown as RTCRtpReceiver;
     const samples:(VideoTelemetry|null)[]=[];
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-stats-generation"));
+      pc.ontrack?.({track:{kind:"video"},receiver,streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       await settle();
       assert.equal(statsCalls,0,"the first receive sample waits for a complete statistics interval");
@@ -1417,6 +1441,56 @@ test("controller ignores in-flight receive stats from an earlier transport after
       resolveStale(new Map() as unknown as RTCStatsReport);
       await settle();
       assert.equal(samples.length,resumedSampleCount,"the older getStats completion cannot overwrite resumed telemetry");
+    }finally{controller.close();}
+  });
+});
+
+test("controller ignores late stats from a replaced receiver until the current receiver decodes a frame",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const firstVideoTrack={id:"first-video",kind:"video" as const,readyState:"live" as MediaStreamTrackState,muted:false};
+    let muteListener:EventListener|undefined;
+    const firstTrack=Object.assign(firstVideoTrack,{addEventListener:(type:string,listener:EventListenerOrEventListenerObject)=>{if(type==="mute"&&typeof listener==="function")muteListener=listener;}}) as unknown as MediaStreamTrack;
+    const firstStats=new Map<string,Record<string,unknown>>([["first-inbound",{id:"first-inbound",type:"inbound-rtp",kind:"video",timestamp:2_000,bytesReceived:100,framesDecoded:10,freezeCount:0}]]);
+    let resolveFirstStats!:(stats:RTCStatsReport)=>void;
+    const firstReceiver={getStats:()=>new Promise<RTCStatsReport>(resolve=>{resolveFirstStats=resolve;})} as unknown as RTCRtpReceiver;
+    const secondVideoStats={id:"second-inbound",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,freezeCount:0};
+    const secondStats=new Map<string,Record<string,unknown>>([["second-inbound",secondVideoStats]]);
+    const secondTrack={id:"second-video",kind:"video" as const,readyState:"live" as MediaStreamTrackState,muted:false} as unknown as MediaStreamTrack;
+    const secondReceiver=fakeVideoReceiver(secondStats);
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-receiver-generation"));
+      pc.ontrack?.({track:firstTrack,receiver:firstReceiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(typeof resolveFirstStats,"function","the first receiver stats sample is in flight");
+
+      firstVideoTrack.muted=true;
+      muteListener?.({} as Event);
+      assert.equal(input.sent.at(-1)?.type,"release_all");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false);
+      pc.ontrack?.({track:secondTrack,receiver:secondReceiver,streams:[]} as unknown as RTCTrackEvent);
+      resolveFirstStats(firstStats as unknown as RTCStatsReport);
+      await settle();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"late decoded-frame statistics from the replaced receiver cannot unlock input");
+
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the new receiver baseline is not proof of a decoded frame");
+      secondVideoStats.timestamp=2_000;
+      secondVideoStats.bytesReceived=100;
+      secondVideoStats.framesDecoded=20;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"fresh decoded frames from the current receiver reopen input");
     }finally{controller.close();}
   });
 });
@@ -1481,14 +1555,14 @@ test("receive telemetry starts a fresh counter baseline after video track replac
     };
     try{
       await controller.handleSignal(offer("session","host-track-stats-baseline"));
-      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[{id:"first-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:{kind:"video"},receiver:fakeVideoReceiver(pc.stats),streams:[{id:"first-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       await settle();
       await sampleAt(2_000);
       const firstInterval=await sampleAt(4_000);
       assert.equal(firstInterval?.fps,15,"the first track reports its own decoded-frame interval");
       samples.length=0;
-      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[{id:"replacement-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:{kind:"video"},receiver:fakeVideoReceiver(pc.stats),streams:[{id:"replacement-track-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(samples,[null],"track replacement invalidates stale telemetry immediately");
       const replacementBaseline=await sampleAt(6_000);
       assert.equal(replacementBaseline?.fps,undefined,"the first sample of the replacement track only seeds its baseline");
@@ -1518,7 +1592,7 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample?.freezeDelta!=null&&sample.freezeDelta>0)sawFreezeDelta=true;}}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-freeze-pressure"));
-      const receiver={jitterBufferTarget:99} as unknown as RTCRtpReceiver;
+      const receiver=fakeVideoReceiver(pc.stats,99);
       pc.ontrack?.({track:{kind:"video"},receiver,streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       await settle();
@@ -1567,6 +1641,7 @@ test("controller slows pointer pacing after remote input limiting and restores w
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-input-rate-limit"));
+      emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
@@ -1601,6 +1676,7 @@ test("controller bounds queued pointer data and flushes the latest position afte
     });
     try {
       await controller.handleSignal(offer("session", "host-pointer-backpressure"));
+      emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
       const input = pc.channels.find(channel => channel.label === "input")!;
@@ -1654,6 +1730,7 @@ test("game button edges send the pending relative delta over the ordered input c
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-game-pointer-order"));
+      emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
@@ -1706,12 +1783,12 @@ test("controller omits preferred jitter-buffer telemetry when the WebView reject
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)samples.push(sample);}}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-unsupported-buffer-hint"));
-      pc.ontrack?.({track:{kind:"video"},receiver:{} as RTCRtpReceiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:{kind:"video"},receiver:fakeVideoReceiver(pc.stats),streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       fireTimeouts(2_000);await settle();
       assert.ok(samples.length>0,"connected receive stats are still available");
       assert.equal(samples.at(-1)?.jitterBufferTargetMs,undefined,"unsupported receiver hints remain unavailable rather than implying the preferred target took effect");
-      const rejectedReceiver=Object.defineProperty({},"jitterBufferTarget",{configurable:true,get:()=>0,set:()=>{throw new Error("unsupported_hint");}}) as RTCRtpReceiver;
+      const rejectedReceiver=Object.defineProperty(fakeVideoReceiver(pc.stats,99),"jitterBufferTarget",{configurable:true,get:()=>0,set:()=>{throw new Error("unsupported_hint");}}) as RTCRtpReceiver;
       pc.ontrack?.({track:{kind:"video"},receiver:rejectedReceiver,streams:[]} as unknown as RTCTrackEvent);
       fireTimeouts(2_000);await settle();
       assert.equal(samples.at(-1)?.jitterBufferTargetMs,undefined,"a rejected receiver hint remains unavailable");
@@ -1739,6 +1816,7 @@ test("automatic receive quality recovers from packet loss when freeze counters a
     };
     try{
       await controller.handleSignal(offer("session","host-auto-quality"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver:fakeVideoReceiver(pc.stats),streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);

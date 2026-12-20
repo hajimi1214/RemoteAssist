@@ -889,6 +889,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
   private remoteVideoUnavailable=true;
+  private remoteVideoAwaitingFreshFrame=false;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -922,7 +923,7 @@ export class ControllerPeer extends SessionPeer {
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||!this.presentationVisible)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
-      if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true);
+      if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
       this.latestPresentationFps=summary.fps;
       const now=performance.now();
       this.latestPresentationFpsAt=now;
@@ -953,6 +954,7 @@ export class ControllerPeer extends SessionPeer {
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
     this.remoteVideoUnavailable=true;
+    this.remoteVideoAwaitingFreshFrame=true;
     this.videoReceiver=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteVideoStream=undefined;
@@ -965,13 +967,16 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onTelemetry?.(null);
     this.callbacks.onRemoteStream?.(new MediaStream([]));
   }
-  private setRemoteVideoAvailability(track:MediaStreamTrack,available:boolean){
+  private setRemoteVideoAvailability(track:MediaStreamTrack,available:boolean,freshFrame=false){
     if(this.closed||this.remoteVideoTrack!==track)return;
     if(available){
       if(track.readyState==="ended"||track.muted)return;
+      if(this.remoteVideoAwaitingFreshFrame&&!freshFrame)return;
       this.remoteVideoUnavailable=false;
+      this.remoteVideoAwaitingFreshFrame=false;
       return;
     }
+    this.remoteVideoAwaitingFreshFrame=true;
     if(this.remoteVideoUnavailable)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
@@ -1028,7 +1033,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
-            if(this.remoteVideoUnavailable)return;
+            if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1046,7 +1051,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
-            if(this.remoteVideoUnavailable)return;
+            if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1214,6 +1219,8 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.remoteVideoUnavailable=true;
+    this.remoteVideoAwaitingFreshFrame=true;
     this.telemetryGeneration++;
     if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
     this.telemetryTimer=undefined;
@@ -1286,14 +1293,26 @@ export class ControllerPeer extends SessionPeer {
     const pc=this.pc;
     const sample=async()=>{
       if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
+      const receiver=this.videoReceiver;
+      const track=this.remoteVideoTrack;
+      let receiverScopedStats=false;
       try{
-        const stats=await pc.getStats();
+        let stats:RTCStatsReport;
+        if(receiver&&typeof receiver.getStats==="function"){
+          try{stats=await receiver.getStats();receiverScopedStats=true;}
+          catch{
+            if(track)this.setRemoteVideoAvailability(track,false);
+            stats=await pc.getStats();
+          }
+        }else stats=await pc.getStats();
         if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
+        if(receiver&&(receiver!==this.videoReceiver||track!==this.remoteVideoTrack))return;
+        if(!receiverScopedStats)this.statsSampler.reset();
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
-        if(this.remoteVideoTrack){
-          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
-          else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(this.remoteVideoTrack,true);
+        if(receiverScopedStats&&track&&track===this.remoteVideoTrack){
+          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)this.setRemoteVideoAvailability(track,false);
+          else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(track,true,true);
         }
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
           telemetry.remoteTargetFps=this.latestRemoteSenderEncoding.targetFps;
