@@ -20,13 +20,16 @@ function validEvidence(sample: GpuImageTimingSummary | undefined): sample is Gpu
 export class CaptureFramePacingPolicy {
   private pressured = false;
   private lastObservedAtMs?: number;
+  private lastRevision?: number;
   private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
 
-  observe(sample: GpuImageTimingSummary | undefined, requestedFps: number, observedAtMs = performance.now()): number {
+  observe(sample: GpuImageTimingSummary | undefined, requestedFps: number, observedAtMs: number, sampleRevision: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
       return this.limit(requestedFps);
     }
+    if (!Number.isSafeInteger(sampleRevision) || sampleRevision < 0 ||
+      (this.lastRevision !== undefined && sampleRevision <= this.lastRevision)) return this.limit(requestedFps);
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0) {
@@ -35,6 +38,7 @@ export class CaptureFramePacingPolicy {
       }
       if (gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
     }
+    this.lastRevision = sampleRevision;
     this.lastObservedAtMs = observedAtMs;
     if (!validEvidence(sample)) {
       this.candidate = undefined;
@@ -72,6 +76,7 @@ export class CaptureFramePacingPolicy {
   reset(): void {
     this.pressured = false;
     this.lastObservedAtMs = undefined;
+    this.lastRevision = undefined;
     this.candidate = undefined;
   }
 }

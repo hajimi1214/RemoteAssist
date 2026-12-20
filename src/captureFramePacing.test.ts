@@ -6,44 +6,63 @@ const sample = (p95Ms: number) => ({ samples: 20, p50Ms: Math.min(p95Ms, 3), p95
 
 test("sustained high render pressure halves a fast requested capture rate", () => {
   const policy = new CaptureFramePacingPolicy();
-  assert.equal(policy.observe(sample(9), 90, 0), 90);
-  assert.equal(policy.observe(sample(9), 90, 500), 45);
+  assert.equal(policy.observe(sample(9), 90, 0, 1), 90);
+  assert.equal(policy.observe(sample(9), 90, 500, 2), 45);
 });
 
 test("pressure does not reduce a request whose frame budget is already healthy", () => {
   const policy = new CaptureFramePacingPolicy();
-  assert.equal(policy.observe(sample(8), 30, 0), 30);
-  assert.equal(policy.observe(sample(8), 30, 500), 30);
+  assert.equal(policy.observe(sample(8), 30, 0, 1), 30);
+  assert.equal(policy.observe(sample(8), 30, 500, 2), 30);
 });
 
 test("recovery needs six fresh samples and ten seconds of healthy timing", () => {
   const policy = new CaptureFramePacingPolicy();
-  policy.observe(sample(9), 90, 0);
-  assert.equal(policy.observe(sample(9), 90, 500), 45);
+  policy.observe(sample(9), 90, 0, 1);
+  assert.equal(policy.observe(sample(9), 90, 500, 2), 45);
   for (let index = 0; index < 5; index++) {
-    assert.equal(policy.observe(sample(3), 90, 1_000 + index * 2_000), 45);
+    assert.equal(policy.observe(sample(3), 90, 1_000 + index * 2_000, 3 + index), 45);
   }
-  assert.equal(policy.observe(sample(3), 90, 12_500), 90);
+  assert.equal(policy.observe(sample(3), 90, 12_500, 8), 90);
 });
 
 test("low requests are never raised while pressure is active", () => {
   const policy = new CaptureFramePacingPolicy();
-  policy.observe(sample(9), 90, 0);
-  policy.observe(sample(9), 90, 500);
+  policy.observe(sample(9), 90, 0, 1);
+  policy.observe(sample(9), 90, 500, 2);
   assert.equal(policy.limit(10), 10);
   assert.equal(policy.limit(20), 15);
 });
 
 test("invalid, stale and out-of-order evidence cannot create a pressure state", () => {
   const policy = new CaptureFramePacingPolicy();
-  assert.equal(policy.observe(undefined, 90, 0), 90);
-  assert.equal(policy.observe(sample(9), 90, 6_000), 90);
-  assert.equal(policy.observe(sample(9), 90, 5_000), 90);
-  assert.equal(policy.observe({ samples: 19, p50Ms: 9, p95Ms: 9 }, 90, 6_500), 90);
+  assert.equal(policy.observe(undefined, 90, 0, 1), 90);
+  assert.equal(policy.observe(sample(9), 90, 6_000, 2), 90);
+  assert.equal(policy.observe(sample(9), 90, 5_000, 3), 90);
+  assert.equal(policy.observe({ samples: 19, p50Ms: 9, p95Ms: 9 }, 90, 6_500, 4), 90);
 
   const pressured = new CaptureFramePacingPolicy();
-  pressured.observe(sample(9), 90, 0);
-  assert.equal(pressured.observe(sample(9), 90, 500), 45);
-  assert.equal(pressured.observe(undefined, 90, 1_000), 45);
-  assert.equal(pressured.observe(sample(9), 90, 7_000), 45);
+  pressured.observe(sample(9), 90, 0, 1);
+  assert.equal(pressured.observe(sample(9), 90, 500, 2), 45);
+  assert.equal(pressured.observe(undefined, 90, 1_000, 3), 45);
+  assert.equal(pressured.observe(sample(9), 90, 7_000, 4), 45);
+});
+
+test("repeated pressure summaries do not count as new measurement windows", () => {
+  const policy = new CaptureFramePacingPolicy();
+  assert.equal(policy.observe(sample(9), 90, 0, 1), 90);
+  assert.equal(policy.observe(sample(9), 90, 500, 1), 90);
+  assert.equal(policy.observe(sample(9), 90, 1_000, 2), 45);
+});
+
+test("repeated recovery summaries do not advance the recovery hysteresis", () => {
+  const policy = new CaptureFramePacingPolicy();
+  policy.observe(sample(9), 90, 0, 1);
+  policy.observe(sample(9), 90, 500, 2);
+  assert.equal(policy.observe(sample(3), 90, 1_000, 3), 45);
+  assert.equal(policy.observe(sample(3), 90, 12_000, 3), 45);
+  for (let index = 0; index < 4; index++) {
+    assert.equal(policy.observe(sample(3), 90, 3_000 + index * 2_000, 4 + index), 45);
+  }
+  assert.equal(policy.observe(sample(3), 90, 11_000, 8), 90);
 });

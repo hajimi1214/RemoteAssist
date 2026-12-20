@@ -28,6 +28,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   const framePacing = new CaptureFramePacingPolicy();
   let requestedFps = DEFAULT_CAPTURE_FPS;
   let fps = DEFAULT_CAPTURE_FPS;
+  let frameTimingRevision = 0;
   const uploadPlan = captureUploadPlanFromExtension(gl.RGBA, () =>
     gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null);
   // Partial draws require the previous canvas pixels to survive presentation.
@@ -72,7 +73,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     const timing = captureTiming.snapshot();
     const pressureEvidence = captureDrawPressureEvidence(timing);
     drawBudget.observe(pressureEvidence, now);
-    fps = framePacing.observe(pressureEvidence, requestedFps, now);
+    fps = framePacing.observe(pressureEvidence, requestedFps, now, frameTimingRevision);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
     runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
     runtimeStats.fullFramePercent = runtimeStats.pixelFrames
@@ -246,6 +247,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         const submitted = render(raw, () => video.requestFrame());
         if (submitted) {
           captureTiming.add(replyMs, performance.now() - renderStarted);
+          frameTimingRevision++;
         }
         if (runtimeStats.requests >= 30) reportTimings();
       } catch (error) {
