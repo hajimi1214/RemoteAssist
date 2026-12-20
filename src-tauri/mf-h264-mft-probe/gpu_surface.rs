@@ -180,6 +180,80 @@ fn wait_for_gpu(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<()
     }
 }
 
+fn read_synthetic_nv12_black(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    output: &ID3D11Texture2D,
+    query: &ID3D11Query,
+    width: u32,
+    height: u32,
+) -> Result<(u8, u8, u8)> {
+    let description = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging = None;
+    unsafe { device.CreateTexture2D(&description, None, Some(&mut staging))? };
+    let staging = staging.ok_or_else(|| Error::new(E_FAIL, "NV12 readback texture missing"))?;
+    unsafe { context.CopyResource(&staging, output) };
+    wait_for_gpu(context, query)?;
+
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
+    let samples = if mapped.pData.is_null() || mapped.RowPitch < width {
+        Err(Error::new(
+            E_FAIL,
+            "NV12 readback returned invalid mapped storage",
+        ))
+    } else {
+        let row_pitch = mapped.RowPitch as usize;
+        let chroma_offset = row_pitch.checked_mul(height as usize);
+        if let Some(chroma_offset) = chroma_offset {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    mapped.pData as *const u8,
+                    row_pitch * (height as usize + height as usize / 2),
+                )
+            };
+            let y_offset = (height as usize / 2) * row_pitch + width as usize / 2;
+            let uv_offset = chroma_offset + (height as usize / 4) * row_pitch + width as usize / 2;
+            if uv_offset + 1 < bytes.len() {
+                Ok((bytes[y_offset], bytes[uv_offset], bytes[uv_offset + 1]))
+            } else {
+                Err(Error::new(
+                    E_FAIL,
+                    "NV12 readback plane layout was truncated",
+                ))
+            }
+        } else {
+            Err(Error::new(E_FAIL, "NV12 readback plane offset overflowed"))
+        }
+    };
+    unsafe { context.Unmap(&staging, 0) };
+    let values = samples?;
+    if values.0.abs_diff(16) > 2 || values.1.abs_diff(128) > 2 || values.2.abs_diff(128) > 2 {
+        return Err(Error::new(
+            E_FAIL,
+            format!(
+                "Synthetic BT.709 black converted to unexpected NV12 values Y={} U={} V={}",
+                values.0, values.1, values.2
+            ),
+        ));
+    }
+    Ok(values)
+}
+
 pub fn run(
     device: &ID3D11Device,
     feature_level: D3D_FEATURE_LEVEL,
@@ -342,6 +416,14 @@ pub fn run(
     unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
     conversion?;
     wait_for_gpu(&context, &completion_query)?;
+    let (black_y, black_u, black_v) = read_synthetic_nv12_black(
+        &source_device,
+        &context,
+        &output_texture,
+        &completion_query,
+        width,
+        height,
+    )?;
     source_guard.release_on_drop = true;
     source_guard.release()?;
     println!("surface_preflight_stage=shared_handle_open gpu_command_completed=true keyed_mutex_handoff=true");
@@ -421,6 +503,6 @@ pub fn run(
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0");
+    println!("surface_preflight=ok synthetic_conversions=1 synthetic_nv12_black_yuv={black_y},{black_u},{black_v} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps=1 desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0");
     Ok(())
 }
