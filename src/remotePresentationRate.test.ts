@@ -29,7 +29,13 @@ test("hidden presentation pins capture low and foreground restoration re-probes 
   assert.equal(policy.setPresentationVisible(false,4_000),false);
   assert.equal(policy.limit(90,40_000),5,"timer throttling cannot expire the hidden-view cap");
   assert.equal(policy.setPresentationVisible(true,5_000),true);
-  assert.equal(policy.limit(90,5_001),90,"foregrounding discards stale FPS and requests a fresh presentation sample");
+  assert.equal(policy.limit(90,5_001),30,"foregrounding discards stale FPS and uses a bounded presentation probe");
+  assert.equal(policy.observe(60,6_000),true);
+  assert.equal(policy.limit(90,6_001),30,"a single fresh sample does not restore the full rate");
+  policy.observe(60,7_000);
+  assert.equal(policy.limit(90,7_001),30);
+  policy.observe(60,8_000);
+  assert.equal(policy.limit(90,8_001),62,"three foreground samples restore receiver-paced capture");
 });
 
 test("quality resets during background presentation preserve the low capture ceiling",()=>{
@@ -38,7 +44,7 @@ test("quality resets during background presentation preserve the low capture cei
   policy.reset();
   assert.equal(policy.limit(90,1_001),5);
   policy.setPresentationVisible(true,2_000);
-  assert.equal(policy.limit(90,2_001),90);
+  assert.equal(policy.limit(90,2_001),30);
 });
 
 test("receiver feedback expires and invalid samples cannot change the cap", () => {

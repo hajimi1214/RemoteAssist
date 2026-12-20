@@ -379,9 +379,14 @@ test("host lowers native capture while the controller view is hidden and probes 
       started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationVisible:false})} as MessageEvent);
       await settle();
       assert.equal(captureFrameRates.at(-1),5,"background keepalive lowers sender and native capture pacing");
-      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationVisible:true,presentationFps:60,presentationTargetFps:60})} as MessageEvent);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationVisible:true})} as MessageEvent);
       await settle();
-      assert.equal(captureFrameRates.at(-1),60,"foreground restore clears the background cap and probes afresh");
+      assert.equal(captureFrameRates.at(-1),30,"foreground restore uses a bounded probe while collecting fresh presentation feedback");
+      for(let probeId=3;probeId<=5;probeId++){
+        started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId,presentationVisible:true,presentationFps:60,presentationTargetFps:30})} as MessageEvent);
+        await settle();
+      }
+      assert.equal(captureFrameRates.at(-1),60,"three fresh foreground feedback windows restore sender capture pacing");
     }finally{started.host.close();}
   });
 });
