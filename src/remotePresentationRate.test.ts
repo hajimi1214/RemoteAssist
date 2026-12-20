@@ -36,3 +36,33 @@ test("an increased sender profile probes afresh instead of remaining trapped by 
   policy.observe(30, 300);
   assert.equal(policy.limit(60, 400), 32);
 });
+
+test("receiver pressure lowers capture pacing immediately while recovery requires three fresh windows",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  policy.observe(60,0);
+  assert.equal(policy.limit(90,100),62);
+  assert.equal(policy.observe(30,2_000),true);
+  assert.equal(policy.limit(90,2_001),32);
+  assert.equal(policy.observe(60,4_000),true);
+  assert.equal(policy.limit(90,4_001),32);
+  assert.equal(policy.observe(60,6_000),true);
+  assert.equal(policy.limit(90,6_001),32);
+  assert.equal(policy.observe(60,8_000),true);
+  assert.equal(policy.limit(90,8_001),62);
+});
+
+test("invalid, duplicate, or changed feedback breaks only the pending frame-rate recovery streak",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  policy.observe(30,0);
+  assert.equal(policy.limit(90,1),32);
+  policy.observe(60,2_000);
+  assert.equal(policy.observe(Number.NaN,3_000),false);
+  policy.observe(60,4_000);
+  assert.equal(policy.observe(60,4_000),false);
+  policy.observe(60,6_000);
+  assert.equal(policy.limit(90,6_001),32);
+  policy.observe(60,8_000);
+  assert.equal(policy.limit(90,8_001),32);
+  policy.observe(60,10_000);
+  assert.equal(policy.limit(90,10_001),62);
+});
