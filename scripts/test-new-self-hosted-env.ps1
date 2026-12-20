@@ -96,6 +96,7 @@ function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script 
 try {
   New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
   Copy-Item -LiteralPath $sourceTemplate -Destination $templatePath
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot "env-file-acl.ps1") -Destination (Join-Path $fixtureRoot "env-file-acl.ps1")
   [Environment]::SetEnvironmentVariable($initializerEnvironmentNames[0], $sourceScript, "Process")
 
   $launcher = @'
@@ -112,7 +113,13 @@ try {
   $exceptionType = $errorRecord.Exception.GetType().Name
   $category = [string]$errorRecord.CategoryInfo.Category
   $errorCode = "0x{0:X8}" -f $errorRecord.Exception.HResult
-  $diagnostic = "Initializer invocation failed (category={0}; type={1}; code={2})." -f $category, $exceptionType, $errorCode
+  $safeMessage = $errorRecord.Exception.Message
+  $safeMessage = $safeMessage -replace '(?i)postgres(?:ql)?://[^\s]+', '<redacted-database-url>'
+  $safeMessage = $safeMessage -replace '(?i)(?m)^\s*[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|DATABASE_URL)\s*=.*$', '<redacted-environment-setting>'
+  $safeMessage = $safeMessage -replace '(?i)\b[0-9a-f]{64}\b', '<redacted-secret>'
+  $safeMessage = [regex]::Replace($safeMessage, '[\x00-\x1F\x7F]+', ' ').Trim()
+  if ($safeMessage.Length -gt 240) { $safeMessage = $safeMessage.Substring(0, 240) }
+  $diagnostic = "Initializer invocation failed (category={0}; type={1}; code={2}). message={3}" -f $category, $exceptionType, $errorCode, $safeMessage
   [Console]::Error.WriteLine($diagnostic)
   exit 1
 }
@@ -223,7 +230,8 @@ try {
     if ([regex]::Matches($verificationSource, [regex]::Escape($verificationNeedle)).Count -ne 1) {
       throw "Could not isolate the ACL verification failure path for its cleanup fixture."
     }
-    $verificationSource = $verificationSource.Replace($verificationNeedle, 'if ($true) { throw "The created environment file did not receive the expected user-only access rules." }')
+    $verificationThrow = 'if ($true) { $diagnosticLines = @("The created environment file did not receive the expected user-only access rules.", "POSTGRES_PASSWORD=fixture-password-do-not-print", "DATABASE_URL=postgres://fixture:fixture-password@postgres/fixture-db", "JWT_SECRET=" + ("a" * 64)); throw [System.IO.InvalidDataException]::new(($diagnosticLines -join [Environment]::NewLine)) }'
+    $verificationSource = $verificationSource.Replace($verificationNeedle, $verificationThrow)
     [System.IO.File]::WriteAllText($verificationFailureScript, $verificationSource, [System.Text.UTF8Encoding]::new($false))
     $verificationFailurePath = Join-Path $aclParentDirectory "env.verification-failure"
     $verificationFailure = Invoke-Initializer $templatePath $verificationFailurePath $verificationFailureScript
@@ -234,9 +242,33 @@ try {
         Assert-EnvFixture (!$verificationFailure.Stdout.Contains([string]$templateValues[$secretName]) -and !$verificationFailure.Stderr.Contains([string]$templateValues[$secretName])) "ACL verification diagnostics exposed a template credential value."
       }
     }
-    Assert-EnvFixture ($verificationFailure.Stderr -match 'Initializer invocation failed \(category=\w+; type=\w+; code=0x[0-9A-F]{8}\)\.') "A failed initializer did not expose its safe error category and code."
-    Assert-EnvFixture (!$verificationFailure.Stdout.Contains("does not receive the expected user-only access rules") -and !$verificationFailure.Stderr.Contains("does not receive the expected user-only access rules")) "ACL verification diagnostics exposed internal detail instead of the safe initializer failure."
+    Assert-EnvFixture ($verificationFailure.Stderr -match 'Initializer invocation failed \(category=\w+; type=RuntimeException; code=0x[0-9A-F]{8}\)\. message=Environment file could not be created\. Check the output path and permissions\.') "A failed initializer did not expose its safe fallback failure message."
+    foreach ($sentinel in @("fixture-password-do-not-print", "fixture:fixture-password@postgres/fixture-db", ("a" * 64))) {
+      Assert-EnvFixture (!$verificationFailure.Stdout.Contains($sentinel) -and !$verificationFailure.Stderr.Contains($sentinel)) "Initializer failure diagnostics exposed a sensitive fixture value."
+    }
     Write-Host "PASS simulated ACL verification failure deletes the newly created file before any environment contents are written"
+    $diagnosticFailureScript = Join-Path $fixtureRoot "env.diagnostic-failure.ps1"
+    $diagnosticFailureSource = @'
+param([string]$TemplateFile, [string]$OutputFile, [string]$PublicDomain, [string]$TurnExternalIp)
+$diagnosticLines = @(
+  "The created environment file did not receive the expected user-only access rules."
+  "POSTGRES_PASSWORD=synthetic-password-do-not-print"
+  "DATABASE_URL=postgres://fixture:synthetic-password@postgres/fixture-db"
+  "JWT_SECRET=" + ("a" * 64)
+  "connection URI: postgres://fixture:synthetic-password@postgres/fixture-db"
+)
+throw [System.IO.InvalidDataException]::new(($diagnosticLines -join [Environment]::NewLine))
+'@
+    [System.IO.File]::WriteAllText($diagnosticFailureScript, $diagnosticFailureSource, [System.Text.UTF8Encoding]::new($false))
+    $diagnosticFailurePath = Join-Path $fixtureRoot "env.diagnostic-output"
+    $diagnosticFailure = Invoke-Initializer $templatePath $diagnosticFailurePath $diagnosticFailureScript
+    Assert-EnvFixture ($diagnosticFailure.ExitCode -ne 0 -and !(Test-Path -LiteralPath $diagnosticFailurePath)) "A synthetic child failure was accepted or created an output file."
+    $expectedDiagnostic = "message=The created environment file did not receive the expected user-only access rules. <redacted-environment-setting> <redacted-environment-setting> <redacted-environment-setting> connection URI: <redacted-database-url>"
+    Assert-EnvFixture ($diagnosticFailure.Stderr.Contains($expectedDiagnostic)) "Synthetic child diagnostics did not preserve the safe message with the expected redaction markers."
+    foreach ($sentinel in @("synthetic-password-do-not-print", "fixture:synthetic-password@postgres/fixture-db", ("a" * 64))) {
+      Assert-EnvFixture (!$diagnosticFailure.Stdout.Contains($sentinel) -and !$diagnosticFailure.Stderr.Contains($sentinel)) "Synthetic child diagnostics exposed a sensitive fixture value."
+    }
+    Write-Host "PASS synthetic child diagnostics retain safe context and redact secret settings and URLs"
   }
 
   $generatedValues = Read-EnvValues $outputPath
