@@ -47,6 +47,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   }
   class ControllerPeer {
     constructor(_id, _token, _socket, _iceServers, callbacks) { current().peerCallbacks = callbacks; }
+    setPresentationVisible(_visible) {}
     sendInput() { current().calls.push("input.release"); return true; }
     close() { current().calls.push("peer.close"); }
   }

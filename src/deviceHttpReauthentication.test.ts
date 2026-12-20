@@ -35,7 +35,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
     iceConfiguration: async () => ({ iceServers: [] }),
     disconnect: async () => { current().calls.push("disconnect"); } };
   class WebSocket { constructor() { current().socket = this; } close() { current().calls.push("socket.close"); } }
-  class ControllerPeer { close() { current().calls.push("peer.close"); } }
+  class ControllerPeer { setPresentationVisible(_visible) {} close() { current().calls.push("peer.close"); } }
   const loadWebRtcModule = async () => ({ ControllerPeer });
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
