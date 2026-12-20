@@ -29,7 +29,7 @@ function remainingLifetimeIsSufficient(
 ): boolean {
   const servers = preload.configuration.iceServers;
   if (!Array.isArray(servers)) return false;
-  const hasTurnServer = servers.some(server => Array.isArray(server.urls) &&
+  const hasTurnServer = servers.some(server => server && Array.isArray(server.urls) &&
     server.urls.some(url => typeof url === "string" && /^turns?:/i.test(url)));
   if (!hasTurnServer) return true;
   const lifetimeSeconds = preload.configuration.credentialLifetimeSeconds;
@@ -54,7 +54,9 @@ export function canUseFreshIceConfiguration(
   now: number,
   negotiationWindowMs: number,
 ): boolean {
-  const hasTurnServer = preload.configuration.iceServers.some(server =>
+  const servers = preload.configuration.iceServers;
+  if (!Array.isArray(servers)) return false;
+  const hasTurnServer = servers.some(server => server && Array.isArray(server.urls) &&
     server.urls.some(url => /^turns?:/i.test(url)));
   if (hasTurnServer && preload.configuration.credentialLifetimeSeconds === undefined) return true;
   return remainingLifetimeIsSufficient(preload, now, negotiationWindowMs);
