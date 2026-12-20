@@ -994,7 +994,8 @@ export class ControllerPeer extends SessionPeer {
       this.endRemoteVideoTrack(track);
       return;
     }
-    this.setRemoteVideoAvailability(track,!track.muted);
+    this.setRemoteVideoAvailability(track,false);
+    if(!track.muted)this.setRemoteVideoAvailability(track,true);
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
     track.addEventListener("mute",()=>this.setRemoteVideoAvailability(track,false));
