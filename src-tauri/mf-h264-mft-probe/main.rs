@@ -1,6 +1,14 @@
 use std::ffi::c_void;
 use std::ptr;
+use windows::core::Interface;
 use windows::core::{Result, GUID, PWSTR};
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
@@ -91,6 +99,43 @@ fn video_type(subtype: GUID, bitrate: Option<u32>) -> Result<IMFMediaType> {
     Ok(media_type)
 }
 
+fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String)>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    for index in 0..16 {
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(_) => break,
+        };
+        let description = unsafe { adapter.GetDesc1()? };
+        if description.VendorId != 0x10de {
+            continue;
+        }
+        let name_length = description
+            .Description
+            .iter()
+            .position(|value| *value == 0)
+            .unwrap_or(description.Description.len());
+        let name = String::from_utf16_lossy(&description.Description[..name_length]);
+        let mut device = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        return Ok(device.map(|device| (device, name)));
+    }
+    Ok(None)
+}
+
 fn main() -> Result<()> {
     let _session = MediaFoundationSession::start()?;
     let input = MFT_REGISTER_TYPE_INFO {
@@ -123,8 +168,23 @@ fn main() -> Result<()> {
     };
     let input_type = video_type(MFVideoFormat_NV12, None)?;
     let output_type = video_type(MFVideoFormat_H264, Some(4_000_000))?;
+    let nvidia_device = match open_nvidia_d3d11_device() {
+        Ok(Some((device, name))) => {
+            println!("nvidia_d3d11_device={name:?} status=ready");
+            Some(device)
+        }
+        Ok(None) => {
+            println!("nvidia_d3d11_device=unavailable");
+            None
+        }
+        Err(error) => {
+            println!("nvidia_d3d11_device=status_error error={error:?}");
+            None
+        }
+    };
     println!("hardware_flag_h264_nv12_mft_candidates={count}");
     let mut activated = 0usize;
+    let mut d3d_manager_bound = 0usize;
     let mut negotiated = 0usize;
     for index in 0..count as usize {
         let Some(activation) = (unsafe { activations.take(index) }) else {
@@ -166,6 +226,47 @@ fn main() -> Result<()> {
                 continue;
             }
         }
+        let mut adapter_binding = "not_requested";
+        let mut dxgi_manager = None;
+        if friendly_name.contains("NVIDIA") {
+            let Some(device) = nvidia_device.as_ref() else {
+                println!(
+                    "candidate_index={index} name={friendly_name:?} adapter_binding=unavailable"
+                );
+                continue;
+            };
+            let d3d11_aware = unsafe { attributes.GetUINT32(&MF_SA_D3D11_AWARE) }
+                .map(|value| value != 0)
+                .unwrap_or(false);
+            if !d3d11_aware {
+                println!("candidate_index={index} name={friendly_name:?} adapter_binding=not_d3d11_aware");
+                continue;
+            }
+            let mut reset_token = 0u32;
+            let mut manager = None;
+            if let Err(error) = unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut manager) }
+            {
+                println!("candidate_index={index} name={friendly_name:?} adapter_binding=manager_create_failed error={error:?}");
+                continue;
+            }
+            let Some(manager) = manager else {
+                println!("candidate_index={index} name={friendly_name:?} adapter_binding=manager_missing");
+                continue;
+            };
+            if let Err(error) = unsafe { manager.ResetDevice(device, reset_token) } {
+                println!("candidate_index={index} name={friendly_name:?} adapter_binding=reset_failed error={error:?}");
+                continue;
+            }
+            if let Err(error) = unsafe {
+                transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+            } {
+                println!("candidate_index={index} name={friendly_name:?} adapter_binding=set_manager_failed error={error:?}");
+                continue;
+            }
+            adapter_binding = "nvidia_d3d11_device_manager_bound";
+            dxgi_manager = Some(manager);
+            d3d_manager_bound += 1;
+        }
         let negotiation = unsafe {
             transform
                 .SetOutputType(0, &output_type, 0)
@@ -175,16 +276,17 @@ fn main() -> Result<()> {
             Ok(()) => {
                 negotiated += 1;
                 println!(
-                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} type_negotiation=ok input_samples=0 output_samples=0",
+                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} adapter_binding={adapter_binding} type_negotiation=ok input_samples=0 output_samples=0",
                     asynchronous
                 );
             }
             Err(error) => {
-                println!("candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} type_negotiation=failed error={error:?}");
+                println!("candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} adapter_binding={adapter_binding} type_negotiation=failed error={error:?}");
             }
         }
+        drop(dxgi_manager);
     }
-    println!("activated_candidates={activated} type_negotiated_candidates={negotiated} input_samples=0 output_samples=0");
+    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} input_samples=0 output_samples=0");
     println!("physical_hardware_engine_not_verified=true");
     Ok(())
 }
