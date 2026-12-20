@@ -53,6 +53,21 @@ test("capture timing windows reset so idle windows cannot reuse stale frame timi
   assert.equal(timing.snapshot(),undefined);
 });
 
+test("GPU disjoint reset clears only GPU samples and allows fresh timing to repopulate",()=>{
+  const timing=new CaptureTimingWindow();
+  for(let value=0;value<20;value++){
+    timing.add(value,value/2);
+    timing.addGpuImageTime(value/10);
+  }
+  assert.ok(timing.snapshot()?.gpuImageTiming);
+  timing.resetGpuImageTimes();
+  const cpuOnly=timing.snapshot();
+  assert.equal(cpuOnly?.samples,20);
+  assert.equal(cpuOnly?.gpuImageTiming,undefined);
+  for(let value=0;value<20;value++)timing.addGpuImageTime(value/5);
+  assert.ok(timing.snapshot()?.gpuImageTiming);
+});
+
 test("capture timing parser rejects malformed, inconsistent, or oversized host reports",()=>{
   const valid={samples:100,replyP50Ms:4,replyP95Ms:8,replyP99Ms:9,replyMaxMs:10,renderSubmitP50Ms:.4,renderSubmitP95Ms:1.2,renderSubmitP99Ms:1.4,renderSubmitMaxMs:1.5};
   assert.deepEqual(parseCaptureTiming(valid),valid);

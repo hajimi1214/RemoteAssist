@@ -80,6 +80,12 @@ export class CaptureTimingWindow {
     this.gpuImageCount = 0;
   }
 
+  resetGpuImageTimes(): void {
+    this.gpuImageValues.length = 0;
+    this.gpuImageStart = 0;
+    this.gpuImageCount = 0;
+  }
+
   snapshot(): CaptureTimingSummary | undefined {
     const hasCaptureSamples = this.valueCount >= MIN_CAPTURE_TIMING_SAMPLES;
     const hasGpuSamples = this.gpuImageCount >= MIN_CAPTURE_TIMING_SAMPLES;

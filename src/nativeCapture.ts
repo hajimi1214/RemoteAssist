@@ -60,7 +60,11 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   };
   const reportTimings = () => {
     const now = performance.now();
-    for (const milliseconds of gpuTimer?.collect() ?? []) captureTiming.addGpuImageTime(milliseconds);
+    if (gpuTimer) {
+      const gpuSamples = gpuTimer.collect();
+      if (gpuSamples === null) captureTiming.resetGpuImageTimes();
+      else for (const milliseconds of gpuSamples) captureTiming.addGpuImageTime(milliseconds);
+    }
     const timing = captureTiming.snapshot();
     if (timing?.gpuImageTiming) drawBudget.observe(timing.gpuImageTiming, now);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);

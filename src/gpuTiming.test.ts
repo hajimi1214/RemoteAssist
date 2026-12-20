@@ -56,7 +56,7 @@ test("GPU timer polls each pending query availability once per collection", () =
   const timer = harness.timer(1, 2);
   const first = timer.begin() as TestQuery;
   timer.end(first);
-  assert.equal(timer.collect().length, 0);
+  assert.deepEqual(timer.collect(), []);
   assert.equal(harness.state.availabilityChecks, 1);
   first.available = true;
   first.nanoseconds = 500_000;
@@ -73,7 +73,7 @@ test("GPU timer bounds pending work and drops disjoint measurements", () => {
   query.available = true;
   query.nanoseconds = 2_000_000;
   harness.state.disjoint = true;
-  assert.deepEqual(timer.collect(), []);
+  assert.equal(timer.collect(), null, "disjoint timing invalidates the prior GPU sample window");
   assert.deepEqual(harness.deleted, [query]);
   harness.state.disjoint = false;
   const next = timer.begin();
@@ -114,5 +114,6 @@ test("GPU timer creation failure deletes the partial query and disables instrume
 
   assert.equal(timer.begin(), undefined);
   assert.equal(timer.begin(), undefined);
+  assert.equal(timer.collect(), null, "disabled GPU instrumentation invalidates the prior sample window");
   assert.deepEqual(harness.deleted, [harness.queries[0]]);
 });
