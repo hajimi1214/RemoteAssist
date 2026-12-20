@@ -9,7 +9,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::{
     Common::*, IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
 };
-use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, MFCreateDXGISurfaceBuffer};
+use windows::Win32::Media::MediaFoundation::{
+    IMFDXGIBuffer, MFCreateDXGISurfaceBuffer, MFCreateSample,
+};
 
 fn texture(
     device: &ID3D11Device,
@@ -379,11 +381,46 @@ pub fn run(
             "MF surface buffer changed imported texture/device/subresource identity",
         ));
     }
+    let sample = unsafe { MFCreateSample()? };
+    unsafe { sample.AddBuffer(&buffer)? };
+    if unsafe { sample.GetBufferCount()? } != 1 {
+        return Err(Error::new(
+            E_FAIL,
+            "MF sample did not retain exactly one DXGI buffer",
+        ));
+    }
+    let sample_buffer = unsafe { sample.GetBufferByIndex(0)? };
+    let sample_buffer_identity = sample_buffer.cast::<IUnknown>()? == buffer.cast::<IUnknown>()?;
+    let sample_dxgi_buffer: IMFDXGIBuffer = sample_buffer.cast()?;
+    let mut sample_raw_texture = std::ptr::null_mut();
+    unsafe { sample_dxgi_buffer.GetResource(&ID3D11Texture2D::IID, &mut sample_raw_texture)? };
+    if sample_raw_texture.is_null() {
+        return Err(Error::new(
+            E_FAIL,
+            "MF sample buffer returned no DXGI texture",
+        ));
+    }
+    let sample_texture = unsafe { ID3D11Texture2D::from_raw(sample_raw_texture) };
+    let sample_same_texture =
+        sample_texture.cast::<IUnknown>()? == imported_texture.cast::<IUnknown>()?;
+    let sample_same_device =
+        unsafe { sample_texture.GetDevice()? }.cast::<IUnknown>()? == device.cast::<IUnknown>()?;
+    let sample_subresource = unsafe { sample_dxgi_buffer.GetSubresourceIndex()? };
+    if !sample_buffer_identity
+        || !sample_same_texture
+        || !sample_same_device
+        || sample_subresource != 0
+    {
+        return Err(Error::new(
+            E_FAIL,
+            "MF sample buffer changed imported texture/device/subresource identity",
+        ));
+    }
     unsafe {
         source_device.GetDeviceRemovedReason()?;
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
+    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0");
     Ok(())
 }

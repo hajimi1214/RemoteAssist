@@ -386,16 +386,36 @@ fn main() -> Result<()> {
             Ok(()) => {
                 negotiated += 1;
                 println!(
-                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} adapter_binding={adapter_binding} type_negotiation=ok input_samples=0 output_samples=0",
+                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} adapter_binding={adapter_binding} type_negotiation=ok mft_process_input_calls=0 mft_process_output_calls=0",
                     asynchronous
                 );
+                let mut input_info = MFT_INPUT_STREAM_INFO::default();
+                let input_info_result = unsafe { transform.GetInputStreamInfo(0, &mut input_info) };
+                let output_info_result = unsafe { transform.GetOutputStreamInfo(0) };
+                match (input_info_result, output_info_result) {
+                    (Ok(()), Ok(output_info)) => println!(
+                        "candidate_index={index} mft_stream_info=input_flags:0x{:08x},input_size:{},input_alignment:{},output_flags:0x{:08x},output_size:{},output_alignment:{}",
+                        input_info.dwFlags,
+                        input_info.cbSize,
+                        input_info.cbAlignment,
+                        output_info.dwFlags,
+                        output_info.cbSize,
+                        output_info.cbAlignment
+                    ),
+                    (Err(error), _) => println!(
+                        "candidate_index={index} mft_input_stream_info=unavailable error={error:?}"
+                    ),
+                    (_, Err(error)) => println!(
+                        "candidate_index={index} mft_output_stream_info=unavailable error={error:?}"
+                    ),
+                }
             }
             Err(error) => {
                 println!("candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} adapter_binding={adapter_binding} type_negotiation=failed error={error:?}");
             }
         }
     }
-    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} input_samples=0 output_samples=0");
+    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} mft_process_input_calls=0 mft_process_output_calls=0");
     println!("physical_hardware_engine_not_verified=true");
     surface_result
 }
