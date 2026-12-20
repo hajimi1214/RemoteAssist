@@ -4,7 +4,7 @@
 
 | Area | Status | Evidence and limits |
 |---|---|---|
-| Confirm the current stream is displaying fresh video without `requestVideoFrameCallback` | **AUTOMATED — focused recovery set 6/6 PASS; production build PASS** | A valid but silent frame callback switches to the event-driven fallback after a bounded 2-second timeout. The fallback requires a newer `totalVideoFrames - droppedVideoFrames` count for the current stream revision and does not infer FPS from playback time. The peer input gate checks live/unmuted track state before both input delivery and UI readiness. This proves synthetic logic only; packaged WebView, physical two-device recovery, and TLS/WSS remain **NOT VERIFIED**. |
+| Confirm the current stream is displaying fresh video without `requestVideoFrameCallback` | **AUTOMATED — `src/webrtcRecovery.test.ts` 48/48 PASS; cross-component recovery set 7/7 PASS; build PASS** | A valid but silent frame callback switches to the event-driven fallback after a bounded 2-second timeout. The fallback requires a newer `totalVideoFrames - droppedVideoFrames` count for the current stream revision and does not infer FPS from playback time. Input rechecks live/unmuted state at final delivery and discards queued pointer motion when the video gate closes. The peer gate and UI readiness share current-stream evidence. This proves synthetic logic only; packaged WebView, physical two-device recovery, and TLS/WSS remain **NOT VERIFIED**. |
 
 ## 2026-12-16 controller recovery frame gate
 

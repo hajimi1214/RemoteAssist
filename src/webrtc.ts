@@ -1021,6 +1021,8 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||this.remoteVideoTrack!==track)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
+    this.pointer.discard();
+    this.relativePointer.discard();
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
@@ -1053,6 +1055,8 @@ export class ControllerPeer extends SessionPeer {
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
     this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
+    this.pointer.discard();
+    this.relativePointer.discard();
     if(this.remoteVideoUnavailable)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
@@ -1237,12 +1241,20 @@ export class ControllerPeer extends SessionPeer {
   }
   private remoteRestartAnswerApplied=false;
   protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
+  private canSendRemoteInput(event:RemoteInputEvent):boolean{
+    if(event.type==="release_all"||event.type==="disconnect")return true;
+    const track=this.remoteVideoTrack;
+    if(track&&(track.readyState!=="live"||track.muted))this.setRemoteVideoAvailability(track,false);
+    if(this.remoteVideoUnavailable){
+      this.pointer.discard();
+      this.relativePointer.discard();
+      return false;
+    }
+    return true;
+  }
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
-    if(event.type!=="release_all"&&event.type!=="disconnect"&&this.remoteVideoTrack&&
-      (this.remoteVideoTrack.readyState!=="live"||this.remoteVideoTrack.muted))
-      this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
-    if(this.remoteVideoUnavailable&&event.type!=="release_all"&&event.type!=="disconnect")return false;
+    if(!this.canSendRemoteInput(event))return false;
     if(gameMouse(event) && !this.gameSupported)return false;
     if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
     if(event.type==="mouse_relative"){
@@ -1271,6 +1283,7 @@ export class ControllerPeer extends SessionPeer {
   }
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
+    if(!this.canSendRemoteInput(event))return false;
     const pointerChannel=(event.type==="mouse_move"||event.type==="mouse_relative")&&this.pointerChannel?.readyState==="open"?this.pointerChannel:undefined;
     if(pointerChannel){
       if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER){
