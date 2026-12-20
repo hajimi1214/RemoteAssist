@@ -51,6 +51,17 @@ test("receiver pressure lowers capture pacing immediately while recovery require
   assert.equal(policy.limit(90,8_001),62);
 });
 
+test("nearby higher presentation buckets recover conservatively instead of resetting progress",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  policy.observe(30,0);
+  assert.equal(policy.limit(90,1),32);
+  policy.observe(60,2_000);
+  policy.observe(70,4_000);
+  assert.equal(policy.limit(90,4_001),32);
+  policy.observe(60,6_000);
+  assert.equal(policy.limit(90,6_001),62);
+});
+
 test("invalid, duplicate, or changed feedback breaks only the pending frame-rate recovery streak",()=>{
   const policy=new RemotePresentationRatePolicy();
   policy.observe(30,0);

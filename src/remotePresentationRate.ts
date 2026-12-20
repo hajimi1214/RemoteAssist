@@ -33,13 +33,12 @@ export class RemotePresentationRatePolicy {
       return true;
     }
     if (measuredCeiling > this.presentationCeiling) {
-      if (this.recoveryCandidate === measuredCeiling) this.recoverySamples++;
-      else {
-        this.recoveryCandidate = measuredCeiling;
-        this.recoverySamples = 1;
-      }
+      this.recoveryCandidate = this.recoveryCandidate === undefined
+        ? measuredCeiling
+        : Math.min(this.recoveryCandidate, measuredCeiling);
+      this.recoverySamples++;
       if (this.recoverySamples >= PRESENTATION_RATE_RECOVERY_SAMPLES) {
-        this.presentationCeiling = measuredCeiling;
+        this.presentationCeiling = this.recoveryCandidate;
         this.clearRecoveryCandidate();
       }
     } else {
