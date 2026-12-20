@@ -99,6 +99,18 @@ fn extended_resource_sharing(device: &ID3D11Device) -> Result<bool> {
     Ok(options.ExtendedResourceSharing.as_bool())
 }
 
+fn extended_nv12_shared_texture_supported(device: &ID3D11Device) -> Result<bool> {
+    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS4::default();
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS4,
+            (&mut options as *mut D3D11_FEATURE_DATA_D3D11_OPTIONS4).cast(),
+            std::mem::size_of::<D3D11_FEATURE_DATA_D3D11_OPTIONS4>() as u32,
+        )?;
+    }
+    Ok(options.ExtendedNV12SharedTextureSupported.as_bool())
+}
+
 fn create_second_device(target: &ID3D11Device) -> Result<(ID3D11Device, D3D_FEATURE_LEVEL)> {
     let dxgi_device: IDXGIDevice = target.cast()?;
     let adapter = unsafe { dxgi_device.GetAdapter()? };
@@ -182,13 +194,17 @@ pub fn run(
         ));
     }
     let (source_device, source_feature_level) = create_second_device(device)?;
-    if !extended_resource_sharing(&source_device)? || !extended_resource_sharing(device)? {
+    if !extended_resource_sharing(&source_device)?
+        || !extended_resource_sharing(device)?
+        || !extended_nv12_shared_texture_supported(&source_device)?
+        || !extended_nv12_shared_texture_supported(device)?
+    {
         return Err(Error::new(
             E_FAIL,
-            "D3D11 ExtendedResourceSharing is unavailable on the source or target device",
+            "D3D11 ExtendedResourceSharing or ExtendedNV12SharedTextureSupported is unavailable on the source or target device",
         ));
     }
-    println!("surface_preflight_stage=capabilities synthetic_only=true source_feature_level=0x{:04x} target_feature_level=0x{:04x} distinct_devices=true desktop_frames_acquired=0", source_feature_level.0, feature_level.0);
+    println!("surface_preflight_stage=capabilities synthetic_only=true source_feature_level=0x{:04x} target_feature_level=0x{:04x} distinct_devices=true extended_nv12_shared_texture=true desktop_frames_acquired=0", source_feature_level.0, feature_level.0);
     let video_device: ID3D11VideoDevice = source_device.cast()?;
     let context = unsafe { source_device.GetImmediateContext()? };
     let video_context: ID3D11VideoContext1 = context.cast()?;
@@ -368,6 +384,6 @@ pub fn run(
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true keyed_mutex_handoff=true read_only_shared_handle=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
+    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
     Ok(())
 }
