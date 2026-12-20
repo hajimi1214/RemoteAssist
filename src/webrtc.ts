@@ -964,14 +964,34 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onTelemetry?.(null);
     this.callbacks.onRemoteStream?.(new MediaStream([]));
   }
+  private setRemoteVideoAvailability(track:MediaStreamTrack,available:boolean){
+    if(this.closed||this.remoteVideoTrack!==track)return;
+    if(available){
+      if(track.readyState==="ended"||track.muted)return;
+      this.remoteVideoUnavailable=false;
+      return;
+    }
+    if(this.remoteVideoUnavailable)return;
+    this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
+    if(this.closed)return;
+    this.remoteVideoUnavailable=true;
+    this.latestPresentationFps=undefined;
+    this.latestPresentationFpsAt=0;
+    this.lastPresentationFeedbackAt=0;
+    this.statsSampler.reset();
+    this.resetReceiveMediaPolicies();
+    this.callbacks.onTelemetry?.(null);
+  }
   private watchRemoteVideoTrack(track:MediaStreamTrack){
     if(track.readyState==="ended"){
       this.endRemoteVideoTrack(track);
       return;
     }
-    this.remoteVideoUnavailable=false;
+    this.setRemoteVideoAvailability(track,!track.muted);
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
+    track.addEventListener("mute",()=>this.setRemoteVideoAvailability(track,false));
+    track.addEventListener("unmute",()=>this.setRemoteVideoAvailability(track,true));
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();

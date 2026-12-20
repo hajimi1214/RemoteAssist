@@ -1257,10 +1257,22 @@ test("controller clears an ended current video track and ignores stale ended tra
     const pc=new FakePeerConnection({iceServers:[]});
     const streams:MediaStream[]=[];
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onRemoteStream:stream=>streams.push(stream)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
-    const endedTrack=(readyState:MediaStreamTrackState="live")=>{
-      let listener:EventListener|undefined;
-      const track={kind:"video",readyState,addEventListener:(type:string,callback:EventListenerOrEventListenerObject)=>{if(type==="ended"&&typeof callback==="function")listener=callback;}} as unknown as MediaStreamTrack;
-      return {track,end:()=>listener?.({} as Event)};
+    const endedTrack=(readyState:MediaStreamTrackState="live",muted=false)=>{
+      const listeners=new Map<string,EventListener[]>();
+      const state={kind:"video" as const,readyState,muted};
+      const track=Object.assign(state,{addEventListener:(type:string,callback:EventListenerOrEventListenerObject)=>{
+        if(typeof callback!=="function")return;
+        const registered=listeners.get(type)??[];
+        registered.push(callback);
+        listeners.set(type,registered);
+      }}) as unknown as MediaStreamTrack;
+      const emit=(type:string)=>{
+        if(type==="ended")state.readyState="ended";
+        if(type==="mute")state.muted=true;
+        if(type==="unmute")state.muted=false;
+        for(const listener of listeners.get(type)??[])listener({} as Event);
+      };
+      return {track,emit,end:()=>emit("ended")};
     };
     try{
       await controller.handleSignal(offer("session","host-track-ended"));
@@ -1291,6 +1303,15 @@ test("controller clears an ended current video track and ignores stale ended tra
       const recoveredStream={id:"recovered-stream"} as unknown as MediaStream;
       pc.ontrack?.({track:recovered.track,receiver:{} as RTCRtpReceiver,streams:[recoveredStream]} as unknown as RTCTrackEvent);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
+      const muted=endedTrack("live",true);
+      pc.ontrack?.({track:muted.track,receiver:{} as RTCRtpReceiver,streams:[{id:"muted-stream"} as MediaStream]} as unknown as RTCTrackEvent);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an initially muted track keeps input blocked");
+      assert.equal(input.sent.at(-1)?.type,"release_all","replacing active video with a muted track releases held input");
+      muted.emit("unmute");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"unmuting the current video track restores input");
+      muted.emit("mute");
+      assert.equal(input.sent.at(-1)?.type,"release_all","muting the current video track releases held input");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"muting the current video track blocks subsequent input");
     }finally{controller.close();}
   });
 });
