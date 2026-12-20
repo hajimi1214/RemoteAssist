@@ -28,6 +28,7 @@ $initializerEnvironmentNames = @(
   "REMOTEASSIST_TEST_ENV_INITIALIZER_CONFIGURATION"
 )
 $previousEnvironment = @{}
+$lastInitializerResult = $null
 foreach ($name in $initializerEnvironmentNames) {
   $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
 }
@@ -55,7 +56,15 @@ function Get-UniqueEnvValue([hashtable]$Values, [string]$Name) {
   return [string]$Values[$Name]
 }
 
+function Get-SafeInitializerText([string]$Text) {
+  if ([string]::IsNullOrEmpty($Text)) { return "" }
+  $safe = $Text -replace '(?i)postgres(?:ql)?://[^\s]+', '<redacted-database-url>'
+  $safe = $safe -replace '(?i)(?m)^\s*[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|DATABASE_URL)\s*=.*$', '<redacted-environment-setting>'
+  return ($safe -replace '(?i)\b[0-9a-f]{64}\b', '<redacted-secret>')
+}
+
 function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script = $sourceScript, [hashtable]$Configuration = @{}) {
+  $script:lastInitializerResult = $null
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT = $Script
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE = $Template
   $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT = $Output
@@ -76,7 +85,9 @@ function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script 
     $stdout = $process.StandardOutput.ReadToEnd()
     $stderr = $process.StandardError.ReadToEnd()
     $process.WaitForExit()
-    return @{ ExitCode = $process.ExitCode; Stdout = $stdout; Stderr = $stderr }
+    $result = @{ ExitCode = $process.ExitCode; Stdout = $stdout; Stderr = $stderr }
+    $script:lastInitializerResult = $result
+    return $result
   } finally {
     $process.Dispose()
   }
@@ -275,6 +286,17 @@ try {
   Assert-EnvFixture ($missingAttempt.ExitCode -ne 0) "The initializer accepted a missing template file."
   Assert-EnvFixture (!(Test-Path -LiteralPath $missingOutputPath)) "A missing template left a partial output file."
   Write-Host "PASS missing template is rejected without partial output"
+} catch {
+  $message = $_.Exception.Message
+  if ($null -ne $lastInitializerResult) {
+    $details = @("isolated initializer exit code: $($lastInitializerResult.ExitCode)")
+    $safeStdout = Get-SafeInitializerText ([string]$lastInitializerResult.Stdout)
+    $safeStderr = Get-SafeInitializerText ([string]$lastInitializerResult.Stderr)
+    if ($safeStdout.Trim()) { $details += "isolated initializer stdout: $($safeStdout.Trim())" }
+    if ($safeStderr.Trim()) { $details += "isolated initializer stderr: $($safeStderr.Trim())" }
+    throw ($message + " (" + ($details -join "; ") + ")")
+  }
+  throw
 } finally {
   foreach ($name in $initializerEnvironmentNames) {
     [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
