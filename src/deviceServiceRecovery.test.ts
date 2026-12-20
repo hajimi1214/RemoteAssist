@@ -60,6 +60,9 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   class ControllerPeer {
     constructor(_sessionId, _sessionToken, _socket, _iceServers, callbacks) { current().peer = this; this.onState = callbacks.onConnectionStatus; this.onRemoteStream = callbacks.onRemoteStream; }
     onRemoteStream;
+    setPresentationStreamRevision(_revision) {}
+    observePresentedVideoFrame(_frameCount, _revision) {}
+    observeFirstFramePresented() {}
     setPresentationVisible(_visible) {}
     setPeerSignalingAvailable(available) { current().events.push({ action: "peer.setPeerSignalingAvailable", available }); }
     suspendSignaling() { return true; }
