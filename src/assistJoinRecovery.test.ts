@@ -150,7 +150,7 @@ test("manual playback retry stays pending until a presented frame confirms recov
   let controls = bridge.controls!;
   const activeSession = { id: "session-1", controllerToken: "test-token" };
   controls.sessionRef.current = activeSession;
-  controls.videoRef.current = { pause() {}, play: () => Promise.resolve() };
+  controls.videoRef.current = { srcObject: {} as MediaStream, pause() {}, play: () => Promise.resolve() };
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
   controls.testWindow.setTimeout = (callback: () => void) => {
