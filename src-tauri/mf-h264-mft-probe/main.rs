@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr;
 use windows::core::Interface;
 use windows::core::{Result, GUID, PWSTR};
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -28,6 +28,72 @@ struct ActivatedTransform {
     activation: IMFActivate,
     transform: IMFTransform,
     manager: Option<IMFDXGIDeviceManager>,
+}
+
+struct ManagerDeviceHandle {
+    manager: IMFDXGIDeviceManager,
+    handle: HANDLE,
+}
+
+impl Drop for ManagerDeviceHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { self.manager.CloseDeviceHandle(self.handle) };
+    }
+}
+
+struct ManagerDeviceLock {
+    manager: IMFDXGIDeviceManager,
+    handle: HANDLE,
+    locked: bool,
+}
+
+impl ManagerDeviceLock {
+    fn unlock(&mut self) -> Result<()> {
+        if self.locked {
+            unsafe { self.manager.UnlockDevice(self.handle, false)? };
+            self.locked = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ManagerDeviceLock {
+    fn drop(&mut self) {
+        if self.locked {
+            let _ = unsafe { self.manager.UnlockDevice(self.handle, false) };
+            self.locked = false;
+        }
+    }
+}
+
+fn verify_device_manager_binding(
+    manager: &IMFDXGIDeviceManager,
+    expected_device: &ID3D11Device,
+) -> Result<bool> {
+    let handle = ManagerDeviceHandle {
+        manager: manager.clone(),
+        handle: unsafe { manager.OpenDeviceHandle()? },
+    };
+    let mut raw_device = ptr::null_mut();
+    unsafe {
+        manager.LockDevice(handle.handle, &ID3D11Device::IID, &mut raw_device, true)?;
+    }
+    let mut lock = ManagerDeviceLock {
+        manager: manager.clone(),
+        handle: handle.handle,
+        locked: true,
+    };
+    if raw_device.is_null() {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            "DXGI device manager returned no locked D3D11 device",
+        ));
+    }
+    let actual_device = unsafe { ID3D11Device::from_raw(raw_device.cast()) };
+    let same_device = actual_device.cast::<windows::core::IUnknown>()?
+        == expected_device.cast::<windows::core::IUnknown>()?;
+    lock.unlock()?;
+    Ok(same_device)
 }
 
 impl Drop for ActivatedTransform {
@@ -373,6 +439,19 @@ fn main() -> Result<()> {
             } {
                 println!("candidate_index={index} name={friendly_name:?} adapter_binding=set_manager_failed error={error:?}");
                 continue;
+            }
+            match verify_device_manager_binding(&manager, device) {
+                Ok(true) => println!(
+                    "candidate_index={index} dxgi_manager_locked_device=probe_target_same_com_identity=true"
+                ),
+                Ok(false) => {
+                    println!("candidate_index={index} dxgi_manager_locked_device=identity_mismatch");
+                    continue;
+                }
+                Err(error) => {
+                    println!("candidate_index={index} dxgi_manager_locked_device=verification_failed error={error:?}");
+                    continue;
+                }
             }
             adapter_binding = "nvidia_d3d11_device_manager_bound";
             d3d_manager_bound += 1;
