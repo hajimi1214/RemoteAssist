@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CAPTURE_DELTA_V1, CAPTURE_FULL_V1, parseCaptureFrame, shouldResyncCaptureFrame } from "./captureFrame.ts";
+import { CAPTURE_DELTA_V1, CAPTURE_FULL_V1, CAPTURE_NV12_V1, parseCaptureFrame, shouldResyncCaptureFrame } from "./captureFrame.ts";
 function full(sequence = 1, width = 8, height = 6) {
   const raw = new ArrayBuffer(20 + width * height * 4), d = new DataView(raw);
   d.setUint32(0, CAPTURE_FULL_V1 | width, true); d.setUint32(4, height, true); d.setInt32(8, -1, true); d.setInt32(12, -1, true); d.setUint32(16, sequence, true);
@@ -12,6 +12,16 @@ function delta(rects = [{ x: 2, y: 1, width: 3, height: 2 }], sequence = 2, base
   let offset = 28;
   for (const rect of rects) { [rect.x, rect.y, rect.width, rect.height].forEach((n, i) => d.setUint32(offset + i * 4, n, true)); offset += 16; new Uint8Array(raw, offset, rect.width * rect.height * 4).fill(173); offset += rect.width * rect.height * 4; }
   return raw;
+}
+function nv12Full(sequence=1,width=8,height=6){
+  const luma=width*height,chroma=luma/2,raw=new ArrayBuffer(20+luma+chroma),header=new DataView(raw);
+  header.setUint32(0,CAPTURE_NV12_V1|CAPTURE_FULL_V1|width,true);header.setUint32(4,height,true);header.setInt32(8,-1,true);header.setInt32(12,-1,true);header.setUint32(16,sequence,true);
+  new Uint8Array(raw,20,luma).fill(80);new Uint8Array(raw,20+luma,chroma).fill(128);return raw;
+}
+function nv12Delta(sequence=2,base=1,x=2,y=0,width=4,height=2){
+  const luma=width*height,chroma=luma/2,raw=new ArrayBuffer(28+16+luma+chroma),header=new DataView(raw);
+  header.setUint32(0,CAPTURE_NV12_V1|CAPTURE_DELTA_V1|8,true);header.setUint32(4,6,true);header.setInt32(8,-1,true);header.setInt32(12,-1,true);header.setUint32(16,sequence,true);header.setUint32(20,base,true);header.setUint32(24,1,true);
+  [x,y,width,height].forEach((value,index)=>header.setUint32(28+index*4,value,true));new Uint8Array(raw,44,luma).fill(90);new Uint8Array(raw,44+luma,chroma).fill(129);return raw;
 }
 test("full baseline, dirty patch and cursor update retain dimensions and frame order", () => {
   const initial = parseCaptureFrame(full(), null, 16384)!; assert.equal(initial.kind, "full"); assert.equal(initial.sequence, 1);
@@ -85,4 +95,22 @@ test("disjoint dirty patches reconstruct one full frame without transferring the
   }
   assert.deepEqual(pixels,expected);
   assert.equal(patches.rects.reduce((sum,rect)=>sum+rect.width*rect.height,0),8);
+});
+
+test("NV12 full and aligned delta packets expose packed luma and interleaved chroma planes",()=>{
+  const nv12Packet=nv12Full(),base=parseCaptureFrame(nv12Packet,null,16384)!;
+  assert.equal(nv12Packet.byteLength,20+8*6*1.5);
+  assert.equal(20+8*6*4,212,"the same synthetic BGRA frame uses 212 packet bytes");
+  assert.equal(base.format,"nv12");assert.deepEqual([base.rects[0].pixels.length,base.rects[0].chroma?.length],[48,24]);assert.equal(base.rects[0].pixels[0],80);assert.equal(base.rects[0].chroma?.[0],128);
+  const patch=parseCaptureFrame(nv12Delta(),base,16384)!;
+  assert.equal(patch.format,"nv12");assert.deepEqual([patch.rects[0].x,patch.rects[0].y,patch.rects[0].width,patch.rects[0].height],[2,0,4,2]);assert.deepEqual([patch.rects[0].pixels.length,patch.rects[0].chroma?.length],[8,4]);assert.equal(patch.rects[0].chroma?.[0],129);
+  const cursor=new ArrayBuffer(16),header=new DataView(cursor);header.setUint32(0,8,true);header.setUint32(4,6,true);assert.equal(parseCaptureFrame(cursor,patch,16384)?.format,"nv12");
+});
+
+test("NV12 rejects odd dimensions, odd chroma rectangles and format-changing deltas",()=>{
+  const base=parseCaptureFrame(nv12Full(),null,16384)!;
+  assert.throws(()=>parseCaptureFrame(nv12Delta(3,1),base,16384),/invalid_capture_delta_sequence/);
+  assert.throws(()=>parseCaptureFrame(nv12Delta(2,1,1,0,4,2),base,16384),/invalid_nv12_rect_alignment/);
+  const odd=nv12Full();new DataView(odd).setUint32(0,CAPTURE_NV12_V1|CAPTURE_FULL_V1|7,true);assert.throws(()=>parseCaptureFrame(odd,null,16384),/invalid_nv12_dimensions/);
+  const bgra=parseCaptureFrame(full(),null,16384)!;assert.throws(()=>parseCaptureFrame(nv12Delta(),bgra,16384),/delta_without_capture_baseline/);
 });

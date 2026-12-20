@@ -70,7 +70,7 @@ export function createDiagnosticReport(
     report.push(`GPU 图像更新 P50/P95/P99/最大：${number(gpu?.p50Ms, "ms")} / ${number(gpu?.p95Ms, "ms")} / ${number(gpu?.p99Ms, "ms")} / ${number(gpu?.maxMs, "ms")}`);
     const capture = sample.captureTiming.capture;
     if (capture) {
-      if (capture.textureUploadPath) report.push("GPU 纹理上传路径：" + (capture.textureUploadPath === "bgra-direct" ? "BGRA 直接上传" : "RGBA 上传 + Shader 通道转换"));
+      if (capture.textureUploadPath) report.push("GPU 纹理上传路径：" + (capture.textureUploadPath === "nv12-yuv420" ? "NV12 亮度/色度平面 + Shader 转换" : capture.textureUploadPath === "bgra-direct" ? "BGRA 直接上传" : "RGBA 上传 + Shader 通道转换"));
       if (capture.textureUploadCalls != null && capture.textureUploadBytes != null) {
         const uploadMebibytes = capture.textureUploadBytes / (1024 * 1024);
         report.push("WebGL 纹理子上传：" + capture.textureUploadCalls + " 次 / " + number(uploadMebibytes, "MiB", 2));

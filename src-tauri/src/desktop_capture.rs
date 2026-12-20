@@ -7,7 +7,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use windows::core::Interface;
-use windows::Win32::Foundation::{HMODULE, POINT, RECT};
+#[cfg(test)]
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -218,6 +220,96 @@ mod tests {
         assert_eq!(continued_capture_sequence(17, 0), 17);
         assert_eq!(continued_capture_sequence(17, 21), 21);
         assert_eq!(continued_capture_sequence(0, 0), 0);
+    }
+
+    #[test]
+    fn nv12_packets_use_half_resolution_chroma_and_even_damage_bounds() {
+        assert_eq!(nv12_payload_bytes(1280, 720), Some(1_382_400));
+        assert_eq!(nv12_payload_bytes(1279, 720), None);
+        let dirty = [RECT {
+            left: 3,
+            top: 5,
+            right: 11,
+            bottom: 13,
+        }];
+        let (rect, full) = nv12_damage_region(&dirty, 1280, 720).unwrap();
+        assert!(!full);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (2, 4, 12, 14)
+        );
+    }
+
+    #[test]
+    fn nv12_row_packing_skips_staging_padding_for_both_planes() {
+        let width = 8usize;
+        let height = 4usize;
+        let pitch = 10usize;
+        let mut mapped = vec![0u8; pitch * height * 3 / 2];
+        for row in 0..height {
+            for column in 0..pitch {
+                mapped[row * pitch + column] = (row * 16 + column) as u8;
+            }
+        }
+        let chroma = pitch * height;
+        for row in 0..height / 2 {
+            for column in 0..pitch {
+                mapped[chroma + row * pitch + column] = (128 + row * 16 + column) as u8;
+            }
+        }
+        let mut packet = Vec::new();
+        assert!(append_nv12_region(
+            &mut packet,
+            &mapped,
+            pitch,
+            width as u32,
+            height as u32,
+            RECT {
+                left: 2,
+                top: 0,
+                right: 6,
+                bottom: 2
+            },
+        ));
+        assert_eq!(packet, [2, 3, 4, 5, 18, 19, 20, 21, 130, 131, 132, 133]);
+    }
+
+    #[test]
+    fn nv12_force_full_snapshot_preserves_the_current_y_and_uv_baseline() {
+        let mapped = [16, 32, 48, 64, 80, 96, 128, 144, 160, 176, 1, 2];
+        let packet = build_nv12_full_packet(4, 2, 9, (3, 1), &mapped, 4).unwrap();
+        let header = u32::from_le_bytes(packet[0..4].try_into().unwrap());
+        assert_eq!(header & 0xe000_0000, FULL_V1 | NV12_V1);
+        assert_eq!(u32::from_le_bytes(packet[4..8].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(packet[8..12].try_into().unwrap()), 3);
+        assert_eq!(i32::from_le_bytes(packet[12..16].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(packet[16..20].try_into().unwrap()), 9);
+        assert_eq!(&packet[20..], &mapped[..12]);
+    }
+
+    #[test]
+    fn nv12_damage_falls_back_to_full_frame_for_large_or_odd_displays() {
+        let large = [RECT {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 600,
+        }];
+        let (rect, full) = nv12_damage_region(&large, 1280, 720).unwrap();
+        assert!(full);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0, 0, 1280, 720)
+        );
+        assert_eq!(nv12_damage_region(&large, 1279, 720), None);
+    }
+
+    #[test]
+    fn capture_pixel_format_changes_require_a_new_full_baseline() {
+        assert!(capture_format_requires_full(false, true));
+        assert!(!capture_format_requires_full(true, true));
+        assert!(capture_format_requires_full(true, false));
+        assert!(!capture_format_requires_full(false, false));
     }
 
     #[test]
@@ -975,6 +1067,14 @@ struct Desktop {
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
     alternate_staging: Option<ID3D11Texture2D>,
+    nv12_processor: Option<ID3D11VideoProcessor>,
+    nv12_enumerator: Option<ID3D11VideoProcessorEnumerator>,
+    nv12_output: Option<ID3D11Texture2D>,
+    nv12_output_view: Option<ID3D11VideoProcessorOutputView>,
+    nv12_staging: Option<ID3D11Texture2D>,
+    nv12_dimensions: (u32, u32),
+    nv12_unavailable_dimensions: (u32, u32),
+    last_packet_nv12: bool,
     dimensions: (u32, u32),
     desktop_origin: (i32, i32),
     staging_format: Option<DXGI_FORMAT>,
@@ -1043,6 +1143,143 @@ fn is_primary_monitor(flags: u32) -> bool {
 }
 const FULL_V1: u32 = 0x4000_0000;
 const DELTA_V1: u32 = 0x8000_0000;
+const NV12_V1: u32 = 0x2000_0000;
+
+fn nv12_payload_bytes(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        return None;
+    }
+    let luma = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    luma.checked_add(luma / 2)
+}
+
+fn append_nv12_region(
+    packet: &mut Vec<u8>,
+    mapped: &[u8],
+    row_pitch: usize,
+    frame_width: u32,
+    frame_height: u32,
+    region: RECT,
+) -> bool {
+    if frame_width % 2 != 0
+        || frame_height % 2 != 0
+        || row_pitch < frame_width as usize
+        || region.left < 0
+        || region.top < 0
+        || region.right < region.left
+        || region.bottom < region.top
+        || region.right as u32 > frame_width
+        || region.bottom as u32 > frame_height
+    {
+        return false;
+    }
+    let Some(payload_size) = nv12_payload_bytes(
+        (region.right - region.left) as u32,
+        (region.bottom - region.top) as u32,
+    ) else {
+        return false;
+    };
+    let Some(chroma_start) = row_pitch.checked_mul(frame_height as usize) else {
+        return false;
+    };
+    let Some(mapped_size) =
+        row_pitch.checked_mul(frame_height as usize + frame_height as usize / 2)
+    else {
+        return false;
+    };
+    if mapped.len() < mapped_size {
+        return false;
+    }
+    let x = region.left as usize;
+    let y = region.top as usize;
+    let width = (region.right - region.left) as usize;
+    let height = (region.bottom - region.top) as usize;
+    packet.reserve(payload_size);
+    for row in 0..height {
+        let offset = (y + row) * row_pitch + x;
+        packet.extend_from_slice(&mapped[offset..offset + width]);
+    }
+    for row in 0..height / 2 {
+        let offset = chroma_start + (y / 2 + row) * row_pitch + x;
+        packet.extend_from_slice(&mapped[offset..offset + width]);
+    }
+    true
+}
+
+fn build_nv12_full_packet(
+    width: u32,
+    height: u32,
+    sequence: u32,
+    cursor: (i32, i32),
+    mapped: &[u8],
+    row_pitch: usize,
+) -> Option<Vec<u8>> {
+    let payload_size = nv12_payload_bytes(width, height)?;
+    let packet_size = 20usize.checked_add(payload_size)?;
+    let mut packet = Vec::with_capacity(packet_size);
+    packet.extend_from_slice(&(width | NV12_V1 | FULL_V1).to_le_bytes());
+    packet.extend_from_slice(&height.to_le_bytes());
+    packet.extend_from_slice(&cursor.0.to_le_bytes());
+    packet.extend_from_slice(&cursor.1.to_le_bytes());
+    packet.extend_from_slice(&sequence.to_le_bytes());
+    let full_region = RECT {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    if !append_nv12_region(&mut packet, mapped, row_pitch, width, height, full_region)
+        || packet.len() != packet_size
+    {
+        return None;
+    }
+    Some(packet)
+}
+
+fn nv12_damage_region(regions: &[RECT], width: u32, height: u32) -> Option<(RECT, bool)> {
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 || regions.is_empty() {
+        return None;
+    }
+    let whole = RECT {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    if regions.len() == 1 && regions[0] == whole {
+        return Some((whole, true));
+    }
+    let left = (regions.iter().map(|region| region.left).min()? as u32) & !1;
+    let top = (regions.iter().map(|region| region.top).min()? as u32) & !1;
+    let max_right = regions.iter().map(|region| region.right).max()? as u32;
+    let max_bottom = regions.iter().map(|region| region.bottom).max()? as u32;
+    let right = ((max_right + 1) & !1).min(width);
+    let bottom = ((max_bottom + 1) & !1).min(height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let area = u64::from(right - left) * u64::from(bottom - top);
+    let frame_area = u64::from(width) * u64::from(height);
+    if area * 100 > frame_area * 60 {
+        Some((whole, true))
+    } else {
+        Some((
+            RECT {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            },
+            false,
+        ))
+    }
+}
+
+fn capture_format_requires_full(previous_nv12: bool, next_nv12: bool) -> bool {
+    previous_nv12 != next_nv12
+}
 const MAX_CHANGE_RECTS: usize = 256;
 const MAX_DELTA_RECTS: usize = 64;
 const MAX_DIRTY_COVERAGE_PERCENT: u64 = 60;
@@ -1328,18 +1565,33 @@ impl Desktop {
                     if is_primary && desc.AttachedToDesktop.as_bool() {
                         let mut device = None;
                         let mut context = None;
-                        D3D11CreateDevice(
+                        let video_device_result = D3D11CreateDevice(
                             &adapter,
                             D3D_DRIVER_TYPE_UNKNOWN,
                             HMODULE::default(),
-                            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                             None,
                             D3D11_SDK_VERSION,
                             Some(&mut device),
                             None,
                             Some(&mut context),
-                        )
-                        .map_err(|_| "d3d_unavailable")?;
+                        );
+                        if video_device_result.is_err() {
+                            device = None;
+                            context = None;
+                            D3D11CreateDevice(
+                                &adapter,
+                                D3D_DRIVER_TYPE_UNKNOWN,
+                                HMODULE::default(),
+                                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                None,
+                                D3D11_SDK_VERSION,
+                                Some(&mut device),
+                                None,
+                                Some(&mut context),
+                            )
+                            .map_err(|_| "d3d_unavailable")?;
+                        }
                         let device = device.ok_or("d3d_unavailable")?;
                         // Prefer BGRA8 when the duplication API can provide it.
                         // HDR outputs may still arrive as R16G16B16A16_FLOAT; copy()
@@ -1374,6 +1626,14 @@ impl Desktop {
                             duplication,
                             staging: None,
                             alternate_staging: None,
+                            nv12_processor: None,
+                            nv12_enumerator: None,
+                            nv12_output: None,
+                            nv12_output_view: None,
+                            nv12_staging: None,
+                            nv12_dimensions: (0, 0),
+                            nv12_unavailable_dimensions: (0, 0),
+                            last_packet_nv12: false,
                             dimensions: (0, 0),
                             desktop_origin: (
                                 desc.DesktopCoordinates.left,
@@ -1448,6 +1708,9 @@ impl Desktop {
         let (width, height) = self.dimensions;
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 33_177_600 {
             return Err("display_dimensions_unsupported".into());
+        }
+        if self.last_packet_nv12 {
+            return self.full_nv12_snapshot(width, height);
         }
         let format = self.staging_format.ok_or("capture_buffer_failed")?;
         let source_bytes_per_pixel = if matches!(
@@ -1533,6 +1796,40 @@ impl Desktop {
         unsafe { bytes.set_len(packet_size) };
         unsafe { self.context.Unmap(staging, 0) };
         self.sequence = sequence;
+        self.last_packet_nv12 = false;
+        self.last_cursor = Some(cursor);
+        Ok(bytes)
+    }
+
+    fn full_nv12_snapshot(&mut self, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or("capture_sequence_exhausted")?;
+        let cursor = self.cursor_position();
+        let staging = self.nv12_staging.as_ref().ok_or("capture_buffer_failed")?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|_| "capture_map_failed")?;
+        let row_pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || row_pitch < width as usize {
+            unsafe { self.context.Unmap(staging, 0) };
+            return Err("capture_stride_invalid".into());
+        }
+        let Some(mapped_size) = row_pitch.checked_mul(height as usize + height as usize / 2) else {
+            unsafe { self.context.Unmap(staging, 0) };
+            return Err("capture_stride_invalid".into());
+        };
+        let mapped_bytes =
+            unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, mapped_size) };
+        let bytes =
+            build_nv12_full_packet(width, height, sequence, cursor, mapped_bytes, row_pitch);
+        unsafe { self.context.Unmap(staging, 0) };
+        let bytes = bytes.ok_or("capture_packet_invalid")?;
+        self.sequence = sequence;
         self.last_cursor = Some(cursor);
         Ok(bytes)
     }
@@ -1592,7 +1889,7 @@ impl Desktop {
         } else {
             self.changed_region(info, desc.Width, desc.Height)
         };
-        let regions = regions.unwrap_or_else(|| {
+        let mut regions = regions.unwrap_or_else(|| {
             vec![RECT {
                 left: 0,
                 top: 0,
@@ -1600,7 +1897,7 @@ impl Desktop {
                 bottom: desc.Height as i32,
             }]
         });
-        let full = regions.len() == 1
+        let mut full = regions.len() == 1
             && regions[0].left == 0
             && regions[0].top == 0
             && regions[0].right as u32 == desc.Width
@@ -1611,6 +1908,21 @@ impl Desktop {
             .ok_or("capture_sequence_exhausted")?;
         let cursor = self.cursor_position();
         self.last_cursor = Some(cursor);
+        if !hdr_sc_rgb {
+            match self.try_nv12_packet(&texture, &desc, &regions, sequence, cursor) {
+                Some(packet) => return Ok(packet),
+                None => self.nv12_unavailable_dimensions = (desc.Width, desc.Height),
+            }
+        }
+        if capture_format_requires_full(self.last_packet_nv12, false) {
+            regions = vec![RECT {
+                left: 0,
+                top: 0,
+                right: desc.Width as i32,
+                bottom: desc.Height as i32,
+            }];
+            full = true;
+        }
         let staging = self.staging.as_ref().ok_or("capture_buffer_failed")?;
         if full {
             self.context.CopyResource(staging, &texture);
@@ -1731,7 +2043,260 @@ impl Desktop {
         self.context.Unmap(staging, 0);
         debug_assert_eq!(bytes.len(), packet_size);
         self.sequence = sequence;
+        self.last_packet_nv12 = false;
         Ok(bytes)
+    }
+
+    fn ensure_nv12_pipeline(&mut self, width: u32, height: u32) -> bool {
+        if self.nv12_unavailable_dimensions == (width, height) {
+            return false;
+        }
+        if self.nv12_dimensions == (width, height)
+            && self.nv12_processor.is_some()
+            && self.nv12_enumerator.is_some()
+            && self.nv12_output.is_some()
+            && self.nv12_output_view.is_some()
+            && self.nv12_staging.is_some()
+        {
+            return true;
+        }
+        if width % 2 != 0 || height % 2 != 0 {
+            self.nv12_unavailable_dimensions = (width, height);
+            return false;
+        }
+        let created = unsafe {
+            (|| -> windows::core::Result<_> {
+                let video_device: ID3D11VideoDevice = self.device.cast()?;
+                let context: ID3D11VideoContext1 = self.context.cast()?;
+                let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                    InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                    InputFrameRate: DXGI_RATIONAL {
+                        Numerator: 60,
+                        Denominator: 1,
+                    },
+                    InputWidth: width,
+                    InputHeight: height,
+                    OutputFrameRate: DXGI_RATIONAL {
+                        Numerator: 60,
+                        Denominator: 1,
+                    },
+                    OutputWidth: width,
+                    OutputHeight: height,
+                    Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+                };
+                let enumerator = video_device.CreateVideoProcessorEnumerator(&content)?;
+                let bgra_support =
+                    enumerator.CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM)?;
+                let nv12_support = enumerator.CheckVideoProcessorFormat(DXGI_FORMAT_NV12)?;
+                let format_enumerator: ID3D11VideoProcessorEnumerator1 = enumerator.cast()?;
+                let conversion = format_enumerator.CheckVideoProcessorFormatConversion(
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    DXGI_FORMAT_NV12,
+                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                )?;
+                if bgra_support & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT.0 as u32 == 0
+                    || nv12_support & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0
+                    || !conversion.as_bool()
+                {
+                    return Err(windows::core::Error::new(
+                        E_FAIL,
+                        "BGRA to BT.709 NV12 conversion is unsupported",
+                    ));
+                }
+                let processor = video_device.CreateVideoProcessor(&enumerator, 0)?;
+                let output_desc = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_NV12,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                    ..Default::default()
+                };
+                let mut output = None;
+                self.device
+                    .CreateTexture2D(&output_desc, None, Some(&mut output))?;
+                let output = output.ok_or_else(|| {
+                    windows::core::Error::new(E_FAIL, "NV12 output texture was not created")
+                })?;
+                let output_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                    ..Default::default()
+                };
+                let mut output_view = None;
+                video_device.CreateVideoProcessorOutputView(
+                    &output,
+                    &enumerator,
+                    &output_view_desc,
+                    Some(&mut output_view),
+                )?;
+                let output_view = output_view.ok_or_else(|| {
+                    windows::core::Error::new(E_FAIL, "NV12 output view was not created")
+                })?;
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                    ..output_desc
+                };
+                let mut staging = None;
+                self.device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+                let staging = staging.ok_or_else(|| {
+                    windows::core::Error::new(E_FAIL, "NV12 staging texture was not created")
+                })?;
+                Ok((context, processor, enumerator, output, output_view, staging))
+            })()
+        };
+        let Ok((_, processor, enumerator, output, output_view, staging)) = created else {
+            self.nv12_dimensions = (0, 0);
+            self.nv12_unavailable_dimensions = (width, height);
+            self.nv12_processor = None;
+            self.nv12_enumerator = None;
+            self.nv12_output = None;
+            self.nv12_output_view = None;
+            self.nv12_staging = None;
+            return false;
+        };
+        self.nv12_processor = Some(processor);
+        self.nv12_enumerator = Some(enumerator);
+        self.nv12_output = Some(output);
+        self.nv12_output_view = Some(output_view);
+        self.nv12_staging = Some(staging);
+        self.nv12_dimensions = (width, height);
+        self.nv12_unavailable_dimensions = (0, 0);
+        true
+    }
+
+    unsafe fn try_nv12_packet(
+        &mut self,
+        source: &ID3D11Texture2D,
+        desc: &D3D11_TEXTURE2D_DESC,
+        regions: &[RECT],
+        sequence: u32,
+        cursor: (i32, i32),
+    ) -> Option<Vec<u8>> {
+        if !self.ensure_nv12_pipeline(desc.Width, desc.Height) {
+            return None;
+        }
+        let (mut region, mut send_full) = nv12_damage_region(regions, desc.Width, desc.Height)?;
+        if capture_format_requires_full(self.last_packet_nv12, true) {
+            region = RECT {
+                left: 0,
+                top: 0,
+                right: desc.Width as i32,
+                bottom: desc.Height as i32,
+            };
+            send_full = true;
+        }
+        let width = (region.right - region.left) as u32;
+        let height = (region.bottom - region.top) as u32;
+        let payload_bytes = nv12_payload_bytes(width, height)?;
+        let header_bytes: usize = if send_full { 20 } else { 44 };
+        let packet_size = header_bytes.checked_add(payload_bytes)?;
+        let context = self.context.cast::<ID3D11VideoContext1>().ok()?;
+        let processor = self.nv12_processor.as_ref()?;
+        let enumerator = self.nv12_enumerator.as_ref()?;
+        let output = self.nv12_output.as_ref()?;
+        let output_view = self.nv12_output_view.as_ref()?;
+        let staging = self.nv12_staging.as_ref()?;
+        let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        let video_device = self.device.cast::<ID3D11VideoDevice>().ok()?;
+        let mut input_view = None;
+        video_device
+            .CreateVideoProcessorInputView(source, enumerator, &input_desc, Some(&mut input_view))
+            .ok()?;
+        let input_view = input_view?;
+        let full_bounds = RECT {
+            left: 0,
+            top: 0,
+            right: desc.Width as i32,
+            bottom: desc.Height as i32,
+        };
+        context.VideoProcessorSetStreamFrameFormat(
+            processor,
+            0,
+            D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+        );
+        context.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);
+        context.VideoProcessorSetStreamColorSpace1(
+            processor,
+            0,
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+        );
+        context.VideoProcessorSetOutputColorSpace1(
+            processor,
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+        );
+        context.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&full_bounds));
+        context.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&full_bounds));
+        context.VideoProcessorSetOutputTargetRect(processor, true, Some(&full_bounds));
+        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(input_view)),
+            ..Default::default()
+        };
+        let blit =
+            context.VideoProcessorBlt(processor, output_view, 0, std::slice::from_ref(&stream));
+        std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
+        blit.ok()?;
+        self.context.CopyResource(staging, output);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        self.context
+            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .ok()?;
+        let row_pitch = mapped.RowPitch as usize;
+        if mapped.pData.is_null() || row_pitch < desc.Width as usize {
+            self.context.Unmap(staging, 0);
+            return None;
+        }
+        let Some(mapped_size) =
+            row_pitch.checked_mul(desc.Height as usize + desc.Height as usize / 2)
+        else {
+            self.context.Unmap(staging, 0);
+            return None;
+        };
+        let mapped_bytes = std::slice::from_raw_parts(mapped.pData as *const u8, mapped_size);
+        let mut bytes = self.header_with_cursor(packet_size, cursor);
+        bytes[0..4].copy_from_slice(
+            &(desc.Width | NV12_V1 | if send_full { FULL_V1 } else { DELTA_V1 }).to_le_bytes(),
+        );
+        bytes.extend_from_slice(&sequence.to_le_bytes());
+        if !send_full {
+            bytes.extend_from_slice(&self.sequence.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            for value in [region.left as u32, region.top as u32, width, height] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        if !append_nv12_region(
+            &mut bytes,
+            mapped_bytes,
+            row_pitch,
+            desc.Width,
+            desc.Height,
+            region,
+        ) {
+            self.context.Unmap(staging, 0);
+            return None;
+        }
+        self.context.Unmap(staging, 0);
+        if bytes.len() != packet_size {
+            return None;
+        }
+        self.sequence = sequence;
+        self.last_packet_nv12 = true;
+        Some(bytes)
     }
 
     fn ensure_staging(&mut self, source: &D3D11_TEXTURE2D_DESC) -> Result<(), String> {

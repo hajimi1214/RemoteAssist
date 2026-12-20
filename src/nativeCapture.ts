@@ -5,7 +5,7 @@ import { CaptureResyncBudget } from "./captureResync";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
-import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./captureUpload";
+import { captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
@@ -32,12 +32,12 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   const shader = (type: number, source: string) => {
     const value = gl.createShader(type); if (!value) throw new Error("GPU shader unavailable");
     shaders.push(value);
-    const shaderSource = type === gl.FRAGMENT_SHADER ? captureFragmentShaderSource(source, uploadPlan) : source;
-    gl.shaderSource(value, shaderSource); gl.compileShader(value);
+    gl.shaderSource(value, source); gl.compileShader(value);
     if (!gl.getShaderParameter(value, gl.COMPILE_STATUS)) throw new Error("GPU shader unavailable");
     return value;
   };
   let program: WebGLProgram | null = null, buffer: WebGLBuffer | null = null, texture: WebGLTexture | null = null;
+  let lumaTexture: WebGLTexture | null = null, chromaTexture: WebGLTexture | null = null;
   let stream: MediaStream | undefined, timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
   const captureTiming = new CaptureTimingWindow();
   let timingWindowStarted = performance.now();
@@ -83,12 +83,12 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     stopped = true; clearTimeout(timer); stream?.getTracks().forEach(track => track.stop());
     gpuTimer?.stop();
     canvas.removeEventListener("webglcontextlost", contextLost);
-    gl.deleteTexture(texture); gl.deleteBuffer(buffer); gl.deleteProgram(program); shaders.forEach(value => gl.deleteShader(value));
+    gl.deleteTexture(texture); gl.deleteTexture(lumaTexture); gl.deleteTexture(chromaTexture); gl.deleteBuffer(buffer); gl.deleteProgram(program); shaders.forEach(value => gl.deleteShader(value));
     gl.getExtension("WEBGL_lose_context")?.loseContext();
   };
   try {
     const vertex = shader(gl.VERTEX_SHADER, "attribute vec2 p; varying vec2 uv; void main(){uv=vec2((p.x+1.)*.5,(1.-p.y)*.5);gl_Position=vec4(p,0.,1.);}");
-    const fragment = shader(gl.FRAGMENT_SHADER, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 uv; uniform sampler2D frame; uniform vec2 cursor; uniform vec2 dimensions; uniform bool cursorVisible; void main(){vec4 c=texture2D(frame,uv);if(cursorVisible){vec2 d=(uv-cursor)*dimensions;bool arrow=d.x>=0.&&d.y>=0.&&d.x<12.&&d.y<20.&&d.x<d.y*.65;gl_FragColor=arrow?vec4(vec3(d.x<1.5||d.y-d.x/0.65<2.?0.:1.),1.):vec4(c.b,c.g,c.r,1.);}else{gl_FragColor=vec4(c.b,c.g,c.r,1.);}}");
+    const fragment = shader(gl.FRAGMENT_SHADER, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nvarying vec2 uv; uniform sampler2D frame; uniform sampler2D luma; uniform sampler2D chroma; uniform vec2 cursor; uniform vec2 dimensions; uniform bool cursorVisible; uniform bool nv12; uniform bool swizzle; void main(){vec4 c=texture2D(frame,uv);if(nv12){float y=(texture2D(luma,uv).r*255.-16.)/219.;vec4 uvSample=texture2D(chroma,uv);float cb=(uvSample.r*255.-128.)/224.;float cr=(uvSample.a*255.-128.)/224.;c=vec4(y+1.5748*cr,y-.187324*cb-.468124*cr,y+1.8556*cb,1.);}vec4 outputColor=nv12?c:(swizzle?vec4(c.b,c.g,c.r,1.):vec4(c.rgb,1.));if(cursorVisible){vec2 d=(uv-cursor)*dimensions;bool arrow=d.x>=0.&&d.y>=0.&&d.x<12.&&d.y<20.&&d.x<d.y*.65;gl_FragColor=arrow?vec4(vec3(d.x<1.5||d.y-d.x/0.65<2.?0.:1.),1.):outputColor;}else{gl_FragColor=outputColor;}}");
     program = gl.createProgram(); if (!program) throw new Error("GPU program unavailable");
     gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("GPU program unavailable"); gl.useProgram(program);
@@ -97,10 +97,19 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    // Every capture pixel is four bytes, including HDR's tone-mapped output;
-    // four-byte row alignment is valid for every full or dirty rectangle.
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.disable(gl.DITHER);
+    lumaTexture = gl.createTexture(); chromaTexture = gl.createTexture();
+    if(!lumaTexture||!chromaTexture)throw new Error("GPU YUV textures unavailable");
+    for(const [unit,plane] of [[gl.TEXTURE1,lumaTexture],[gl.TEXTURE2,chromaTexture]] as const){
+      gl.activeTexture(unit);gl.bindTexture(gl.TEXTURE_2D,plane);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    }
+    gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.disable(gl.DITHER);
     const dimensionsUniform = gl.getUniformLocation(program, "dimensions"), cursorUniform = gl.getUniformLocation(program, "cursor"), visibleUniform = gl.getUniformLocation(program, "cursorVisible");
+    const nv12Uniform=gl.getUniformLocation(program,"nv12"),swizzleUniform=gl.getUniformLocation(program,"swizzle");
+    gl.uniform1i(gl.getUniformLocation(program,"frame"),0);gl.uniform1i(gl.getUniformLocation(program,"luma"),1);gl.uniform1i(gl.getUniformLocation(program,"chroma"),2);
+    gl.uniform1i(swizzleUniform,uploadPlan.swizzleChannels?1:0);
     const maximumTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     // These capability queries happen once at setup, never in the per-frame GPU path.
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture setup failed");
@@ -117,15 +126,19 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (raw.byteLength === 0) { runtimeStats.emptyResponses++; return false; }
       const frame = parseCaptureFrame(raw, baseline, maximumTexture);
       if (!frame) { runtimeStats.failedRequests++; return false; }
+      runtimeStats.textureUploadPath=frame.format==="nv12"?"nv12-yuv420":uploadPlan.swizzleChannels?"rgba-swizzle":"bgra-direct";
       if (frame.kind === "full") { forceFullFrame = false; resyncBudget.reset(); }
       runtimeStats.fullFrameEquivalentBytes = (runtimeStats.fullFrameEquivalentBytes ?? 0) +
-        (frame.kind === "cursor" ? 16 : 20 + frame.width * frame.height * 4);
+        (frame.kind === "cursor" ? 16 : 20 + frame.width * frame.height * (frame.format==="nv12"?1.5:4));
       const nextWidth = frame.width, nextHeight = frame.height;
       const resized = width !== nextWidth || height !== nextHeight;
       if (resized) {
         width = nextWidth; height = nextHeight; canvas.width = width; canvas.height = height; gl.viewport(0,0,width,height);
         // Reallocate only on a real display-size change, not on every frame.
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, uploadPlan.format, gl.UNSIGNED_BYTE, null);
+        gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE,width,height,0,gl.LUMINANCE,gl.UNSIGNED_BYTE,null);
+        gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE_ALPHA,Math.ceil(width/2),Math.ceil(height/2),0,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,null);
+        gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
         // A display-size change is rare; checking allocation errors here avoids a
         // synchronous GPU query after every ordinary upload and draw.
         if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture allocation failed");
@@ -136,15 +149,22 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       const gpuQuery = gpuTimingActive && (fullDraw || damage!.length > 0) ? gpuTimer?.begin() : undefined;
       let gpuQueryEnded = false;
       try {
-        gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);
+        gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);gl.uniform1i(nv12Uniform,frame.format==="nv12"?1:0);
         for (const rect of frame.rects) {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
-          runtimeStats.textureUploadCalls = (runtimeStats.textureUploadCalls ?? 0) + 1;
-          runtimeStats.textureUploadBytes = (runtimeStats.textureUploadBytes ?? 0) + rect.pixels.byteLength;
+          if(frame.format==="nv12"){
+            if(!rect.chroma)throw new Error("missing_nv12_chroma_plane");
+            gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x,rect.y,rect.width,rect.height,gl.LUMINANCE,gl.UNSIGNED_BYTE,rect.pixels);
+            gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x/2,rect.y/2,rect.width/2,rect.height/2,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,rect.chroma);
+            gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
+          }else{
+            gl.bindTexture(gl.TEXTURE_2D,texture);gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
+          }
+          runtimeStats.textureUploadCalls = (runtimeStats.textureUploadCalls ?? 0) + (frame.format==="nv12"?2:1);
+          runtimeStats.textureUploadBytes = (runtimeStats.textureUploadBytes ?? 0) + rect.pixels.byteLength + (rect.chroma?.byteLength??0);
         }
         cursor = nextCursor;
-        if (baseline) { baseline.width = width; baseline.height = height; baseline.sequence = frame.sequence; }
-        else baseline = { width, height, sequence: frame.sequence };
+        if (baseline) { baseline.width = width; baseline.height = height; baseline.sequence = frame.sequence;baseline.format=frame.format; }
+        else baseline = { width, height, sequence: frame.sequence,format:frame.format };
         if (!fullDraw && !damage!.length) {
           if (frame.kind === "full") { runtimeStats.pixelFrames++; runtimeStats.fullFrames++; }
           else if (frame.kind === "delta") { runtimeStats.pixelFrames++; runtimeStats.deltaFrames++; runtimeStats.deltaRectangles += frame.rects.length; }

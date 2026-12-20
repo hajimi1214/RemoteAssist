@@ -1,5 +1,11 @@
 # Performance Baseline
 
+## Native NV12 capture transport
+
+Supported even-sized SDR displays now use same-device D3D11 Video Processor BGRA-to-BT.709 NV12 conversion before CPU map. The NV12 staging planes travel over the existing native-to-WebView Tauri packet path and WebGL uploads Y plus interleaved UV planes, then converts to RGB for the existing CanvasCaptureMediaStreamTrack/browser WebRTC encoder. Odd dimensions, HDR/scRGB, unsupported conversion capability or processing failures use the existing BGRA path. Damage rectangles expand to even chroma boundaries and merge to one bounded box; large coverage falls back to a full frame. Pixel format changes always start with a full baseline.
+
+For the maximum accepted 33,177,600 pixels, packed NV12 packet payload is 49,766,400 bytes versus 132,710,400 BGRA bytes before packet headers: a theoretical 62.5% reduction in copied pixel payload. This is an arithmetic estimate, not measured GPU-to-CPU transfer time, IPC throughput, end-to-end latency, WebRTC bitrate or image quality. Windows native code builds, protocol/layout tests and frontend builds pass. The real Desktop Duplication NV12 path has not been run on a live session, and sustained FPS, color fidelity and performance impact remain NOT VERIFIED.
+
 ## Current engineering run — 2026-11-25
 
 Source baseline `2e4806f57ecef4bc295a6cdda2e9639a930443a8`, local branch `codex/overnight-engineering-hardening`; initial worktree clean. Host OS Windows 11 x64. Primary output 2560×1600 SDR. Installed GPUs AMD Radeon 780M and NVIDIA RTX 4060 Laptop GPU.
@@ -48,7 +54,7 @@ On 2026-11-25, a standalone WebGL 1 page in the installed Playwright Chromium br
 
 ### Media path and encoder feasibility
 
-The current Windows path is DXGI Desktop Duplication → D3D11 staging texture → CPU map and BGRA packet → Tauri IPC → WebGL texture upload/draw → `CanvasCaptureMediaStreamTrack` → browser-managed WebRTC encoding. Damage metadata chooses bounded non-overlapping delta packets with cost-checked full-frame fallback. scRGB HDR is tone-mapped to SDR on CPU.
+The existing BGRA fallback remains DXGI Desktop Duplication → D3D11 staging texture → CPU map and BGRA packet → Tauri IPC → WebGL texture upload/draw → `CanvasCaptureMediaStreamTrack` → browser-managed WebRTC encoding. Damage metadata chooses bounded non-overlapping delta packets with cost-checked full-frame fallback. scRGB HDR is tone-mapped to SDR on CPU; supported SDR may use the native NV12 transport described above.
 
 `getStats()` now records the negotiated codec and browser-reported encoder/decoder implementation when exposed. The host reports an RTX 4060 Laptop GPU and Radeon 780M. Production sessions still use browser-managed WebRTC encoding; there is no native encoder integrated into the DXGI/Tauri production path. The isolated Windows Media Foundation probe uses `MFT_ENUM_FLAG_HARDWARE` and stops after activation, D3D manager binding and type negotiation; it submits no frames. Five NV12→H.264 candidates were found. The NVIDIA H.264 Encoder MFT is async; after binding an `IMFDXGIDeviceManager` backed by a D3D11 device on the RTX 4060 and setting `MF_TRANSFORM_ASYNC_UNLOCK`, 1280×720 types negotiated successfully. The primary-display capture adapter and probe device report the same LUID `00000000:0001148d`; the COM D3D11 devices are separate and no texture is shared. A synchronous H264 Encoder MFT also negotiated. Two AMD candidates failed activation. An earlier temporary synchronous-MFT experiment emitted 119 output samples (248,583 H.264 bytes) from 120 synthetic inputs, but did not exercise the NVIDIA async MFT and did not establish physical GPU-engine use. `nvidia-smi` showed zero encode sessions; no per-process GPU VideoEncode sample was captured. Actual hardware selection, zero-copy behavior, performance benefit and production/WebRTC integration remain UNVERIFIED.
 

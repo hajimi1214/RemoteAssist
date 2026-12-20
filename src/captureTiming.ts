@@ -19,7 +19,7 @@ export interface CaptureRuntimeSummary {
   textureUploadBytes?: number;
   pixelFps?: number;
   fullFramePercent?: number;
-  textureUploadPath?: "bgra-direct" | "rgba-swizzle";
+  textureUploadPath?: "bgra-direct" | "rgba-swizzle" | "nv12-yuv420";
 }
 
 export interface CaptureTimingSummary {
@@ -220,7 +220,7 @@ function parseCaptureRuntimeSummary(value: unknown): CaptureRuntimeSummary | und
   if (pixelFps !== undefined && pixelFps !== expectedFps) return undefined;
   if (fullFramePercent !== undefined && fullFramePercent !== expectedFullFramePercent) return undefined;
   const textureUploadPath = sample.textureUploadPath;
-  if (textureUploadPath !== undefined && textureUploadPath !== "bgra-direct" && textureUploadPath !== "rgba-swizzle") return undefined;
+  if (textureUploadPath !== undefined && textureUploadPath !== "bgra-direct" && textureUploadPath !== "rgba-swizzle" && textureUploadPath !== "nv12-yuv420") return undefined;
   return { windowMs: sample.windowMs, requests, pixelFrames, fullFrames, deltaFrames, cursorPackets,
     emptyResponses, failedRequests, deltaRectangles, ...(frameResponseBytes !== undefined ? { frameResponseBytes: frameResponseBytes as number } : {}),
     ...(fullFrameEquivalentBytes !== undefined ? { fullFrameEquivalentBytes: fullFrameEquivalentBytes as number } : {}),

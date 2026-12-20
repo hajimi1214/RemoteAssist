@@ -98,6 +98,7 @@ test("capture runtime telemetry validates request classes, response bytes and fa
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,fullFrameEquivalentBytes:-1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,pixelFps:16.1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadPath:"unknown"}}),undefined);
+  assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadPath:"nv12-yuv420"}})?.capture?.textureUploadPath,"nv12-yuv420");
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadCalls:-1}}),undefined);
   assert.equal(parseCaptureTiming({...summary,capture:{...summary.capture,textureUploadBytes:1_000_000_000_001}}),undefined);
 });
