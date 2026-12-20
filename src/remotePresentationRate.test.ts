@@ -27,7 +27,7 @@ test("hidden presentation pins capture low and foreground restoration re-probes 
   assert.equal(policy.limit(90,2_001),5);
   assert.equal(policy.observe(60,3_000),false,"background callbacks cannot raise the capture limit");
   assert.equal(policy.setPresentationVisible(false,4_000),false);
-  assert.equal(policy.limit(90,4_001),5,"periodic hidden keepalives refresh the low cap");
+  assert.equal(policy.limit(90,40_000),5,"timer throttling cannot expire the hidden-view cap");
   assert.equal(policy.setPresentationVisible(true,5_000),true);
   assert.equal(policy.limit(90,5_001),90,"foregrounding discards stale FPS and requests a fresh presentation sample");
 });

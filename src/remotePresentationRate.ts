@@ -69,11 +69,12 @@ export class RemotePresentationRatePolicy {
   limit(requestedFps: number, nowMs: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0) return requestedFps;
     if (this.lastRequestedFps !== undefined && requestedFps > this.lastRequestedFps) {
-      this.presentationCeiling = undefined;
-      this.observedAtMs = undefined;
+      this.presentationCeiling = this.presentationVisible ? undefined : MIN_ADAPTIVE_CAPTURE_FPS;
+      this.observedAtMs = this.presentationVisible ? undefined : nowMs;
       this.clearRecoveryCandidate();
     }
     this.lastRequestedFps = requestedFps;
+    if (!this.presentationVisible) return Math.min(requestedFps, this.presentationCeiling ?? MIN_ADAPTIVE_CAPTURE_FPS);
     if (!Number.isFinite(nowMs) || nowMs < 0 || this.presentationCeiling === undefined || this.observedAtMs === undefined ||
       nowMs < this.observedAtMs || nowMs - this.observedAtMs > REMOTE_PRESENTATION_RATE_MAX_AGE_MS) return requestedFps;
     return Math.min(requestedFps, this.presentationCeiling);
