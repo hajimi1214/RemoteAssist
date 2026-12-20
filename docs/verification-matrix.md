@@ -1,5 +1,9 @@
 # Verification Matrix
 
+## Synthetic GPU surface bridge preflight
+
+**PASS, local Windows x64 / RTX 4060 / `windows` 0.62.2:** the isolated MFT utility's explicit `--surface-preflight` completed one synthetic 1280×720 BGRA→NV12 video-processor command and its bounded GPU event wait. MF surface-buffer roundtrip preserved canonical texture/device identities and subresource 0. No CPU pixel map, desktop capture, encoder input/output or WebRTC transmission occurred. See [probe commands and limitations](../src-tauri/mf-h264-mft-probe/README.md). Pixel accuracy, production capture-device sharing, physical hardware encoding, end-to-end zero-copy/performance, two-device/TLS/WSS and packaged WebView behavior remain **NOT VERIFIED**.
+
 ## 2026-12-16 first-frame fallback when frame callbacks are unavailable
 
 | Area | Status | Evidence and limits |

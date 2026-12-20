@@ -16,11 +16,28 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
+mod gpu_surface;
+
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const FRAME_RATE: u64 = 60;
 
 struct MediaFoundationSession;
+
+struct ActivatedTransform {
+    activation: IMFActivate,
+    transform: IMFTransform,
+    manager: Option<IMFDXGIDeviceManager>,
+}
+
+impl Drop for ActivatedTransform {
+    fn drop(&mut self) {
+        match unsafe { self.activation.ShutdownObject() } {
+            Ok(()) => println!("candidate_shutdown=ok"),
+            Err(error) => eprintln!("candidate_shutdown=failed error={error:?}"),
+        }
+    }
+}
 
 impl MediaFoundationSession {
     fn start() -> Result<Self> {
@@ -154,11 +171,12 @@ fn primary_capture_adapter(factory: &IDXGIFactory1) -> Result<Option<(String, u3
 
 fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
-    match primary_capture_adapter(&factory)? {
-        Some((name, vendor_id, luid)) => {
+    match primary_capture_adapter(&factory) {
+        Ok(Some((name, vendor_id, luid))) => {
             println!("primary_capture_adapter={name:?} vendor_id={vendor_id:04x} luid={luid}");
         }
-        None => println!("primary_capture_adapter=unavailable"),
+        Ok(None) => println!("primary_capture_adapter=unavailable"),
+        Err(error) => println!("primary_capture_adapter=status_error error={error:?}"),
     }
     for index in 0..16 {
         let adapter = match unsafe { factory.EnumAdapters1(index) } {
@@ -192,6 +210,22 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> 
 }
 
 fn main() -> Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let surface_preflight = match arguments.as_slice() {
+        [] => false,
+        [argument] if argument == "--surface-preflight" => true,
+        [argument] if argument == "--help" => {
+            println!("mf-h264-mft-probe [--surface-preflight]");
+            println!("Optional synthetic GPU conversion only; no desktop capture or encoding.");
+            return Ok(());
+        }
+        _ => {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                "Expected no arguments or --surface-preflight",
+            ));
+        }
+    };
     let _session = MediaFoundationSession::start()?;
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
@@ -237,6 +271,17 @@ fn main() -> Result<()> {
             None
         }
     };
+    let surface_result = if surface_preflight {
+        match nvidia_device.as_ref() {
+            Some(device) => gpu_surface::run(device, WIDTH, HEIGHT),
+            None => Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "Surface preflight requires the probe NVIDIA D3D11 device",
+            )),
+        }
+    } else {
+        Ok(())
+    };
     println!("hardware_flag_h264_nv12_mft_candidates={count}");
     let mut activated = 0usize;
     let mut d3d_manager_bound = 0usize;
@@ -247,9 +292,8 @@ fn main() -> Result<()> {
         };
         let friendly_name = activation_string(&activation, &MFT_FRIENDLY_NAME_Attribute)
             .unwrap_or_else(|| "unavailable".into());
-        let vendor_id = unsafe { activation.GetUINT32(&MFT_ENUM_HARDWARE_VENDOR_ID_Attribute) }
-            .map(|value| format!("{value:04x}"))
-            .unwrap_or_else(|_| "unavailable".into());
+        let vendor_id = activation_string(&activation, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute)
+            .unwrap_or_else(|| "unavailable".into());
         let clsid = match unsafe { activation.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) } {
             Ok(clsid) => clsid,
             Err(error) => {
@@ -264,6 +308,12 @@ fn main() -> Result<()> {
                 continue;
             }
         };
+        let mut activated_transform = ActivatedTransform {
+            activation,
+            transform,
+            manager: None,
+        };
+        let transform = &activated_transform.transform;
         activated += 1;
         let attributes = match unsafe { transform.GetAttributes() } {
             Ok(attributes) => attributes,
@@ -282,7 +332,6 @@ fn main() -> Result<()> {
             }
         }
         let mut adapter_binding = "not_requested";
-        let mut dxgi_manager = None;
         if friendly_name.contains("NVIDIA") {
             let Some(device) = nvidia_device.as_ref() else {
                 println!(
@@ -312,6 +361,7 @@ fn main() -> Result<()> {
                 println!("candidate_index={index} name={friendly_name:?} adapter_binding=reset_failed error={error:?}");
                 continue;
             }
+            activated_transform.manager = Some(manager.clone());
             if let Err(error) = unsafe {
                 transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
             } {
@@ -319,7 +369,6 @@ fn main() -> Result<()> {
                 continue;
             }
             adapter_binding = "nvidia_d3d11_device_manager_bound";
-            dxgi_manager = Some(manager);
             d3d_manager_bound += 1;
         }
         let negotiation = unsafe {
@@ -339,9 +388,8 @@ fn main() -> Result<()> {
                 println!("candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} adapter_binding={adapter_binding} type_negotiation=failed error={error:?}");
             }
         }
-        drop(dxgi_manager);
     }
     println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} input_samples=0 output_samples=0");
     println!("physical_hardware_engine_not_verified=true");
-    Ok(())
+    surface_result
 }
