@@ -4,7 +4,7 @@ import type { CaptureBaseline } from "./captureFrame";
 import { CaptureResyncBudget } from "./captureResync";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
-import { CaptureDrawBudgetPolicy } from "./captureDrawBudget";
+import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
 import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
@@ -66,7 +66,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       else for (const milliseconds of gpuSamples) captureTiming.addGpuImageTime(milliseconds);
     }
     const timing = captureTiming.snapshot();
-    if (timing?.gpuImageTiming) drawBudget.observe(timing.gpuImageTiming, now);
+    drawBudget.observe(captureDrawPressureEvidence(timing), now);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
     runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
     runtimeStats.fullFramePercent = runtimeStats.pixelFrames

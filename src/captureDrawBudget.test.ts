@@ -1,8 +1,51 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CaptureDrawBudgetPolicy, DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET, PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET } from "./captureDrawBudget.ts";
+import { captureDrawPressureEvidence, CaptureDrawBudgetPolicy, DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET, PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET } from "./captureDrawBudget.ts";
 
 const sample = (p50Ms: number, p95Ms: number) => ({ samples: 20, p50Ms, p95Ms });
+
+test("CPU render-submit timing drives draw pressure without GPU image timing", () => {
+  const evidence = captureDrawPressureEvidence({ samples: 20, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 });
+  const policy = new CaptureDrawBudgetPolicy();
+  assert.equal(policy.observe(evidence, 0), DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET);
+  assert.equal(policy.observe(evidence, 500), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+});
+
+test("CPU render-submit timing recovers the draw budget after healthy hysteresis", () => {
+  const pressure = captureDrawPressureEvidence({ samples: 20, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 });
+  const recovery = captureDrawPressureEvidence({ samples: 20, renderSubmitP50Ms: 2, renderSubmitP95Ms: 3 });
+  const policy = new CaptureDrawBudgetPolicy();
+  policy.observe(pressure, 0);
+  policy.observe(pressure, 500);
+  assert.equal(policy.observe(recovery, 1_000), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  for (let index = 1; index <= 4; index++) {
+    assert.equal(policy.observe(recovery, 1_000 + index * 2_000), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  }
+  assert.equal(policy.observe(recovery, 11_000), DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET);
+});
+
+test("combined GPU and CPU evidence uses worst percentiles and the smaller sample count", () => {
+  const evidence = captureDrawPressureEvidence({
+    samples: 32,
+    renderSubmitP50Ms: 9,
+    renderSubmitP95Ms: 10,
+    gpuImageTiming: { samples: 24, p50Ms: 4, p95Ms: 12 },
+  });
+  assert.equal(evidence?.samples, 24);
+  assert.equal(evidence?.p50Ms, 9);
+  assert.equal(evidence?.p95Ms, 12);
+});
+
+test("GPU image evidence remains usable without CPU render-submit timing", () => {
+  const evidence = captureDrawPressureEvidence({ samples: 24, gpuImageTiming: sample(3, 9) });
+  assert.equal(evidence?.samples, 20);
+  assert.equal(evidence?.p50Ms, 3);
+  assert.equal(evidence?.p95Ms, 9);
+});
+
+test("CPU-only evidence below the minimum sample count is rejected", () => {
+  assert.equal(captureDrawPressureEvidence({ samples: 19, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 }), undefined);
+});
 
 test("GPU image pressure reduces the scissor draw budget after sustained samples", () => {
   const policy = new CaptureDrawBudgetPolicy();
