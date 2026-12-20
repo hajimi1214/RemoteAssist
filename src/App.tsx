@@ -1398,7 +1398,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         initialIceServerLoad=false;
         return loadIceServersWithinNegotiationWindow(iceServerPreload,NEGOTIATION_TIMEOUT_MS,forceRefresh);
       }});
-      peer.setPresentationVisible(documentVisible);
+      peer.setPresentationVisible(!document.hidden);
       peerRef.current = peer;
       let activeSocket: WebSocket | null = null;
       let socketGeneration = 0;
