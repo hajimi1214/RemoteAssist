@@ -47,6 +47,11 @@ export class EncoderFramePacingPolicy {
       (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT);
     const recovered = (sample.encodeMs === undefined || sample.encodeMs <= frameBudgetMs * ENCODE_RECOVERY_RATIO) &&
       (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT);
+    if (this.ceiling !== undefined && pressured) {
+      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * 0.8));
+      this.candidate = undefined;
+      return this.ceiling;
+    }
     const state: CandidateState | undefined = this.ceiling === undefined
       ? pressured ? "pressure" : undefined
       : recovered ? "recovery" : undefined;
