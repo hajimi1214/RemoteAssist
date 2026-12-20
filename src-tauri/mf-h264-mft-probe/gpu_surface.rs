@@ -1,10 +1,15 @@
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
-use windows::core::{Error, IUnknown, Interface, Result, BOOL};
-use windows::Win32::Foundation::{E_FAIL, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0};
+use windows::core::{Error, IUnknown, Interface, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HMODULE, RECT};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
+};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{
+    Common::*, IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
+    DXGI_SHARED_RESOURCE_WRITE,
+};
 use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, MFCreateDXGISurfaceBuffer};
 
 fn texture(
@@ -12,6 +17,7 @@ fn texture(
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    misc_flags: u32,
 ) -> Result<ID3D11Texture2D> {
     let description = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -25,11 +31,81 @@ fn texture(
         },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        MiscFlags: misc_flags,
         ..Default::default()
     };
     let mut texture = None;
     unsafe { device.CreateTexture2D(&description, None, Some(&mut texture))? };
     texture.ok_or_else(|| Error::new(E_FAIL, "D3D11 texture missing"))
+}
+
+struct SharedHandle(HANDLE);
+
+impl Drop for SharedHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+struct KeyedMutexGuard {
+    mutex: IDXGIKeyedMutex,
+    release_key: Option<u64>,
+}
+
+impl KeyedMutexGuard {
+    fn acquire(mutex: IDXGIKeyedMutex, key: u64, release_key: u64) -> Result<Self> {
+        unsafe { mutex.AcquireSync(key, 2_000)? };
+        Ok(Self {
+            mutex,
+            release_key: Some(release_key),
+        })
+    }
+
+    fn release(&mut self) -> Result<()> {
+        if let Some(key) = self.release_key {
+            unsafe { self.mutex.ReleaseSync(key)? };
+            self.release_key = None;
+        }
+        Ok(())
+    }
+}
+
+fn create_second_device(target: &ID3D11Device) -> Result<(ID3D11Device, D3D_FEATURE_LEVEL)> {
+    let dxgi_device: IDXGIDevice = target.cast()?;
+    let adapter = unsafe { dxgi_device.GetAdapter()? };
+    let mut created_device = None;
+    let mut context = None;
+    let mut feature_level = D3D_FEATURE_LEVEL(0);
+    unsafe {
+        D3D11CreateDevice(
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut created_device),
+            Some(&mut feature_level),
+            Some(&mut context),
+        )?;
+    }
+    let device = created_device.ok_or_else(|| Error::new(E_FAIL, "Second D3D11 device missing"))?;
+    if feature_level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        return Err(Error::new(
+            E_FAIL,
+            format!(
+                "Second device feature level is below 11.0 (0x{:04x})",
+                feature_level.0
+            ),
+        ));
+    }
+    if device.cast::<IUnknown>()? == target.cast::<IUnknown>()? {
+        return Err(Error::new(
+            E_FAIL,
+            "Second D3D11 device unexpectedly aliases the target device",
+        ));
+    }
+    Ok((device, feature_level))
 }
 
 fn wait_for_gpu(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<()> {
@@ -76,9 +152,10 @@ pub fn run(
             ),
         ));
     }
-    println!("surface_preflight_stage=capabilities synthetic_only=true feature_level=0x{:04x} desktop_frames_acquired=0", feature_level.0);
-    let video_device: ID3D11VideoDevice = device.cast()?;
-    let context = unsafe { device.GetImmediateContext()? };
+    let (source_device, source_feature_level) = create_second_device(device)?;
+    println!("surface_preflight_stage=capabilities synthetic_only=true source_feature_level=0x{:04x} target_feature_level=0x{:04x} distinct_devices=true desktop_frames_acquired=0", source_feature_level.0, feature_level.0);
+    let video_device: ID3D11VideoDevice = source_device.cast()?;
+    let context = unsafe { source_device.GetImmediateContext()? };
     let video_context: ID3D11VideoContext1 = context.cast()?;
     let frame_rate = DXGI_RATIONAL {
         Numerator: 60,
@@ -117,8 +194,16 @@ pub fn run(
         ));
     }
     println!("surface_preflight_stage=allocate width={width} height={height} bgra_input_supported=true nv12_output_supported=true bt709_conversion_supported=true");
-    let input_texture = texture(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-    let output_texture = texture(device, width, height, DXGI_FORMAT_NV12)?;
+    let input_texture = texture(&source_device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+    let shared_flags =
+        (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0) as u32;
+    let output_texture = texture(
+        &source_device,
+        width,
+        height,
+        DXGI_FORMAT_NV12,
+        shared_flags,
+    )?;
     let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0)? };
     let input_description = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
         ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -145,8 +230,8 @@ pub fn run(
             &output_description,
             Some(&mut output_view),
         )?;
-        device.CreateRenderTargetView(&input_texture, None, Some(&mut render_target))?;
-        device.CreateQuery(
+        source_device.CreateRenderTargetView(&input_texture, None, Some(&mut render_target))?;
+        source_device.CreateQuery(
             &D3D11_QUERY_DESC {
                 Query: D3D11_QUERY_EVENT,
                 MiscFlags: 0,
@@ -187,6 +272,16 @@ pub fn run(
         video_context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&bounds));
         video_context.VideoProcessorSetOutputTargetRect(&processor, true, Some(&bounds));
     }
+    let shared_resource: IDXGIResource1 = output_texture.cast()?;
+    let shared_handle = SharedHandle(unsafe {
+        shared_resource.CreateSharedHandle(
+            None,
+            DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
+            PCWSTR::null(),
+        )?
+    });
+    let source_mutex: IDXGIKeyedMutex = output_texture.cast()?;
+    let mut source_guard = KeyedMutexGuard::acquire(source_mutex, 0, 1)?;
     let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
         Enable: true.into(),
         pInputSurface: ManuallyDrop::new(Some(input_view)),
@@ -198,9 +293,26 @@ pub fn run(
     unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
     conversion?;
     wait_for_gpu(&context, &completion_query)?;
-    println!("surface_preflight_stage=mf_surface_wrap gpu_command_completed=true");
+    source_guard.release()?;
+    println!("surface_preflight_stage=shared_handle_open gpu_command_completed=true keyed_mutex_handoff=true");
+    let target_device: ID3D11Device1 = device.cast()?;
+    let imported_texture: ID3D11Texture2D =
+        unsafe { target_device.OpenSharedResource1(shared_handle.0)? };
+    let imported_mutex: IDXGIKeyedMutex = imported_texture.cast()?;
+    let mut target_guard = KeyedMutexGuard::acquire(imported_mutex, 1, 0)?;
+    let mut imported_description = D3D11_TEXTURE2D_DESC::default();
+    unsafe { imported_texture.GetDesc(&mut imported_description) };
+    if imported_description.Width != width
+        || imported_description.Height != height
+        || imported_description.Format != DXGI_FORMAT_NV12
+    {
+        return Err(Error::new(
+            E_FAIL,
+            "Imported shared texture descriptor changed",
+        ));
+    }
     let buffer =
-        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &output_texture, 0, false)? };
+        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &imported_texture, 0, false)? };
     let dxgi_buffer: IMFDXGIBuffer = buffer.cast()?;
     let mut raw_texture = std::ptr::null_mut();
     unsafe { dxgi_buffer.GetResource(&ID3D11Texture2D::IID, &mut raw_texture)? };
@@ -208,17 +320,22 @@ pub fn run(
         return Err(Error::new(E_FAIL, "MF surface buffer returned no texture"));
     }
     let wrapped_texture = unsafe { ID3D11Texture2D::from_raw(raw_texture) };
-    let same_resource = wrapped_texture.cast::<IUnknown>()? == output_texture.cast::<IUnknown>()?;
+    let same_resource =
+        wrapped_texture.cast::<IUnknown>()? == imported_texture.cast::<IUnknown>()?;
     let same_device =
         unsafe { wrapped_texture.GetDevice()? }.cast::<IUnknown>()? == device.cast::<IUnknown>()?;
     let subresource = unsafe { dxgi_buffer.GetSubresourceIndex()? };
     if !same_resource || !same_device || subresource != 0 {
         return Err(Error::new(
             E_FAIL,
-            "MF surface buffer changed texture/device/subresource identity",
+            "MF surface buffer changed imported texture/device/subresource identity",
         ));
     }
-    unsafe { device.GetDeviceRemovedReason()? };
-    println!("surface_preflight=ok synthetic_conversions=1 mf_same_texture=true mf_same_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
+    unsafe {
+        source_device.GetDeviceRemovedReason()?;
+        device.GetDeviceRemovedReason()?;
+    }
+    target_guard.release()?;
+    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true keyed_mutex_handoff=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
     Ok(())
 }
