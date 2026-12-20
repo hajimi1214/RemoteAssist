@@ -45,3 +45,13 @@ test("pressure ceilings never raise a low requested rate", () => {
   assert.equal(policy.limit(30, 1_500), 30);
   assert.equal(policy.limit(10, 1_500), 10);
 });
+
+test("transport reset clears the encoder cap and all prior pressure windows", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500);
+  assert.equal(policy.limit(60, 1_500), 48);
+  policy.reset();
+  assert.equal(policy.limit(60, 1_501), 60);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_502), undefined);
+});

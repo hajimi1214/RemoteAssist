@@ -633,6 +633,7 @@ export class HostPeer extends SessionPeer {
     this.latestSenderEncoding=undefined;
     this.policy=new AdaptiveVideoPolicy(this.policy.current);
     this.encoderEfficiency.reset();
+    this.encoderFramePacing.reset();
     this.bitrateCeiling.reset();
     this.appliedProfile="";
     this.appliedMaxBitrate=undefined;this.appliedMaxFramerate=undefined;
