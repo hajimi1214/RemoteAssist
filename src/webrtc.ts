@@ -888,7 +888,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
-  private remoteVideoTrackEnded=false;
+  private remoteVideoUnavailable=true;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -951,7 +951,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||this.remoteVideoTrack!==track)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
-    this.remoteVideoTrackEnded=true;
+    this.remoteVideoUnavailable=true;
     this.videoReceiver=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteVideoStream=undefined;
@@ -969,7 +969,7 @@ export class ControllerPeer extends SessionPeer {
       this.endRemoteVideoTrack(track);
       return;
     }
-    this.remoteVideoTrackEnded=false;
+    this.remoteVideoUnavailable=false;
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
   }
@@ -1007,7 +1007,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
-            if(this.remoteVideoTrackEnded)return;
+            if(this.remoteVideoUnavailable)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1025,7 +1025,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
-            if(this.remoteVideoTrackEnded)return;
+            if(this.remoteVideoUnavailable)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1133,7 +1133,7 @@ export class ControllerPeer extends SessionPeer {
   protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
-    if(this.remoteVideoTrackEnded&&event.type!=="release_all"&&event.type!=="disconnect")return false;
+    if(this.remoteVideoUnavailable&&event.type!=="release_all"&&event.type!=="disconnect")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
     if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
     if(event.type==="mouse_relative"){

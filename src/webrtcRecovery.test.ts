@@ -1268,15 +1268,17 @@ test("controller clears an ended current video track and ignores stale ended tra
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for a live remote video track");
       const previous=endedTrack(),current=endedTrack();
       const previousStream={id:"previous-stream"} as unknown as MediaStream;
       const currentStream={id:"current-stream"} as unknown as MediaStream;
       pc.ontrack?.({track:previous.track,receiver:{} as RTCRtpReceiver,streams:[previousStream]} as unknown as RTCTrackEvent);
       pc.ontrack?.({track:current.track,receiver:{} as RTCRtpReceiver,streams:[currentStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(streams,[previousStream,currentStream]);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a live remote video track enables input");
       previous.end();
       assert.equal(streams.length,2,"an obsolete track ending cannot clear its replacement");
-      assert.equal(input.sent.length,0,"an obsolete track ending does not release current input");
+      assert.deepEqual(input.sent.map(message=>message.type),["key_down"],"an obsolete track ending does not release current input");
       current.end();
       assert.equal(streams.length,3,"ending the current track publishes a cleared stream");
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
