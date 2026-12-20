@@ -9,10 +9,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
 };
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -99,8 +101,65 @@ fn video_type(subtype: GUID, bitrate: Option<u32>) -> Result<IMFMediaType> {
     Ok(media_type)
 }
 
-fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String)>> {
+fn adapter_name(description: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
+    let name_length = description
+        .Description
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(description.Description.len());
+    String::from_utf16_lossy(&description.Description[..name_length])
+}
+
+fn adapter_luid(description: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
+    format!(
+        "{:08x}:{:08x}",
+        description.AdapterLuid.HighPart as u32, description.AdapterLuid.LowPart
+    )
+}
+
+fn primary_capture_adapter(factory: &IDXGIFactory1) -> Result<Option<(String, u32, String)>> {
+    for adapter_index in 0..16 {
+        let adapter = match unsafe { factory.EnumAdapters1(adapter_index) } {
+            Ok(adapter) => adapter,
+            Err(_) => break,
+        };
+        let description = unsafe { adapter.GetDesc1()? };
+        for output_index in 0..16 {
+            let output = match unsafe { adapter.EnumOutputs(output_index) } {
+                Ok(output) => output,
+                Err(_) => break,
+            };
+            let output_description = unsafe { output.GetDesc()? };
+            if !output_description.AttachedToDesktop.as_bool() {
+                continue;
+            }
+            let mut monitor = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let is_primary =
+                unsafe { GetMonitorInfoW(output_description.Monitor, &mut monitor).as_bool() }
+                    && monitor.dwFlags & MONITORINFOF_PRIMARY != 0;
+            if is_primary {
+                return Ok(Some((
+                    adapter_name(&description),
+                    description.VendorId,
+                    adapter_luid(&description),
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    match primary_capture_adapter(&factory)? {
+        Some((name, vendor_id, luid)) => {
+            println!("primary_capture_adapter={name:?} vendor_id={vendor_id:04x} luid={luid}");
+        }
+        None => println!("primary_capture_adapter=unavailable"),
+    }
     for index in 0..16 {
         let adapter = match unsafe { factory.EnumAdapters1(index) } {
             Ok(adapter) => adapter,
@@ -110,12 +169,8 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String)>> {
         if description.VendorId != 0x10de {
             continue;
         }
-        let name_length = description
-            .Description
-            .iter()
-            .position(|value| *value == 0)
-            .unwrap_or(description.Description.len());
-        let name = String::from_utf16_lossy(&description.Description[..name_length]);
+        let name = adapter_name(&description);
+        let luid = adapter_luid(&description);
         let mut device = None;
         let mut context = None;
         unsafe {
@@ -131,7 +186,7 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String)>> {
                 Some(&mut context),
             )?;
         }
-        return Ok(device.map(|device| (device, name)));
+        return Ok(device.map(|device| (device, name, luid)));
     }
     Ok(None)
 }
@@ -169,8 +224,8 @@ fn main() -> Result<()> {
     let input_type = video_type(MFVideoFormat_NV12, None)?;
     let output_type = video_type(MFVideoFormat_H264, Some(4_000_000))?;
     let nvidia_device = match open_nvidia_d3d11_device() {
-        Ok(Some((device, name))) => {
-            println!("nvidia_d3d11_device={name:?} status=ready");
+        Ok(Some((device, name, luid))) => {
+            println!("nvidia_d3d11_device={name:?} luid={luid} status=ready");
             Some(device)
         }
         Ok(None) => {
