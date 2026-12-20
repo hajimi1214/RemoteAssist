@@ -3,7 +3,7 @@ use std::ptr;
 use windows::core::Interface;
 use windows::core::{Result, GUID, PWSTR};
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
@@ -169,7 +169,7 @@ fn primary_capture_adapter(factory: &IDXGIFactory1) -> Result<Option<(String, u3
     Ok(None)
 }
 
-fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> {
+fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String, D3D_FEATURE_LEVEL)>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
     match primary_capture_adapter(&factory) {
         Ok(Some((name, vendor_id, luid))) => {
@@ -191,6 +191,7 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> 
         let luid = adapter_luid(&description);
         let mut device = None;
         let mut context = None;
+        let mut feature_level = D3D_FEATURE_LEVEL(0);
         unsafe {
             D3D11CreateDevice(
                 &adapter,
@@ -200,11 +201,11 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String)>> 
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
-                None,
+                Some(&mut feature_level),
                 Some(&mut context),
             )?;
         }
-        return Ok(device.map(|device| (device, name, luid)));
+        return Ok(device.map(|device| (device, name, luid, feature_level)));
     }
     Ok(None)
 }
@@ -258,9 +259,12 @@ fn main() -> Result<()> {
     let input_type = video_type(MFVideoFormat_NV12, None)?;
     let output_type = video_type(MFVideoFormat_H264, Some(4_000_000))?;
     let nvidia_device = match open_nvidia_d3d11_device() {
-        Ok(Some((device, name, luid))) => {
-            println!("nvidia_d3d11_device={name:?} luid={luid} status=ready");
-            Some(device)
+        Ok(Some((device, name, luid, feature_level))) => {
+            println!(
+                "nvidia_d3d11_device={name:?} luid={luid} feature_level=0x{:04x} status=ready",
+                feature_level.0
+            );
+            Some((device, feature_level))
         }
         Ok(None) => {
             println!("nvidia_d3d11_device=unavailable");
@@ -273,7 +277,9 @@ fn main() -> Result<()> {
     };
     let surface_result = if surface_preflight {
         match nvidia_device.as_ref() {
-            Some(device) => gpu_surface::run(device, WIDTH, HEIGHT),
+            Some((device, feature_level)) => {
+                gpu_surface::run(device, *feature_level, WIDTH, HEIGHT)
+            }
             None => Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
                 "Surface preflight requires the probe NVIDIA D3D11 device",
@@ -333,7 +339,7 @@ fn main() -> Result<()> {
         }
         let mut adapter_binding = "not_requested";
         if friendly_name.contains("NVIDIA") {
-            let Some(device) = nvidia_device.as_ref() else {
+            let Some((device, _feature_level)) = nvidia_device.as_ref() else {
                 println!(
                     "candidate_index={index} name={friendly_name:?} adapter_binding=unavailable"
                 );

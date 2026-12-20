@@ -2,6 +2,7 @@ use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 use windows::core::{Error, IUnknown, Interface, Result, BOOL};
 use windows::Win32::Foundation::{E_FAIL, RECT};
+use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, MFCreateDXGISurfaceBuffer};
@@ -60,8 +61,22 @@ fn wait_for_gpu(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<()
     }
 }
 
-pub fn run(device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
-    println!("surface_preflight_stage=capabilities synthetic_only=true desktop_frames_acquired=0");
+pub fn run(
+    device: &ID3D11Device,
+    feature_level: D3D_FEATURE_LEVEL,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    if feature_level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        return Err(Error::new(
+            E_FAIL,
+            format!(
+                "Event-query completion is not a safe video-blit fence below D3D feature level 11.0 (0x{:04x})",
+                feature_level.0
+            ),
+        ));
+    }
+    println!("surface_preflight_stage=capabilities synthetic_only=true feature_level=0x{:04x} desktop_frames_acquired=0", feature_level.0);
     let video_device: ID3D11VideoDevice = device.cast()?;
     let context = unsafe { device.GetImmediateContext()? };
     let video_context: ID3D11VideoContext1 = context.cast()?;
