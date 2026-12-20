@@ -8,8 +8,8 @@ export class LatestFrame<T> {
 
   constructor(
     private readonly send: (value: T) => void,
-    private readonly schedule: FrameScheduler = callback => window.setTimeout(callback, 0),
-    private readonly cancel: (frameId: number) => void = frameId => window.clearTimeout(frameId)
+    private readonly schedule: FrameScheduler = callback => { queueMicrotask(callback); return 0; },
+    private readonly cancel: (frameId: number) => void = () => {}
   ) {}
 
   push(value: T): void {

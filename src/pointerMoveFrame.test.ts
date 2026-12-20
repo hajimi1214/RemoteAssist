@@ -38,35 +38,14 @@ test("a pointer burst schedules one frame and sends only its latest sample", () 
   assert.deepEqual(sent, [3]);
 });
 
-test("the default pointer coalescer schedules a task instead of waiting for display refresh", () => {
-  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  let nextId = 0;
-  const callbacks = new Map<number, () => void>();
-  Object.defineProperty(globalThis, "window", {
-    configurable: true,
-    value: {
-      setTimeout(callback: () => void, delay: number) {
-        assert.equal(delay, 0);
-        const id = ++nextId;
-        callbacks.set(id, callback);
-        return id;
-      },
-      clearTimeout(id: number) { callbacks.delete(id); },
-    },
-  });
-  try {
-    const sent: number[] = [];
-    const queue = new LatestFrame(value => sent.push(value));
-    queue.push(1);
-    queue.push(2);
-    assert.deepEqual(sent, []);
-    assert.equal(callbacks.size, 1);
-    callbacks.values().next().value?.();
-    assert.deepEqual(sent, [2]);
-  } finally {
-    if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
-    else Reflect.deleteProperty(globalThis, "window");
-  }
+test("the default pointer coalescer flushes in a microtask before the next timer task", async () => {
+  const sent: number[] = [];
+  const queue = new LatestFrame(value => sent.push(value));
+  queue.push(1);
+  queue.push(2);
+  assert.deepEqual(sent, []);
+  await Promise.resolve();
+  assert.deepEqual(sent, [2]);
 });
 
 test("flush preserves edge ordering and invalidates the scheduled callback", () => {
