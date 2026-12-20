@@ -946,6 +946,23 @@ export class ControllerPeer extends SessionPeer {
     const target=this.receiveBufferPolicy.target(game);
     try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target;return target; } catch {return undefined;}
   }
+  private watchRemoteVideoTrack(track:MediaStreamTrack){
+    if(typeof track.addEventListener!=="function")return;
+    track.addEventListener("ended",()=>{
+      if(this.closed||this.remoteVideoTrack!==track)return;
+      this.videoReceiver=undefined;
+      this.remoteVideoTrack=undefined;
+      this.remoteVideoStream=undefined;
+      this.remoteStreamlessTrack=undefined;
+      this.latestPresentationFps=undefined;
+      this.latestPresentationFpsAt=0;
+      this.lastPresentationFeedbackAt=0;
+      this.statsSampler.reset();
+      this.resetReceiveMediaPolicies();
+      this.callbacks.onTelemetry?.(null);
+      this.callbacks.onRemoteStream?.(new MediaStream([]));
+    },{once:true});
+  }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
     const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
@@ -979,6 +996,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoTrack=ev.track;
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
+            if(trackChanged)this.watchRemoteVideoTrack(ev.track);
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -995,6 +1013,7 @@ export class ControllerPeer extends SessionPeer {
             const streamless=new MediaStream([ev.track]);
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
+            if(trackChanged)this.watchRemoteVideoTrack(ev.track);
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;

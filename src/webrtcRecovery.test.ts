@@ -1252,6 +1252,33 @@ test("controller forwards each remote video stream once and ignores duplicate tr
   });
 });
 
+test("controller clears an ended current video track and ignores stale ended tracks",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const streams:MediaStream[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onRemoteStream:stream=>streams.push(stream)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const endedTrack=()=>{
+      let listener:EventListener|undefined;
+      const track={kind:"video",addEventListener:(type:string,callback:EventListenerOrEventListenerObject)=>{if(type==="ended"&&typeof callback==="function")listener=callback;}} as unknown as MediaStreamTrack;
+      return {track,end:()=>listener?.({} as Event)};
+    };
+    try{
+      await controller.handleSignal(offer("session","host-track-ended"));
+      const previous=endedTrack(),current=endedTrack();
+      const previousStream={id:"previous-stream"} as unknown as MediaStream;
+      const currentStream={id:"current-stream"} as unknown as MediaStream;
+      pc.ontrack?.({track:previous.track,receiver:{} as RTCRtpReceiver,streams:[previousStream]} as unknown as RTCTrackEvent);
+      pc.ontrack?.({track:current.track,receiver:{} as RTCRtpReceiver,streams:[currentStream]} as unknown as RTCTrackEvent);
+      assert.deepEqual(streams,[previousStream,currentStream]);
+      previous.end();
+      assert.equal(streams.length,2,"an obsolete track ending cannot clear its replacement");
+      current.end();
+      assert.equal(streams.length,3,"ending the current track publishes a cleared stream");
+      assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
+    }finally{controller.close();}
+  });
+});
+
 test("controller drops old receiver FPS feedback when the remote video stream changes",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
