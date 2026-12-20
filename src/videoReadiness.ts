@@ -37,6 +37,7 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
   };
   let stopped = false;
   let callbackHandle: number | undefined;
+  let usingLoadedDataFallback = false;
   const hasDimensions = () => video.videoWidth > 0 && video.videoHeight > 0;
   const stop = () => {
     stopped = true;
@@ -48,6 +49,12 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
       stop();
       onFrame();
     }
+  };
+  const useLoadedDataFallback = () => {
+    if (stopped || usingLoadedDataFallback) return;
+    usingLoadedDataFallback = true;
+    video.addEventListener("loadeddata", onLoadedData);
+    onLoadedData();
   };
 
   if (video.readyState >= 2 && hasDimensions()) {
@@ -63,10 +70,12 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
         stop();
         onFrame();
       } else {
-        callbackHandle = frameVideo.requestVideoFrameCallback!(onVideoFrame);
+        try { callbackHandle = frameVideo.requestVideoFrameCallback!(onVideoFrame); }
+        catch { useLoadedDataFallback(); }
       }
     };
-    callbackHandle = frameVideo.requestVideoFrameCallback(onVideoFrame);
+    try { callbackHandle = frameVideo.requestVideoFrameCallback(onVideoFrame); }
+    catch { useLoadedDataFallback(); }
   } else {
     video.addEventListener("loadeddata", onLoadedData);
     onLoadedData();

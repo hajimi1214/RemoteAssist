@@ -264,3 +264,26 @@ test("loadeddata fallback requires current data and nonzero dimensions", () => {
   assert.equal(frames, 1);
   stop();
 });
+
+test("falls back to loadeddata when presented-frame registration throws", () => {
+  let loadedData: EventListener | undefined;
+  const video = {
+    videoWidth: 0,
+    videoHeight: 0,
+    readyState: 1,
+    addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => { loadedData = listener as EventListener; },
+    removeEventListener: () => { loadedData = undefined; },
+    requestVideoFrameCallback: () => { throw new Error("frame_callback_unavailable"); },
+  } as unknown as HTMLVideoElement;
+  let frames = 0;
+  const stop = watchForFirstVideoFrame(video, () => frames++);
+
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.readyState = 2;
+  loadedData?.(new Event("loadeddata"));
+
+  assert.equal(frames, 1);
+  stop();
+  assert.equal(loadedData, undefined);
+});
