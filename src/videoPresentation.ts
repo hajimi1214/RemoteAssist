@@ -75,6 +75,72 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
   };
 }
 
+export const VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS = 2_000;
+
+export interface VideoFrameCallbackSilenceScheduler {
+  now(): number;
+  setTimeout(callback: () => void, delayMs: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export interface VideoFrameCallbackSilenceWatch {
+  noteCallback(): void;
+  stop(): void;
+}
+
+const browserSilenceScheduler: VideoFrameCallbackSilenceScheduler = {
+  now: () => performance.now(),
+  setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
+  clearTimeout: handle => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
+};
+
+export function watchVideoFrameCallbackSilence(
+  onSilence: () => void,
+  scheduler: VideoFrameCallbackSilenceScheduler = browserSilenceScheduler,
+): VideoFrameCallbackSilenceWatch {
+  let stopped = false;
+  let lastCallbackAt = scheduler.now();
+  let timer: unknown;
+  let timerPending = false;
+
+  const checkSilence = () => {
+    timerPending = false;
+    if (stopped) return;
+    const elapsed = scheduler.now() - lastCallbackAt;
+    if (!Number.isFinite(elapsed) || elapsed < 0) {
+      lastCallbackAt = scheduler.now();
+      schedule();
+    } else if (elapsed >= VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) {
+      onSilence();
+    } else {
+      schedule(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS - elapsed);
+    }
+  };
+  const schedule = (delayMs = VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) => {
+    if (timerPending) scheduler.clearTimeout(timer);
+    timerPending = true;
+    timer = scheduler.setTimeout(checkSilence, delayMs);
+  };
+
+  schedule();
+  return {
+    noteCallback() {
+      if (stopped) return;
+      const now = scheduler.now();
+      if (!Number.isFinite(now) || now < 0) return;
+      lastCallbackAt = now;
+      schedule();
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timerPending) scheduler.clearTimeout(timer);
+      timerPending = false;
+      timer = undefined;
+    },
+  };
+}
+
 export function isCurrentVideoPresentation(
   observedRevision: number,
   currentRevision: number,

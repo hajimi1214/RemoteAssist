@@ -24,7 +24,7 @@ import { SessionsPage } from "./pages";
 import { BrandMark, Icon, RemoteScreen, StatusMessage, ConnectionDiagnostics } from "./ui";
 import type { IconName } from "./ui";
 import type { VideoTelemetry } from "./videoTelemetry";
-import { cancelVideoPresentationCallback, isCurrentVideoPresentation, requestVideoPresentationCallback, VideoPresentationWindow, watchVideoPlaybackProgress } from "./videoPresentation";
+import { cancelVideoPresentationCallback, isCurrentVideoPresentation, requestVideoPresentationCallback, VideoPresentationWindow, watchVideoFrameCallbackSilence, watchVideoPlaybackProgress } from "./videoPresentation";
 import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
@@ -1686,6 +1686,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     let stopped = false;
     let callbackHandle: number | undefined;
     let stopPlaybackFallback: (() => void) | undefined;
+    let callbackSilenceWatch: ReturnType<typeof watchVideoFrameCallbackSilence> | undefined;
     const usePlaybackFallback = () => {
       if (stopped || stopPlaybackFallback) return;
       stopPlaybackFallback = watchVideoPlaybackProgress(video, displayedFrames => {
@@ -1700,6 +1701,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     };
     const onFrame = (now: number, metadata: { presentedFrames: number }) => {
       if (stopped||!isCurrentVideoPresentation(observedStreamRevision,remoteStreamRevisionRef.current,observedStream,video.srcObject)) return;
+      if(stopPlaybackFallback){stopPlaybackFallback();stopPlaybackFallback=undefined;}
+      callbackSilenceWatch?.noteCallback();
       const currentFrameReady=peerRef.current?.observePresentedVideoFrame(metadata.presentedFrames,observedStreamRevision)===true;
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
@@ -1729,10 +1732,18 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     };
     const initialHandle=requestVideoPresentationCallback(video,onFrame);
     if(initialHandle===undefined)usePlaybackFallback();
-    else callbackHandle=initialHandle;
+    else{
+      callbackHandle=initialHandle;
+      callbackSilenceWatch=watchVideoFrameCallbackSilence(usePlaybackFallback,{
+        now:()=>performance.now(),
+        setTimeout:(callback,delayMs)=>window.setTimeout(callback,delayMs),
+        clearTimeout:handle=>window.clearTimeout(handle as number),
+      });
+    }
     return () => {
       stopped = true;
       stopPlaybackFallback?.();
+      callbackSilenceWatch?.stop();
       if (callbackHandle != null) cancelVideoPresentationCallback(video,callbackHandle);
       clearTimeout(presentationExpiry.current);
       presentationExpiry.current = undefined;

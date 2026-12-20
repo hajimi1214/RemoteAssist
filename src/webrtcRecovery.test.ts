@@ -1401,6 +1401,9 @@ test("controller clears an ended current video track and ignores stale ended tra
       current.end();
       assert.equal(streams.length,3,"obsolete tracks cannot clear the latest replacement stream");
       assert.deepEqual(input.sent.map(message=>message.type),["release_all","key_down"],"obsolete track endings do not release current input");
+      (latest.track as unknown as {readyState:MediaStreamTrackState}).readyState="ended";
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an ended track blocks input before the ended event is delivered");
+      assert.equal(input.sent.at(-1)?.type,"release_all");
       latest.end();
       assert.equal(streams.length,4,"ending the current track publishes a cleared stream");
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
@@ -1444,6 +1447,11 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the generic callback cannot reuse a frame received while muted");
       controller.observePresentedVideoFrame(2,6);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"unmuting the current video track restores input");
+      (muted.track as unknown as {muted:boolean}).muted=true;
+      assert.equal(controller.observePresentedVideoFrame(3,6),false,"a muted track blocks a frame before the mute event is delivered");
+      assert.equal(controller.observePlaybackFrameCount(3,6),false,"fallback frame counts fail closed before a mute event");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the live muted flag blocks input immediately");
+      assert.equal(input.sent.at(-1)?.type,"release_all");
       muted.emit("mute");
       assert.equal(input.sent.at(-1)?.type,"release_all","muting the current video track releases held input");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"muting the current video track blocks subsequent input");

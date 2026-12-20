@@ -1,7 +1,48 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow, watchVideoPlaybackProgress } from "./videoPresentation.ts";
+import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS, VideoPresentationWindow, watchVideoFrameCallbackSilence, watchVideoPlaybackProgress } from "./videoPresentation.ts";
 import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
+
+test("a valid but silent frame callback reaches the bounded playback fallback and can resume", () => {
+  let now = 0;
+  let nextHandle = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const scheduler = {
+    now: () => now,
+    setTimeout(callback: () => void, delayMs: number) {
+      const handle = ++nextHandle;
+      timers.set(handle, { at: now + delayMs, callback });
+      return handle;
+    },
+    clearTimeout(handle: unknown) { timers.delete(handle as number); },
+    advanceBy(durationMs: number) {
+      const target = now + durationMs;
+      while (true) {
+        const next = [...timers.entries()].sort((left, right) => left[1].at - right[1].at)[0];
+        if (!next || next[1].at > target) break;
+        timers.delete(next[0]);
+        now = next[1].at;
+        next[1].callback();
+      }
+      now = target;
+    },
+  };
+  const fallbacks: number[] = [];
+  assert.equal(requestVideoPresentationCallback({ requestVideoFrameCallback: () => 1 }, () => {}), 1);
+  const watch = watchVideoFrameCallbackSilence(() => fallbacks.push(now), scheduler);
+  scheduler.advanceBy(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS - 1);
+  assert.deepEqual(fallbacks, []);
+  scheduler.advanceBy(1);
+  assert.deepEqual(fallbacks, [VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS]);
+  watch.noteCallback();
+  scheduler.advanceBy(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS - 1);
+  assert.equal(fallbacks.length, 1);
+  scheduler.advanceBy(1);
+  assert.deepEqual(fallbacks, [VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS, VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS * 2]);
+  watch.stop();
+  scheduler.advanceBy(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS * 2);
+  assert.equal(fallbacks.length, 2);
+});
 
 test("playback fallback samples timeupdate only while usable video is playing and stops cleanly", () => {
   let listener: EventListener | undefined;
