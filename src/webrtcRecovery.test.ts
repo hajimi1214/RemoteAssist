@@ -1302,7 +1302,9 @@ test("controller clears an ended current video track and ignores stale ended tra
       pc.ontrack?.({track:previous.track,receiver:fakeVideoReceiver(pc.stats),streams:[previousStream]} as unknown as RTCTrackEvent);
       pc.ontrack?.({track:current.track,receiver:fakeVideoReceiver(pc.stats),streams:[currentStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(streams,[previousStream,currentStream]);
-      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a live remote video track enables input");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a live track does not enable input before current-stream presentation");
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"current-stream presentation enables input");
       previous.end();
       assert.equal(streams.length,2,"an obsolete track ending cannot clear its replacement");
       assert.deepEqual(input.sent.map(message=>message.type),["key_down"],"an obsolete track ending does not release current input");
@@ -1317,6 +1319,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       const recovered=endedTrack();
       const recoveredStream={id:"recovered-stream"} as unknown as MediaStream;
       pc.ontrack?.({track:recovered.track,receiver:fakeVideoReceiver(pc.stats),streams:[recoveredStream]} as unknown as RTCTrackEvent);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a replacement track stays gated until current-stream presentation");
       controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
       const muted=endedTrack("live",true);
@@ -1468,7 +1471,9 @@ test("controller ignores late stats from a replaced receiver until the current r
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
-      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for the first current-stream presentation");
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a presented current video enables input before receiver-stat fallback is needed");
       fireTimeouts(2_000);
       await settle();
       assert.equal(typeof resolveFirstStats,"function","the first receiver stats sample is in flight");
@@ -1598,7 +1603,9 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
-      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a live receive track permits input before a freeze delta");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input remains gated until the current video is presented");
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"current video presentation permits input before a freeze delta");
       assert.equal(receiver.jitterBufferTarget,15,"the initial counter snapshot does not raise the playout target");
       for(const time of [2_000,4_000,6_000,8_000]){
         nowMs=time;videoStats.timestamp=time;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
@@ -1644,6 +1651,7 @@ test("controller slows pointer pacing after remote input limiting and restores w
       emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       const input=pc.channels.find(channel=>channel.label==="input")!;
       const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
@@ -1679,6 +1687,7 @@ test("controller bounds queued pointer data and flushes the latest position afte
       emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       const input = pc.channels.find(channel => channel.label === "input")!;
       const pointer = pc.channels.find(channel => channel.label === "pointer")!;
       const move = (x: number) => ({ type: "mouse_move" as const, sessionToken: "controller-token", ts: Date.now(), payload: { x, y: 1 } });
@@ -1733,6 +1742,7 @@ test("game button edges send the pending relative delta over the ordered input c
       emitLiveVideoTrack(pc);
       pc.emitState("connected");
       await settle();
+      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       const input=pc.channels.find(channel=>channel.label==="input")!;
       const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);

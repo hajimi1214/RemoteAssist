@@ -889,7 +889,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
   private remoteVideoUnavailable=true;
-  private remoteVideoAwaitingFreshFrame=false;
+  private remoteVideoAwaitingFreshFrame=true;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -989,6 +989,7 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onTelemetry?.(null);
   }
   private watchRemoteVideoTrack(track:MediaStreamTrack){
+    this.remoteVideoAwaitingFreshFrame=true;
     if(track.readyState==="ended"){
       this.endRemoteVideoTrack(track);
       return;
