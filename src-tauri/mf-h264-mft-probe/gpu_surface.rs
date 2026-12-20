@@ -8,7 +8,6 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::{
     Common::*, IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
-    DXGI_SHARED_RESOURCE_WRITE,
 };
 use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, MFCreateDXGISurfaceBuffer};
 
@@ -50,14 +49,21 @@ impl Drop for SharedHandle {
 struct KeyedMutexGuard {
     mutex: IDXGIKeyedMutex,
     release_key: Option<u64>,
+    release_on_drop: bool,
 }
 
 impl KeyedMutexGuard {
-    fn acquire(mutex: IDXGIKeyedMutex, key: u64, release_key: u64) -> Result<Self> {
+    fn acquire(
+        mutex: IDXGIKeyedMutex,
+        key: u64,
+        release_key: u64,
+        release_on_drop: bool,
+    ) -> Result<Self> {
         unsafe { mutex.AcquireSync(key, 2_000)? };
         Ok(Self {
             mutex,
             release_key: Some(release_key),
+            release_on_drop,
         })
     }
 
@@ -68,6 +74,29 @@ impl KeyedMutexGuard {
         }
         Ok(())
     }
+}
+
+impl Drop for KeyedMutexGuard {
+    fn drop(&mut self) {
+        if self.release_on_drop {
+            if let Some(key) = self.release_key {
+                let _ = unsafe { self.mutex.ReleaseSync(key) };
+                self.release_key = None;
+            }
+        }
+    }
+}
+
+fn extended_resource_sharing(device: &ID3D11Device) -> Result<bool> {
+    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS::default();
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS,
+            (&mut options as *mut D3D11_FEATURE_DATA_D3D11_OPTIONS).cast(),
+            std::mem::size_of::<D3D11_FEATURE_DATA_D3D11_OPTIONS>() as u32,
+        )?;
+    }
+    Ok(options.ExtendedResourceSharing.as_bool())
 }
 
 fn create_second_device(target: &ID3D11Device) -> Result<(ID3D11Device, D3D_FEATURE_LEVEL)> {
@@ -153,6 +182,12 @@ pub fn run(
         ));
     }
     let (source_device, source_feature_level) = create_second_device(device)?;
+    if !extended_resource_sharing(&source_device)? || !extended_resource_sharing(device)? {
+        return Err(Error::new(
+            E_FAIL,
+            "D3D11 ExtendedResourceSharing is unavailable on the source or target device",
+        ));
+    }
     println!("surface_preflight_stage=capabilities synthetic_only=true source_feature_level=0x{:04x} target_feature_level=0x{:04x} distinct_devices=true desktop_frames_acquired=0", source_feature_level.0, feature_level.0);
     let video_device: ID3D11VideoDevice = source_device.cast()?;
     let context = unsafe { source_device.GetImmediateContext()? };
@@ -274,14 +309,10 @@ pub fn run(
     }
     let shared_resource: IDXGIResource1 = output_texture.cast()?;
     let shared_handle = SharedHandle(unsafe {
-        shared_resource.CreateSharedHandle(
-            None,
-            DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
-            PCWSTR::null(),
-        )?
+        shared_resource.CreateSharedHandle(None, DXGI_SHARED_RESOURCE_READ.0, PCWSTR::null())?
     });
     let source_mutex: IDXGIKeyedMutex = output_texture.cast()?;
-    let mut source_guard = KeyedMutexGuard::acquire(source_mutex, 0, 1)?;
+    let mut source_guard = KeyedMutexGuard::acquire(source_mutex, 0, 1, false)?;
     let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
         Enable: true.into(),
         pInputSurface: ManuallyDrop::new(Some(input_view)),
@@ -293,13 +324,14 @@ pub fn run(
     unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
     conversion?;
     wait_for_gpu(&context, &completion_query)?;
+    source_guard.release_on_drop = true;
     source_guard.release()?;
     println!("surface_preflight_stage=shared_handle_open gpu_command_completed=true keyed_mutex_handoff=true");
     let target_device: ID3D11Device1 = device.cast()?;
     let imported_texture: ID3D11Texture2D =
         unsafe { target_device.OpenSharedResource1(shared_handle.0)? };
     let imported_mutex: IDXGIKeyedMutex = imported_texture.cast()?;
-    let mut target_guard = KeyedMutexGuard::acquire(imported_mutex, 1, 0)?;
+    let mut target_guard = KeyedMutexGuard::acquire(imported_mutex, 1, 0, true)?;
     let mut imported_description = D3D11_TEXTURE2D_DESC::default();
     unsafe { imported_texture.GetDesc(&mut imported_description) };
     if imported_description.Width != width
@@ -336,6 +368,6 @@ pub fn run(
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true keyed_mutex_handoff=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
+    println!("surface_preflight=ok synthetic_conversions=1 cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true keyed_mutex_handoff=true read_only_shared_handle=true mf_same_imported_texture=true mf_probe_target_device=true subresource=0 cpu_pixel_maps=0 desktop_frames_acquired=0 input_samples=0 output_samples=0");
     Ok(())
 }
