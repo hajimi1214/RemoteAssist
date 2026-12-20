@@ -234,6 +234,12 @@ WHERE schemaname = 'public' AND tablename = 'refresh_tokens'
 SELECT format('GRANT UPDATE (access_token_version) ON TABLE %I.%I TO %I', schemaname, tablename, :'signaling_user')
 FROM pg_tables
 WHERE schemaname = 'public' AND tablename = 'users'
+  AND EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = pg_tables.schemaname
+        AND table_name = pg_tables.tablename
+        AND column_name = 'access_token_version'
+  )
 \gexec
 SELECT format('GRANT UPDATE (device_name, os_name, app_version, note, last_seen_at, revoked_at) ON TABLE %I.%I TO %I', schemaname, tablename, :'signaling_user')
 FROM pg_tables
