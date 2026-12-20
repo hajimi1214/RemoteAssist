@@ -890,6 +890,9 @@ export class ControllerPeer extends SessionPeer {
   private remoteStreamlessTrack?: MediaStreamTrack;
   private remoteVideoUnavailable=true;
   private remoteVideoAwaitingFreshFrame=true;
+  private presentedStreamRevision?:number;
+  private latestPresentedFrameCount?:number;
+  private requiredFrameCountAfter?:number;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -920,14 +923,36 @@ export class ControllerPeer extends SessionPeer {
     this.sendPresentationProbe(performance.now());
   }
 
+  observePresentedVideoFrame(frameCount:number,streamRevision:number):void {
+    if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return;
+    if(this.presentedStreamRevision!==streamRevision)return;
+    if(this.latestPresentedFrameCount!==undefined&&frameCount<=this.latestPresentedFrameCount)return;
+    this.latestPresentedFrameCount=frameCount;
+    if(this.transportReady&&this.remoteVideoTrack&&this.hasRequiredPresentedFrame())
+      this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+  }
+
+  setPresentationStreamRevision(streamRevision:number):void {
+    if(this.closed||!Number.isSafeInteger(streamRevision)||streamRevision<0||this.presentedStreamRevision===streamRevision)return;
+    this.presentedStreamRevision=streamRevision;
+    this.latestPresentedFrameCount=undefined;
+    this.requiredFrameCountAfter=undefined;
+    if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
+  }
+
   observeFirstFramePresented():void {
-    if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+    if(!this.transportReady||!this.remoteVideoTrack||!this.hasRequiredPresentedFrame())return;
+    this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+  }
+
+  private hasRequiredPresentedFrame(){
+    return this.latestPresentedFrameCount!==undefined&&
+      (this.requiredFrameCountAfter===undefined||this.latestPresentedFrameCount>this.requiredFrameCountAfter);
   }
 
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||!this.presentationVisible)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
-      if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
       this.latestPresentationFps=summary.fps;
       const now=performance.now();
       this.latestPresentationFpsAt=now;
@@ -959,6 +984,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed)return;
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
+    this.requiredFrameCountAfter=this.latestPresentedFrameCount;
     this.videoReceiver=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteVideoStream=undefined;
@@ -981,6 +1007,7 @@ export class ControllerPeer extends SessionPeer {
       return;
     }
     this.remoteVideoAwaitingFreshFrame=true;
+    this.requiredFrameCountAfter=this.latestPresentedFrameCount;
     if(this.remoteVideoUnavailable)return;
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
@@ -1229,6 +1256,7 @@ export class ControllerPeer extends SessionPeer {
   protected override onTransportSuspended(){
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
+    this.requiredFrameCountAfter=this.latestPresentedFrameCount;
     this.telemetryGeneration++;
     if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
     this.telemetryTimer=undefined;
@@ -1269,6 +1297,8 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.discard();
     this.relativePointer.discard();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
+    if(this.remoteVideoTrack&&this.hasRequiredPresentedFrame())
+      this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
     if(this.desiredQuality==="auto"&&this.qualitySupported){
       this.appliedAutomaticReceiveQuality=this.sendQualityMode("auto")?"auto":undefined;
     }

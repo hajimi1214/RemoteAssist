@@ -1,5 +1,11 @@
 # Verification Matrix
 
+## 2026-12-16 controller recovery frame gate
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Reopen controller input only after the current stream presents a fresh frame | **AUTOMATED — `src/webrtcRecovery.test.ts` 46/46 PASS; production build PASS** | Recovery waits for transport readiness and a strictly newer presented-frame count from the current stream revision. Replacing a stream while reusing its track also closes the input gate; stale revisions and repeated frame counts cannot reopen it. Real WebView presentation, two-device recovery, and TLS/WSS remain **NOT VERIFIED**. |
+
 ## 2026-12-15 manual one-time-code join and recovery
 
 | Area | Status | Evidence and limits |

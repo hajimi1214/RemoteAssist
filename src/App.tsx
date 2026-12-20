@@ -1351,6 +1351,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             });
             const revision=remoteStreamRevisionRef.current+1;
             remoteStreamRevisionRef.current=revision;
+            peerRef.current?.setPresentationStreamRevision(revision);
             setRemoteStreamRevision(revision);
             watchFirstPresentedFrame(videoRef.current, stream, joined.id);
           }
@@ -1686,6 +1687,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     let callbackHandle: number | undefined;
     const onFrame = (now: number, metadata: { presentedFrames: number }) => {
       if (stopped||!isCurrentVideoPresentation(observedStreamRevision,remoteStreamRevisionRef.current,observedStream,video.srcObject)) return;
+      peerRef.current?.observePresentedVideoFrame(metadata.presentedFrames,observedStreamRevision);
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
         markVideoRecoverySucceeded(resumedSessionId);

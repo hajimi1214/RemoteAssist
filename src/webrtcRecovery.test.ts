@@ -1025,6 +1025,8 @@ test("controller keeps input gated when media reports connected before peer sign
     assert.equal(pc.answerCount, 1);
     emitLiveVideoTrack(pc);
     pc.emitState("connected");
+    controller.setPresentationStreamRevision(1);
+    controller.observePresentedVideoFrame(10,1);
     const input = pc.channels.find(channel => channel.label === "input")!;
     const before = input.sent.length;
 
@@ -1041,9 +1043,13 @@ test("controller keeps input gated when media reports connected before peer sign
     await settle();
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false,
       "signaling recovery alone cannot reopen input before the current video produces a fresh frame");
+    controller.observePresentedVideoFrame(10,1);
     controller.observeFirstFramePresented();
+    assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false,
+      "replaying the old frame count and generic ready callback cannot reopen recovered input");
+    controller.observePresentedVideoFrame(11,1);
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), true,
-      "a fresh frame from the resumed video stream reopens input after both signaling roles are available");
+      "a strictly newer presented frame reopens input after both signaling roles are available");
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
       "the resumed transport sends a fresh release barrier");
     controller.close();
@@ -1296,6 +1302,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for a live remote video track");
+      controller.observePresentedVideoFrame(10,1);
       controller.observeFirstFramePresented();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation without a current video track cannot enable input");
       const previous=endedTrack(),current=endedTrack();
@@ -1305,16 +1312,18 @@ test("controller clears an ended current video track and ignores stale ended tra
       pc.ontrack?.({track:current.track,receiver:fakeVideoReceiver(pc.stats),streams:[currentStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(streams,[previousStream,currentStream]);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a live track does not enable input before current-stream presentation");
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.setPresentationStreamRevision(2);
+      controller.observePresentedVideoFrame(1,2);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"current-stream presentation enables input");
       const latest=endedTrack();
       const latestStream={id:"latest-stream"} as unknown as MediaStream;
       input.sent.length=0;
       pc.ontrack?.({track:latest.track,receiver:fakeVideoReceiver(pc.stats),streams:[latestStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(3);
       assert.equal(streams.at(-1),latestStream,"the replacement stream is attached while its first frame is pending");
       assert.equal(input.sent.at(-1)?.type,"release_all","replacing an active track releases any held input");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a replacement track closes the old input gate");
-      controller.observePresentation({samples:60,presentedFrames:62,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,3);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"fresh presentation from the replacement stream reopens input");
       previous.end();
       current.end();
@@ -1333,20 +1342,33 @@ test("controller clears an ended current video track and ignores stale ended tra
       const recovered=endedTrack();
       const recoveredStream={id:"recovered-stream"} as unknown as MediaStream;
       pc.ontrack?.({track:recovered.track,receiver:fakeVideoReceiver(pc.stats),streams:[recoveredStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(4);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a replacement track stays gated until current-stream presentation");
-      controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,4);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
+      const reattachedStream={id:"reattached-stream"} as unknown as MediaStream;
+      pc.ontrack?.({track:recovered.track,receiver:fakeVideoReceiver(pc.stats),streams:[reattachedStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(5);
+      assert.equal(streams.at(-1),reattachedStream,"a new stream revision for the same track is attached");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"changing stream revision gates input even when the track is reused");
+      controller.observePresentedVideoFrame(2,4);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a stale stream revision cannot reopen input");
+      controller.observePresentedVideoFrame(1,5);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new frame from the reattached stream restores input");
       const muted=endedTrack("live",true);
       const mutedStream={id:"muted-stream"} as unknown as MediaStream;
       pc.ontrack?.({track:muted.track,receiver:fakeVideoReceiver(pc.stats),streams:[mutedStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(6);
       assert.equal(streams.at(-1),mutedStream,"an initially muted remote video stream is still attached to the viewer");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an initially muted track keeps input blocked");
       assert.equal(input.sent.at(-1)?.type,"release_all","replacing active video with a muted track releases held input");
       controller.observeFirstFramePresented();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation cannot open input for a muted current track");
+      controller.observePresentedVideoFrame(1,6);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a frame while the current track is muted cannot open input");
       muted.emit("unmute");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"unmuting alone cannot reopen input before a fresh current-track frame");
-      controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(2,6);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"unmuting the current video track restores input");
       muted.emit("mute");
       assert.equal(input.sent.at(-1)?.type,"release_all","muting the current video track releases held input");
@@ -1483,12 +1505,13 @@ test("controller ignores late stats from a replaced receiver until the current r
     try{
       await controller.handleSignal(offer("session","host-receiver-generation"));
       pc.ontrack?.({track:firstTrack,receiver:firstReceiver,streams:[]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for the first current-stream presentation");
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,1);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a presented current video enables input before receiver-stat fallback is needed");
       fireTimeouts(2_000);
       await settle();
@@ -1499,13 +1522,18 @@ test("controller ignores late stats from a replaced receiver until the current r
       assert.equal(input.sent.at(-1)?.type,"release_all");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false);
       pc.ontrack?.({track:secondTrack,receiver:secondReceiver,streams:[]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(2);
       resolveFirstStats(firstStats as unknown as RTCStatsReport);
       await settle();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"late decoded-frame statistics from the replaced receiver cannot unlock input");
+      controller.observePresentedVideoFrame(2,1);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a callback for the old stream revision cannot unlock its replacement");
 
       fireTimeouts(2_000);
       await settle();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the new receiver baseline is not proof of a decoded frame");
+      controller.observePresentedVideoFrame(1,2);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a first presented frame from the replacement stream enables input");
       secondVideoStats.timestamp=2_000;
       secondVideoStats.bytesReceived=100;
       secondVideoStats.framesDecoded=20;
@@ -1615,12 +1643,13 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       await controller.handleSignal(offer("session","host-freeze-pressure"));
       const receiver=fakeVideoReceiver(pc.stats,99);
       pc.ontrack?.({track:{kind:"video"},receiver,streams:[]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input remains gated until the current video is presented");
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,1);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"current video presentation permits input before a freeze delta");
       assert.equal(receiver.jitterBufferTarget,15,"the initial counter snapshot does not raise the playout target");
       for(const time of [2_000,4_000,6_000,8_000]){
@@ -1665,9 +1694,10 @@ test("controller slows pointer pacing after remote input limiting and restores w
     try{
       await controller.handleSignal(offer("session","host-input-rate-limit"));
       emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
       await settle();
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,1);
       const input=pc.channels.find(channel=>channel.label==="input")!;
       const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
@@ -1701,9 +1731,10 @@ test("controller bounds queued pointer data and flushes the latest position afte
     try {
       await controller.handleSignal(offer("session", "host-pointer-backpressure"));
       emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
       await settle();
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,1);
       const input = pc.channels.find(channel => channel.label === "input")!;
       const pointer = pc.channels.find(channel => channel.label === "pointer")!;
       const move = (x: number) => ({ type: "mouse_move" as const, sessionToken: "controller-token", ts: Date.now(), payload: { x, y: 1 } });
@@ -1756,9 +1787,10 @@ test("game button edges send the pending relative delta over the ordered input c
     try{
       await controller.handleSignal(offer("session","host-game-pointer-order"));
       emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
       await settle();
-      controller.observePresentation({samples:60,presentedFrames:61,fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+      controller.observePresentedVideoFrame(1,1);
       const input=pc.channels.find(channel=>channel.label==="input")!;
       const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
       input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
