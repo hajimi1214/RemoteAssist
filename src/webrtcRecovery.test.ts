@@ -1041,7 +1041,7 @@ test("controller keeps input gated when media reports connected before peer sign
     await settle();
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false,
       "signaling recovery alone cannot reopen input before the current video produces a fresh frame");
-    controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
+    controller.observeFirstFramePresented();
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), true,
       "a fresh frame from the resumed video stream reopens input after both signaling roles are available");
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
@@ -1296,6 +1296,8 @@ test("controller clears an ended current video track and ignores stale ended tra
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input waits for a live remote video track");
+      controller.observeFirstFramePresented();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation without a current video track cannot enable input");
       const previous=endedTrack(),current=endedTrack();
       const previousStream={id:"previous-stream"} as unknown as MediaStream;
       const currentStream={id:"current-stream"} as unknown as MediaStream;
@@ -1323,6 +1325,8 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
       assert.equal(input.sent.at(-1)?.type,"release_all","ending the current track releases held remote input");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input remains blocked while no live remote video track exists");
+      controller.observeFirstFramePresented();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation cannot reopen input after the current track ends");
       const alreadyEnded=endedTrack("ended");
       pc.ontrack?.({track:alreadyEnded.track,receiver:fakeVideoReceiver(pc.stats),streams:[{id:"already-ended-stream"} as MediaStream]} as unknown as RTCTrackEvent);
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0,"a track already ended at delivery cannot replace the cleared stream");
@@ -1338,6 +1342,8 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal(streams.at(-1),mutedStream,"an initially muted remote video stream is still attached to the viewer");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an initially muted track keeps input blocked");
       assert.equal(input.sent.at(-1)?.type,"release_all","replacing active video with a muted track releases held input");
+      controller.observeFirstFramePresented();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"first-frame confirmation cannot open input for a muted current track");
       muted.emit("unmute");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"unmuting alone cannot reopen input before a fresh current-track frame");
       controller.observePresentation({fps:60,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});

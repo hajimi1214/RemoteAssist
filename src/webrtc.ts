@@ -920,6 +920,10 @@ export class ControllerPeer extends SessionPeer {
     this.sendPresentationProbe(performance.now());
   }
 
+  observeFirstFramePresented():void {
+    if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+  }
+
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||!this.presentationVisible)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
