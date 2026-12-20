@@ -24,11 +24,15 @@ export function preloadIceConfiguration(
 
 function validIceServerList(value: unknown): value is IceConfiguration["iceServers"] {
   if (!Array.isArray(value)) return false;
-  return value.every(server => server !== null && typeof server === "object" &&
-    Array.isArray(server.urls) && server.urls.length > 0 &&
-    server.urls.every(url => typeof url === "string" && url.trim().length > 0) &&
-    (server.username === undefined || typeof server.username === "string") &&
-    (server.credential === undefined || typeof server.credential === "string"));
+  return value.every((server: unknown) => {
+    if (server === null || typeof server !== "object" || !("urls" in server)) return false;
+    const record = server as Record<string, unknown>;
+    const urls = record.urls;
+    return Array.isArray(urls) && urls.length > 0 &&
+      urls.every((url: unknown) => typeof url === "string" && url.trim().length > 0) &&
+      (record.username === undefined || typeof record.username === "string") &&
+      (record.credential === undefined || typeof record.credential === "string");
+  });
 }
 
 function remainingLifetimeIsSufficient(

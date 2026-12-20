@@ -24,7 +24,7 @@ import { SessionsPage } from "./pages";
 import { BrandMark, Icon, RemoteScreen, StatusMessage, ConnectionDiagnostics } from "./ui";
 import type { IconName } from "./ui";
 import type { VideoTelemetry } from "./videoTelemetry";
-import { isCurrentVideoPresentation, VideoPresentationWindow } from "./videoPresentation";
+import { isCurrentVideoPresentation, requestVideoPresentationCallback, VideoPresentationWindow } from "./videoPresentation";
 import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
@@ -1699,9 +1699,13 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           });
         }, 2_000);
       }
-      callbackHandle = video.requestVideoFrameCallback!(onFrame);
+      const nextHandle=requestVideoPresentationCallback(video,onFrame);
+      if(nextHandle===undefined){stopped=true;return;}
+      callbackHandle=nextHandle;
     };
-    callbackHandle = video.requestVideoFrameCallback(onFrame);
+    const initialHandle=requestVideoPresentationCallback(video,onFrame);
+    if(initialHandle===undefined)stopped=true;
+    else callbackHandle=initialHandle;
     return () => {
       stopped = true;
       if (callbackHandle != null) video.cancelVideoFrameCallback?.(callbackHandle);

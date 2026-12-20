@@ -15,6 +15,23 @@ export interface VideoPresentationSummary {
   intervalMaxMs?: number;
 }
 
+export interface VideoPresentationCallbackVideo {
+  requestVideoFrameCallback?: (callback: (now: number, metadata: { presentedFrames: number }) => void) => number;
+}
+
+export function requestVideoPresentationCallback(
+  video: VideoPresentationCallbackVideo,
+  callback: (now: number, metadata: { presentedFrames: number }) => void,
+): number | undefined {
+  if (typeof video.requestVideoFrameCallback !== "function") return undefined;
+  try {
+    const handle = video.requestVideoFrameCallback(callback);
+    return Number.isSafeInteger(handle) && handle >= 0 ? handle : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function isCurrentVideoPresentation(
   observedRevision: number,
   currentRevision: number,

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, VideoPresentationWindow } from "./videoPresentation.ts";
+import { isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VideoPresentationWindow } from "./videoPresentation.ts";
+
+test("presentation callback registration failures are contained and invalid handles are ignored",()=>{
+  const callback=()=>{};
+  assert.equal(requestVideoPresentationCallback({},callback),undefined);
+  assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>{throw new Error("temporarily unavailable");}},callback),undefined);
+  assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>Number.NaN},callback),undefined);
+  assert.equal(requestVideoPresentationCallback({requestVideoFrameCallback:()=>0},callback),0);
+});
 
 test("a presentation callback belongs only to its captured stream revision",()=>{
   const original={id:"original-stream"};
