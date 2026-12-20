@@ -1264,6 +1264,10 @@ test("controller clears an ended current video track and ignores stale ended tra
     };
     try{
       await controller.handleSignal(offer("session","host-track-ended"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
       const previous=endedTrack(),current=endedTrack();
       const previousStream={id:"previous-stream"} as unknown as MediaStream;
       const currentStream={id:"current-stream"} as unknown as MediaStream;
@@ -1272,9 +1276,11 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.deepEqual(streams,[previousStream,currentStream]);
       previous.end();
       assert.equal(streams.length,2,"an obsolete track ending cannot clear its replacement");
+      assert.equal(input.sent.length,0,"an obsolete track ending does not release current input");
       current.end();
       assert.equal(streams.length,3,"ending the current track publishes a cleared stream");
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
+      assert.equal(input.sent.at(-1)?.type,"release_all","ending the current track releases held remote input");
     }finally{controller.close();}
   });
 });

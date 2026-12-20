@@ -950,6 +950,7 @@ export class ControllerPeer extends SessionPeer {
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>{
       if(this.closed||this.remoteVideoTrack!==track)return;
+      this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
       this.videoReceiver=undefined;
       this.remoteVideoTrack=undefined;
       this.remoteVideoStream=undefined;
