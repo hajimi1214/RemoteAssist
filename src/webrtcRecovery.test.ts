@@ -1257,9 +1257,9 @@ test("controller clears an ended current video track and ignores stale ended tra
     const pc=new FakePeerConnection({iceServers:[]});
     const streams:MediaStream[]=[];
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onRemoteStream:stream=>streams.push(stream)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
-    const endedTrack=()=>{
+    const endedTrack=(readyState:MediaStreamTrackState="live")=>{
       let listener:EventListener|undefined;
-      const track={kind:"video",addEventListener:(type:string,callback:EventListenerOrEventListenerObject)=>{if(type==="ended"&&typeof callback==="function")listener=callback;}} as unknown as MediaStreamTrack;
+      const track={kind:"video",readyState,addEventListener:(type:string,callback:EventListenerOrEventListenerObject)=>{if(type==="ended"&&typeof callback==="function")listener=callback;}} as unknown as MediaStreamTrack;
       return {track,end:()=>listener?.({} as Event)};
     };
     try{
@@ -1281,6 +1281,14 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.equal(streams.length,3,"ending the current track publishes a cleared stream");
       assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0);
       assert.equal(input.sent.at(-1)?.type,"release_all","ending the current track releases held remote input");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input remains blocked while no live remote video track exists");
+      const alreadyEnded=endedTrack("ended");
+      pc.ontrack?.({track:alreadyEnded.track,receiver:{} as RTCRtpReceiver,streams:[{id:"already-ended-stream"} as MediaStream]} as unknown as RTCTrackEvent);
+      assert.equal((streams.at(-1) as unknown as {tracks:MediaStreamTrack[]}).tracks.length,0,"a track already ended at delivery cannot replace the cleared stream");
+      const recovered=endedTrack();
+      const recoveredStream={id:"recovered-stream"} as unknown as MediaStream;
+      pc.ontrack?.({track:recovered.track,receiver:{} as RTCRtpReceiver,streams:[recoveredStream]} as unknown as RTCTrackEvent);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
     }finally{controller.close();}
   });
 });

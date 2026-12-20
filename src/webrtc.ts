@@ -888,6 +888,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
+  private remoteVideoTrackEnded=false;
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
@@ -946,23 +947,31 @@ export class ControllerPeer extends SessionPeer {
     const target=this.receiveBufferPolicy.target(game);
     try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target;return target; } catch {return undefined;}
   }
+  private endRemoteVideoTrack(track:MediaStreamTrack){
+    if(this.closed||this.remoteVideoTrack!==track)return;
+    this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
+    if(this.closed)return;
+    this.remoteVideoTrackEnded=true;
+    this.videoReceiver=undefined;
+    this.remoteVideoTrack=undefined;
+    this.remoteVideoStream=undefined;
+    this.remoteStreamlessTrack=undefined;
+    this.latestPresentationFps=undefined;
+    this.latestPresentationFpsAt=0;
+    this.lastPresentationFeedbackAt=0;
+    this.statsSampler.reset();
+    this.resetReceiveMediaPolicies();
+    this.callbacks.onTelemetry?.(null);
+    this.callbacks.onRemoteStream?.(new MediaStream([]));
+  }
   private watchRemoteVideoTrack(track:MediaStreamTrack){
+    if(track.readyState==="ended"){
+      this.endRemoteVideoTrack(track);
+      return;
+    }
+    this.remoteVideoTrackEnded=false;
     if(typeof track.addEventListener!=="function")return;
-    track.addEventListener("ended",()=>{
-      if(this.closed||this.remoteVideoTrack!==track)return;
-      this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
-      this.videoReceiver=undefined;
-      this.remoteVideoTrack=undefined;
-      this.remoteVideoStream=undefined;
-      this.remoteStreamlessTrack=undefined;
-      this.latestPresentationFps=undefined;
-      this.latestPresentationFpsAt=0;
-      this.lastPresentationFeedbackAt=0;
-      this.statsSampler.reset();
-      this.resetReceiveMediaPolicies();
-      this.callbacks.onTelemetry?.(null);
-      this.callbacks.onRemoteStream?.(new MediaStream([]));
-    },{once:true});
+    track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
@@ -998,6 +1007,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
+            if(this.remoteVideoTrackEnded)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1015,6 +1025,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track);
+            if(this.remoteVideoTrackEnded)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1122,6 +1133,7 @@ export class ControllerPeer extends SessionPeer {
   protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
   sendInput(event:RemoteInputEvent){
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
+    if(this.remoteVideoTrackEnded&&event.type!=="release_all"&&event.type!=="disconnect")return false;
     if(gameMouse(event) && !this.gameSupported)return false;
     if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
     if(event.type==="mouse_relative"){
