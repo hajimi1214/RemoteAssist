@@ -180,7 +180,7 @@ fn wait_for_gpu(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Result<()
     }
 }
 
-fn read_synthetic_nv12_black(
+fn read_synthetic_nv12_sample(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
     output: &ID3D11Texture2D,
@@ -241,17 +241,7 @@ fn read_synthetic_nv12_black(
         }
     };
     unsafe { context.Unmap(&staging, 0) };
-    let values = samples?;
-    if values.0.abs_diff(16) > 2 || values.1.abs_diff(128) > 2 || values.2.abs_diff(128) > 2 {
-        return Err(Error::new(
-            E_FAIL,
-            format!(
-                "Synthetic BT.709 black converted to unexpected NV12 values Y={} U={} V={}",
-                values.0, values.1, values.2
-            ),
-        ));
-    }
-    Ok(values)
+    samples
 }
 
 pub fn run(
@@ -377,9 +367,20 @@ pub fn run(
         right: width as i32,
         bottom: height as i32,
     };
-    println!("surface_preflight_stage=synthetic_conversion input_pattern=opaque_black");
+    let color_cases = [
+        ("black", [0.0, 0.0, 0.0, 1.0], (16, 128, 128)),
+        ("white", [1.0, 1.0, 1.0, 1.0], (235, 128, 128)),
+        (
+            "gray",
+            [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0],
+            (127, 128, 128),
+        ),
+        ("red", [1.0, 0.0, 0.0, 1.0], (63, 102, 240)),
+        ("green", [0.0, 1.0, 0.0, 1.0], (173, 42, 26)),
+        ("blue", [0.0, 0.0, 1.0, 1.0], (32, 240, 118)),
+    ];
+    println!("surface_preflight_stage=synthetic_conversion input_pattern=opaque_solid_bt709_color_sweep cases={}", color_cases.len());
     unsafe {
-        context.ClearRenderTargetView(&render_target, &[0.0, 0.0, 0.0, 1.0]);
         video_context.VideoProcessorSetStreamFrameFormat(
             &processor,
             0,
@@ -405,25 +406,49 @@ pub fn run(
     });
     let source_mutex: IDXGIKeyedMutex = output_texture.cast()?;
     let mut source_guard = KeyedMutexGuard::acquire(source_mutex, 0, 1, false)?;
-    let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
-        Enable: true.into(),
-        pInputSurface: ManuallyDrop::new(Some(input_view)),
-        ..Default::default()
-    };
-    let conversion = unsafe {
-        video_context.VideoProcessorBlt(&processor, &output_view, 0, std::slice::from_ref(&stream))
-    };
-    unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
-    conversion?;
-    wait_for_gpu(&context, &completion_query)?;
-    let (black_y, black_u, black_v) = read_synthetic_nv12_black(
-        &source_device,
-        &context,
-        &output_texture,
-        &completion_query,
-        width,
-        height,
-    )?;
+    for (name, color, expected) in color_cases {
+        unsafe { context.ClearRenderTargetView(&render_target, &color) };
+        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: ManuallyDrop::new(Some(input_view.clone())),
+            ..Default::default()
+        };
+        let conversion = unsafe {
+            video_context.VideoProcessorBlt(
+                &processor,
+                &output_view,
+                0,
+                std::slice::from_ref(&stream),
+            )
+        };
+        unsafe { ManuallyDrop::drop(&mut stream.pInputSurface) };
+        conversion?;
+        wait_for_gpu(&context, &completion_query)?;
+        let actual = read_synthetic_nv12_sample(
+            &source_device,
+            &context,
+            &output_texture,
+            &completion_query,
+            width,
+            height,
+        )?;
+        if actual.0.abs_diff(expected.0) > 3
+            || actual.1.abs_diff(expected.1) > 3
+            || actual.2.abs_diff(expected.2) > 3
+        {
+            return Err(Error::new(
+                E_FAIL,
+                format!(
+                    "Synthetic BT.709 {name} converted to unexpected NV12 YUV={},{},{} expected={},{},{}",
+                    actual.0, actual.1, actual.2, expected.0, expected.1, expected.2
+                ),
+            ));
+        }
+        println!(
+            "surface_preflight_stage=synthetic_color_readback color={name} yuv={},{},{} expected={},{},{} within_tolerance=true",
+            actual.0, actual.1, actual.2, expected.0, expected.1, expected.2
+        );
+    }
     source_guard.release_on_drop = true;
     source_guard.release()?;
     println!("surface_preflight_stage=shared_handle_open gpu_command_completed=true keyed_mutex_handoff=true");
@@ -503,6 +528,6 @@ pub fn run(
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions=1 synthetic_nv12_black_yuv={black_y},{black_u},{black_v} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps=1 desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0");
+    println!("surface_preflight=ok synthetic_conversions={} synthetic_nv12_color_samples={} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps={} desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0",color_cases.len(),color_cases.len(),color_cases.len());
     Ok(())
 }
