@@ -908,6 +908,7 @@ mod tests {
         let mut frames = 0;
         let mut full_frames = 0;
         let mut delta_frames = 0;
+        let mut nv12_frames = 0;
         let mut multi_rect_frames = 0;
         let mut total_delta_rects = 0;
         let mut cursor_packets = 0;
@@ -946,19 +947,36 @@ mod tests {
             }
             assert!(frame.len() >= 16);
             let tagged_width = u32::from_le_bytes(frame[0..4].try_into().unwrap());
-            let width = tagged_width & 0x3fff_ffff;
+            let nv12 = tagged_width & NV12_V1 != 0;
+            let width = tagged_width & if nv12 { 0x1fff_ffff } else { 0x3fff_ffff };
             let height = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+            assert!(width > 0 && height > 0 && u64::from(width) * u64::from(height) <= 33_177_600);
+            if nv12 {
+                assert_eq!(width % 2, 0);
+                assert_eq!(height % 2, 0);
+                nv12_frames += 1;
+            }
             bytes += frame.len();
             if frame.len() == 16 {
                 raw_equivalent += 16;
                 cursor_packets += 1;
                 continue;
             }
-            raw_equivalent += 20 + u64::from(width) * u64::from(height) * 4;
+            raw_equivalent += 20
+                + if nv12 {
+                    u64::try_from(nv12_payload_bytes(width, height).unwrap()).unwrap()
+                } else {
+                    u64::from(width) * u64::from(height) * 4
+                };
             let next = u32::from_le_bytes(frame[16..20].try_into().unwrap());
             assert_eq!(next, sequence + 1);
             if tagged_width & FULL_V1 != 0 {
-                assert_eq!(frame.len(), 20 + width as usize * height as usize * 4);
+                let pixel_bytes = if nv12 {
+                    nv12_payload_bytes(width, height).unwrap()
+                } else {
+                    width as usize * height as usize * 4
+                };
+                assert_eq!(frame.len(), 20 + pixel_bytes);
                 full_frames += 1;
             } else {
                 assert_eq!(tagged_width & DELTA_V1, DELTA_V1);
@@ -981,6 +999,12 @@ mod tests {
                     let h = u32::from_le_bytes(frame[offset + 12..offset + 16].try_into().unwrap());
                     offset += 16;
                     assert!(w > 0 && h > 0 && x + w <= width && y + h <= height);
+                    if nv12 {
+                        assert_eq!(x % 2, 0);
+                        assert_eq!(y % 2, 0);
+                        assert_eq!(w % 2, 0);
+                        assert_eq!(h % 2, 0);
+                    }
                     let region = RECT {
                         left: x as i32,
                         top: y as i32,
@@ -991,7 +1015,11 @@ mod tests {
                         .iter()
                         .all(|other| !rectangles_overlap(other, &region)));
                     previous_regions.push(region);
-                    offset += w as usize * h as usize * 4;
+                    offset += if nv12 {
+                        nv12_payload_bytes(w, h).unwrap()
+                    } else {
+                        w as usize * h as usize * 4
+                    };
                 }
                 assert_eq!(frame.len(), offset);
                 delta_frames += 1;
@@ -1020,11 +1048,12 @@ mod tests {
             0.0
         };
         eprintln!(
-            "capture_smoke dimensions={}x{} requests={} frames={} full={} delta={} multi_rect_frames={} total_delta_rects={} cursor={} empty_timeouts={} bytes={} raw_equivalent_bytes={} total_elapsed_ms={:.1} request_window_ms={:.1} request_rate_per_s={:.1} pixel_fps={:.1} dxgi_reply_p50_ms={:.2} dxgi_reply_p95_ms={:.2} dxgi_reply_p99_ms={:.2} dxgi_reply_max_ms={:.2}",
+            "capture_smoke dimensions={}x{} requests={} frames={} nv12_frames={} full={} delta={} multi_rect_frames={} total_delta_rects={} cursor={} empty_timeouts={} bytes={} raw_equivalent_bytes={} total_elapsed_ms={:.1} request_window_ms={:.1} request_rate_per_s={:.1} pixel_fps={:.1} dxgi_reply_p50_ms={:.2} dxgi_reply_p95_ms={:.2} dxgi_reply_p99_ms={:.2} dxgi_reply_max_ms={:.2}",
             dimensions.0,
             dimensions.1,
             requests,
             frames,
+            nv12_frames,
             full_frames,
             delta_frames,
             multi_rect_frames,
