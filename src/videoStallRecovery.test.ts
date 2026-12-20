@@ -355,6 +355,52 @@ test("absence of new frames alone does not report a video stall", () => {
   watcher.stop();
 });
 
+test("frame callback registration failure falls back to timeupdate stall recovery", () => {
+  const video = createVideo({ withFrameCallback: false, currentTime: 1 });
+  video.video.requestVideoFrameCallback = () => { throw new Error("frame_callback_unavailable"); };
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  video.emit("stalled");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+  video.setCurrentTime(1.1);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
+test("a callback that later fails to re-register switches to timeupdate recovery", () => {
+  const video = createVideo();
+  const register = video.video.requestVideoFrameCallback!;
+  let registerAttempts = 0;
+  video.video.requestVideoFrameCallback = callback => {
+    registerAttempts += 1;
+    if (registerAttempts > 1) throw new Error("frame_callback_unavailable");
+    return register(callback);
+  };
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+  video.emit("stalled");
+  timers.fire(timers.latestHandle());
+  const frameHandle = video.pendingFrameHandle();
+  assert.ok(frameHandle);
+
+  video.presentFrame(frameHandle);
+  assert.equal(watcher.getState(), "clear");
+  video.emit("stalled");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+  video.setCurrentTime(0.5);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear", "pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
 test("reportStall starts one recoverable timer for external freeze reports", () => {
   const video = createVideo();
   const timers = createManualScheduler();
