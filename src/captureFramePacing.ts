@@ -1,0 +1,77 @@
+import type { GpuImageTimingSummary } from "./captureTiming.ts";
+
+const MIN_EVIDENCE_SAMPLES = 20;
+const MAX_EVIDENCE_GAP_MS = 5_000;
+const PRESSURE_SAMPLES_REQUIRED = 2;
+const RECOVERY_SAMPLES_REQUIRED = 6;
+const RECOVERY_DURATION_MS = 10_000;
+const PRESSURE_P95_MS = 8;
+const RECOVERY_P95_MS = 4;
+const MIN_PRESSURED_FPS = 15;
+
+type CandidateState = "pressure" | "recovery";
+
+function validEvidence(sample: GpuImageTimingSummary | undefined): sample is GpuImageTimingSummary {
+  return !!sample && Number.isSafeInteger(sample.samples) && sample.samples >= MIN_EVIDENCE_SAMPLES &&
+    Number.isFinite(sample.p95Ms) && sample.p95Ms >= 0 && sample.p95Ms <= 1_000 &&
+    Number.isFinite(sample.p50Ms) && sample.p50Ms >= 0 && sample.p50Ms <= sample.p95Ms;
+}
+
+export class CaptureFramePacingPolicy {
+  private pressured = false;
+  private lastObservedAtMs?: number;
+  private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
+
+  observe(sample: GpuImageTimingSummary | undefined, requestedFps: number, observedAtMs = performance.now()): number {
+    if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !Number.isFinite(observedAtMs) || observedAtMs < 0) {
+      this.candidate = undefined;
+      return this.limit(requestedFps);
+    }
+    if (this.lastObservedAtMs !== undefined) {
+      const gapMs = observedAtMs - this.lastObservedAtMs;
+      if (gapMs <= 0) {
+        this.candidate = undefined;
+        return this.limit(requestedFps);
+      }
+      if (gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
+    }
+    this.lastObservedAtMs = observedAtMs;
+    if (!validEvidence(sample)) {
+      this.candidate = undefined;
+      return this.limit(requestedFps);
+    }
+
+    const frameBudgetMs = 1_000 / requestedFps;
+    const pressureThresholdMs = Math.max(PRESSURE_P95_MS, frameBudgetMs * 0.75);
+    const recoveryThresholdMs = Math.max(RECOVERY_P95_MS, frameBudgetMs * 0.35);
+    const state: CandidateState | undefined = this.pressured
+      ? sample.p95Ms <= recoveryThresholdMs ? "recovery" : undefined
+      : sample.p95Ms >= pressureThresholdMs ? "pressure" : undefined;
+    if (!state) {
+      this.candidate = undefined;
+      return this.limit(requestedFps);
+    }
+    if (this.candidate?.state === state) this.candidate.samples += 1;
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
+    if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
+      this.pressured = true;
+      this.candidate = undefined;
+    } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
+      observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
+      this.pressured = false;
+      this.candidate = undefined;
+    }
+    return this.limit(requestedFps);
+  }
+
+  limit(requestedFps: number): number {
+    if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !this.pressured) return requestedFps;
+    return Math.min(requestedFps, Math.max(MIN_PRESSURED_FPS, requestedFps / 2));
+  }
+
+  reset(): void {
+    this.pressured = false;
+    this.lastObservedAtMs = undefined;
+    this.candidate = undefined;
+  }
+}

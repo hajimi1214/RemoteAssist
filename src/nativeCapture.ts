@@ -5,6 +5,7 @@ import { CaptureResyncBudget } from "./captureResync";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
+import { CaptureFramePacingPolicy } from "./captureFramePacing";
 import { captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
@@ -24,6 +25,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   if (!gl) throw new Error("GPU canvas unavailable");
   const gpuTimer = createAsyncGpuTimer(gl);
   const drawBudget = new CaptureDrawBudgetPolicy();
+  const framePacing = new CaptureFramePacingPolicy();
+  let requestedFps = DEFAULT_CAPTURE_FPS;
+  let fps = DEFAULT_CAPTURE_FPS;
   const uploadPlan = captureUploadPlanFromExtension(gl.RGBA, () =>
     gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null);
   // Partial draws require the previous canvas pixels to survive presentation.
@@ -66,7 +70,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       else for (const milliseconds of gpuSamples) captureTiming.addGpuImageTime(milliseconds);
     }
     const timing = captureTiming.snapshot();
-    drawBudget.observe(captureDrawPressureEvidence(timing), now);
+    const pressureEvidence = captureDrawPressureEvidence(timing);
+    drawBudget.observe(pressureEvidence, now);
+    fps = framePacing.observe(pressureEvidence, requestedFps, now);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
     runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
     runtimeStats.fullFramePercent = runtimeStats.pixelFrames
@@ -114,7 +120,6 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     // These capability queries happen once at setup, never in the per-frame GPU path.
     if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error("GPU capture setup failed");
     let width = 0, height = 0, gpuTimingActive = false;
-    let fps = DEFAULT_CAPTURE_FPS;
     let baseline: CaptureBaseline | null = null;
     let forceFullFrame = false;
     const resyncBudget = new CaptureResyncBudget();
@@ -259,8 +264,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     };
     schedulePull();
     return { stream, stop, setFrameRate: value => {
-      if (stopped || !Number.isFinite(value) || value < 1 || value > MAX_CAPTURE_FPS || value === fps) return;
-      fps = value;
+      if (stopped || !Number.isFinite(value) || value < 1 || value > MAX_CAPTURE_FPS || value === requestedFps) return;
+      requestedFps = value;
+      fps = framePacing.limit(requestedFps);
       if (timer !== undefined) { clearTimeout(timer); schedulePull(); }
     } };
   } catch (error) { stop(); throw error; }
