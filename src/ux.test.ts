@@ -20,6 +20,11 @@ test("unconfigured signaling service directs users to trusted service settings",
   assert.equal(friendlyError(new Error("signaling_service_not_configured")), "尚未配置服务地址，请前往连接服务设置配置可信地址。");
 });
 
+test("ICE configuration failures give self-hosted operators an actionable safe message", () => {
+  assert.equal(friendlyError(new Error("ice_configuration_invalid")), "自建服务返回的 ICE 配置格式无效，请检查 STUN/TURN 配置后重试。");
+  assert.equal(friendlyError(new Error("ice_credentials_expiring")), "STUN/TURN 凭据在连接协商期间已失效，请检查自建服务的 ICE 凭据配置后重试。");
+});
+
 test("403 shows fixed permission guidance without reflecting the server response body", () => {
   const error = Object.assign(new Error("internal policy detail and secret-value"), { status: 403 });
   const message = friendlyError(error);

@@ -32,6 +32,8 @@ export function friendlyError(error: unknown): string {
   if (name === "TimeoutError" || name === "AbortError") return "连接超时，请检查网络后重试。";
   if (name === "NotAllowedError") return "你取消了屏幕共享，尚未向对方共享画面。";
   if (message.includes("signaling_service_not_configured")) return "尚未配置服务地址，请前往连接服务设置配置可信地址。";
+  if (message.includes("ice_configuration_invalid")) return "自建服务返回的 ICE 配置格式无效，请检查 STUN/TURN 配置后重试。";
+  if (message.includes("ice_credentials_expiring")) return "STUN/TURN 凭据在连接协商期间已失效，请检查自建服务的 ICE 凭据配置后重试。";
   if (message.includes("signaling_service") || message.includes("requires_tls")) return "服务地址无效，请使用 HTTPS 服务地址。";
   if (message.includes("primary full display")) return "请选择主显示器的整个屏幕。当前暂不支持窗口、标签页或副屏控制。";
   if (name === "TypeError") return "无法连接服务器，请检查网络与服务地址。";
