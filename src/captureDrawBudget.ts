@@ -1,0 +1,68 @@
+import type { GpuImageTimingSummary } from "./captureTiming.ts";
+
+export const DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET = 16;
+export const PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET = 8;
+
+const pressureThresholdMs = 8;
+const recoveryThresholdMs = 4;
+const maximumSampleGapMs = 5_000;
+const pressureSamplesRequired = 2;
+const recoverySamplesRequired = 6;
+const recoveryDurationMs = 10_000;
+
+type Candidate = { state: "pressure" | "recovery"; startedAtMs: number; samples: number };
+
+export class CaptureDrawBudgetPolicy {
+  private budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
+  private candidate?: Candidate;
+  private lastObservedAtMs?: number;
+
+  get target(): number { return this.budget; }
+
+  observe(sample?: GpuImageTimingSummary, observedAtMs = performance.now()): number {
+    if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
+      this.candidate = undefined;
+      return this.budget;
+    }
+
+    if (this.lastObservedAtMs !== undefined) {
+      const gapMs = observedAtMs - this.lastObservedAtMs;
+      if (gapMs <= 0 || gapMs > maximumSampleGapMs) this.candidate = undefined;
+    }
+    this.lastObservedAtMs = observedAtMs;
+
+    if (!sample || !Number.isSafeInteger(sample.samples) || sample.samples < 20 ||
+      !Number.isFinite(sample.p95Ms) || sample.p95Ms < 0 || sample.p95Ms > 1_000 ||
+      !Number.isFinite(sample.p50Ms) || sample.p50Ms < 0 || sample.p50Ms > sample.p95Ms) {
+      this.candidate = undefined;
+      return this.budget;
+    }
+
+    const state = this.budget === DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET
+      ? sample.p95Ms >= pressureThresholdMs ? "pressure" : undefined
+      : sample.p95Ms <= recoveryThresholdMs ? "recovery" : undefined;
+    if (!state) {
+      this.candidate = undefined;
+      return this.budget;
+    }
+
+    if (this.candidate?.state === state) this.candidate.samples += 1;
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
+
+    if (state === "pressure" && this.candidate.samples >= pressureSamplesRequired) {
+      this.budget = PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET;
+      this.candidate = undefined;
+    } else if (state === "recovery" && this.candidate.samples >= recoverySamplesRequired &&
+      observedAtMs - this.candidate.startedAtMs >= recoveryDurationMs) {
+      this.budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
+      this.candidate = undefined;
+    }
+    return this.budget;
+  }
+
+  reset(): void {
+    this.budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
+    this.candidate = undefined;
+    this.lastObservedAtMs = undefined;
+  }
+}

@@ -4,6 +4,7 @@ import type { CaptureBaseline } from "./captureFrame";
 import { CaptureResyncBudget } from "./captureResync";
 import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
+import { CaptureDrawBudgetPolicy } from "./captureDrawBudget";
 import { captureFragmentShaderSource, captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
@@ -22,6 +23,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   });
   if (!gl) throw new Error("GPU canvas unavailable");
   const gpuTimer = createAsyncGpuTimer(gl);
+  const drawBudget = new CaptureDrawBudgetPolicy();
   const uploadPlan = captureUploadPlanFromExtension(gl.RGBA, () =>
     gl.getExtension("EXT_texture_format_BGRA8888") as { BGRA_EXT?: number } | null);
   // Partial draws require the previous canvas pixels to survive presentation.
@@ -60,6 +62,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     const now = performance.now();
     for (const milliseconds of gpuTimer?.collect() ?? []) captureTiming.addGpuImageTime(milliseconds);
     const timing = captureTiming.snapshot();
+    if (timing?.gpuImageTiming) drawBudget.observe(timing.gpuImageTiming, now);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
     runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
     runtimeStats.fullFramePercent = runtimeStats.pixelFrames
@@ -125,7 +128,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       }
       const nextCursor = visibleCaptureCursor(frame.cursorX, frame.cursorY, width, height);
       const fullDraw = resized || frame.kind === "full" || !exactScissor;
-      const damage = fullDraw ? undefined : captureDamage(frame.rects, cursor, nextCursor, width, height);
+      const damage = fullDraw ? undefined : captureDamage(frame.rects, cursor, nextCursor, width, height, drawBudget.target);
       const gpuQuery = gpuTimingActive && (fullDraw || damage!.length > 0) ? gpuTimer?.begin() : undefined;
       let gpuQueryEnded = false;
       try {

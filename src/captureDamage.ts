@@ -11,9 +11,10 @@ export function visibleCaptureCursor(x: number, y: number, width: number, height
 }
 
 /** The shader composites a 12×20 pointer over the unmodified desktop texture. */
-export function captureDamage(patches: readonly DamageRect[], before: CaptureCursor, after: CaptureCursor, width: number, height: number): readonly DamageRect[] {
+export function captureDamage(patches: readonly DamageRect[], before: CaptureCursor, after: CaptureCursor, width: number, height: number, drawBudget = maxDamageDraws): readonly DamageRect[] {
   const pointerChanged = before?.x !== after?.x || before?.y !== after?.y;
-  if (!pointerChanged && patches.length <= maxDamageDraws && !hasMergeableDamageRects(patches)) return patches;
+  const maximumDraws = Number.isSafeInteger(drawBudget) && drawBudget > 0 ? Math.min(maxDamageDraws, drawBudget) : maxDamageDraws;
+  if (!pointerChanged && patches.length <= maximumDraws && !hasMergeableDamageRects(patches)) return patches;
   const rects: DamageRect[] = [...patches];
   if (pointerChanged) for (const point of [before, after]) {
     if (!point) continue;
@@ -21,7 +22,7 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
     const x = Math.max(0, point.x - 1), y = Math.max(0, point.y - 1);
     rects.push({x, y, width: Math.min(width, point.x + 13) - x, height: Math.min(height, point.y + 21) - y});
   }
-  return reduceDamageDrawCalls(mergeContainedDamageRects(rects), width, height);
+  return reduceDamageDrawCalls(mergeContainedDamageRects(rects), width, height, maximumDraws);
 }
 
 function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
@@ -39,10 +40,10 @@ function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
   return false;
 }
 
-function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: number): DamageRect[] {
+function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: number, maximumDraws: number): DamageRect[] {
   const remaining = [...rects];
   let extraPixelBudget = Math.floor(width * height * maxExtraDamageRatio);
-  while (remaining.length > maxDamageDraws && extraPixelBudget > 0) {
+  while (remaining.length > maximumDraws && extraPixelBudget > 0) {
     const candidates: { first: number; second: number; bounds: DamageRect; extraPixels: number }[] = [];
     for (let first = 0; first < remaining.length; first++) {
       for (let second = first + 1; second < remaining.length; second++) {
@@ -62,7 +63,7 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
       mergedIndices.add(candidate.second);
       mergedRects.push(candidate.bounds);
       extraPixelBudget -= candidate.extraPixels;
-      if (remaining.length - mergedIndices.size + mergedRects.length <= maxDamageDraws) break;
+      if (remaining.length - mergedIndices.size + mergedRects.length <= maximumDraws) break;
     }
     if (!mergedRects.length) break;
     const next = remaining.filter((_rect, index) => !mergedIndices.has(index));

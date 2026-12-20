@@ -107,6 +107,26 @@ test("clustered damage reduces scissor draws within a bounded extra-area budget"
   assert.ok(shadedPixels - sourcePixels <= 50, "coalescing stays within 0.5 percent of the 100×100 surface");
 });
 
+test("a lower GPU-driven draw budget uses only the existing bounded coalescing area", () => {
+  const patches = Array.from({ length: 24 }, (_value, index) => ({
+    x: (index % 6) * 3,
+    y: Math.floor(index / 6) * 3,
+    width: 1,
+    height: 1,
+  }));
+  const normal = captureDamage(patches, null, null, 200, 100);
+  const pressured = captureDamage(patches, null, null, 200, 100, 8);
+
+  assert.ok(normal.length <= 16);
+  assert.ok(pressured.length <= 8);
+  for (const patch of patches) {
+    assert.ok(pressured.some(rect => patch.x >= rect.x && patch.y >= rect.y &&
+      patch.x + patch.width <= rect.x + rect.width && patch.y + patch.height <= rect.y + rect.height));
+  }
+  const shadedPixels = pressured.reduce((total, rect) => total + rect.width * rect.height, 0);
+  assert.ok(shadedPixels - patches.length <= 100, "the dynamic draw budget keeps the 0.5 percent per-frame area cap");
+});
+
 test("widely separated damage is not merged beyond the extra-area budget", () => {
   assert.deepEqual(captureDamage([
     { x: 0, y: 0, width: 1, height: 1 },
