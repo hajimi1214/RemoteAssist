@@ -10,6 +10,15 @@ test("sender caps game capture near the fresh receiver presentation rate", () =>
   assert.equal(policy.limit(30, 2_000), 30);
 });
 
+test("very low receiver presentation cadence can lower capture below the normal profile floor",()=>{
+  const stalled=new RemotePresentationRatePolicy();
+  assert.equal(stalled.observe(1,0),true);
+  assert.equal(stalled.limit(90,1),5);
+  const slow=new RemotePresentationRatePolicy();
+  assert.equal(slow.observe(8,0),true);
+  assert.equal(slow.limit(90,1),12);
+});
+
 test("receiver feedback expires and invalid samples cannot change the cap", () => {
   const policy = new RemotePresentationRatePolicy();
   policy.observe(30, 1_000);
