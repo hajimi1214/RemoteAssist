@@ -1572,6 +1572,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const video=videoRef.current;
     const gate=videoPlaybackRetryGateRef.current;
     if(status!=="connected"||!current||!video||!gate)return;
+    if(!video.srcObject){
+      setError("当前没有可重试的远程视频流，请结束连接后从设备列表手动重新连接。");
+      return;
+    }
     releaseInputs();
     const attempt=gate.begin();
     if(attempt===undefined)return;
