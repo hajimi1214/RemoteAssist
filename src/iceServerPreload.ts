@@ -22,14 +22,23 @@ export function preloadIceConfiguration(
   });
 }
 
+function validIceServerList(value: unknown): value is IceConfiguration["iceServers"] {
+  if (!Array.isArray(value)) return false;
+  return value.every(server => server !== null && typeof server === "object" &&
+    Array.isArray(server.urls) && server.urls.length > 0 &&
+    server.urls.every(url => typeof url === "string" && url.trim().length > 0) &&
+    (server.username === undefined || typeof server.username === "string") &&
+    (server.credential === undefined || typeof server.credential === "string"));
+}
+
 function remainingLifetimeIsSufficient(
   preload: PreloadedIceConfiguration,
   now: number,
   negotiationWindowMs: number,
 ): boolean {
   const servers = preload.configuration.iceServers;
-  if (!Array.isArray(servers)) return false;
-  const hasTurnServer = servers.some(server => server && Array.isArray(server.urls) &&
+  if (!validIceServerList(servers)) return false;
+  const hasTurnServer = servers.some(server =>
     server.urls.some(url => typeof url === "string" && /^turns?:/i.test(url)));
   if (!hasTurnServer) return true;
   const lifetimeSeconds = preload.configuration.credentialLifetimeSeconds;
@@ -55,8 +64,8 @@ export function canUseFreshIceConfiguration(
   negotiationWindowMs: number,
 ): boolean {
   const servers = preload.configuration.iceServers;
-  if (!Array.isArray(servers)) return false;
-  const hasTurnServer = servers.some(server => server && Array.isArray(server.urls) &&
+  if (!validIceServerList(servers)) return false;
+  const hasTurnServer = servers.some(server =>
     server.urls.some(url => /^turns?:/i.test(url)));
   if (hasTurnServer && preload.configuration.credentialLifetimeSeconds === undefined) return true;
   return remainingLifetimeIsSufficient(preload, now, negotiationWindowMs);
@@ -87,6 +96,9 @@ export async function loadIceServersWithinNegotiationWindow(
   if (!forceRefresh) {
     loaded = await preload.refresh();
     preload.throwIfAborted();
+  }
+  if (!validIceServerList(loaded.configuration.iceServers)) {
+    throw new Error("ice_configuration_invalid");
   }
   if (!canUseFreshIceConfiguration(loaded, performance.now(), negotiationWindowMs)) {
     throw new Error("ice_credentials_expiring");

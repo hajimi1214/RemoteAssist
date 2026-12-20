@@ -85,6 +85,33 @@ test("reuses a TURN preload only while credentials cover the negotiation timeout
   }, 35_500, 25_000), false);
 });
 
+test("rejects malformed ICE server lists without throwing while checking credential freshness", () => {
+  const malformedLists = [
+    null,
+    [null],
+    [{}],
+    [{ urls: "turn:relay.example.test" }],
+    [{ urls: [] }],
+    [{ urls: [" " ] }],
+    [{ urls: ["stun:relay.example.test"], username: 7 }],
+  ];
+  for (const iceServers of malformedLists) {
+    const preload = {
+      configuration: { iceServers: iceServers as never },
+      requestStartedAt: 1_000,
+    };
+    assert.equal(canReusePreloadedIceConfiguration(preload, 2_000, 25_000), false);
+    assert.equal(canUseFreshIceConfiguration(preload, 2_000, 25_000), false);
+  }
+});
+
+test("reports malformed refreshed ICE configuration separately from expired TURN credentials", async () => {
+  const preload = preloadIceConfiguration(async () => ({
+    iceServers: [{ urls: [] }] as never,
+  }));
+  await assert.rejects(loadIceServersWithinNegotiationWindow(preload, 25_000, true), { message: "ice_configuration_invalid" });
+});
+
 test("reuses the initial ICE request for negotiation and refreshes for a later restart", async () => {
   let requestCount = 0;
   const preload = preloadIceConfiguration(async () => {
