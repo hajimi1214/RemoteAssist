@@ -108,7 +108,12 @@ try {
   & $scriptPath -TemplateFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_TEMPLATE -OutputFile $env:REMOTEASSIST_TEST_ENV_INITIALIZER_OUTPUT @configuration
   exit 0
 } catch {
-  [Console]::Error.WriteLine("Initializer invocation failed.")
+  $errorRecord = $_
+  $exceptionType = $errorRecord.Exception.GetType().Name
+  $category = [string]$errorRecord.CategoryInfo.Category
+  $errorCode = "0x{0:X8}" -f $errorRecord.Exception.HResult
+  $diagnostic = "Initializer invocation failed (category={0}; type={1}; code={2})." -f $category, $exceptionType, $errorCode
+  [Console]::Error.WriteLine($diagnostic)
   exit 1
 }
 '@
@@ -229,6 +234,7 @@ try {
         Assert-EnvFixture (!$verificationFailure.Stdout.Contains([string]$templateValues[$secretName]) -and !$verificationFailure.Stderr.Contains([string]$templateValues[$secretName])) "ACL verification diagnostics exposed a template credential value."
       }
     }
+    Assert-EnvFixture ($verificationFailure.Stderr -match 'Initializer invocation failed \(category=\w+; type=\w+; code=0x[0-9A-F]{8}\)\.') "A failed initializer did not expose its safe error category and code."
     Assert-EnvFixture (!$verificationFailure.Stdout.Contains("does not receive the expected user-only access rules") -and !$verificationFailure.Stderr.Contains("does not receive the expected user-only access rules")) "ACL verification diagnostics exposed internal detail instead of the safe initializer failure."
     Write-Host "PASS simulated ACL verification failure deletes the newly created file before any environment contents are written"
   }
