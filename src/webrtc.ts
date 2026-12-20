@@ -922,6 +922,7 @@ export class ControllerPeer extends SessionPeer {
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||!this.presentationVisible)return;
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
+      if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,true);
       this.latestPresentationFps=summary.fps;
       const now=performance.now();
       this.latestPresentationFpsAt=now;
@@ -1290,6 +1291,10 @@ export class ControllerPeer extends SessionPeer {
         if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
+        if(this.remoteVideoTrack){
+          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
+          else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(this.remoteVideoTrack,true);
+        }
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
           telemetry.remoteTargetFps=this.latestRemoteSenderEncoding.targetFps;
           telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;

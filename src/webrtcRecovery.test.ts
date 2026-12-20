@@ -1522,6 +1522,9 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       pc.ontrack?.({track:{kind:"video"},receiver,streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a live receive track permits input before a freeze delta");
       assert.equal(receiver.jitterBufferTarget,15,"the initial counter snapshot does not raise the playout target");
       for(const time of [2_000,4_000,6_000,8_000]){
         nowMs=time;videoStats.timestamp=time;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
@@ -1533,6 +1536,18 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       }
       assert.equal(sawFreezeDelta,true,"the fixture produces a fresh freeze-counter delta");
       assert.equal(receiver.jitterBufferTarget,30,"a fresh freeze-counter delta keeps the controller buffer raised");
+      assert.equal(input.sent.at(-1)?.type,"release_all","a fresh receive freeze releases held input");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input stays blocked while receive freezes persist");
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;
+      fireTimeouts(2_000);await settle();
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;
+      fireTimeouts(2_000);await settle();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a clean receive interval with decoded frames restores input");
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
+      fireTimeouts(2_000);await settle();
+      assert.equal(receiver.jitterBufferTarget,30,"the first freeze after recovery restarts the receive-buffer policy");
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;
+      fireTimeouts(2_000);await settle();
       nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
       fireTimeouts(2_000);await settle();
       assert.equal(receiver.jitterBufferTarget,50,"a second fresh freeze raises the controller to its bounded high-buffer target");
