@@ -1,8 +1,11 @@
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::ptr;
-use windows::core::Interface;
-use windows::core::{Result, GUID, PWSTR};
-use windows::Win32::Foundation::{E_FAIL, HANDLE, HMODULE};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use windows::core::implement;
+use windows::core::{Interface, Result, GUID, PWSTR};
+use windows::Win32::Foundation::{E_FAIL, E_POINTER, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -21,6 +24,132 @@ mod gpu_surface;
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const FRAME_RATE: u64 = 60;
+
+#[implement(IMFAsyncCallback)]
+struct MftEventCallback {
+    generator: IMFMediaEventGenerator,
+    events: mpsc::Sender<Result<IMFMediaEvent>>,
+}
+
+impl IMFAsyncCallback_Impl for MftEventCallback {
+    fn GetParameters(&self, flags: *mut u32, queue: *mut u32) -> Result<()> {
+        if flags.is_null() || queue.is_null() {
+            return Err(windows::core::Error::new(
+                E_POINTER,
+                "MFT callback arguments are null",
+            ));
+        }
+        unsafe {
+            *flags = 0;
+            *queue = MFASYNC_CALLBACK_QUEUE_STANDARD;
+        }
+        Ok(())
+    }
+
+    fn Invoke(&self, result: windows::core::Ref<IMFAsyncResult>) -> Result<()> {
+        let event = unsafe { self.generator.EndGetEvent(result.ok()?) };
+        let _ = self.events.send(event);
+        Ok(())
+    }
+}
+
+fn encode_synthetic_sample(
+    transform: &IMFTransform,
+    sample: &IMFSample,
+    input_calls: &mut usize,
+    output_calls: &mut usize,
+) -> Result<u32> {
+    unsafe {
+        sample.SetSampleTime(0)?;
+        sample.SetSampleDuration(10_000_000 / FRAME_RATE as i64)?;
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+        transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    }
+    let generator: IMFMediaEventGenerator = transform.cast()?;
+    let (events, received) = mpsc::channel();
+    let callback: IMFAsyncCallback = MftEventCallback {
+        generator: generator.clone(),
+        events,
+    }
+    .into();
+    unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut drained = false;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let event = received
+            .recv_timeout(remaining)
+            .map_err(|_| windows::core::Error::new(E_FAIL, "MFT encode output timed out"))??;
+        let event_type = unsafe { event.GetType()? };
+        if event_type == METransformNeedInput.0 as u32 {
+            let stream_id = unsafe { event.GetUINT32(&MF_EVENT_MFT_INPUT_STREAM_ID)? };
+            if stream_id == 0 && *input_calls == 0 {
+                unsafe {
+                    *input_calls += 1;
+                    transform.ProcessInput(0, sample, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+                    transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+                }
+            }
+        } else if event_type == METransformHaveOutput.0 as u32 {
+            let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
+            buffers[0].dwStreamID = 0;
+            let output_info = unsafe { transform.GetOutputStreamInfo(0)? };
+            let provides_samples =
+                output_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+            let can_provide_samples =
+                output_info.dwFlags & (MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
+            if !provides_samples && !(can_provide_samples && output_info.cbSize == 0) {
+                if output_info.cbSize == 0 {
+                    return Err(windows::core::Error::new(
+                        E_FAIL,
+                        "MFT requires a caller output sample but reports zero output size",
+                    ));
+                }
+                let buffer = if output_info.cbAlignment == 0 {
+                    unsafe { MFCreateMemoryBuffer(output_info.cbSize)? }
+                } else {
+                    unsafe {
+                        MFCreateAlignedMemoryBuffer(output_info.cbSize, output_info.cbAlignment)?
+                    }
+                };
+                let output_sample = unsafe { MFCreateSample()? };
+                unsafe { output_sample.AddBuffer(&buffer)? };
+                buffers[0].pSample = ManuallyDrop::new(Some(output_sample));
+            }
+            let mut output_status = 0u32;
+            *output_calls += 1;
+            let process_result =
+                unsafe { transform.ProcessOutput(0, &mut buffers, &mut output_status) };
+            let output_sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
+            let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
+            drop(output_events);
+            process_result?;
+            let output_bytes = if let Some(output_sample) = output_sample {
+                unsafe {
+                    output_sample
+                        .ConvertToContiguousBuffer()?
+                        .GetCurrentLength()?
+                }
+            } else {
+                0
+            };
+            if output_bytes > 0 {
+                return Ok(output_bytes);
+            }
+        } else if event_type == METransformDrainComplete.0 as u32 {
+            drained = true;
+            break;
+        }
+        unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
+    }
+    let reason = if drained {
+        "MFT drain produced no encoded bytes"
+    } else {
+        "MFT did not complete synthetic encoding"
+    };
+    Err(windows::core::Error::new(E_FAIL, reason))
+}
 
 struct MediaFoundationSession;
 
@@ -377,18 +506,19 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String, D3
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let surface_preflight = match arguments.as_slice() {
-        [] => false,
-        [argument] if argument == "--surface-preflight" => true,
+    let (surface_preflight, encode_synthetic) = match arguments.as_slice() {
+        [] => (false, false),
+        [argument] if argument == "--surface-preflight" => (true, false),
+        [argument] if argument == "--encode-synthetic" => (false, true),
         [argument] if argument == "--help" => {
-            println!("mf-h264-mft-probe [--surface-preflight]");
-            println!("Optional synthetic GPU conversion only; no desktop capture or encoding.");
+            println!("mf-h264-mft-probe [--surface-preflight | --encode-synthetic]");
+            println!("Default only enumerates MFTs; surface preflight does not encode; encode-synthetic submits one synthetic shared NV12 sample only to the NVIDIA H.264 MFT.");
             return Ok(());
         }
         _ => {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_INVALIDARG,
-                "Expected no arguments or --surface-preflight",
+                "Expected no arguments, --surface-preflight, or --encode-synthetic",
             ));
         }
     };
@@ -440,23 +570,26 @@ fn main() -> Result<()> {
             None
         }
     };
-    let surface_result = if surface_preflight {
-        match nvidia_device.as_ref() {
-            Some((device, feature_level)) => {
-                gpu_surface::run(device, *feature_level, WIDTH, HEIGHT)
-            }
-            None => Err(windows::core::Error::new(
+    let mut synthetic_sample = if surface_preflight || encode_synthetic {
+        let Some((device, feature_level)) = nvidia_device.as_ref() else {
+            return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
-                "Surface preflight requires the probe NVIDIA D3D11 device",
-            )),
-        }
+                "Synthetic surface work requires the probe NVIDIA D3D11 device",
+            ));
+        };
+        Some(gpu_surface::run(device, *feature_level, WIDTH, HEIGHT)?)
     } else {
-        Ok(())
+        None
     };
     println!("hardware_flag_h264_nv12_mft_candidates={count}");
     let mut activated = 0usize;
     let mut d3d_manager_bound = 0usize;
     let mut negotiated = 0usize;
+    let mut process_input_calls = 0usize;
+    let mut process_output_calls = 0usize;
+    let mut synthetic_encoded_bytes = 0u32;
+    let mut synthetic_encode_error = None;
+    let mut synthetic_encode_attempted = false;
     for index in 0..count as usize {
         let Some(activation) = (unsafe { activations.take(index) }) else {
             continue;
@@ -564,7 +697,7 @@ fn main() -> Result<()> {
             Ok(()) => {
                 negotiated += 1;
                 println!(
-                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} adapter_binding={adapter_binding} type_negotiation=ok mft_process_input_calls=0 mft_process_output_calls=0",
+                    "candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} async_unlock={} adapter_binding={adapter_binding} type_negotiation=ok",
                     asynchronous
                 );
                 let mut input_info = MFT_INPUT_STREAM_INFO::default();
@@ -589,13 +722,51 @@ fn main() -> Result<()> {
                         "candidate_index={index} mft_output_stream_info=unavailable error={error:?}"
                     ),
                 }
+                if encode_synthetic
+                    && !synthetic_encode_attempted
+                    && friendly_name.contains("NVIDIA")
+                {
+                    synthetic_encode_attempted = true;
+                    match synthetic_sample.as_ref() {
+                        Some(sample) => match encode_synthetic_sample(
+                            transform,
+                            sample,
+                            &mut process_input_calls,
+                            &mut process_output_calls,
+                        ) {
+                            Ok(output_bytes) => {
+                                synthetic_encoded_bytes = output_bytes;
+                                println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_samples=1 encoded_bytes={output_bytes} synthetic_input=true desktop_frames_acquired=0");
+                            }
+                            Err(error) => {
+                                println!("synthetic_mft_encode=failed candidate_index={index} input_calls={process_input_calls} output_calls={process_output_calls} error={error:?}");
+                                synthetic_encode_error = Some(error);
+                            }
+                        },
+                        None => {
+                            synthetic_encode_error = Some(windows::core::Error::new(
+                                E_FAIL,
+                                "Synthetic encoder sample was not created",
+                            ));
+                        }
+                    }
+                }
             }
             Err(error) => {
                 println!("candidate_index={index} name={friendly_name:?} vendor_id={vendor_id} clsid={clsid:?} activation=ok async_transform={asynchronous} adapter_binding={adapter_binding} type_negotiation=failed error={error:?}");
             }
         }
     }
-    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} mft_process_input_calls=0 mft_process_output_calls=0");
+    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} mft_process_input_calls={process_input_calls} mft_process_output_calls={process_output_calls} synthetic_encoded_bytes={synthetic_encoded_bytes}");
     println!("physical_hardware_engine_not_verified=true");
-    surface_result
+    if let Some(error) = synthetic_encode_error {
+        return Err(error);
+    }
+    if encode_synthetic && synthetic_encoded_bytes == 0 {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            "No NVIDIA MFT encoded a synthetic sample",
+        ));
+    }
+    Ok(())
 }

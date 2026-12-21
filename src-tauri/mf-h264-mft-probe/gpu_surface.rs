@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dxgi::{
     Common::*, IDXGIDevice, IDXGIKeyedMutex, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFDXGIBuffer, MFCreateDXGISurfaceBuffer, MFCreateSample,
+    IMFDXGIBuffer, IMFSample, MFCreateDXGISurfaceBuffer, MFCreateSample,
 };
 
 fn texture(
@@ -249,7 +249,7 @@ pub fn run(
     feature_level: D3D_FEATURE_LEVEL,
     width: u32,
     height: u32,
-) -> Result<()> {
+) -> Result<IMFSample> {
     if feature_level.0 < D3D_FEATURE_LEVEL_11_0.0 {
         return Err(Error::new(
             E_FAIL,
@@ -528,6 +528,6 @@ pub fn run(
         device.GetDeviceRemovedReason()?;
     }
     target_guard.release()?;
-    println!("surface_preflight=ok synthetic_conversions={} synthetic_nv12_color_samples={} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps={} desktop_frames_acquired=0 unsubmitted_mf_samples=1 mft_process_input_calls=0 mft_process_output_calls=0",color_cases.len(),color_cases.len(),color_cases.len());
-    Ok(())
+    println!("surface_preflight=ok synthetic_conversions={} synthetic_nv12_color_samples={} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps={} desktop_frames_acquired=0 mf_samples_ready=1",color_cases.len(),color_cases.len(),color_cases.len());
+    Ok(sample)
 }
