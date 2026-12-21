@@ -1489,7 +1489,6 @@ export class ControllerPeer extends SessionPeer {
             this.setRemoteVideoAvailability(track,false);
             this.requestKeyFrameForReceiveStall();
           }
-          else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(track,true,true);
         }
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
           telemetry.remoteTargetFps=this.latestRemoteSenderEncoding.targetFps;

@@ -1812,7 +1812,11 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       fireTimeouts(2_000);await settle();
       nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;
       fireTimeouts(2_000);await settle();
-      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a clean receive interval with decoded frames restores input");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,
+        "decoded-frame statistics alone cannot reopen input before presentation");
+      assert.equal(controller.observePresentedVideoFrame(2,1),true,"a fresh presented frame confirms that the frozen view visibly resumed");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,
+        "input resumes only after the fresh decoded frame is presented");
       nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
       fireTimeouts(2_000);await settle();
       assert.equal(receiver.jitterBufferTarget,30,"the first freeze after recovery restarts the receive-buffer policy");
