@@ -52,6 +52,19 @@ test("encoder efficiency telemetry is exposed without claiming hardware accelera
   assert.equal(connectionHealth({direction:"send",route:"P2P",encoderPowerEfficient:false,sendQueueMs:65}).title,"发送排队较高");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",encoderPowerEfficient:false}).severity,"pending");
 });
+test("decoder efficiency telemetry is exposed without claiming hardware acceleration",()=>{
+  const inefficient=connectionHealth({direction:"receive",route:"P2P",decoderPowerEfficient:false});
+  assert.equal(inefficient.severity,"normal");
+  assert.match(inefficient.title,/未报告高能效/);
+  assert.match(inefficient.detail,/不等于硬件解码保证/);
+  assert.match(inefficient.detail,/流畅模式/);
+  const efficient=connectionHealth({direction:"receive",route:"P2P",decoderPowerEfficient:true});
+  assert.equal(efficient.severity,"normal");
+  assert.match(efficient.title,/报告高能效/);
+  assert.match(efficient.detail,/不等于硬件解码保证/);
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",decoderPowerEfficient:false,decodeMs:80}).title,"接收端解码压力较高");
+  assert.equal(connectionHealth({direction:"send",route:"P2P",decoderPowerEfficient:false}).severity,"pending");
+});
 test("sender health surfaces a browser target below the configured bitrate ceiling",()=>{
   const advice=connectionHealth({direction:"send",route:"P2P",targetBitrateKbps:8_000,encoderTargetKbps:4_000});
   assert.equal(advice.severity,"warning");
