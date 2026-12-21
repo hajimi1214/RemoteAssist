@@ -1489,7 +1489,7 @@ export class ControllerPeer extends SessionPeer {
   private sendPresentationProbe(now:number){
     if(this.closed||!this.transportReady||!this.heartbeat)return;
     if(this.heartbeat.expired(now)){this.fail("heartbeat_timeout");return;}
-    const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=5_000?this.latestPresentationFps:undefined;
+    const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
