@@ -1,7 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InputEventGate, MAX_PENDING_NATIVE_EVENTS } from "./inputEvents.ts";
+import { InputEventGate, inputFromPointer, MAX_PENDING_NATIVE_EVENTS, POINTER_GEOMETRY_CACHE_MS } from "./inputEvents.ts";
 import { relativeMouseSample } from "./gameInput.ts";
+
+test("pointer movement reuses short-lived geometry while button edges refresh it", () => {
+  const originalNow = Object.getOwnPropertyDescriptor(performance, "now");
+  let now = 100;
+  let reads = 0;
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+  const video = {
+    videoWidth: 1920,
+    videoHeight: 1080,
+    getBoundingClientRect() {
+      reads += 1;
+      return { left: 0, top: 0, width: 1920, height: 1080 } as DOMRect;
+    },
+  } as unknown as HTMLVideoElement;
+  const event = { clientX: 960, clientY: 540, button: 0 } as never;
+  try {
+    inputFromPointer("mouse_move", "session-token", video, event);
+    inputFromPointer("mouse_move", "session-token", video, event);
+    assert.equal(reads, 1);
+    now += POINTER_GEOMETRY_CACHE_MS;
+    inputFromPointer("mouse_move", "session-token", video, event);
+    assert.equal(reads, 2);
+    inputFromPointer("mouse_down", "session-token", video, event);
+    inputFromPointer("mouse_up", "session-token", video, event);
+    assert.equal(reads, 4);
+  } finally {
+    if (originalNow) Object.defineProperty(performance, "now", originalNow);
+    else Reflect.deleteProperty(performance, "now");
+  }
+});
 
 test("quality changes use the current authorization/token without injecting native input",async()=>{
   const commands:string[]=[];let authorized=true;

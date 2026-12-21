@@ -33,6 +33,28 @@ export interface RemoteInputEvent {
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
+export const POINTER_GEOMETRY_CACHE_MS = 16;
+
+type PointerGeometry = Pick<DOMRect, "left" | "top" | "width" | "height">;
+
+const pointerGeometryCache = new WeakMap<HTMLVideoElement, { capturedAt: number; rect: PointerGeometry }>();
+
+function pointerGeometry(element: HTMLVideoElement, forceFresh: boolean): PointerGeometry {
+  const now = performance.now();
+  const cached = pointerGeometryCache.get(element);
+  if (!forceFresh && cached && now >= cached.capturedAt && now - cached.capturedAt < POINTER_GEOMETRY_CACHE_MS) {
+    return cached.rect;
+  }
+  const measured = element.getBoundingClientRect();
+  const rect: PointerGeometry = {
+    left: measured.left,
+    top: measured.top,
+    width: measured.width,
+    height: measured.height,
+  };
+  pointerGeometryCache.set(element, { capturedAt: now, rect });
+  return rect;
+}
 const utf8 = new TextEncoder();
 const validInputTypes = new Set<string>([
   "mouse_move", "mouse_relative", "mouse_down", "mouse_up", "mouse_wheel",
@@ -184,7 +206,7 @@ export function inputFromPointer(
   element: HTMLVideoElement,
   ev: React.PointerEvent
 ): RemoteInputEvent | null {
-  const rect = element.getBoundingClientRect();
+  const rect = pointerGeometry(element, type !== "mouse_move");
   const point = mapVideoPoint(rect, element.videoWidth, element.videoHeight, ev.clientX, ev.clientY);
   if (!point) return null;
   return {
