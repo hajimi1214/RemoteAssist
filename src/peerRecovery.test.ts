@@ -104,3 +104,19 @@ test("close cancels a pending recovery timeout", () => {
   clock.advance(PEER_RECOVERY_WINDOW_MS);
   assert.equal(expired, 0);
 });
+
+test("a stale recovery timeout cannot expire a newer recovery window", () => {
+  const callbacks: (() => void)[] = [];
+  let expired = 0;
+  const recovery = new PeerRecoveryWindow(() => expired++, callback => { callbacks.push(callback); return callbacks.length; }, () => {});
+
+  recovery.disconnected();
+  recovery.connected();
+  recovery.disconnected();
+  callbacks[0]?.();
+  assert.equal(expired, 0);
+  assert.equal(recovery.recovering, true);
+  callbacks[1]?.();
+  assert.equal(expired, 1);
+  assert.equal(recovery.recovering, false);
+});
