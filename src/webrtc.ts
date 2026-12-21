@@ -466,6 +466,7 @@ export class HostPeer extends SessionPeer {
   private lastAppliedProfileBitrate?:number;
   private lastAppliedProfileBitrateAt?:number;
   private forceKeyFrameOnNextProfile=false;
+  private capturePausedForTransport=false;
   private qualityModeAutomatic=false;
   private policy=new AdaptiveVideoPolicy();
   private readonly bitrateCeiling=new AdaptiveBitrateCeiling();
@@ -643,6 +644,8 @@ export class HostPeer extends SessionPeer {
     this.appliedProfile="";
     this.forceKeyFrameOnNextProfile=true;
     this.lastKeyFrameRequestAt=undefined;
+    this.capturePausedForTransport=true;
+    this.callbacks.onCaptureFrameRate?.(5);
     this.appliedMaxBitrate=undefined;this.appliedMaxFramerate=undefined;
     this.remotePresentationRate.reset();
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
@@ -714,6 +717,7 @@ export class HostPeer extends SessionPeer {
   protected override onTransportResumed(){
     this.restartAttempt=undefined;
     this.lastHeartbeat=performance.now();
+    this.capturePausedForTransport=false;
     void this.applyVideoProfile();
     this.startQualityMonitor();
     this.startHeartbeatMonitor();
@@ -758,6 +762,9 @@ export class HostPeer extends SessionPeer {
     this.forceKeyFrameOnNextProfile=true;
     void this.applyVideoProfile();
   }
+  private setCaptureFrameRate(fps:number){
+    if(!this.capturePausedForTransport)this.callbacks.onCaptureFrameRate?.(fps);
+  }
   private applyVideoProfile():Promise<boolean>{
     this.profileDirty=true;
     if(this.applyingProfile)return this.applyingProfile;
@@ -787,7 +794,7 @@ export class HostPeer extends SessionPeer {
       const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
       encoding.maxBitrate=rampVideoBitrateIncrease(this.lastAppliedProfileBitrate,encoding.maxBitrate,elapsedSinceLastBitrateUpdate);
       const parameters=this.videoSender.getParameters();
-      if(!parameters.encodings?.length){this.appliedProfile="";this.callbacks.onCaptureFrameRate?.(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");return false;}
+      if(!parameters.encodings?.length){this.appliedProfile="";this.setCaptureFrameRate(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");return false;}
       if(!this.forceKeyFrameOnNextProfile&&key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate&&this.appliedMaxFramerate===encoding.maxFramerate)return true;
       if(!this.forceKeyFrameOnNextProfile&&key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
         this.appliedMaxFramerate===encoding.maxFramerate&&encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
@@ -812,9 +819,9 @@ export class HostPeer extends SessionPeer {
       }else await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
       if(requestKeyFrame&&this.forceKeyFrameOnNextProfile)this.forceKeyFrameOnNextProfile=false;
-      this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
+      this.setCaptureFrameRate(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.appliedMaxFramerate=encoding.maxFramerate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
-    }catch{this.appliedProfile="";if(!this.closed){const now=performance.now();this.callbacks.onCaptureFrameRate?.(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");}return false;}
+    }catch{this.appliedProfile="";if(!this.closed){const now=performance.now();this.setCaptureFrameRate(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");}return false;}
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;

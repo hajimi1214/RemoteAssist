@@ -900,7 +900,9 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
   await withBrowserGlobals(async () => {
     const pc = new FakePeerConnection({ iceServers: [] });
     const socket = new FakeSocket();
-    const { host, delivered, input } = await startedHost(pc, socket);
+    const captureFrameRates:number[]=[];
+    const { host, delivered, input } = await startedHost(pc, socket, [], undefined, fps => captureFrameRates.push(fps));
+    assert.equal(captureFrameRates.at(-1),60,"the connected host starts at its selected video profile rate");
     assert.equal(pc.keyFrameOptionCalls.length,0,"initial transport setup does not force an unnecessary keyframe");
     sendHostPing(input);
     await settle();
@@ -910,6 +912,7 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
     pc.emitState("disconnected");
     await until(() => pc.offerOptions.some(options => options?.iceRestart === true));
     await settle();
+    assert.equal(captureFrameRates.at(-1),5,"transport suspension reduces native capture work during ICE recovery");
 
     assert.equal(pc.offerOptions.filter(options => options?.iceRestart === true).length, 1);
     const restartIndex = socket.sent.findIndex(message => message.type === "offer" && (message.payload as Description).sdp?.includes("host-restart"));
@@ -923,11 +926,13 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
     await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-restart\r\n" } });
     sendHostPing(input);
     await settle();
+    assert.equal(captureFrameRates.at(-1),5,"pre-connected sender negotiation cannot resume high-rate native capture");
     assert.equal(delivered.filter(command => command === "renew_input_lease").length, 1);
 
     pc.emitState("connected");
     sendHostPing(input);
     await settle();
+    assert.equal(captureFrameRates.at(-1),60,"native capture returns to the selected profile after transport recovery");
     assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true],
       "transport recovery requests a keyframe after sender parameters were restored during negotiation");
     assert.equal(delivered.filter(command => command === "renew_input_lease").length, 2);
