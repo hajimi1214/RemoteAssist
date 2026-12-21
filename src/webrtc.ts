@@ -481,6 +481,7 @@ export class HostPeer extends SessionPeer {
   private readonly encoderEfficiency = new EncoderEfficiencyPolicy();
   private readonly encoderFramePacing = new EncoderFramePacingPolicy();
   private readonly remotePresentationRate = new RemotePresentationRatePolicy();
+  private presentationRecoveryPendingAt?:number;
   private latestSenderEncoding?: SenderEncodingSummary & { observedAt: number };
   private inputGate?:InputEventGate;
   private inputSessionToken?:string;
@@ -576,9 +577,13 @@ export class HostPeer extends SessionPeer {
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
-            const recoveryPresentationHint=(msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined||msg.presentationStall===true)&&msg.presentationFps===1;
+            const presentationStallHint=msg.presentationStall===true&&msg.presentationFps===1;
+            if(presentationStallHint)this.presentationRecoveryPendingAt=this.lastHeartbeat;
+            const recoveryPresentationHint=(msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined||presentationStallHint)&&msg.presentationFps===1;
+            const untargetedRecoveryHint=this.presentationRecoveryPendingAt!==undefined&&
+              this.lastHeartbeat-this.presentationRecoveryPendingAt<=5_000;
             if(visibilityChanged||
-              (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
+              (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint||untargetedRecoveryHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
               void this.applyVideoProfile();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
@@ -647,6 +652,7 @@ export class HostPeer extends SessionPeer {
     this.forceKeyFrameOnNextProfile=true;
     this.lastKeyFrameRequestAt=undefined;
     this.capturePausedForTransport=true;
+    this.presentationRecoveryPendingAt=undefined;
     this.callbacks.onCaptureFrameRate?.(5);
     this.appliedMaxBitrate=undefined;this.appliedMaxFramerate=undefined;
     this.remotePresentationRate.reset();
@@ -720,6 +726,7 @@ export class HostPeer extends SessionPeer {
     this.restartAttempt=undefined;
     this.lastHeartbeat=performance.now();
     this.capturePausedForTransport=false;
+    this.presentationRecoveryPendingAt=undefined;
     void this.applyVideoProfile();
     this.startQualityMonitor();
     this.startHeartbeatMonitor();

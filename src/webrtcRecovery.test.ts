@@ -379,6 +379,11 @@ test("host accepts an authenticated mute stall hint without requesting a keyfram
       await settle();
       assert.equal(captureFrameRates.at(-1),5,"a mute stall hint lowers native capture without forcing a keyframe");
       assert.equal(pc.keyFrameOptionCalls.length,0);
+      for(const presentationFps of [60,60,60]){
+        started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationVisible:true,presentationFps})} as MessageEvent);
+        await settle();
+      }
+      assert.equal(captureFrameRates.at(-1),60,"fresh untargeted presentation feedback recovers capture after the authenticated stall");
     }finally{started.host.close();}
   });
 });
