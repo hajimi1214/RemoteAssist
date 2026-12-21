@@ -493,6 +493,29 @@ test("presented-frame progress clears a recoverable stall and keeps watching", (
   watcher.stop();
 });
 
+test("a stale presented-frame callback cannot clear a newer stall", () => {
+  const video = createVideo();
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+  const firstFrameHandle = video.pendingFrameHandle();
+  assert.ok(firstFrameHandle);
+
+  video.presentFrame(firstFrameHandle);
+  const currentFrameHandle = video.pendingFrameHandle();
+  assert.ok(currentFrameHandle);
+  video.emit("stalled");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+
+  video.fireFrameCallback(firstFrameHandle);
+  assert.equal(watcher.getState(), "recoverable");
+  video.presentFrame(currentFrameHandle);
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
 test("session teardown removes listeners and ignores queued timer and frame callbacks", () => {
   const video = createVideo();
   const timers = createManualScheduler();

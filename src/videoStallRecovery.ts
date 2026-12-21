@@ -149,6 +149,7 @@ export function watchPostFirstFrameVideoStall(
   let stallTimerHandle: unknown;
   let hasStallTimer = false;
   let frameCallbackHandle: number | undefined;
+  let frameCallbackGeneration = 0;
   let useFrameCallbacks = typeof video.requestVideoFrameCallback === "function";
   let lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
 
@@ -195,17 +196,18 @@ export function watchPostFirstFrameVideoStall(
   const onStall: EventListener = () => reportStall();
   const requestNextFrame = () => {
     if (stopped || !useFrameCallbacks || !video.requestVideoFrameCallback) return;
+    const generation = ++frameCallbackGeneration;
     try {
-      frameCallbackHandle = video.requestVideoFrameCallback(onPresentedFrame);
+      frameCallbackHandle = video.requestVideoFrameCallback(() => onPresentedFrame(generation));
     } catch {
       useFrameCallbacks = false;
       frameCallbackHandle = undefined;
       lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
     }
   };
-  const onPresentedFrame = () => {
+  const onPresentedFrame = (generation: number) => {
+    if (stopped || generation !== frameCallbackGeneration) return;
     frameCallbackHandle = undefined;
-    if (stopped) return;
     clearStall();
     requestNextFrame();
   };
@@ -225,6 +227,7 @@ export function watchPostFirstFrameVideoStall(
     hasStallTimer = false;
     stallTimerHandle = undefined;
     stallGeneration++;
+    frameCallbackGeneration++;
     video.removeEventListener("waiting", onStall);
     video.removeEventListener("stalled", onStall);
     video.removeEventListener("timeupdate", onTimeUpdate);
