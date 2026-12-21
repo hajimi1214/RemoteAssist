@@ -102,8 +102,10 @@ export function watchVideoFrameCallbackSilence(
   let lastCallbackAt = scheduler.now();
   let timer: unknown;
   let timerPending = false;
+  let timerGeneration = 0;
 
-  const checkSilence = () => {
+  const checkSilence = (generation: number) => {
+    if (generation !== timerGeneration) return;
     timerPending = false;
     if (stopped) return;
     const elapsed = scheduler.now() - lastCallbackAt;
@@ -118,8 +120,9 @@ export function watchVideoFrameCallbackSilence(
   };
   const schedule = (delayMs = VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) => {
     if (timerPending) scheduler.clearTimeout(timer);
+    const generation = ++timerGeneration;
     timerPending = true;
-    timer = scheduler.setTimeout(checkSilence, delayMs);
+    timer = scheduler.setTimeout(() => checkSilence(generation), delayMs);
   };
 
   schedule();
@@ -134,6 +137,7 @@ export function watchVideoFrameCallbackSilence(
     stop() {
       if (stopped) return;
       stopped = true;
+      timerGeneration++;
       if (timerPending) scheduler.clearTimeout(timer);
       timerPending = false;
       timer = undefined;

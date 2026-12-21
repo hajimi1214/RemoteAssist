@@ -44,6 +44,32 @@ test("a valid but silent frame callback reaches the bounded playback fallback an
   assert.equal(fallbacks.length, 2);
 });
 
+test("a stale silence timer cannot trigger fallback after a newer callback reschedules it", () => {
+  let now = 0;
+  let nextHandle = 0;
+  const timers = new Map<number, () => void>();
+  const scheduler = {
+    now: () => now,
+    setTimeout(callback: () => void) {
+      const handle = ++nextHandle;
+      timers.set(handle, callback);
+      return handle;
+    },
+    clearTimeout() {},
+  };
+  const fallbacks: number[] = [];
+  const watch = watchVideoFrameCallbackSilence(() => fallbacks.push(now), scheduler);
+  const staleTimer = timers.get(1)!;
+  now = 100;
+  watch.noteCallback();
+  staleTimer();
+  assert.deepEqual(fallbacks, []);
+  now = VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS + 100;
+  timers.get(2)!();
+  assert.deepEqual(fallbacks, [now]);
+  watch.stop();
+});
+
 test("playback fallback samples timeupdate only while usable video is playing and stops cleanly", () => {
   let listener: EventListener | undefined;
   let quality = { totalVideoFrames: 10, droppedVideoFrames: 2 };
