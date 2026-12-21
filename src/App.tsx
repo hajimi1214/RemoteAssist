@@ -1236,9 +1236,12 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const video = videoElement as PresentedFrameVideo;
     const timing = firstFrameTimingRef.current;
     if (!Number.isFinite(timing.startedAt) || timing.elapsedMs != null) return;
-    const watcher = { video, stream, sessionId, handle: undefined as number | undefined };
+    const watcher = { video, stream, sessionId, handle: undefined as number | undefined, stop: undefined as (() => void) | undefined };
     firstFrameCallbackRef.current = watcher;
+    let callbackSilenceWatch: ReturnType<typeof watchVideoFrameCallbackSilence> | undefined;
     const watchPlaybackFallback = () => {
+      callbackSilenceWatch?.stop();
+      callbackSilenceWatch = undefined;
       const fallbackWatcher = { video, stream, sessionId, stop: undefined as (() => void) | undefined };
       firstFrameCallbackRef.current = fallbackWatcher;
       fallbackWatcher.stop = watchVideoPlaybackProgress(video, displayedFrames => {
@@ -1267,6 +1270,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         clearFirstFrameCallback();
         return;
       }
+      callbackSilenceWatch?.noteCallback();
       const next = markFirstFramePresented(firstFrameTimingRef.current, {
         sessionId, now, presentedFrames: metadata.presentedFrames, width: video.videoWidth, height: video.videoHeight,
       });
@@ -1278,7 +1282,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       }
       const nextHandle=requestVideoPresentationCallback(video,onPresentedFrame);
       if(nextHandle===undefined){
-        if(firstFrameCallbackRef.current===watcher)firstFrameCallbackRef.current=null;
+        if(firstFrameCallbackRef.current===watcher)watchPlaybackFallback();
         return;
       }
       watcher.handle=nextHandle;
@@ -1288,7 +1292,18 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       firstFrameCallbackRef.current=null;
       watchPlaybackFallback();
     }
-    else watcher.handle=initialHandle;
+    else {
+      watcher.handle=initialHandle;
+      callbackSilenceWatch=watchVideoFrameCallbackSilence(watchPlaybackFallback,{
+        now:()=>performance.now(),
+        setTimeout:(callback,delayMs)=>window.setTimeout(callback,delayMs),
+        clearTimeout:handle=>window.clearTimeout(handle as number),
+      });
+      watcher.stop=()=>{
+        callbackSilenceWatch?.stop();
+        callbackSilenceWatch=undefined;
+      };
+    }
   }
 
   async function connect() {
