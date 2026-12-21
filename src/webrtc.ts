@@ -1432,7 +1432,7 @@ export class ControllerPeer extends SessionPeer {
     const now=performance.now();
     const heartbeat=this.heartbeat;
     const channel=this.inputChannel;
-    if(!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||
+    if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||
       (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return;
     if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true}))
       this.lastKeyFrameRequestAt=now;
@@ -1479,7 +1479,7 @@ export class ControllerPeer extends SessionPeer {
         if(this.desiredQuality==="auto"&&this.qualitySupported){
           const automaticMode=this.receiveQualityPolicy.observe({
             ...telemetry,
-            presentationFps:streamArrivedWithoutDecode?0:undefined,
+            presentationFps:this.presentationVisible&&streamArrivedWithoutDecode?0:undefined,
           });
           if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
             this.appliedAutomaticReceiveQuality=automaticMode;

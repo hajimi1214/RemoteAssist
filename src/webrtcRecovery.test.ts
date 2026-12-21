@@ -1856,6 +1856,16 @@ test("controller requests a keyframe when packets arrive without decode progress
       fireTimeouts(2_000);await settle();
       assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),true,
         "sustained decode stall also asks auto quality to reduce sender load");
+      controller.setPresentationVisible(false);
+      input.sent.length=0;
+      nowMs=10_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
+      fireTimeouts(2_000);await settle();
+      nowMs=12_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
+      fireTimeouts(2_000);await settle();
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,
+        "a hidden receiver does not request keyframes for its intentionally reduced frame rate");
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,
+        "hidden-view packet sampling does not trigger another automatic downgrade");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
