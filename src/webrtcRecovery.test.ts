@@ -1822,6 +1822,41 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
   });
 });
 
+test("controller requests a keyframe when packets arrive without decode progress and freeze counters are absent",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const videoStats={id:"inbound-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:1,packetsReceived:0,packetsLost:0,jitter:0};
+    pc.stats.set("inbound-video",videoStats);
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-decode-stall"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver:fakeVideoReceiver(pc.stats),streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      nowMs=2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived=1_000;videoStats.packetsReceived=5;
+      fireTimeouts(2_000);await settle();
+      nowMs=4_000;videoStats.timestamp=nowMs;
+      fireTimeouts(2_000);await settle();
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,
+        "an idle desktop with no incoming bytes does not cause a keyframe request");
+      nowMs=6_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
+      fireTimeouts(2_000);await settle();
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),true,
+        "incoming video traffic without decoded-frame progress requests a synchronization frame");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller slows pointer pacing after remote input limiting and restores when stable",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

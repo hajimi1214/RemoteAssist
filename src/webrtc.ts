@@ -1428,7 +1428,7 @@ export class ControllerPeer extends SessionPeer {
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
-  private requestKeyFrameAfterFreeze(){
+  private requestKeyFrameForReceiveStall(){
     const now=performance.now();
     const heartbeat=this.heartbeat;
     const channel=this.inputChannel;
@@ -1461,9 +1461,10 @@ export class ControllerPeer extends SessionPeer {
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
         if(receiverScopedStats&&track&&track===this.remoteVideoTrack){
-          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0){
+          const streamArrivedWithoutDecode=telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;
+          if((telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)||streamArrivedWithoutDecode){
             this.setRemoteVideoAvailability(track,false);
-            this.requestKeyFrameAfterFreeze();
+            this.requestKeyFrameForReceiveStall();
           }
           else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(track,true,true);
         }
