@@ -41,14 +41,19 @@ export class CaptureDrawBudgetPolicy {
   private budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
   private candidate?: Candidate;
   private lastObservedAtMs?: number;
+  private lastValidEvidenceAtMs?: number;
 
-  get target(): number { return this.budget; }
+  get target(): number {
+    this.expireStalePressure(performance.now());
+    return this.budget;
+  }
 
   observe(sample?: GpuImageTimingSummary, observedAtMs = performance.now()): number {
     if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
       return this.budget;
     }
+    this.expireStalePressure(observedAtMs);
 
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
@@ -62,6 +67,7 @@ export class CaptureDrawBudgetPolicy {
       this.candidate = undefined;
       return this.budget;
     }
+    this.lastValidEvidenceAtMs = observedAtMs;
 
     const state = this.budget === DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET
       ? sample.p95Ms >= pressureThresholdMs ? "pressure" : undefined
@@ -89,5 +95,15 @@ export class CaptureDrawBudgetPolicy {
     this.budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
+    this.lastValidEvidenceAtMs = undefined;
+  }
+
+  private expireStalePressure(observedAtMs: number): void {
+    if (this.budget !== PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET || this.lastValidEvidenceAtMs === undefined ||
+      !Number.isFinite(observedAtMs) || observedAtMs < this.lastValidEvidenceAtMs ||
+      observedAtMs - this.lastValidEvidenceAtMs <= maximumSampleGapMs) return;
+    this.budget = DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET;
+    this.candidate = undefined;
+    this.lastValidEvidenceAtMs = undefined;
   }
 }

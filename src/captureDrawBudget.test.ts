@@ -73,3 +73,14 @@ test("missing, invalid and stale timing do not trigger or accelerate a budget ch
   assert.equal(policy.observe(sample(9, 12), 6_500), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
   assert.equal(policy.observe({ samples: 19, p50Ms: 1, p95Ms: 20 }, 7_000), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
 });
+
+test("idle draw timing expires a stale pressured budget after five seconds",()=>{
+  const policy=new CaptureDrawBudgetPolicy();
+  policy.observe(sample(9,12),0);
+  policy.observe(sample(8,10),500);
+  assert.equal(policy.target,PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  assert.equal(policy.observe(undefined,5_500),PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET,
+    "the pressure budget remains within the five-second evidence freshness window");
+  assert.equal(policy.observe(undefined,5_501),DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET,
+    "lack of fresh draw evidence cannot leave the GPU budget permanently reduced");
+});
