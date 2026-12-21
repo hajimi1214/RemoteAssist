@@ -1094,6 +1094,7 @@ export class ControllerPeer extends SessionPeer {
   private endRemoteVideoTrack(track:MediaStreamTrack){
     if(this.closed||this.remoteVideoTrack!==track)return;
     this.clearPendingKeyFrameRequest();
+    this.sendPresentationStallHint();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
     this.pointer.discard();

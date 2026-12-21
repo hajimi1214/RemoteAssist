@@ -1492,6 +1492,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       assert.deepEqual(input.sent.map(message=>message.type),["ping","release_all","key_down"],"obsolete track endings do not release current input");
       (latest.track as unknown as {readyState:MediaStreamTrackState}).readyState="ended";
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an ended track blocks input before the ended event is delivered");
+      assert.equal(input.sent.at(-2)?.type,"ping");
       assert.equal(input.sent.at(-1)?.type,"release_all");
       latest.end();
       assert.equal(streams.length,4,"ending the current track publishes a cleared stream");
