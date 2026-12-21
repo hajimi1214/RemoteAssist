@@ -264,6 +264,22 @@ test("a callback from a replaced video source cannot mark the old frame as ready
   stop();
 });
 
+test("loadeddata fallback waits for usable data after a source replacement", () => {
+  const mock = mockVideo();
+  let frames = 0;
+  mock.video.readyState = 1;
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  mock.swapSource();
+  mock.fireLoadedData();
+  assert.equal(frames, 0);
+  mock.video.readyState = 2;
+  mock.fireLoadedData();
+  assert.equal(frames, 1);
+  stop();
+});
+
 test("loadeddata fallback requires current data and nonzero dimensions", () => {
   const mock = mockVideo();
   let frames = 0;

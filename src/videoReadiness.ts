@@ -46,7 +46,12 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
     video.removeEventListener("loadeddata", onLoadedData);
   };
   const onLoadedData = () => {
-    if (!stopped && video.readyState >= 2 && hasDimensions()) {
+    if (stopped) return;
+    if (video.srcObject !== observedSource) {
+      observedSource = video.srcObject;
+      if (video.readyState < 2 || !hasDimensions()) return;
+    }
+    if (video.readyState >= 2 && hasDimensions()) {
       stop();
       onFrame();
     }
