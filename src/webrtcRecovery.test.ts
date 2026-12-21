@@ -884,6 +884,7 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
     const pc = new FakePeerConnection({ iceServers: [] });
     const socket = new FakeSocket();
     const { host, delivered, input } = await startedHost(pc, socket);
+    assert.equal(pc.keyFrameOptionCalls.length,0,"initial transport setup does not force an unnecessary keyframe");
     sendHostPing(input);
     await settle();
     assert.equal(delivered.filter(command => command === "renew_input_lease").length, 1);
@@ -910,6 +911,8 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
     pc.emitState("connected");
     sendHostPing(input);
     await settle();
+    assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true],
+      "transport recovery requests a keyframe after sender parameters were restored during negotiation");
     assert.equal(delivered.filter(command => command === "renew_input_lease").length, 2);
     host.close();
   });
