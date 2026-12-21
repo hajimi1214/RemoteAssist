@@ -99,7 +99,7 @@ export class VideoStatsSampler {
     const result: VideoTelemetry = { direction, ...route };
     const previous = this.previous[direction];
     const next = this.next[direction];
-    let latestTimestamp: number | undefined;
+    let latestRtpTimestamp: number | undefined;
     let rtpTimestampMovedBackwards = false;
     let remoteInboundTimestampMovedBackwards = false;
     stats.forEach(report => {
@@ -114,14 +114,15 @@ export class VideoStatsSampler {
         if (report.type === "remote-inbound-rtp") remoteInboundTimestampMovedBackwards = true;
         else rtpTimestampMovedBackwards = true;
       }
-      if (timestamp !== undefined && (latestTimestamp === undefined || timestamp > latestTimestamp)) latestTimestamp = timestamp;
+      if (report.type !== "remote-inbound-rtp" && timestamp !== undefined &&
+        (latestRtpTimestamp === undefined || timestamp > latestRtpTimestamp)) latestRtpTimestamp = timestamp;
     });
     const previousTimestamp = this.lastSampleTimestamp.get(direction);
-    if (latestTimestamp !== undefined) {
-      const timelineMovedBackwards = previousTimestamp !== undefined && latestTimestamp < previousTimestamp;
-      const statsGapExceeded = previousTimestamp !== undefined && latestTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS;
+    if (latestRtpTimestamp !== undefined) {
+      const timelineMovedBackwards = previousTimestamp !== undefined && latestRtpTimestamp < previousTimestamp;
+      const statsGapExceeded = previousTimestamp !== undefined && latestRtpTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS;
       if (rtpTimestampMovedBackwards || timelineMovedBackwards || statsGapExceeded) this.clearBaseline(direction);
-      this.lastSampleTimestamp.set(direction, latestTimestamp);
+      this.lastSampleTimestamp.set(direction, latestRtpTimestamp);
     }
     if (remoteInboundTimestampMovedBackwards && direction === "send") {
       this.previousRemoteInbound.clear();

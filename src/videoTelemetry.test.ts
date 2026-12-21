@@ -101,6 +101,18 @@ test("stale remote RTCP timestamps do not clear the sender RTP telemetry baselin
   assert.equal(recovered.remotePacketLossPercent,10,"the remote loss window resumes after a fresh RTCP timestamp");
 });
 
+test("remote RTCP clock movement cannot reset the local sender RTP timeline",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(outboundTimestamp:number,remoteTimestamp:number,bytes:number,frames:number)=>new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:outboundTimestamp,bytesSent:bytes,framesEncoded:frames}],
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp:remoteTimestamp,packetsReceived:100,packetsLost:0}],
+  ]) as unknown as RTCStatsReport;
+  sampler.sample(make(1_000,5_000,1_000,10),"send");
+  const sample=sampler.sample(make(2_000,4_000,3_000,30),"send");
+  assert.equal(sample.bitrateKbps,16,"a remote timestamp rollback does not clear local bitrate");
+  assert.equal(sample.fps,20,"a remote timestamp rollback does not clear local FPS");
+});
+
 test("accepts a signed remote RTCP loss baseline when its interval delta is valid",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([
