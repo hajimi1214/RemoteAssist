@@ -59,6 +59,8 @@ function numeric(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+const MAX_STATS_INTERVAL_MS = 10_000;
+
 // Store counters only, never addresses, SDP, video frames, or input contents.
 export class VideoStatsSampler {
   private previous = new Map<string, Counters>();
@@ -67,6 +69,7 @@ export class VideoStatsSampler {
   private nextRemoteInbound = new Map<string, RemoteInboundCounters>();
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
+  private lastSampleTimestamp = new Map<"send" | "receive", number>();
 
   reset(): void {
     this.previous.clear();
@@ -75,6 +78,7 @@ export class VideoStatsSampler {
     this.nextRemoteInbound.clear();
     this.previousEncoderObservation = undefined;
     this.encoderObservationChanges = 0;
+    this.lastSampleTimestamp.clear();
   }
 
   sample(
@@ -84,6 +88,28 @@ export class VideoStatsSampler {
     route: ReturnType<typeof connectionRouteDetails> = connectionRouteDetails(stats),
   ): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...route };
+    let latestTimestamp: number | undefined;
+    stats.forEach(report => {
+      if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") &&
+        !(direction === "send" && report.type === "remote-inbound-rtp")) return;
+      if ((report.kind ?? report.mediaType) !== "video") return;
+      const timestamp = numeric(report.timestamp);
+      if (timestamp !== undefined && (latestTimestamp === undefined || timestamp > latestTimestamp)) latestTimestamp = timestamp;
+    });
+    const previousTimestamp = this.lastSampleTimestamp.get(direction);
+    if (latestTimestamp !== undefined) {
+      if (previousTimestamp !== undefined && latestTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS) {
+        this.previous.clear();
+        this.next.clear();
+        this.previousRemoteInbound.clear();
+        this.nextRemoteInbound.clear();
+        if (direction === "send") {
+          this.previousEncoderObservation = undefined;
+          this.encoderObservationChanges = 0;
+        }
+      }
+      this.lastSampleTimestamp.set(direction, latestTimestamp);
+    }
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
     const next = this.next;

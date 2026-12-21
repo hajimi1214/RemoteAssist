@@ -171,6 +171,23 @@ test("reset discards stale RTP counters and encoder observations after transport
   assert.equal(afterReset.bitrateKbps,undefined);
 });
 
+test("a long stats gap establishes a fresh baseline instead of measuring across the outage",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,bytes:number,frames:number,implementation:string)=>new Map([
+    ["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp,bytesSent:bytes,framesEncoded:frames,codecId:"codec",encoderImplementation:implementation}],
+    ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}],
+  ]) as unknown as RTCStatsReport;
+  sampler.sample(make(1_000,1_000,10,"encoder-a"),"send");
+  const afterGap=sampler.sample(make(12_001,12_000,120,"encoder-b"),"send");
+  assert.equal(afterGap.bitrateKbps,undefined);
+  assert.equal(afterGap.fps,undefined);
+  assert.equal(afterGap.encoderObservationChanged,undefined);
+  assert.equal(afterGap.encoderObservationChanges,0);
+  const recovered=sampler.sample(make(13_501,15_000,130,"encoder-b"),"send");
+  assert.equal(recovered.bitrateKbps,16);
+  assert.equal(recovered.fps,6.7);
+});
+
 test("sanitizes browser implementation strings before diagnostic export",()=>{
   const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,framesEncoded:1,encoderImplementation:"encoder\nAuthorization: secret"}]]) as unknown as RTCStatsReport;
   assert.equal(new VideoStatsSampler().sample(stats,"send").encoderImplementation,"browser-reported implementation (details omitted)");
