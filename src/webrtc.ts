@@ -972,9 +972,15 @@ export class ControllerPeer extends SessionPeer {
     this.receiveBufferPolicy.reset();
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.receiveQualityPolicy.reset();
+    if(!visible){
+      this.telemetryGeneration++;
+      if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
+      this.telemetryTimer=undefined;
+    }
     if(visible&&this.desiredQuality==="auto"&&this.qualitySupported&&this.appliedAutomaticReceiveQuality==="economy"&&
       this.sendQualityMode("auto",true))this.appliedAutomaticReceiveQuality="auto";
     this.sendPresentationProbe(performance.now());
+    if(visible)this.startTelemetry();
   }
 
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
@@ -1454,7 +1460,7 @@ export class ControllerPeer extends SessionPeer {
       this.lastKeyFrameRequestAt=now;
   }
   private startTelemetry(){
-    if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
+    if(this.closed||!this.presentationVisible||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
     const generation=this.telemetryGeneration;
     const pc=this.pc;
     const sample=async()=>{

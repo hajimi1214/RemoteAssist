@@ -2225,6 +2225,36 @@ test("returning to the foreground immediately restores auto quality after a hidd
   });
 });
 
+test("controller pauses receiver stats polling while hidden and resumes it in foreground",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    let receiverReads=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const stats=new Map<string,Record<string,unknown>>([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0}]]);
+    const receiver={getStats:async()=>{receiverReads++;return stats as unknown as RTCStatsReport;}} as unknown as RTCRtpReceiver;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-hidden-stats"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      controller.setPresentationVisible(false);
+      fireTimeouts(2_000);await settle();
+      assert.equal(receiverReads,0,"hiding the video cancels its pending periodic stats sample");
+      controller.setPresentationVisible(true);
+      fireTimeouts(2_000);await settle();
+      assert.equal(receiverReads,1,"foreground return restarts receiver-scoped stats sampling");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller includes only fresh presented FPS in authenticated keepalive feedback",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
