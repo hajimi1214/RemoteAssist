@@ -45,7 +45,7 @@ test("invalid, stale and out-of-order evidence cannot create a pressure state", 
   pressured.observe(sample(9), 90, 0, 1);
   assert.equal(pressured.observe(sample(9), 90, 500, 2), 45);
   assert.equal(pressured.observe(undefined, 90, 1_000, 3), 45);
-  assert.equal(pressured.observe(sample(9), 90, 7_000, 4), 45);
+  assert.equal(pressured.observe(sample(9), 90, 7_000, 4), 90,"expired render evidence clears the stale pressure ceiling");
 });
 
 test("repeated pressure summaries do not count as new measurement windows", () => {
@@ -60,9 +60,17 @@ test("repeated recovery summaries do not advance the recovery hysteresis", () =>
   policy.observe(sample(9), 90, 0, 1);
   policy.observe(sample(9), 90, 500, 2);
   assert.equal(policy.observe(sample(3), 90, 1_000, 3), 45);
-  assert.equal(policy.observe(sample(3), 90, 12_000, 3), 45);
+  assert.equal(policy.observe(sample(3), 90, 1_200, 3), 45,"a repeated summary does not refresh stale-pressure evidence");
   for (let index = 0; index < 4; index++) {
     assert.equal(policy.observe(sample(3), 90, 3_000 + index * 2_000, 4 + index), 45);
   }
   assert.equal(policy.observe(sample(3), 90, 11_000, 8), 90);
+});
+
+test("stale render-pressure evidence releases the capture ceiling after five seconds",()=>{
+  const policy=new CaptureFramePacingPolicy();
+  policy.observe(sample(9),90,0,1);
+  assert.equal(policy.observe(sample(9),90,500,2),45);
+  assert.equal(policy.limit(90,5_500),45,"the pressure ceiling remains active through the five-second evidence freshness window");
+  assert.equal(policy.limit(90,5_501),90,"an idle interval without fresh draw evidence cannot keep capture throttled indefinitely");
 });

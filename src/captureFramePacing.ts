@@ -20,21 +20,23 @@ function validEvidence(sample: GpuImageTimingSummary | undefined): sample is Gpu
 export class CaptureFramePacingPolicy {
   private pressured = false;
   private lastObservedAtMs?: number;
+  private lastValidEvidenceAtMs?: number;
   private lastRevision?: number;
   private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
 
   observe(sample: GpuImageTimingSummary | undefined, requestedFps: number, observedAtMs: number, sampleRevision: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
-      return this.limit(requestedFps);
+      return this.limit(requestedFps, observedAtMs);
     }
+    this.expireStalePressure(observedAtMs);
     if (!Number.isSafeInteger(sampleRevision) || sampleRevision < 0 ||
-      (this.lastRevision !== undefined && sampleRevision <= this.lastRevision)) return this.limit(requestedFps);
+      (this.lastRevision !== undefined && sampleRevision <= this.lastRevision)) return this.limit(requestedFps, observedAtMs);
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0) {
         this.candidate = undefined;
-        return this.limit(requestedFps);
+        return this.limit(requestedFps, observedAtMs);
       }
       if (gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
     }
@@ -42,8 +44,9 @@ export class CaptureFramePacingPolicy {
     this.lastObservedAtMs = observedAtMs;
     if (!validEvidence(sample)) {
       this.candidate = undefined;
-      return this.limit(requestedFps);
+      return this.limit(requestedFps, observedAtMs);
     }
+    this.lastValidEvidenceAtMs = observedAtMs;
 
     const frameBudgetMs = 1_000 / requestedFps;
     const pressureThresholdMs = Math.max(PRESSURE_P95_MS, frameBudgetMs * 0.75);
@@ -53,7 +56,7 @@ export class CaptureFramePacingPolicy {
       : sample.p95Ms >= pressureThresholdMs ? "pressure" : undefined;
     if (!state) {
       this.candidate = undefined;
-      return this.limit(requestedFps);
+      return this.limit(requestedFps, observedAtMs);
     }
     if (this.candidate?.state === state) this.candidate.samples += 1;
     else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
@@ -65,10 +68,11 @@ export class CaptureFramePacingPolicy {
       this.pressured = false;
       this.candidate = undefined;
     }
-    return this.limit(requestedFps);
+    return this.limit(requestedFps, observedAtMs);
   }
 
-  limit(requestedFps: number): number {
+  limit(requestedFps: number, observedAtMs = performance.now()): number {
+    this.expireStalePressure(observedAtMs);
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !this.pressured) return requestedFps;
     return Math.min(requestedFps, Math.max(MIN_PRESSURED_FPS, requestedFps / 2));
   }
@@ -76,7 +80,16 @@ export class CaptureFramePacingPolicy {
   reset(): void {
     this.pressured = false;
     this.lastObservedAtMs = undefined;
+    this.lastValidEvidenceAtMs = undefined;
     this.lastRevision = undefined;
     this.candidate = undefined;
+  }
+
+  private expireStalePressure(observedAtMs: number): void {
+    if (!this.pressured || this.lastValidEvidenceAtMs === undefined || !Number.isFinite(observedAtMs) ||
+      observedAtMs < this.lastValidEvidenceAtMs || observedAtMs - this.lastValidEvidenceAtMs <= MAX_EVIDENCE_GAP_MS) return;
+    this.pressured = false;
+    this.candidate = undefined;
+    this.lastValidEvidenceAtMs = undefined;
   }
 }
