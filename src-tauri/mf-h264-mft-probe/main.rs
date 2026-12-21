@@ -1,7 +1,8 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use windows::core::implement;
 use windows::core::{Interface, Result, GUID, PWSTR};
@@ -29,6 +30,7 @@ const FRAME_RATE: u64 = 60;
 struct MftEventCallback {
     generator: IMFMediaEventGenerator,
     events: mpsc::Sender<Result<IMFMediaEvent>>,
+    accepting: Arc<AtomicBool>,
 }
 
 impl IMFAsyncCallback_Impl for MftEventCallback {
@@ -47,9 +49,23 @@ impl IMFAsyncCallback_Impl for MftEventCallback {
     }
 
     fn Invoke(&self, result: windows::core::Ref<IMFAsyncResult>) -> Result<()> {
-        let event = unsafe { self.generator.EndGetEvent(result.ok()?) };
-        let _ = self.events.send(event);
+        let event = match unsafe { self.generator.EndGetEvent(result.ok()?) } {
+            Ok(event) => event,
+            Err(_error) if !self.accepting.load(Ordering::Acquire) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if self.accepting.load(Ordering::Acquire) {
+            let _ = self.events.send(Ok(event));
+        }
         Ok(())
+    }
+}
+
+struct MftCallbackLifetime(Arc<AtomicBool>);
+
+impl Drop for MftCallbackLifetime {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -67,9 +83,12 @@ fn encode_synthetic_sample(
     }
     let generator: IMFMediaEventGenerator = transform.cast()?;
     let (events, received) = mpsc::channel();
+    let accepting = Arc::new(AtomicBool::new(true));
+    let _callback_lifetime = MftCallbackLifetime(accepting.clone());
     let callback: IMFAsyncCallback = MftEventCallback {
         generator: generator.clone(),
         events,
+        accepting,
     }
     .into();
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
