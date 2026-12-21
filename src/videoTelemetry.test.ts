@@ -85,6 +85,22 @@ test("derives sender-side remote packet loss from matching RTCP counter deltas",
   assert.equal(sampler.sample(make(4000,2,0),"send").remotePacketLossPercent,undefined,"counter reset cannot produce an artificial loss rate");
 });
 
+test("stale remote RTCP timestamps do not clear the sender RTP telemetry baseline",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(outboundTimestamp:number,remoteTimestamp:number,bytes:number,frames:number,received:number,lost:number)=>new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:outboundTimestamp,bytesSent:bytes,framesEncoded:frames}],
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp:remoteTimestamp,packetsReceived:received,packetsLost:lost}],
+  ]) as unknown as RTCStatsReport;
+  sampler.sample(make(1_000,1_000,1_000,10,100,0),"send");
+  const staleRemote=sampler.sample(make(2_000,1_000,3_000,30,100,0),"send");
+  assert.equal(staleRemote.bitrateKbps,16,"local sender bitrate survives an unchanged RTCP timestamp");
+  assert.equal(staleRemote.fps,20,"local sender FPS survives an unchanged RTCP timestamp");
+  assert.equal(staleRemote.remotePacketLossPercent,undefined,"stale RTCP does not create a loss interval");
+  const recovered=sampler.sample(make(3_000,2_000,5_000,50,190,10),"send");
+  assert.equal(recovered.bitrateKbps,16);
+  assert.equal(recovered.remotePacketLossPercent,10,"the remote loss window resumes after a fresh RTCP timestamp");
+});
+
 test("accepts a signed remote RTCP loss baseline when its interval delta is valid",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([

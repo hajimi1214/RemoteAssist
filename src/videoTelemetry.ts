@@ -100,7 +100,8 @@ export class VideoStatsSampler {
     const previous = this.previous[direction];
     const next = this.next[direction];
     let latestTimestamp: number | undefined;
-    let timestampMovedBackwards = false;
+    let rtpTimestampMovedBackwards = false;
+    let remoteInboundTimestampMovedBackwards = false;
     stats.forEach(report => {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") &&
         !(direction === "send" && report.type === "remote-inbound-rtp")) return;
@@ -109,15 +110,22 @@ export class VideoStatsSampler {
       const before = report.type === "remote-inbound-rtp"
         ? this.previousRemoteInbound.get(report.id)
         : previous.get(report.id);
-      if (timestamp !== undefined && before && timestamp <= before.timestamp) timestampMovedBackwards = true;
+      if (timestamp !== undefined && before && timestamp <= before.timestamp) {
+        if (report.type === "remote-inbound-rtp") remoteInboundTimestampMovedBackwards = true;
+        else rtpTimestampMovedBackwards = true;
+      }
       if (timestamp !== undefined && (latestTimestamp === undefined || timestamp > latestTimestamp)) latestTimestamp = timestamp;
     });
     const previousTimestamp = this.lastSampleTimestamp.get(direction);
     if (latestTimestamp !== undefined) {
       const timelineMovedBackwards = previousTimestamp !== undefined && latestTimestamp < previousTimestamp;
       const statsGapExceeded = previousTimestamp !== undefined && latestTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS;
-      if (timestampMovedBackwards || timelineMovedBackwards || statsGapExceeded) this.clearBaseline(direction);
+      if (rtpTimestampMovedBackwards || timelineMovedBackwards || statsGapExceeded) this.clearBaseline(direction);
       this.lastSampleTimestamp.set(direction, latestTimestamp);
+    }
+    if (remoteInboundTimestampMovedBackwards && direction === "send") {
+      this.previousRemoteInbound.clear();
+      this.nextRemoteInbound.clear();
     }
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
