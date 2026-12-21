@@ -56,6 +56,7 @@ export interface VideoTelemetry {
 
 interface Counters { timestamp: number; bytes: number; frames?: number; received?: number; lost?: number; processingTime?: number; bufferDelay?: number; bufferCount?: number; dropped?: number; freezes?: number; sendDelay?: number; sent?: number }
 interface RemoteInboundCounters { timestamp:number; packetsReceived:number; packetsLost:number }
+type VideoDirection = VideoTelemetry["direction"];
 function numeric(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -64,21 +65,28 @@ const MAX_STATS_INTERVAL_MS = 10_000;
 
 // Store counters only, never addresses, SDP, video frames, or input contents.
 export class VideoStatsSampler {
-  private previous = new Map<string, Counters>();
-  private next = new Map<string, Counters>();
+  private previous: Record<VideoDirection, Map<string, Counters>> = { send: new Map(), receive: new Map() };
+  private next: Record<VideoDirection, Map<string, Counters>> = { send: new Map(), receive: new Map() };
   private previousRemoteInbound = new Map<string, RemoteInboundCounters>();
   private nextRemoteInbound = new Map<string, RemoteInboundCounters>();
   private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
-  private lastSampleTimestamp = new Map<"send" | "receive", number>();
+  private lastSampleTimestamp = new Map<VideoDirection, number>();
+
+  private clearBaseline(direction: VideoDirection): void {
+    this.previous[direction].clear();
+    this.next[direction].clear();
+    if (direction === "send") {
+      this.previousRemoteInbound.clear();
+      this.nextRemoteInbound.clear();
+      this.previousEncoderObservation = undefined;
+      this.encoderObservationChanges = 0;
+    }
+  }
 
   reset(): void {
-    this.previous.clear();
-    this.next.clear();
-    this.previousRemoteInbound.clear();
-    this.nextRemoteInbound.clear();
-    this.previousEncoderObservation = undefined;
-    this.encoderObservationChanges = 0;
+    this.clearBaseline("send");
+    this.clearBaseline("receive");
     this.lastSampleTimestamp.clear();
   }
 
@@ -89,31 +97,30 @@ export class VideoStatsSampler {
     route: ReturnType<typeof connectionRouteDetails> = connectionRouteDetails(stats),
   ): VideoTelemetry {
     const result: VideoTelemetry = { direction, ...route };
+    const previous = this.previous[direction];
+    const next = this.next[direction];
     let latestTimestamp: number | undefined;
+    let timestampMovedBackwards = false;
     stats.forEach(report => {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") &&
         !(direction === "send" && report.type === "remote-inbound-rtp")) return;
       if ((report.kind ?? report.mediaType) !== "video") return;
       const timestamp = numeric(report.timestamp);
+      const before = report.type === "remote-inbound-rtp"
+        ? this.previousRemoteInbound.get(report.id)
+        : previous.get(report.id);
+      if (timestamp !== undefined && before && timestamp <= before.timestamp) timestampMovedBackwards = true;
       if (timestamp !== undefined && (latestTimestamp === undefined || timestamp > latestTimestamp)) latestTimestamp = timestamp;
     });
     const previousTimestamp = this.lastSampleTimestamp.get(direction);
     if (latestTimestamp !== undefined) {
-      if (previousTimestamp !== undefined && latestTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS) {
-        this.previous.clear();
-        this.next.clear();
-        this.previousRemoteInbound.clear();
-        this.nextRemoteInbound.clear();
-        if (direction === "send") {
-          this.previousEncoderObservation = undefined;
-          this.encoderObservationChanges = 0;
-        }
-      }
+      const timelineMovedBackwards = previousTimestamp !== undefined && latestTimestamp < previousTimestamp;
+      const statsGapExceeded = previousTimestamp !== undefined && latestTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS;
+      if (timestampMovedBackwards || timelineMovedBackwards || statsGapExceeded) this.clearBaseline(direction);
       this.lastSampleTimestamp.set(direction, latestTimestamp);
     }
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
-    const next = this.next;
     next.clear();
     const nextRemoteInbound = this.nextRemoteInbound;
     nextRemoteInbound.clear();
@@ -166,7 +173,7 @@ export class VideoStatsSampler {
         sendDelay:numeric(report.totalPacketSendDelay),sent:numeric(report.packetsSent)
       };
       next.set(report.id, current);
-      const before = this.previous.get(report.id);
+      const before = previous.get(report.id);
       const elapsed = before ? timestamp - before.timestamp : 0;
       if (before && elapsed > 0 && bytes >= before.bytes) {
         if(direction==="receive") {
@@ -267,9 +274,8 @@ export class VideoStatsSampler {
       if(decoderImplementationObservation!==undefined&&!decoderImplementationConflict)result.decoderImplementation=decoderImplementationObservation;
     }
     if(direction==="receive"&&decoderEfficiencyObservation!==undefined&&!decoderEfficiencyConflict)result.decoderPowerEfficient=decoderEfficiencyObservation;
-    const previous=this.previous;
-    this.previous=next;
-    this.next=previous;
+    this.previous[direction]=next;
+    this.next[direction]=previous;
     if(measuredBitrate)result.bitrateKbps=Math.round(bitrate);
     if(measuredFps)result.fps=Math.round(fps*10)/10;
     if(measuredLoss && received+lost>0)result.packetLossPercent=Math.round(1000*lost/(received+lost))/10;

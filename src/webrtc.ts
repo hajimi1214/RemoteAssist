@@ -22,7 +22,7 @@ import { applyH264VideoCodecPreference } from "./videoCodecPreference.ts";
 import { capVideoQuality, EncoderEfficiencyPolicy } from "./encoderEfficiency.ts";
 import { EncoderFramePacingPolicy } from "./encoderFramePacing.ts";
 import { rampVideoBitrateIncrease } from "./adaptiveBitrateRamp.ts";
-import { RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
+import { REMOTE_PRESENTATION_RATE_MAX_AGE_MS, RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -577,11 +577,12 @@ export class HostPeer extends SessionPeer {
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
+            if(visibilityChanged)this.presentationRecoveryPendingAt=undefined;
             const presentationStallHint=msg.presentationStall===true&&msg.presentationFps===1;
             if(presentationStallHint)this.presentationRecoveryPendingAt=this.lastHeartbeat;
             const recoveryPresentationHint=(msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined||presentationStallHint)&&msg.presentationFps===1;
             const untargetedRecoveryHint=this.presentationRecoveryPendingAt!==undefined&&
-              this.lastHeartbeat-this.presentationRecoveryPendingAt<=5_000;
+              this.lastHeartbeat-this.presentationRecoveryPendingAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS;
             if(visibilityChanged||
               (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint||untargetedRecoveryHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
               void this.applyVideoProfile();

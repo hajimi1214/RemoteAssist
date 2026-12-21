@@ -222,6 +222,23 @@ test("a long stats gap establishes a fresh baseline instead of measuring across 
   assert.equal(recovered.fps,6.7);
 });
 
+test("a backwards timestamp resets the direction baseline before the next interval",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(firstTimestamp:number,secondTimestamp:number,bytes:number,frames:number,freezes:number)=>new Map([
+    ["first",{id:"first",type:"inbound-rtp",kind:"video",timestamp:firstTimestamp,bytesReceived:bytes,framesDecoded:frames,packetsReceived:100,packetsLost:0,freezeCount:freezes}],
+    ["second",{id:"second",type:"inbound-rtp",kind:"video",timestamp:secondTimestamp,bytesReceived:bytes,framesDecoded:frames,packetsReceived:100,packetsLost:0,freezeCount:freezes}],
+  ]) as unknown as RTCStatsReport;
+  sampler.sample(make(1_000,1_000,100_000,30,1),"receive");
+  const backwards=sampler.sample(make(900,1_100,120_000,40,2),"receive");
+  assert.equal(backwards.bitrateKbps,undefined);
+  assert.equal(backwards.fps,undefined);
+  assert.equal(backwards.freezeDelta,undefined);
+  const recovered=sampler.sample(make(1_900,2_100,220_000,50,3),"receive");
+  assert.equal(recovered.bitrateKbps,1_600);
+  assert.equal(recovered.fps,10);
+  assert.equal(recovered.freezeDelta,2);
+});
+
 test("sanitizes browser implementation strings before diagnostic export",()=>{
   const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,framesEncoded:1,encoderImplementation:"encoder\nAuthorization: secret"}]]) as unknown as RTCStatsReport;
   assert.equal(new VideoStatsSampler().sample(stats,"send").encoderImplementation,"browser-reported implementation (details omitted)");

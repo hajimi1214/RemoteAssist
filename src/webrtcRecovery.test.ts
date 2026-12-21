@@ -388,6 +388,24 @@ test("host accepts an authenticated mute stall hint without requesting a keyfram
   });
 });
 
+test("host discards an untargeted recovery window across presentation visibility changes",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps));
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationVisible:true,presentationFps:1,presentationStall:true})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),5);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,presentationVisible:false})} as MessageEvent);
+      await settle();
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:3,presentationVisible:true,presentationFps:60})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),30,"foreground visibility uses its bounded probe instead of an old stall recovery window");
+    }finally{started.host.close();}
+  });
+});
+
 test("browser sender rejection keeps native capture at its 60 fps default",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
