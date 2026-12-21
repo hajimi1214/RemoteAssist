@@ -984,6 +984,11 @@ export class ControllerPeer extends SessionPeer {
     if(visible)this.startTelemetry();
   }
 
+  requestVideoRecoveryKeyFrame():boolean {
+    if(this.closed)return false;
+    return this.requestKeyFrameForReceiveStall();
+  }
+
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
     if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return false;
     if(this.presentedStreamRevision!==streamRevision)return false;
@@ -1451,14 +1456,17 @@ export class ControllerPeer extends SessionPeer {
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
-  private requestKeyFrameForReceiveStall(){
+  private requestKeyFrameForReceiveStall():boolean {
     const now=performance.now();
     const heartbeat=this.heartbeat;
     const channel=this.inputChannel;
     if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||
-      (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return;
-    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true}))
+      (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return false;
+    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true})){
       this.lastKeyFrameRequestAt=now;
+      return true;
+    }
+    return false;
   }
   private startTelemetry(){
     if(this.closed||!this.presentationVisible||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;

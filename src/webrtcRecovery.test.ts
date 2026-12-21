@@ -1770,6 +1770,58 @@ test("receive telemetry starts a fresh counter baseline after video track replac
   });
 });
 
+test("controller explicitly requests an authenticated recovery keyframe when ready",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-manual-keyframe"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true);
+      const requests=input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true);
+      assert.equal(requests.length,1);
+      assert.equal(requests[0]?.sessionToken,"controller-token");
+    }finally{controller.close();}
+  });
+});
+
+test("controller keyframe recovery requests respect the immediate cooldown",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-keyframe-cooldown"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true);
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),false);
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,1);
+    }finally{controller.close();}
+  });
+});
+
+test("controller does not request a recovery keyframe while presentation is hidden",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-hidden-keyframe"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      controller.setPresentationVisible(false);
+      input.sent.length=0;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),false);
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,0);
+    }finally{controller.close();}
+  });
+});
+
 test("controller raises receive buffer after a fresh WebRTC freeze-counter delta",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

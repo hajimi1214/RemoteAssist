@@ -1598,6 +1598,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     },VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS);
     try {
       await restartVideoPlayback(video);
+      if(sessionRef.current?.id===current.id)peerRef.current?.requestVideoRecoveryKeyFrame();
     } catch {
       if(!gate.complete(attempt))return;
       window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
