@@ -969,6 +969,8 @@ export class ControllerPeer extends SessionPeer {
     this.latestPresentationFps=undefined;
     this.latestPresentationFpsAt=0;
     this.lastPresentationFeedbackAt=0;
+    this.receiveBufferPolicy.reset();
+    this.updateReceiveBuffer(this.confirmedGameVideo);
     this.sendPresentationProbe(performance.now());
   }
 
@@ -1485,9 +1487,9 @@ export class ControllerPeer extends SessionPeer {
           telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
           telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
         }
-        this.receiveBufferPolicy.observe(telemetry);
+        if(this.presentationVisible)this.receiveBufferPolicy.observe(telemetry);
         telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
-        if(this.desiredQuality==="auto"&&this.qualitySupported){
+        if(this.presentationVisible&&this.desiredQuality==="auto"&&this.qualitySupported){
           const automaticMode=this.receiveQualityPolicy.observe({
             ...telemetry,
             presentationFps:this.presentationVisible&&streamArrivedWithoutDecode?0:undefined,

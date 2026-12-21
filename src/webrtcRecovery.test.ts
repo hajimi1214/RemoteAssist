@@ -1821,6 +1821,13 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
       fireTimeouts(2_000);await settle();
       assert.equal(receiver.jitterBufferTarget,50,"a second fresh freeze raises the controller to its bounded high-buffer target");
+      controller.setPresentationVisible(false);
+      assert.equal(receiver.jitterBufferTarget,15,"hiding the view clears accumulated jitter-buffer headroom");
+      input.sent.length=0;
+      nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;videoStats.freezeCount+=1;
+      fireTimeouts(2_000);await settle();
+      assert.equal(receiver.jitterBufferTarget,15,"hidden-view freezes do not raise the receive buffer");
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,"hidden-view freezes do not request extra keyframes");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
