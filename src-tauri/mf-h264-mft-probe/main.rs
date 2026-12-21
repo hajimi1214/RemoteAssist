@@ -339,6 +339,11 @@ fn activation_string(activation: &IMFActivate, key: &GUID) -> Option<String> {
     result
 }
 
+fn is_nvidia_candidate(friendly_name: &str, vendor_id: &str) -> bool {
+    friendly_name.to_ascii_lowercase().contains("nvidia")
+        || vendor_id.to_ascii_lowercase().contains("nvidia")
+}
+
 fn stream_flag_names(flags: u32, known_flags: &[(u32, &str)]) -> String {
     let mut names = Vec::new();
     let mut known_mask = 0u32;
@@ -681,7 +686,7 @@ fn main() -> Result<()> {
             }
         }
         let mut adapter_binding = "not_requested";
-        if friendly_name.contains("NVIDIA") {
+        if is_nvidia_candidate(&friendly_name, &vendor_id) {
             let Some((device, _feature_level)) = nvidia_device.as_ref() else {
                 println!(
                     "candidate_index={index} name={friendly_name:?} adapter_binding=unavailable"
@@ -769,7 +774,7 @@ fn main() -> Result<()> {
                 }
                 if encode_synthetic
                     && !synthetic_encode_attempted
-                    && friendly_name.contains("NVIDIA")
+                    && is_nvidia_candidate(&friendly_name, &vendor_id)
                 {
                     synthetic_encode_attempted = true;
                     match synthetic_sample.as_ref() {
