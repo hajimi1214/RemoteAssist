@@ -38,6 +38,7 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
   let stopped = false;
   let callbackHandle: number | undefined;
   let usingLoadedDataFallback = false;
+  let observedSource = video.srcObject;
   const hasDimensions = () => video.videoWidth > 0 && video.videoHeight > 0;
   const stop = () => {
     stopped = true;
@@ -66,6 +67,12 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
   if (frameVideo.requestVideoFrameCallback) {
     const onVideoFrame = () => {
       if (stopped) return;
+      if (video.srcObject !== observedSource) {
+        observedSource = video.srcObject;
+        try { callbackHandle = frameVideo.requestVideoFrameCallback!(onVideoFrame); }
+        catch { useLoadedDataFallback(); }
+        return;
+      }
       if (hasDimensions()) {
         stop();
         onFrame();

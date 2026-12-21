@@ -133,6 +133,7 @@ function mockVideo(hasFrameCallback = false) {
   let nextHandle = 0;
   const callbacks = new Map<number, () => void>();
   const video = {
+    srcObject: {},
     videoWidth: 0,
     videoHeight: 0,
     readyState: 2,
@@ -153,7 +154,8 @@ function mockVideo(hasFrameCallback = false) {
       callbacks.delete(entry[0]);
       entry[1]();
     },
-    pendingFrame: () => callbacks.values().next().value as (() => void) | undefined
+    pendingFrame: () => callbacks.values().next().value as (() => void) | undefined,
+    swapSource: () => { video.srcObject = {}; }
   };
 }
 
@@ -244,6 +246,22 @@ test("a video-frame callback delivered after cleanup is ignored", () => {
   stop();
   staleCallback();
   assert.equal(frames, 0);
+});
+
+test("a callback from a replaced video source cannot mark the old frame as ready", () => {
+  const mock = mockVideo(true);
+  let frames = 0;
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  assert.ok(mock.pendingFrame());
+  mock.swapSource();
+  mock.frame();
+  assert.equal(frames, 0);
+  assert.equal(mock.callbacks.size, 1);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  mock.frame();
+  assert.equal(frames, 1);
+  stop();
 });
 
 test("loadeddata fallback requires current data and nonzero dimensions", () => {
