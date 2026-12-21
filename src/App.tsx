@@ -1717,6 +1717,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     let callbackSilenceWatch: ReturnType<typeof watchVideoFrameCallbackSilence> | undefined;
     const usePlaybackFallback = () => {
       if (stopped || stopPlaybackFallback) return;
+      callbackSilenceWatch?.stop();
+      callbackSilenceWatch = undefined;
       stopPlaybackFallback = watchVideoPlaybackProgress(video, displayedFrames => {
         if (stopped || !isCurrentVideoPresentation(observedStreamRevision, remoteStreamRevisionRef.current, observedStream, video.srcObject)) return;
         if (!peerRef.current?.observePlaybackFrameCount(displayedFrames, observedStreamRevision)) return;
