@@ -115,7 +115,7 @@ test("simulcast frame rates are not added together and encoder target remains di
 test("reports browser codec implementation when the stats implementation exposes it",()=>{
   const outgoing=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1000,bytesSent:10,framesEncoded:1,codecId:"codec",encoderImplementation:"external encoder (NVENC)",powerEfficientEncoder:true}],
     ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}]]) as unknown as RTCStatsReport;
-  const incoming=new Map([["receive",{id:"receive",type:"inbound-rtp",kind:"video",timestamp:1000,bytesReceived:10,framesDecoded:1,codecId:"codec",decoderImplementation:"D3D11VideoDecoder",powerEfficientEncoder:true}],
+  const incoming=new Map([["receive",{id:"receive",type:"inbound-rtp",kind:"video",timestamp:1000,bytesReceived:10,framesDecoded:1,codecId:"codec",decoderImplementation:"D3D11VideoDecoder",powerEfficientEncoder:true,powerEfficientDecoder:true}],
     ["codec",{id:"codec",type:"codec",mimeType:"video/H264"}]]) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();
   const sent=sampler.sample(outgoing,"send"),received=sampler.sample(incoming,"receive");
@@ -124,12 +124,23 @@ test("reports browser codec implementation when the stats implementation exposes
   assert.equal(sent.encoderPowerEfficient,true);
   assert.equal(received.decoderImplementation,"D3D11VideoDecoder");
   assert.equal(received.encoderPowerEfficient,undefined);
+  assert.equal(received.decoderPowerEfficient,true);
 });
 
 test("preserves only explicit browser-reported encoder efficiency booleans",()=>{
   const sample=(value:unknown)=>{
     const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,powerEfficientEncoder:value}]]) as unknown as RTCStatsReport;
     return new VideoStatsSampler().sample(stats,"send").encoderPowerEfficient;
+  };
+  assert.equal(sample(true),true);
+  assert.equal(sample(false),false);
+  assert.equal(sample("yes"),undefined);
+});
+
+test("preserves only explicit browser-reported decoder efficiency booleans",()=>{
+  const sample=(value:unknown)=>{
+    const stats=new Map([["receive",{id:"receive",type:"inbound-rtp",kind:"video",timestamp:1,bytesReceived:1,powerEfficientDecoder:value}]]) as unknown as RTCStatsReport;
+    return new VideoStatsSampler().sample(stats,"receive").decoderPowerEfficient;
   };
   assert.equal(sample(true),true);
   assert.equal(sample(false),false);

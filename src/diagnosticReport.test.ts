@@ -9,7 +9,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   const sample: VideoTelemetry = {
     direction: "receive", route: "TURN Relay", relayProtocol: "udp", localProtocol: "udp", remoteProtocol: "udp",
     localCandidateType: "relay", remoteCandidateType: "srflx",
-    codec: "H264", decoderImplementation: "D3D11VideoDecoder", width: 1920, height: 1080, fps: 59.8,
+    codec: "H264", decoderImplementation: "D3D11VideoDecoder", decoderPowerEfficient: true, width: 1920, height: 1080, fps: 59.8,
     bitrateKbps: 8000, encoderTargetKbps: 6500, encoderTargetRatioPercent: 81.3, remoteTargetFps: 90, remoteTargetBitrateKbps: 320, remoteEncoderTargetKbps: 200, remoteEncoderTargetRatioPercent: 62.5, rttMs: 24, connectToFirstPresentedFrameMs: 742, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
     jitterBufferMs: 10, framesDropped: 1, freezes: 0, qualityMode: "sharp",
     captureTiming: { samples: 100, replyP50Ms: 4, replyP95Ms: 8, replyP99Ms: 9, replyMaxMs: 10,
@@ -39,6 +39,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.ok(report.includes("对端电脑编码器目标 / 活动上限：62.5 %"));
   assert.match(report, /连接发起至首帧呈现：742 ms/);
   assert.match(report, /D3D11VideoDecoder/);
+  assert.match(report, /浏览器报告解码器能效：是（不是硬件解码保证）/);
   assert.match(report, /全帧 2 · 增量 108/);
   assert.ok(report.includes("主机帧响应体（不含 IPC 开销）：20 MiB / 10 MiB/s"));
   assert.ok(report.includes("采集响应数据 / 全帧等价基准：50 %"));
@@ -92,6 +93,7 @@ test("diagnostic export preserves optional encoder efficiency without inferring 
   assert.match(changed,/浏览器编码器观测变化：是/);
   assert.match(changed,/本会话编码器观测变化累计：2 次/);
   assert.doesNotMatch(efficient,/硬件编码/);
+  assert.match(efficient,/不是硬件解码保证/);
 });
 
 test("bound service version results are omitted after identity or service changes", async () => {

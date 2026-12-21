@@ -19,6 +19,7 @@ export interface VideoTelemetry {
   encoderObservationChanged?: boolean;
   encoderObservationChanges?: number;
   decoderImplementation?: string;
+  decoderPowerEfficient?: boolean;
   width?: number;
   height?: number;
   fps?: number;
@@ -203,6 +204,8 @@ export class VideoStatsSampler {
       }
       const powerEfficientEncoder=(report as RTCStats & { powerEfficientEncoder?: unknown }).powerEfficientEncoder;
       if(direction==="send"&&typeof powerEfficientEncoder==="boolean")result.encoderPowerEfficient=powerEfficientEncoder;
+      const powerEfficientDecoder=(report as RTCStats & { powerEfficientDecoder?: unknown }).powerEfficientDecoder;
+      if(direction==="receive"&&typeof powerEfficientDecoder==="boolean")result.decoderPowerEfficient=powerEfficientDecoder;
       const jitter=numeric(report.jitter); if(jitter!=null) result.jitterMs=jitter*1000;
       const freezes=numeric(report.freezeCount); if(freezes!=null) result.freezes=freezes;
       const target=numeric(report.targetBitrate);if(target!=null){encoderTarget+=target;measuredTarget=true;}

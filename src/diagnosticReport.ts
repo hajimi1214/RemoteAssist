@@ -37,6 +37,7 @@ export function createDiagnosticReport(
     `浏览器编码器观测变化：${sample.encoderObservationChanged == null ? "基线未建立" : sample.encoderObservationChanged ? "是" : "否"}`,
     `本会话编码器观测变化累计：${number(sample.encoderObservationChanges, "次", 0)}`,
     `解码实现：${sample.decoderImplementation ?? "不可用"}`,
+    `浏览器报告解码器能效：${sample.decoderPowerEfficient == null ? "不可用" : sample.decoderPowerEfficient ? "是" : "否"}（不是硬件解码保证）`,
     `画质模式：${sample.qualityMode ?? "不可用"}`,
     `编码器限制：${sample.qualityLimitation ?? "不可用"}`,
     `视频尺寸：${sample.width && sample.height ? `${sample.width}×${sample.height}` : "不可用"}`,
