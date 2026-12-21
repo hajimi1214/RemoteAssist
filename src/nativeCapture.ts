@@ -10,7 +10,7 @@ import { captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs } from "./framePacing";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -201,6 +201,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     };
     const firstDeadline = performance.now() + 2500;
     let startupAttempts = 0;
+    let startupFailure = false;
     while (!stopped && !width && performance.now() < firstDeadline) {
       runtimeStats.requests++;
       let raw: ArrayBuffer;
@@ -209,12 +210,19 @@ export async function startNativeStream(token: string, onFailure: () => void, on
           sessionToken: token,
           timeoutMs: startupCaptureAcquireTimeoutMs(fps, startupAttempts),
         });
+      } catch {
+        runtimeStats.failedRequests++;
+        startupFailure = true;
+        startupAttempts++;
+        if (!stopped && performance.now() < firstDeadline) {
+          await new Promise<void>(resolve => setTimeout(resolve, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS));
+        }
+        continue;
       }
-      catch { runtimeStats.failedRequests++; throw new Error("capture_frame_request_failed"); }
       startupAttempts++;
       render(raw);
     }
-    if (stopped || !width) throw new Error("desktop produced no frame");
+    if (stopped || !width) throw new Error(startupFailure ? "capture_frame_request_failed" : "desktop produced no frame");
     stream = canvas.captureStream(0);
     const video = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
     if (!video || typeof video.requestFrame !== "function") throw new Error("canvas frame capture unavailable");
