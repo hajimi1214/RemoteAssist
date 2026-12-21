@@ -2,6 +2,8 @@ export const DEFAULT_CAPTURE_FPS = 60;
 export const MAX_CAPTURE_FPS = 90;
 export const STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS = 500;
 export const STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS = 100;
+export const STEADY_CAPTURE_RETRY_ATTEMPTS = 2;
+export const STEADY_CAPTURE_RETRY_DELAY_MS = STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
 const STARTUP_FAST_ATTEMPTS = 3;
 
 /** Initial acquisition follows sender pacing; steady capture waits for DXGI events between frames. */
