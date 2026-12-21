@@ -19,13 +19,16 @@ test("quality requests stay bounded and rate limited",async()=>{
   await assert.rejects(gate.accept({...value,ts:0}),/timestamp/);
 });
 
-test("presentation visibility is accepted only as a boolean on an authorized keepalive",async()=>{
+test("presentation visibility and keyframe recovery are restricted to authorized keepalives",async()=>{
   const commands:string[]=[];
   const gate=new InputEventGate("session-secret",()=>true,120,async command=>{commands.push(command);});
   const ping={type:"ping",sessionToken:"session-secret",ts:Date.now(),presentationVisible:false};
   await gate.accept(ping);
-  assert.deepEqual(commands,["renew_input_lease"]);
+  await gate.accept({...ping,requestKeyFrame:true});
+  assert.deepEqual(commands,["renew_input_lease","renew_input_lease"]);
   await assert.rejects(gate.accept({...ping,presentationVisible:"hidden" as never}),/invalid_presentation_visibility/);
+  await assert.rejects(gate.accept({...ping,requestKeyFrame:"yes" as never}),/invalid_keyframe_request/);
+  await assert.rejects(gate.accept({...ping,type:"key_down",requestKeyFrame:true}),/invalid_keyframe_request/);
 });
 
 test("input rate limits recover after a backwards wall-clock adjustment",async()=>{

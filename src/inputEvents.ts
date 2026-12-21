@@ -26,6 +26,7 @@ export interface RemoteInputEvent {
   ts: number;
   sequence?: number;
   presentationVisible?: boolean;
+  requestKeyFrame?: boolean;
   payload?: Record<string, unknown>;
 }
 
@@ -231,6 +232,9 @@ function validatePayload(event: RemoteInputEvent): void {
   const payload = event.payload ?? {};
   if (event.type === "ping" && event.presentationVisible !== undefined && typeof event.presentationVisible !== "boolean") {
     throw new Error("invalid_presentation_visibility");
+  }
+  if (event.requestKeyFrame !== undefined && (event.type !== "ping" || typeof event.requestKeyFrame !== "boolean")) {
+    throw new Error("invalid_keyframe_request");
   }
   if (event.type === "quality_mode" && !isQualityMode(payload.mode)) throw new Error("invalid_quality_mode");
   if (event.type === "text_input" && (typeof payload.text !== "string" || !validRemoteText(payload.text))) throw new Error("invalid_text_payload");

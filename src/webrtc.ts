@@ -64,6 +64,7 @@ export interface PeerOptions {
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_INPUT_BUFFER = 64 * 1024;
+const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
 const MAX_POINTER_BUFFER = 2 * 1024;
 const utf8 = new TextEncoder();
 
@@ -457,6 +458,7 @@ export class HostPeer extends SessionPeer {
   private qualityGeneration=0;
   private heartbeatTimer?: number;
   private lastHeartbeat=0;
+  private lastKeyFrameRequestAt?:number;
   private preference: VideoPreference;
   private appliedProfile="";
   private appliedMaxBitrate?:number;
@@ -569,6 +571,7 @@ export class HostPeer extends SessionPeer {
           }
           if(msg.type==="ping"){
             this.lastHeartbeat=performance.now();
+            if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
             if(visibilityChanged||
@@ -639,6 +642,7 @@ export class HostPeer extends SessionPeer {
     this.bitrateCeiling.reset();
     this.appliedProfile="";
     this.forceKeyFrameOnNextProfile=true;
+    this.lastKeyFrameRequestAt=undefined;
     this.appliedMaxBitrate=undefined;this.appliedMaxFramerate=undefined;
     this.remotePresentationRate.reset();
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
@@ -746,6 +750,14 @@ export class HostPeer extends SessionPeer {
   }
   private applyingProfile?:Promise<boolean>;
   private profileDirty=false;
+  private requestVideoKeyFrame(){
+    const now=performance.now();
+    if(!this.transportReady||!this.videoSender||
+      (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return;
+    this.lastKeyFrameRequestAt=now;
+    this.forceKeyFrameOnNextProfile=true;
+    void this.applyVideoProfile();
+  }
   private applyVideoProfile():Promise<boolean>{
     this.profileDirty=true;
     if(this.applyingProfile)return this.applyingProfile;
@@ -931,6 +943,7 @@ export class ControllerPeer extends SessionPeer {
   private latestPresentationFps?:number;
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
+  private lastKeyFrameRequestAt?:number;
   private presentationVisible=true;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
@@ -1357,6 +1370,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
     this.pingTimer=undefined;
     this.heartbeat=undefined;
+    this.lastKeyFrameRequestAt=undefined;
     this.latestCaptureTiming=undefined;
     this.latestRemoteSenderEncoding=undefined;
     this.latestRemoteSenderEncodingAt=0;
@@ -1414,6 +1428,15 @@ export class ControllerPeer extends SessionPeer {
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
+  private requestKeyFrameAfterFreeze(){
+    const now=performance.now();
+    const heartbeat=this.heartbeat;
+    const channel=this.inputChannel;
+    if(!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||
+      (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return;
+    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true}))
+      this.lastKeyFrameRequestAt=now;
+  }
   private startTelemetry(){
     if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
     const generation=this.telemetryGeneration;
@@ -1438,7 +1461,10 @@ export class ControllerPeer extends SessionPeer {
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
         if(receiverScopedStats&&track&&track===this.remoteVideoTrack){
-          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)this.setRemoteVideoAvailability(track,false);
+          if(telemetry.freezeDelta!=null&&telemetry.freezeDelta>0){
+            this.setRemoteVideoAvailability(track,false);
+            this.requestKeyFrameAfterFreeze();
+          }
           else if(telemetry.fps!=null&&telemetry.fps>0)this.setRemoteVideoAvailability(track,true,true);
         }
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){

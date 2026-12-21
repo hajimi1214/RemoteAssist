@@ -417,6 +417,23 @@ test("host requests a keyframe on profile changes and falls back when keyframe o
   });
 });
 
+test("host honors bounded receiver keyframe recovery requests",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const started=await startedHost(pc,new FakeSocket());
+    try{
+      assert.equal(pc.keyFrameOptionCalls.length,0,"the initial sender profile does not force a keyframe");
+      sendHostPing(started.input,true);
+      await settle();
+      assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true],"an authenticated freeze-recovery ping requests a synchronization frame");
+      const requests=pc.keyFrameOptionCalls.length;
+      sendHostPing(started.input,true);
+      await settle();
+      assert.equal(pc.keyFrameOptionCalls.length,requests,"repeated keyframe requests inside the cooldown are ignored");
+    }finally{started.host.close();}
+  });
+});
+
 test("host lowers native capture while the controller view is hidden and probes again when visible",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
@@ -858,8 +875,8 @@ test("host wires fresh native GPU timing into sender frame-rate adaptation",asyn
   });
 });
 
-function sendHostPing(input: FakeChannel) {
-  input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1 }) } as MessageEvent);
+function sendHostPing(input: FakeChannel, requestKeyFrame = false) {
+  input.onmessage?.({ data: JSON.stringify({ type: "ping", sessionToken: "host-session-token", ts: Date.now(), probeId: 1, ...(requestKeyFrame ? { requestKeyFrame: true } : {}) }) } as MessageEvent);
 }
 
 function setInboundVideoJitter(pc: FakePeerConnection, jitterSeconds: number) {
@@ -1782,7 +1799,8 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
       }
       assert.equal(sawFreezeDelta,true,"the fixture produces a fresh freeze-counter delta");
       assert.equal(receiver.jitterBufferTarget,30,"a fresh freeze-counter delta keeps the controller buffer raised");
-      assert.equal(input.sent.at(-1)?.type,"release_all","a fresh receive freeze releases held input");
+      assert.ok(input.sent.some(message=>message.type==="release_all"),"a fresh receive freeze releases held input");
+      assert.ok(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),"a fresh receive freeze asks the host for an immediate synchronization frame");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"input stays blocked while receive freezes persist");
       nowMs=videoStats.timestamp+2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.framesDecoded+=30;videoStats.packetsReceived+=40;
       fireTimeouts(2_000);await settle();
