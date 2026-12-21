@@ -126,6 +126,10 @@ export class VideoStatsSampler {
     let videoReportCount=0;let dropRateReportCount=0;
     let receiveVideoReportCount=0;let freezeDeltaReports=0;let freezeDelta=0;let invalidFreezeDelta=false;
     let remoteInboundReportCount=0;let validRemoteInboundReports=0;let intervalRemoteReceived=0;let intervalRemoteLost=0;let invalidRemoteInbound=false;
+    let encoderEfficiencyObservation: boolean | undefined;
+    let decoderEfficiencyObservation: boolean | undefined;
+    let encoderEfficiencyConflict = false;
+    let decoderEfficiencyConflict = false;
     stats.forEach((report) => {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
@@ -203,9 +207,15 @@ export class VideoStatsSampler {
         else result.decoderImplementation=value;
       }
       const powerEfficientEncoder=(report as RTCStats & { powerEfficientEncoder?: unknown }).powerEfficientEncoder;
-      if(direction==="send"&&typeof powerEfficientEncoder==="boolean")result.encoderPowerEfficient=powerEfficientEncoder;
+      if(direction==="send"&&typeof powerEfficientEncoder==="boolean") {
+        if(encoderEfficiencyObservation===undefined)encoderEfficiencyObservation=powerEfficientEncoder;
+        else if(encoderEfficiencyObservation!==powerEfficientEncoder)encoderEfficiencyConflict=true;
+      }
       const powerEfficientDecoder=(report as RTCStats & { powerEfficientDecoder?: unknown }).powerEfficientDecoder;
-      if(direction==="receive"&&typeof powerEfficientDecoder==="boolean")result.decoderPowerEfficient=powerEfficientDecoder;
+      if(direction==="receive"&&typeof powerEfficientDecoder==="boolean") {
+        if(decoderEfficiencyObservation===undefined)decoderEfficiencyObservation=powerEfficientDecoder;
+        else if(decoderEfficiencyObservation!==powerEfficientDecoder)decoderEfficiencyConflict=true;
+      }
       const jitter=numeric(report.jitter); if(jitter!=null) result.jitterMs=jitter*1000;
       const freezes=numeric(report.freezeCount); if(freezes!=null) result.freezes=freezes;
       const target=numeric(report.targetBitrate);if(target!=null){encoderTarget+=target;measuredTarget=true;}
@@ -216,6 +226,7 @@ export class VideoStatsSampler {
       this.nextRemoteInbound=previousRemoteInbound;
     }
     if(direction==="send"){
+      if(encoderEfficiencyObservation!==undefined&&!encoderEfficiencyConflict)result.encoderPowerEfficient=encoderEfficiencyObservation;
       const previous=this.previousEncoderObservation;
       const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
       const hasObservation=codec!==undefined||implementation!==undefined||powerEfficient!==undefined;
@@ -235,6 +246,7 @@ export class VideoStatsSampler {
         result.encoderObservationChanges=this.encoderObservationChanges;
       }
     }
+    if(direction==="receive"&&decoderEfficiencyObservation!==undefined&&!decoderEfficiencyConflict)result.decoderPowerEfficient=decoderEfficiencyObservation;
     const previous=this.previous;
     this.previous=next;
     this.next=previous;

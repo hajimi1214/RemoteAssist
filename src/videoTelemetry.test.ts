@@ -147,6 +147,17 @@ test("preserves only explicit browser-reported decoder efficiency booleans",()=>
   assert.equal(sample("yes"),undefined);
 });
 
+test("does not choose one efficiency hint when multiple inbound streams disagree",()=>{
+  const make=(first:boolean,second:boolean)=>new Map([
+    ["first",{id:"first",type:"inbound-rtp",kind:"video",timestamp:1,bytesReceived:1,powerEfficientDecoder:first}],
+    ["second",{id:"second",type:"inbound-rtp",kind:"video",timestamp:1,bytesReceived:1,powerEfficientDecoder:second}],
+  ]) as unknown as RTCStatsReport;
+  const sampler=new VideoStatsSampler();
+  assert.equal(sampler.sample(make(true,true),"receive").decoderPowerEfficient,true);
+  assert.equal(sampler.sample(make(true,false),"receive").decoderPowerEfficient,undefined);
+  assert.equal(sampler.sample(make(false,false),"receive").decoderPowerEfficient,false);
+});
+
 test("observes sender codec and encoder-report transitions with one per-sample comparison",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,codec:string,implementation:string,efficiency:boolean)=>new Map([
