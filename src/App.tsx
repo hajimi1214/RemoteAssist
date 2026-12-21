@@ -1065,7 +1065,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [telemetry,setTelemetry]=useState<VideoTelemetry|null>(null);
   const firstFrameTimingRef = useRef<FirstFrameTiming>(beginFirstFrameTiming(0));
   const videoStreamSessionIdRef = useRef<string | null>(null);
-  const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number } | null>(null);
+  const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number; stop?: () => void } | null>(null);
   const [remoteStreamRevision, setRemoteStreamRevision] = useState(0);
   const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
@@ -1228,15 +1228,39 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const current = firstFrameCallbackRef.current;
     firstFrameCallbackRef.current = null;
     if (current?.handle != null) cancelVideoPresentationCallback(current.video,current.handle);
+    current?.stop?.();
   }
 
   function watchFirstPresentedFrame(videoElement: HTMLVideoElement, stream: MediaStream, sessionId: string) {
     clearFirstFrameCallback();
     const video = videoElement as PresentedFrameVideo;
     const timing = firstFrameTimingRef.current;
-    if (typeof video.requestVideoFrameCallback !== "function" || !Number.isFinite(timing.startedAt) || timing.elapsedMs != null) return;
+    if (!Number.isFinite(timing.startedAt) || timing.elapsedMs != null) return;
     const watcher = { video, stream, sessionId, handle: undefined as number | undefined };
     firstFrameCallbackRef.current = watcher;
+    const watchPlaybackFallback = () => {
+      const fallbackWatcher = { video, stream, sessionId, stop: undefined as (() => void) | undefined };
+      firstFrameCallbackRef.current = fallbackWatcher;
+      fallbackWatcher.stop = watchVideoPlaybackProgress(video, displayedFrames => {
+        if (firstFrameCallbackRef.current !== fallbackWatcher) return;
+        if (sessionRef.current?.id !== sessionId || videoStreamSessionIdRef.current !== sessionId || video.srcObject !== stream) {
+          clearFirstFrameCallback();
+          return;
+        }
+        const next = markFirstFramePresented(firstFrameTimingRef.current, {
+          sessionId, now: performance.now(), presentedFrames: displayedFrames, width: video.videoWidth, height: video.videoHeight,
+        });
+        if (next !== firstFrameTimingRef.current) {
+          firstFrameTimingRef.current = next;
+          setTelemetry(previous => previous ? { ...previous, connectToFirstPresentedFrameMs: next.elapsedMs } : previous);
+          clearFirstFrameCallback();
+        }
+      });
+    };
+    if (typeof video.requestVideoFrameCallback !== "function") {
+      watchPlaybackFallback();
+      return;
+    }
     const onPresentedFrame = (now: number, metadata: { presentedFrames: number }) => {
       if (firstFrameCallbackRef.current !== watcher) return;
       if (sessionRef.current?.id !== sessionId || videoStreamSessionIdRef.current !== sessionId || video.srcObject !== stream) {
@@ -1260,7 +1284,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       watcher.handle=nextHandle;
     };
     const initialHandle=requestVideoPresentationCallback(video,onPresentedFrame);
-    if(initialHandle===undefined)firstFrameCallbackRef.current=null;
+    if(initialHandle===undefined) {
+      firstFrameCallbackRef.current=null;
+      watchPlaybackFallback();
+    }
     else watcher.handle=initialHandle;
   }
 
