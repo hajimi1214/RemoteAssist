@@ -61,6 +61,23 @@ test("a button barrier can flush pending coalesced motion through an ordered tra
   queue.close();
 });
 
+test("a failed button-barrier flush retains fresh motion for one bounded retry",()=>{
+  let now=0;
+  let callback:(()=>void)|undefined;
+  let attempts=0;
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{sent.push(value);return true;},20,()=>now,fn=>{callback=fn;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{callback=undefined;});
+  queue.push(1);
+  sent.length=0;
+  now=1;queue.push(2);
+  assert.equal(queue.flushWith(value=>{attempts++;if(attempts>1)sent.push(value);return attempts>1;}),false);
+  assert.deepEqual(sent,[]);
+  now=21;callback?.();
+  assert.deepEqual(sent,[2]);
+  assert.equal(queue.flush(),undefined);
+  queue.close();
+});
+
 test("pointer pacing can deliver a fresh position within a 60Hz frame without exceeding the input gate",()=>{
   assert.ok(POINTER_INTERVAL_MS<1000/60);assert.ok(1000/POINTER_INTERVAL_MS<=100);
   let now=0;const sent:number[]=[];

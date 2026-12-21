@@ -130,9 +130,19 @@ export class LatestPointer<T> {
     if (this.closed) return false;
     const value = this.value;
     if (value === undefined) return true;
+    const queuedAt = this.queuedAt;
     this.value = undefined;
     const now = this.now();
-    if (now - this.queuedAt >= this.maxAgeMs || send(value) === false) return false;
+    const remainingAge = this.maxAgeMs - (now - queuedAt);
+    if (remainingAge <= 0) return false;
+    if (send(value) === false) {
+      if (!this.closed && this.value === undefined) {
+        this.value = value;
+        this.queuedAt = queuedAt;
+        this.scheduleRetry(Math.min(this.intervalMs, remainingAge));
+      }
+      return false;
+    }
     this.lastSent = now;
     return true;
   }
