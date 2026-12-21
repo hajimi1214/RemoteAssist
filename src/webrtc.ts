@@ -971,6 +971,9 @@ export class ControllerPeer extends SessionPeer {
     this.lastPresentationFeedbackAt=0;
     this.receiveBufferPolicy.reset();
     this.updateReceiveBuffer(this.confirmedGameVideo);
+    this.receiveQualityPolicy.reset();
+    if(visible&&this.desiredQuality==="auto"&&this.qualitySupported&&this.appliedAutomaticReceiveQuality==="economy"&&
+      this.sendQualityMode("auto",true))this.appliedAutomaticReceiveQuality="auto";
     this.sendPresentationProbe(performance.now());
   }
 

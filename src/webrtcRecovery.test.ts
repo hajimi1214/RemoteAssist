@@ -2190,6 +2190,41 @@ test("controller sends automatic economy when WebView presentation stays pressur
   });
 });
 
+test("returning to the foreground immediately restores auto quality after a hidden economy session",async()=>{
+  await withBrowserGlobals(async()=>{
+    let nowMs=0;
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const pressured={samples:35,presentedFrames:36,fps:15,intervalP95Ms:80,intervalP99Ms:250,intervalMaxMs:600};
+    try{
+      await controller.handleSignal(offer("session","host-hidden-economy"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      controller.observePresentation(pressured);
+      nowMs=2_000;controller.observePresentation(pressured);
+      assert.equal((input.sent.at(-1)?.payload as {mode?:string}).mode,"economy");
+      controller.setPresentationVisible(false);
+      input.sent.length=0;
+      controller.setPresentationVisible(true);
+      const restored=input.sent.find(message=>message.type==="quality_mode")?.payload as {mode?:string;automatic?:boolean}|undefined;
+      assert.equal(restored?.mode,"auto","foreground return clears the automatic hidden economy tier immediately");
+      assert.equal(restored?.automatic,true,"foreground quality restoration remains an automatic policy action");
+      input.sent.length=0;
+      nowMs=4_000;controller.observePresentation(pressured);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,
+        "the first foreground pressure window cannot reuse a pre-hide streak");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller includes only fresh presented FPS in authenticated keepalive feedback",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
