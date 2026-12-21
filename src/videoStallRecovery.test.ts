@@ -56,9 +56,11 @@ test("video playback retry gate rejects duplicate begin while pending", () => {
 
   assert.ok(attempt);
   assert.equal(gate.pending, true);
+  assert.equal(gate.isCurrentAttempt(attempt), true);
   assert.equal(gate.begin(), undefined);
   assert.equal(gate.complete(attempt), true);
   assert.equal(gate.pending, false);
+  assert.equal(gate.isCurrentAttempt(attempt), false);
   assert.equal(gate.complete(attempt), false);
 });
 
@@ -93,20 +95,30 @@ test("video playback retry gate ignores a promise completion after cancel", asyn
 
   assert.equal(gate.cancel(), true);
   assert.equal(gate.pending, false);
+  assert.equal(gate.isCurrentAttempt(attempt), false);
   resolveAttempt();
   assert.equal(await completion, false);
   assert.equal(gate.cancel(), false);
 });
 
-test("video playback retry gate keeps a later attempt independent", () => {
+test("video playback retry gate keeps a later attempt independent", async () => {
   const gate = new VideoPlaybackRetryGate();
   const firstAttempt = gate.begin();
   assert.ok(firstAttempt);
+  let resolveFirstAttempt!: () => void;
+  const firstOperation = new Promise<void>(resolve => {
+    resolveFirstAttempt = resolve;
+  });
+  const firstCompletionIsCurrent = firstOperation.then(() => gate.isCurrentAttempt(firstAttempt));
   assert.equal(gate.cancel(), true);
 
   const nextAttempt = gate.begin();
   assert.ok(nextAttempt);
   assert.notEqual(nextAttempt, firstAttempt);
+  assert.equal(gate.isCurrentAttempt(firstAttempt), false);
+  assert.equal(gate.isCurrentAttempt(nextAttempt), true);
+  resolveFirstAttempt();
+  assert.equal(await firstCompletionIsCurrent, false);
   assert.equal(gate.complete(firstAttempt), false);
   assert.equal(gate.pending, true);
   assert.equal(gate.complete(nextAttempt), true);

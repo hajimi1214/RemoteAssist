@@ -58,6 +58,10 @@ export class VideoPlaybackRetryGate {
     return this.activeAttempt !== undefined;
   }
 
+  isCurrentAttempt(attempt: number): boolean {
+    return this.activeAttempt === attempt;
+  }
+
   begin(): number | undefined {
     if (this.pending) return undefined;
     const attempt = ++this.generation;
