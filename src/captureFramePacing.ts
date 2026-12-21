@@ -1,5 +1,7 @@
 import type { GpuImageTimingSummary } from "./captureTiming.ts";
 
+export type CaptureFramePacingEvidence = GpuImageTimingSummary & { replyP95Ms?: number };
+
 const MIN_EVIDENCE_SAMPLES = 20;
 const MAX_EVIDENCE_GAP_MS = 5_000;
 const PRESSURE_SAMPLES_REQUIRED = 2;
@@ -7,14 +9,17 @@ const RECOVERY_SAMPLES_REQUIRED = 6;
 const RECOVERY_DURATION_MS = 10_000;
 const PRESSURE_P95_MS = 8;
 const RECOVERY_P95_MS = 4;
+const REPLY_PRESSURE_P95_MS = 25;
+const REPLY_RECOVERY_P95_MS = 12;
 const MIN_PRESSURED_FPS = 15;
 
 type CandidateState = "pressure" | "recovery";
 
-function validEvidence(sample: GpuImageTimingSummary | undefined): sample is GpuImageTimingSummary {
+function validEvidence(sample: CaptureFramePacingEvidence | undefined): sample is CaptureFramePacingEvidence {
   return !!sample && Number.isSafeInteger(sample.samples) && sample.samples >= MIN_EVIDENCE_SAMPLES &&
     Number.isFinite(sample.p95Ms) && sample.p95Ms >= 0 && sample.p95Ms <= 1_000 &&
-    Number.isFinite(sample.p50Ms) && sample.p50Ms >= 0 && sample.p50Ms <= sample.p95Ms;
+    Number.isFinite(sample.p50Ms) && sample.p50Ms >= 0 && sample.p50Ms <= sample.p95Ms &&
+    (sample.replyP95Ms === undefined || (Number.isFinite(sample.replyP95Ms) && sample.replyP95Ms >= 0 && sample.replyP95Ms <= 1_000));
 }
 
 export class CaptureFramePacingPolicy {
@@ -24,7 +29,7 @@ export class CaptureFramePacingPolicy {
   private lastRevision?: number;
   private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
 
-  observe(sample: GpuImageTimingSummary | undefined, requestedFps: number, observedAtMs: number, sampleRevision: number): number {
+  observe(sample: CaptureFramePacingEvidence | undefined, requestedFps: number, observedAtMs: number, sampleRevision: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
       return this.limit(requestedFps, observedAtMs);
@@ -51,9 +56,11 @@ export class CaptureFramePacingPolicy {
     const frameBudgetMs = 1_000 / requestedFps;
     const pressureThresholdMs = Math.max(PRESSURE_P95_MS, frameBudgetMs * 0.75);
     const recoveryThresholdMs = Math.max(RECOVERY_P95_MS, frameBudgetMs * 0.35);
+    const replyPressure = sample.replyP95Ms !== undefined && sample.replyP95Ms >= REPLY_PRESSURE_P95_MS;
+    const replyHealthy = sample.replyP95Ms === undefined || sample.replyP95Ms <= REPLY_RECOVERY_P95_MS;
     const state: CandidateState | undefined = this.pressured
-      ? sample.p95Ms <= recoveryThresholdMs ? "recovery" : undefined
-      : sample.p95Ms >= pressureThresholdMs ? "pressure" : undefined;
+      ? sample.p95Ms <= recoveryThresholdMs && replyHealthy ? "recovery" : undefined
+      : sample.p95Ms >= pressureThresholdMs || replyPressure ? "pressure" : undefined;
     if (!state) {
       this.candidate = undefined;
       return this.limit(requestedFps, observedAtMs);

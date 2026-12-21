@@ -43,6 +43,11 @@ test("GPU image evidence remains usable without CPU render-submit timing", () =>
   assert.equal(evidence?.p95Ms, 9);
 });
 
+test("capture pressure evidence carries valid native reply latency to frame pacing", () => {
+  const evidence = captureDrawPressureEvidence({ samples: 20, renderSubmitP50Ms: 2, renderSubmitP95Ms: 3, replyP95Ms: 30 });
+  assert.equal(evidence?.replyP95Ms, 30);
+});
+
 test("CPU-only evidence below the minimum sample count is rejected", () => {
   assert.equal(captureDrawPressureEvidence({ samples: 19, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 }), undefined);
 });

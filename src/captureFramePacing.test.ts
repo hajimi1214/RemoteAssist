@@ -10,6 +10,25 @@ test("sustained high render pressure halves a fast requested capture rate", () =
   assert.equal(policy.observe(sample(9), 90, 500, 2), 45);
 });
 
+test("sustained slow native frame replies halve capture rate even when GPU draw is healthy", () => {
+  const policy = new CaptureFramePacingPolicy();
+  const evidence = { ...sample(3), replyP95Ms: 30 };
+  assert.equal(policy.observe(evidence, 90, 0, 1), 90);
+  assert.equal(policy.observe(evidence, 90, 500, 2), 45);
+});
+
+test("native reply pressure must recover before the capture ceiling is released", () => {
+  const policy = new CaptureFramePacingPolicy();
+  policy.observe({ ...sample(9), replyP95Ms: 30 }, 90, 0, 1);
+  policy.observe({ ...sample(9), replyP95Ms: 30 }, 90, 500, 2);
+  assert.equal(policy.observe({ ...sample(3), replyP95Ms: 30 }, 90, 1_000, 3), 45);
+  const healthy = { ...sample(3), replyP95Ms: 8 };
+  for (let index = 0; index < 5; index++) {
+    assert.equal(policy.observe(healthy, 90, 2_000 + index * 2_000, 4 + index), 45);
+  }
+  assert.equal(policy.observe(healthy, 90, 13_500, 9), 90);
+});
+
 test("pressure does not reduce a request whose frame budget is already healthy", () => {
   const policy = new CaptureFramePacingPolicy();
   assert.equal(policy.observe(sample(8), 30, 0, 1), 30);

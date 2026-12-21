@@ -1,5 +1,6 @@
 import { CAPTURE_TIMING_WINDOW } from "./captureTiming.ts";
 import type { CaptureTimingSummary, GpuImageTimingSummary } from "./captureTiming.ts";
+import type { CaptureFramePacingEvidence } from "./captureFramePacing.ts";
 
 export const DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET = 16;
 export const PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET = 8;
@@ -21,18 +22,23 @@ function validatedDrawPressureEvidence(samples: unknown, p50Ms: unknown, p95Ms: 
   return { samples: samples as number, p50Ms, p95Ms };
 }
 
-export function captureDrawPressureEvidence(summary: CaptureTimingSummary | undefined): GpuImageTimingSummary | undefined {
+export function captureDrawPressureEvidence(summary: CaptureTimingSummary | undefined): CaptureFramePacingEvidence | undefined {
   if (!summary) return undefined;
+  const replyP95Ms = Number.isFinite(summary.replyP95Ms) && summary.replyP95Ms! >= 0 && summary.replyP95Ms! <= maximumPressureEvidenceMs
+    ? summary.replyP95Ms
+    : undefined;
+  const withReply = (evidence: GpuImageTimingSummary): CaptureFramePacingEvidence =>
+    replyP95Ms === undefined ? evidence : { ...evidence, replyP95Ms };
   const cpu = validatedDrawPressureEvidence(summary.samples, summary.renderSubmitP50Ms, summary.renderSubmitP95Ms);
   const gpu = summary.gpuImageTiming &&
     validatedDrawPressureEvidence(summary.gpuImageTiming.samples, summary.gpuImageTiming.p50Ms, summary.gpuImageTiming.p95Ms);
-  if (!cpu) return gpu;
-  if (!gpu) return cpu;
-  return {
+  if (!cpu) return gpu ? withReply(gpu) : undefined;
+  if (!gpu) return withReply(cpu);
+  return withReply({
     samples: Math.min(cpu.samples, gpu.samples),
     p50Ms: Math.max(cpu.p50Ms, gpu.p50Ms),
     p95Ms: Math.max(cpu.p95Ms, gpu.p95Ms),
-  };
+  });
 }
 
 type Candidate = { state: "pressure" | "recovery"; startedAtMs: number; samples: number };
