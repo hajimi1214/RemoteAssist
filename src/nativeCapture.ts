@@ -10,7 +10,7 @@ import { captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, startupCaptureAcquireTimeoutMs } from "./framePacing";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -226,11 +226,12 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     resetRuntimeStats();
     gpuTimingActive = true;
     let lastPull = performance.now();
+    let nextPullAt = lastPull;
     const schedulePull = () => {
       timer = setTimeout(() => {
         timer = undefined;
         void poll();
-      }, Math.max(0, lastPull + 1000 / fps - performance.now()));
+      }, Math.max(0, nextPullAt - performance.now()));
     };
     const poll = async () => {
       if (stopped) return;
@@ -254,6 +255,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         if (!requestFailed && shouldResyncCaptureFrame(error) && resyncBudget.consumeAttempt()) {
           runtimeStats.failedRequests++;
           forceFullFrame = true;
+          nextPullAt = nextCapturePollAt(lastPull, performance.now(), fps);
           if (!stopped) schedulePull();
           return;
         }
@@ -262,6 +264,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         if (!stopped) { stop(); onFailure(); }
         return;
       }
+      nextPullAt = nextCapturePollAt(lastPull, performance.now(), fps);
       if (!stopped) schedulePull();
     };
     schedulePull();
@@ -269,7 +272,11 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (stopped || !Number.isFinite(value) || value < 1 || value > MAX_CAPTURE_FPS || value === requestedFps) return;
       requestedFps = value;
       fps = framePacing.limit(requestedFps);
-      if (timer !== undefined) { clearTimeout(timer); schedulePull(); }
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        nextPullAt = lastPull + captureFrameIntervalMs(fps);
+        schedulePull();
+      }
     } };
   } catch (error) { stop(); throw error; }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureAcquireTimeoutMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS } from "./framePacing.ts";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS } from "./framePacing.ts";
 
 test("DXGI acquire timeout follows the requested sender frame interval", () => {
   assert.equal(captureAcquireTimeoutMs(60), 17);
@@ -31,4 +31,11 @@ test("startup capture keeps three fast attempts, then backs off empty IPC polls"
   assert.equal(startupCaptureAcquireTimeoutMs(60, 3), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
   assert.equal(startupCaptureAcquireTimeoutMs(15, 99), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
   assert.equal(startupCaptureAcquireTimeoutMs(60, Number.NaN), 17);
+});
+
+test("capture polling preserves the frame interval after fast replies but waits after slow replies", () => {
+  assert.equal(captureFrameIntervalMs(60), 1000 / 60);
+  assert.equal(nextCapturePollAt(1_000, 1_005, 60), 1_000 + 1000 / 60);
+  assert.equal(nextCapturePollAt(1_000, 1_500, 60), 1_500 + 1000 / 60);
+  assert.equal(nextCapturePollAt(Number.NaN, 2_000, 0), 2_000 + 1000 / DEFAULT_CAPTURE_FPS);
 });

@@ -11,6 +11,19 @@ export function captureAcquireTimeoutMs(fps: number, steadyState = false): numbe
   return Math.ceil(1000 / Math.min(fps, MAX_CAPTURE_FPS));
 }
 
+export function captureFrameIntervalMs(fps: number): number {
+  if (!Number.isFinite(fps) || fps <= 0) return 1000 / DEFAULT_CAPTURE_FPS;
+  return 1000 / Math.min(fps, MAX_CAPTURE_FPS);
+}
+
+export function nextCapturePollAt(lastPullAt: number, completedAt: number, fps: number): number {
+  const last = Number.isFinite(lastPullAt) && lastPullAt >= 0 ? lastPullAt : 0;
+  const completed = Number.isFinite(completedAt) && completedAt >= 0 ? completedAt : last;
+  const interval = captureFrameIntervalMs(fps);
+  const scheduledNext = last + interval;
+  return completed > scheduledNext ? completed + interval : scheduledNext;
+}
+
 export function startupCaptureAcquireTimeoutMs(fps: number, attempts: number): number {
   if (Number.isSafeInteger(attempts) && attempts >= STARTUP_FAST_ATTEMPTS) {
     return STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
