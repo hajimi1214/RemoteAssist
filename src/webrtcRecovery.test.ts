@@ -2264,6 +2264,46 @@ test("controller pauses receiver stats polling while hidden and resumes it in fo
   });
 });
 
+test("an in-flight receiver stats reply is discarded when the view becomes hidden",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>1_000});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const stats=new Map<string,Record<string,unknown>>([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:1_000,bytesReceived:10_000,framesDecoded:30,packetsReceived:40}]]);
+    let finishPending:(value:RTCStatsReport)=>void=()=>undefined;
+    let deferFirstRead=true;
+    let reads=0;
+    const receiver={getStats:async()=>{
+      reads++;
+      if(deferFirstRead){deferFirstRead=false;return await new Promise<RTCStatsReport>(resolve=>{finishPending=resolve;});}
+      return stats as unknown as RTCStatsReport;
+    }} as unknown as RTCRtpReceiver;
+    const samples:VideoTelemetry[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)samples.push(sample);}},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-hidden-stats-race"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      fireTimeouts(2_000);await settle();
+      assert.equal(reads,1,"the first receiver-scoped stats request is in flight");
+      controller.setPresentationVisible(false);
+      finishPending(stats as unknown as RTCStatsReport);
+      await settle();
+      assert.equal(samples.length,0,"the hidden-period response is discarded by the visibility generation");
+      controller.setPresentationVisible(true);
+      fireTimeouts(2_000);await settle();
+      assert.equal(reads,2,"a fresh foreground stats request is scheduled after the stale response is discarded");
+      assert.equal(samples.length,1,"only the new foreground stats result reaches telemetry");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller includes only fresh presented FPS in authenticated keepalive feedback",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
