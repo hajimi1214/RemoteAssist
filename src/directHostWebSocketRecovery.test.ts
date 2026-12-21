@@ -23,7 +23,9 @@ test("resume sends the role token only in the first frame and requires a resumed
   const socket = new FakeSocket();
   const waiting = waitForDirectHostResume(socket as unknown as WebSocket, "session", "host-token", 1000);
   socket.open();
+  socket.onopen?.(new Event("duplicate-open"));
   assert.deepEqual(JSON.parse(socket.sent[0]), { type: "resume", token: "host-token" });
+  assert.equal(socket.sent.length, 1, "duplicate open events do not resend the host token");
   socket.message({ type: "ready", sessionId: "another-session", resumed: true });
   socket.message({ type: "ready", sessionId: "session" });
   socket.message({ type: "ready", sessionId: "session", resumed: true });

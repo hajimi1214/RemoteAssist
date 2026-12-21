@@ -39,6 +39,7 @@ export function waitForDirectHostResume(
   return new Promise((resolve, reject) => {
     let settled = false;
     let opened = (socket as WebSocket).readyState === WebSocket.OPEN;
+    let resumeSent = false;
     const timer = setTimeout(() => finish(
       opened
         ? new Error("direct_host_resume_attempt_timeout")
@@ -59,8 +60,9 @@ export function waitForDirectHostResume(
       else resolve();
     };
     const onOpen = () => {
-      if (settled) return;
+      if (settled || resumeSent) return;
       opened = true;
+      resumeSent = true;
       try {
         socket.send(JSON.stringify({ type: "resume", token: hostToken }));
       } catch {
