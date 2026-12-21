@@ -65,6 +65,7 @@ export interface PeerOptions {
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_INPUT_BUFFER = 64 * 1024;
 const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
+const KEYFRAME_REQUEST_PENDING_TIMEOUT_MS = 5_000;
 const MAX_POINTER_BUFFER = 2 * 1024;
 const utf8 = new TextEncoder();
 
@@ -951,6 +952,7 @@ export class ControllerPeer extends SessionPeer {
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
   private lastKeyFrameRequestAt?:number;
+  private pendingKeyFrameRequest?:{expiresAt:number;timer?:number};
   private presentationVisible=true;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
@@ -974,6 +976,7 @@ export class ControllerPeer extends SessionPeer {
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.receiveQualityPolicy.reset();
     if(!visible){
+      this.clearPendingKeyFrameRequest();
       this.telemetryGeneration++;
       if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
       this.telemetryTimer=undefined;
@@ -998,6 +1001,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.latestPresentedFrameCount!==undefined&&frameCount<=this.latestPresentedFrameCount)return false;
     this.latestPresentedFrameCount=frameCount;
     if(this.transportReady&&this.hasRequiredPresentedFrame()){
+      this.clearPendingKeyFrameRequest();
       this.setRemoteVideoAvailability(track,true,true);
       return this.isRemoteVideoUsable(track);
     }
@@ -1017,12 +1021,16 @@ export class ControllerPeer extends SessionPeer {
       return false;
     }
     if(displayedFrames===previous||!this.transportReady)return false;
-    if(this.hasRequiredVideoProgress())this.setRemoteVideoAvailability(track,true,true);
+    if(this.hasRequiredVideoProgress()){
+      this.clearPendingKeyFrameRequest();
+      this.setRemoteVideoAvailability(track,true,true);
+    }
     return this.isRemoteVideoUsable(track);
   }
 
   setPresentationStreamRevision(streamRevision:number):void {
     if(this.closed||!Number.isSafeInteger(streamRevision)||streamRevision<0||this.presentedStreamRevision===streamRevision)return;
+    this.clearPendingKeyFrameRequest();
     this.presentedStreamRevision=streamRevision;
     this.latestPresentedFrameCount=undefined;
     this.requiredFrameCountAfter=undefined;
@@ -1035,6 +1043,7 @@ export class ControllerPeer extends SessionPeer {
     const track=this.remoteVideoTrack;
     if(!this.transportReady||!track||!this.hasRequiredPresentedFrame())return false;
     if(track.readyState!=="live"||track.muted){this.setRemoteVideoAvailability(track,false);return false;}
+    this.clearPendingKeyFrameRequest();
     this.setRemoteVideoAvailability(track,true,true);
     return this.isRemoteVideoUsable(track);
   }
@@ -1083,6 +1092,7 @@ export class ControllerPeer extends SessionPeer {
   }
   private endRemoteVideoTrack(track:MediaStreamTrack){
     if(this.closed||this.remoteVideoTrack!==track)return;
+    this.clearPendingKeyFrameRequest();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
     this.pointer.discard();
@@ -1133,6 +1143,7 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onTelemetry?.(null);
   }
   private watchRemoteVideoTrack(track:MediaStreamTrack){
+    this.clearPendingKeyFrameRequest();
     this.remoteVideoAwaitingFreshFrame=true;
     if(track.readyState==="ended"){
       this.endRemoteVideoTrack(track);
@@ -1346,7 +1357,14 @@ export class ControllerPeer extends SessionPeer {
   private watchPointerBuffer(channel:RTCDataChannel){
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     const source=channel.label==="pointer"?"pointer":"input";
-    channel.onbufferedamountlow=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();}};
+    channel.onbufferedamountlow=()=>{if(!this.closed){
+      if(source==="input"){
+        const recoveryWasPending=this.pendingKeyFrameRequest!==undefined;
+        this.flushPendingKeyFrameRequest();
+        if(recoveryWasPending&&channel.bufferedAmount>MAX_POINTER_BUFFER&&this.pointerChannel?.readyState!=="open")return;
+      }
+      this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
+    }};
     if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
@@ -1372,6 +1390,7 @@ export class ControllerPeer extends SessionPeer {
     }
   }
   override close(){
+    this.clearPendingKeyFrameRequest();
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteStreamlessTrack=undefined;
@@ -1383,6 +1402,7 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.clearPendingKeyFrameRequest();
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
@@ -1460,13 +1480,48 @@ export class ControllerPeer extends SessionPeer {
     const now=performance.now();
     const heartbeat=this.heartbeat;
     const channel=this.inputChannel;
-    if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||
+    if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||
       (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return false;
+    if(this.pendingKeyFrameRequest){
+      if(now<this.pendingKeyFrameRequest.expiresAt)return false;
+      this.clearPendingKeyFrameRequest();
+    }
+    if(channel.bufferedAmount>MAX_INPUT_BUFFER){
+      const pending:{expiresAt:number;timer?:number}={expiresAt:now+KEYFRAME_REQUEST_PENDING_TIMEOUT_MS};
+      this.pendingKeyFrameRequest=pending;
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      pending.timer=window.setTimeout(()=>{
+        if(this.pendingKeyFrameRequest===pending)this.clearPendingKeyFrameRequest();
+      },KEYFRAME_REQUEST_PENDING_TIMEOUT_MS);
+      if(channel.bufferedAmount<=MAX_INPUT_BUFFER)this.flushPendingKeyFrameRequest();
+      return true;
+    }
+    return this.sendKeyFrameRequest(heartbeat,now);
+  }
+  private sendKeyFrameRequest(heartbeat:HeartbeatTracker,now:number):boolean {
     if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true})){
       this.lastKeyFrameRequestAt=now;
       return true;
     }
     return false;
+  }
+  private flushPendingKeyFrameRequest():void {
+    const pending=this.pendingKeyFrameRequest;
+    if(!pending)return;
+    const now=performance.now();
+    if(now>=pending.expiresAt){this.clearPendingKeyFrameRequest();return;}
+    const heartbeat=this.heartbeat;
+    const channel=this.inputChannel;
+    if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER)return;
+    if(this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS)return;
+    this.clearPendingKeyFrameRequest();
+    this.sendKeyFrameRequest(heartbeat,now);
+  }
+  private clearPendingKeyFrameRequest():void {
+    const pending=this.pendingKeyFrameRequest;
+    this.pendingKeyFrameRequest=undefined;
+    if(pending?.timer!=null)window.clearTimeout(pending.timer);
+    if(pending&&this.inputChannel?.readyState==="open")this.inputChannel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
   }
   private startTelemetry(){
     if(this.closed||!this.presentationVisible||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;

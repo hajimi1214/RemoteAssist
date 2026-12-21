@@ -1788,6 +1788,76 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
   });
 });
 
+test("controller queues a keyframe request above 64 KiB and sends one authenticated ping after input drains",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-keyframe-backpressure"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true,"backpressure queues rather than rejects the explicit recovery request");
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,0,"a queued request is not sent while the input buffer exceeds 64 KiB");
+
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+      input.onbufferedamountlow?.();
+      const requests=input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true);
+      assert.equal(requests.length,1,"draining the input buffer sends one queued request even across repeated low-buffer events");
+      assert.equal(requests[0]?.sessionToken,"controller-token","the queued keyframe ping retains controller authentication");
+    }finally{controller.close();}
+  });
+});
+
+test("a fresh presented frame cancels a queued keyframe recovery request",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-keyframe-fresh-frame"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true,"the explicit recovery request is queued under input backpressure");
+      assert.equal(controller.observePresentedVideoFrame(2,1),true,"a newer frame confirms visible recovery before the request can be sent");
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,0,"a fresh presented frame cancels the queued keyframe request");
+    }finally{controller.close();}
+  });
+});
+
+test("hiding presentation cancels a queued keyframe recovery request",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-keyframe-hidden-view"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true,"the explicit recovery request is queued while presentation is visible");
+      controller.setPresentationVisible(false);
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,0,"hiding presentation cancels the queued keyframe request");
+    }finally{controller.close();}
+  });
+});
+
 test("controller keyframe recovery requests respect the immediate cooldown",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
