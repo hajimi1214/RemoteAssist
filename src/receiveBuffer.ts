@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -135,6 +135,7 @@ export class ReceiveQualityPolicy {
     const presentationIntervalP95Ms = sample?.presentationIntervalP95Ms;
     const presentationIntervalP99Ms = sample?.presentationIntervalP99Ms;
     const presentationIntervalMaxMs = sample?.presentationIntervalMaxMs;
+    const decoderInefficient = sample?.decoderPowerEfficient === false;
     const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
     const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
     const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0;
@@ -148,7 +149,7 @@ export class ReceiveQualityPolicy {
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
       (validPresentationFps && presentationFps < 20) || (validPresentationInterval && presentationIntervalP95Ms >= 100) ||
-      (validPresentationP99 && presentationIntervalP99Ms >= 200) || (validPresentationMax && presentationIntervalMaxMs >= 500);
+      (validPresentationP99 && presentationIntervalP99Ms >= 200) || (validPresentationMax && presentationIntervalMaxMs >= 500) || decoderInefficient;
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
     const presentationHealthy = (presentationFps === undefined || (validPresentationFps && presentationFps >= 25)) &&
       (presentationIntervalP95Ms === undefined || (validPresentationInterval && presentationIntervalP95Ms < 50)) &&
