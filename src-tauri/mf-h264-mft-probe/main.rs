@@ -165,6 +165,105 @@ fn activation_string(activation: &IMFActivate, key: &GUID) -> Option<String> {
     result
 }
 
+fn stream_flag_names(flags: u32, known_flags: &[(u32, &str)]) -> String {
+    let mut names = Vec::new();
+    let mut known_mask = 0u32;
+    for (mask, name) in known_flags {
+        known_mask |= mask;
+        if flags & mask != 0 {
+            names.push((*name).to_owned());
+        }
+    }
+    let unknown = flags & !known_mask;
+    if unknown != 0 {
+        names.push(format!("unknown_0x{unknown:08x}"));
+    }
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join("|")
+    }
+}
+
+fn input_stream_flag_names(flags: u32) -> String {
+    stream_flag_names(
+        flags,
+        &[
+            (MFT_INPUT_STREAM_WHOLE_SAMPLES.0 as u32, "whole_samples"),
+            (
+                MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER.0 as u32,
+                "single_sample_per_buffer",
+            ),
+            (
+                MFT_INPUT_STREAM_FIXED_SAMPLE_SIZE.0 as u32,
+                "fixed_sample_size",
+            ),
+            (MFT_INPUT_STREAM_HOLDS_BUFFERS.0 as u32, "holds_buffers"),
+            (MFT_INPUT_STREAM_DOES_NOT_ADDREF.0 as u32, "does_not_addref"),
+            (MFT_INPUT_STREAM_REMOVABLE.0 as u32, "removable"),
+            (MFT_INPUT_STREAM_OPTIONAL.0 as u32, "optional"),
+            (
+                MFT_INPUT_STREAM_PROCESSES_IN_PLACE.0 as u32,
+                "processes_in_place",
+            ),
+        ],
+    )
+}
+
+fn output_stream_flag_names(flags: u32) -> String {
+    stream_flag_names(
+        flags,
+        &[
+            (MFT_OUTPUT_STREAM_WHOLE_SAMPLES.0 as u32, "whole_samples"),
+            (
+                MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER.0 as u32,
+                "single_sample_per_buffer",
+            ),
+            (
+                MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE.0 as u32,
+                "fixed_sample_size",
+            ),
+            (MFT_OUTPUT_STREAM_DISCARDABLE.0 as u32, "discardable"),
+            (MFT_OUTPUT_STREAM_OPTIONAL.0 as u32, "optional"),
+            (
+                MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32,
+                "provides_samples",
+            ),
+            (
+                MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32,
+                "can_provide_samples",
+            ),
+            (MFT_OUTPUT_STREAM_LAZY_READ.0 as u32, "lazy_read"),
+            (MFT_OUTPUT_STREAM_REMOVABLE.0 as u32, "removable"),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_flag_names;
+
+    #[test]
+    fn stream_flag_names_preserve_unknown_bits() {
+        assert_eq!(stream_flag_names(0, &[]), "none");
+        assert_eq!(
+            stream_flag_names(
+                0x103,
+                &[
+                    (1, "whole_samples"),
+                    (2, "single_sample_per_buffer"),
+                    (0x100, "provides_samples")
+                ]
+            ),
+            "whole_samples|single_sample_per_buffer|provides_samples"
+        );
+        assert_eq!(
+            stream_flag_names(0x801, &[(1, "whole_samples")]),
+            "whole_samples|unknown_0x00000800"
+        );
+    }
+}
+
 fn video_type(subtype: GUID, bitrate: Option<u32>) -> Result<IMFMediaType> {
     let media_type = unsafe { MFCreateMediaType()? };
     unsafe {
@@ -473,11 +572,13 @@ fn main() -> Result<()> {
                 let output_info_result = unsafe { transform.GetOutputStreamInfo(0) };
                 match (input_info_result, output_info_result) {
                     (Ok(()), Ok(output_info)) => println!(
-                        "candidate_index={index} mft_stream_info=input_flags:0x{:08x},input_size:{},input_alignment:{},output_flags:0x{:08x},output_size:{},output_alignment:{}",
+                        "candidate_index={index} mft_stream_info=input_flags:0x{:08x},input_properties:{},input_size:{},input_alignment:{},output_flags:0x{:08x},output_properties:{},output_size:{},output_alignment:{}",
                         input_info.dwFlags,
+                        input_stream_flag_names(input_info.dwFlags),
                         input_info.cbSize,
                         input_info.cbAlignment,
                         output_info.dwFlags,
+                        output_stream_flag_names(output_info.dwFlags),
                         output_info.cbSize,
                         output_info.cbAlignment
                     ),
