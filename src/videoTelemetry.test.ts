@@ -158,6 +158,18 @@ test("does not choose one efficiency hint when multiple inbound streams disagree
   assert.equal(sampler.sample(make(false,false),"receive").decoderPowerEfficient,false);
 });
 
+test("does not choose one codec or implementation when multiple inbound streams disagree",()=>{
+  const stats=new Map([
+    ["first",{id:"first",type:"inbound-rtp",kind:"video",timestamp:1,bytesReceived:1,codecId:"h264",decoderImplementation:"D3D11VideoDecoder"}],
+    ["second",{id:"second",type:"inbound-rtp",kind:"video",timestamp:1,bytesReceived:1,codecId:"vp8",decoderImplementation:"software decoder"}],
+    ["h264",{id:"h264",type:"codec",mimeType:"video/H264"}],
+    ["vp8",{id:"vp8",type:"codec",mimeType:"video/VP8"}],
+  ]) as unknown as RTCStatsReport;
+  const sample=new VideoStatsSampler().sample(stats,"receive");
+  assert.equal(sample.codec,undefined);
+  assert.equal(sample.decoderImplementation,undefined);
+});
+
 test("observes sender codec and encoder-report transitions with one per-sample comparison",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,codec:string,implementation:string,efficiency:boolean)=>new Map([

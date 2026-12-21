@@ -130,6 +130,12 @@ export class VideoStatsSampler {
     let decoderEfficiencyObservation: boolean | undefined;
     let encoderEfficiencyConflict = false;
     let decoderEfficiencyConflict = false;
+    let codecObservation: string | undefined;
+    let encoderImplementationObservation: string | undefined;
+    let decoderImplementationObservation: string | undefined;
+    let codecConflict = false;
+    let encoderImplementationConflict = false;
+    let decoderImplementationConflict = false;
     stats.forEach((report) => {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
@@ -196,15 +202,23 @@ export class VideoStatsSampler {
       const codec=report.codecId?stats.get(report.codecId):undefined;
       if (typeof codec?.mimeType === "string") {
         const name=codec.mimeType.replace(/^video\//i,"");
-        if(/^[A-Za-z0-9._+-]{1,24}$/.test(name))result.codec=name;
+        if(/^[A-Za-z0-9._+-]{1,24}$/.test(name)) {
+          if(codecObservation===undefined)codecObservation=name;
+          else if(codecObservation!==name)codecConflict=true;
+        }
       }
       const implementation=direction==="send"?report.encoderImplementation:report.decoderImplementation;
       if(typeof implementation==="string"&&implementation.length>0){
         const value=/^[A-Za-z0-9][A-Za-z0-9 .()_+/-]{0,79}$/.test(implementation)
           ? implementation
           : "browser-reported implementation (details omitted)";
-        if(direction==="send")result.encoderImplementation=value;
-        else result.decoderImplementation=value;
+        if(direction==="send") {
+          if(encoderImplementationObservation===undefined)encoderImplementationObservation=value;
+          else if(encoderImplementationObservation!==value)encoderImplementationConflict=true;
+        } else {
+          if(decoderImplementationObservation===undefined)decoderImplementationObservation=value;
+          else if(decoderImplementationObservation!==value)decoderImplementationConflict=true;
+        }
       }
       const powerEfficientEncoder=(report as RTCStats & { powerEfficientEncoder?: unknown }).powerEfficientEncoder;
       if(direction==="send"&&typeof powerEfficientEncoder==="boolean") {
@@ -226,6 +240,8 @@ export class VideoStatsSampler {
       this.nextRemoteInbound=previousRemoteInbound;
     }
     if(direction==="send"){
+      if(codecObservation!==undefined&&!codecConflict)result.codec=codecObservation;
+      if(encoderImplementationObservation!==undefined&&!encoderImplementationConflict)result.encoderImplementation=encoderImplementationObservation;
       if(encoderEfficiencyObservation!==undefined&&!encoderEfficiencyConflict)result.encoderPowerEfficient=encoderEfficiencyObservation;
       const previous=this.previousEncoderObservation;
       const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
@@ -245,6 +261,10 @@ export class VideoStatsSampler {
         };
         result.encoderObservationChanges=this.encoderObservationChanges;
       }
+    }
+    if(direction==="receive"){
+      if(codecObservation!==undefined&&!codecConflict)result.codec=codecObservation;
+      if(decoderImplementationObservation!==undefined&&!decoderImplementationConflict)result.decoderImplementation=decoderImplementationObservation;
     }
     if(direction==="receive"&&decoderEfficiencyObservation!==undefined&&!decoderEfficiencyConflict)result.decoderPowerEfficient=decoderEfficiencyObservation;
     const previous=this.previous;
