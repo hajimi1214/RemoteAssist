@@ -49,12 +49,14 @@ export class ReceiveBufferPolicy {
   private level: 0 | 1 | 2 = 0;
   private candidate?: Candidate;
   private lastObservedAtMs?: number;
+  private lastValidEvidenceAtMs?: number;
 
   observe(sample?: ReceiveNetworkSample, observedAtMs = performance.now()): void {
     if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
       return;
     }
+    this.expireStaleLevel(observedAtMs);
 
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
@@ -70,6 +72,12 @@ export class ReceiveBufferPolicy {
     }
 
     const signal = classifySample(sample);
+    const hasValidEvidence = !!sample && (
+      (typeof sample.packetLossPercent === "number" && Number.isFinite(sample.packetLossPercent) && sample.packetLossPercent >= 0 && sample.packetLossPercent <= 100) ||
+      (typeof sample.jitterMs === "number" && Number.isFinite(sample.jitterMs) && sample.jitterMs >= 0) ||
+      (typeof sample.freezeDelta === "number" && Number.isSafeInteger(sample.freezeDelta) && sample.freezeDelta >= 0)
+    );
+    if (hasValidEvidence) this.lastValidEvidenceAtMs = observedAtMs;
     if (signal === "neutral") {
       this.candidate = undefined;
       return;
@@ -107,6 +115,15 @@ export class ReceiveBufferPolicy {
     this.level = 0;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
+    this.lastValidEvidenceAtMs = undefined;
+  }
+
+  private expireStaleLevel(observedAtMs: number): void {
+    if (this.level === 0 || this.lastValidEvidenceAtMs === undefined || observedAtMs < this.lastValidEvidenceAtMs ||
+      observedAtMs - this.lastValidEvidenceAtMs <= MAX_SAMPLE_GAP_MS) return;
+    this.level = 0;
+    this.candidate = undefined;
+    this.lastValidEvidenceAtMs = undefined;
   }
 }
 

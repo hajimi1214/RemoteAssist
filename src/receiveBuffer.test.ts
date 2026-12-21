@@ -225,7 +225,17 @@ test("policy recovers only after six clearly healthy samples over ten seconds", 
   assert.equal(policy.target(true), 10);
 });
 
-test("missing invalid and transitional samples cannot recover degraded policy", () => {
+test("stale receive evidence releases an elevated buffer target",()=>{
+  const policy=new ReceiveBufferPolicy();
+  policy.observe({packetLossPercent:3},0);
+  policy.observe({packetLossPercent:3},2_000);
+  policy.observe({packetLossPercent:3},4_000);
+  assert.equal(policy.target(false),30);
+  policy.observe(undefined,9_001);
+  assert.equal(policy.target(false),15,"missing stats cannot keep a high-latency buffer indefinitely");
+});
+
+test("missing invalid and transitional samples cannot manufacture recovery after stale pressure expires", () => {
   const policy = new ReceiveBufferPolicy();
   policy.observe({jitterMs: 20}, 0);
   policy.observe({jitterMs: 20}, 2_000);
@@ -234,12 +244,12 @@ test("missing invalid and transitional samples cannot recover degraded policy", 
   policy.observe({packetLossPercent: Number.NaN, jitterMs: Number.POSITIVE_INFINITY}, 6_000);
   policy.observe(undefined, 8_000);
   policy.observe({packetLossPercent: 2, jitterMs: 15}, 10_000);
-  assert.equal(policy.target(false), 30);
+  assert.equal(policy.target(false), 15, "stale pressure evidence expires instead of keeping the old high-latency target");
 
   for (let index = 0; index < 5; index += 1) {
     policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 12_000 + index * 2_000);
   }
-  assert.equal(policy.target(false), 30);
+  assert.equal(policy.target(false), 15, "healthy samples cannot recover a level that already expired as stale");
   policy.observe({packetLossPercent: 0.5, jitterMs: 5}, 22_000);
 
   assert.equal(policy.target(false), 15);
