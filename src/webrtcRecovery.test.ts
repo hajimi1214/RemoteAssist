@@ -43,6 +43,7 @@ class FakePeerConnection {
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly appliedVideoBitrates: number[] = [];
   readonly appliedVideoFramerates: number[] = [];
+  readonly keyFrameOptionCalls: boolean[][] = [];
   readonly configuration: RTCConfiguration;
   answerCount = 0;
   closed = false;
@@ -51,11 +52,17 @@ class FakePeerConnection {
   deferredRestartOffer?: { promise: Promise<Description>; resolve: (value: Description) => void };
   deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
   rejectVideoParameters = false;
+  rejectKeyFrameOptions = false;
   private deliveredChannels = false;
   private restartOffers = 0;
   private readonly sender = {
     getParameters: () => ({ encodings: [{}] }),
-    setParameters: async (parameters: RTCRtpSendParameters) => {
+    setParameters: async (parameters: RTCRtpSendParameters, options?: { encodingOptions?: Array<{ keyFrame?: boolean }> }) => {
+      if(options?.encodingOptions){
+        const requested=options.encodingOptions.map(option=>option.keyFrame===true);
+        this.keyFrameOptionCalls.push(requested);
+        if(this.rejectKeyFrameOptions)throw new Error("synthetic keyframe option rejection");
+      }
       if (this.rejectVideoParameters) throw new Error("synthetic sender parameter rejection");
       const bitrate = parameters.encodings?.[0]?.maxBitrate;
       const framerate = parameters.encodings?.[0]?.maxFramerate;
@@ -380,6 +387,33 @@ test("host still caps native capture frame rate when the browser rejects sender 
     assert.ok(captureFrameRates.includes(60), "the capture source receives the selected profile's frame-rate ceiling");
     assert.equal(pc.appliedVideoFramerates.length, 0, "the browser sender profile remains unapplied");
     host.close();
+  });
+});
+
+test("host requests a keyframe on profile changes and falls back when keyframe options are unsupported",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    try{
+      await settle();
+      assert.equal(pc.keyFrameOptionCalls.length,0,"the initial offer does not request a premature keyframe");
+      host.setPreference("text");
+      await settle();
+      assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true],"connected profile changes request a synchronization frame");
+    }finally{host.close();}
+  });
+
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    pc.rejectKeyFrameOptions=true;
+    const {host}=await startedHost(pc,new FakeSocket());
+    try{
+      await settle();
+      host.setPreference("text");
+      await settle();
+      assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true]);
+      assert.equal(pc.appliedVideoFramerates.at(-1),15,"unsupported keyframe options fall back to the ordinary sender profile");
+    }finally{host.close();}
   });
 });
 

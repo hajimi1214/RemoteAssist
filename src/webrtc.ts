@@ -12,6 +12,7 @@ import { compatibleQualityMode, isQualityMode, sessionEncoding } from "./quality
 import type { QualityMode } from "./qualityMode.ts";
 
 type PriorityDataChannelInit = RTCDataChannelInit & { priority?: "very-low" | "low" | "medium" | "high" };
+type KeyFrameSetParameterOptions = { encodingOptions: Array<{ keyFrame: boolean }> };
 import { clampGameDelta, validGameDelta } from "./gameInput.ts";
 import { ReceiveBufferPolicy, ReceiveQualityPolicy } from "./receiveBuffer.ts";
 import { parseCaptureTiming } from "./captureTiming.ts";
@@ -777,7 +778,23 @@ export class HostPeer extends SessionPeer {
         this.appliedMaxFramerate===encoding.maxFramerate&&encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
       Object.assign(parameters.encodings[0],encoding);
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
-      await this.videoSender.setParameters(parameters);
+      const requestKeyFrame=key!==this.appliedProfile&&this.transportReady;
+      if(requestKeyFrame){
+        const sender=this.videoSender as unknown as {
+          getParameters:()=>RTCRtpSendParameters;
+          setParameters:(parameters:RTCRtpSendParameters,options:KeyFrameSetParameterOptions)=>Promise<void>;
+        };
+        const encodingOptions=parameters.encodings.map(()=>({keyFrame:true}));
+        try{
+          await sender.setParameters(parameters,{encodingOptions});
+        }catch(keyFrameOptionError){
+          const fallbackParameters=this.videoSender.getParameters();
+          if(!fallbackParameters.encodings?.length)throw keyFrameOptionError;
+          Object.assign(fallbackParameters.encodings[0],encoding);
+          fallbackParameters.degradationPreference=parameters.degradationPreference;
+          await this.videoSender.setParameters(fallbackParameters);
+        }
+      }else await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
       this.callbacks.onCaptureFrameRate?.(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.appliedMaxFramerate=encoding.maxFramerate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
