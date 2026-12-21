@@ -61,3 +61,28 @@ test("invalid browser target ratios never manufacture an encoder cap", () => {
   }
   assert.equal(policy.qualityCap, undefined);
 });
+
+test("stale encoder evidence releases a quality cap after five seconds", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  policy.observe({ powerEfficient: false }, 0);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_500), "Balanced");
+  assert.equal(policy.observe(undefined, 6_500), "Balanced");
+  assert.equal(policy.observe(undefined, 6_501), undefined);
+});
+
+test("sampling gaps restart pending pressure and recovery windows", () => {
+  const pressure = new EncoderEfficiencyPolicy();
+  assert.equal(pressure.observe({ powerEfficient: false }, 0), undefined);
+  assert.equal(pressure.observe({ powerEfficient: false }, 5_001), undefined);
+  assert.equal(pressure.observe({ powerEfficient: false }, 6_501), "Balanced");
+
+  const recovery = new EncoderEfficiencyPolicy();
+  recovery.observe({ powerEfficient: false }, 0);
+  recovery.observe({ powerEfficient: false }, 1_500);
+  assert.equal(recovery.observe({ powerEfficient: true }, 2_000), "Balanced");
+  assert.equal(recovery.observe(undefined, 3_000), "Balanced");
+  for (const time of [4_000, 6_000, 8_000, 10_000, 12_000, 13_999]) {
+    assert.equal(recovery.observe({ powerEfficient: true }, time), "Balanced");
+  }
+  assert.equal(recovery.observe({ powerEfficient: true }, 14_000), undefined);
+});
