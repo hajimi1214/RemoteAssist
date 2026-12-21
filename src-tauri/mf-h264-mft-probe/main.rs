@@ -110,7 +110,10 @@ fn encode_synthetic_sample(
                     unsafe { MFCreateMemoryBuffer(output_info.cbSize)? }
                 } else {
                     unsafe {
-                        MFCreateAlignedMemoryBuffer(output_info.cbSize, output_info.cbAlignment)?
+                        MFCreateAlignedMemoryBuffer(
+                            output_info.cbSize,
+                            output_info.cbAlignment - 1,
+                        )?
                     }
                 };
                 let output_sample = unsafe { MFCreateSample()? };
@@ -125,6 +128,12 @@ fn encode_synthetic_sample(
             let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
             drop(output_events);
             process_result?;
+            if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0 {
+                continue;
+            }
+            if output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 {
+                continue;
+            }
             let output_bytes = if let Some(output_sample) = output_sample {
                 unsafe {
                     output_sample
