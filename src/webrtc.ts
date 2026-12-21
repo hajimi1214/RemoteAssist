@@ -1460,8 +1460,8 @@ export class ControllerPeer extends SessionPeer {
         if(!receiverScopedStats)this.statsSampler.reset();
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
+        const streamArrivedWithoutDecode=telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;
         if(receiverScopedStats&&track&&track===this.remoteVideoTrack){
-          const streamArrivedWithoutDecode=telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;
           if((telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)||streamArrivedWithoutDecode){
             this.setRemoteVideoAvailability(track,false);
             this.requestKeyFrameForReceiveStall();
@@ -1477,7 +1477,10 @@ export class ControllerPeer extends SessionPeer {
         this.receiveBufferPolicy.observe(telemetry);
         telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);
         if(this.desiredQuality==="auto"&&this.qualitySupported){
-          const automaticMode=this.receiveQualityPolicy.observe(telemetry);
+          const automaticMode=this.receiveQualityPolicy.observe({
+            ...telemetry,
+            presentationFps:streamArrivedWithoutDecode?0:undefined,
+          });
           if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
             this.appliedAutomaticReceiveQuality=automaticMode;
           }

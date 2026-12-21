@@ -1839,6 +1839,8 @@ test("controller requests a keyframe when packets arrive without decode progress
       pc.emitState("connected");
       await settle();
       const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
       input.sent.length=0;
       nowMs=2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived=1_000;videoStats.packetsReceived=5;
       fireTimeouts(2_000);await settle();
@@ -1850,6 +1852,10 @@ test("controller requests a keyframe when packets arrive without decode progress
       fireTimeouts(2_000);await settle();
       assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),true,
         "incoming video traffic without decoded-frame progress requests a synchronization frame");
+      nowMs=8_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
+      fireTimeouts(2_000);await settle();
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),true,
+        "sustained decode stall also asks auto quality to reduce sender load");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
