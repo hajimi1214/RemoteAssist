@@ -2374,6 +2374,50 @@ test("controller sends automatic economy when WebView presentation stays pressur
   });
 });
 
+test("controller recovers automatic quality at a fresh authenticated economy presentation target",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-economy-target-recovery"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const acknowledgeTarget=(targetFps:number,probeId?:number)=>{
+        const ping=input.sent.filter(message=>message.type==="ping").at(-1)!;
+        input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:probeId??ping.probeId,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps}})} as MessageEvent);
+      };
+      const requestedMode=()=>(input.sent.filter(message=>message.type==="quality_mode").at(-1)?.payload as {mode?:string;automatic?:boolean}|undefined);
+      acknowledgeTarget(60);
+      controller.observePresentation({fps:10,intervalP95Ms:120});
+      nowMs=3_000;acknowledgeTarget(60);
+      controller.observePresentation({fps:10,intervalP95Ms:120});
+      assert.deepEqual(requestedMode(),{mode:"economy",automatic:true});
+      const healthy={fps:15,intervalP95Ms:66.7,intervalP99Ms:80,intervalMaxMs:100};
+      for(const time of [5_000,7_000,9_000,11_000,13_000]){
+        nowMs=time;acknowledgeTarget(15);controller.observePresentation(healthy);
+        assert.equal(requestedMode()?.mode,"economy","the intended 15 FPS cadence must remain stable for the full recovery window");
+      }
+      nowMs=15_000;acknowledgeTarget(15);controller.observePresentation(healthy);
+      assert.deepEqual(requestedMode(),{mode:"auto",automatic:true},"fresh matched host targets allow the economy profile to return to auto");
+      for(const time of [20_001,22_001]){
+        nowMs=time;acknowledgeTarget(15,999);controller.observePresentation(healthy);
+      }
+      assert.deepEqual(requestedMode(),{mode:"economy",automatic:true},"unmatched pongs cannot refresh an expired target and relax presentation thresholds");
+      controller.setQualityMode("sharp");
+      input.sent.length=0;
+      nowMs=24_001;controller.observePresentation({fps:1,intervalP95Ms:500});
+      nowMs=26_001;controller.observePresentation({fps:1,intervalP95Ms:500});
+      assert.equal(requestedMode(),undefined,"manual quality is not replaced by target-aware receiver adaptation");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("returning to the foreground immediately restores auto quality after a hidden economy session",async()=>{
   await withBrowserGlobals(async()=>{
     let nowMs=0;

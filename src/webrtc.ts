@@ -1073,9 +1073,9 @@ export class ControllerPeer extends SessionPeer {
 
   observePresentation(summary: Pick<VideoPresentationSummary,"fps"|"intervalP95Ms"|"intervalP99Ms"|"intervalMaxMs">): void {
     if(this.closed||!this.presentationVisible)return;
+    const now=performance.now();
     if(Number.isFinite(summary.fps)&&summary.fps>0&&summary.fps<=120){
       this.latestPresentationFps=summary.fps;
-      const now=performance.now();
       this.latestPresentationFpsAt=now;
       const targetFps=this.latestRemoteSenderEncoding?.targetFps;
       if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
@@ -1084,7 +1084,10 @@ export class ControllerPeer extends SessionPeer {
       }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;
-    const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
+    const targetFps=this.latestRemoteSenderEncoding&&now-this.latestRemoteSenderEncodingAt<=5_000
+      ?this.latestRemoteSenderEncoding.targetFps
+      :undefined;
+    const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationTargetFps:targetFps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
     if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true))
       this.appliedAutomaticReceiveQuality=automaticMode;
   }
@@ -1586,6 +1589,7 @@ export class ControllerPeer extends SessionPeer {
           const automaticMode=this.receiveQualityPolicy.observe({
             ...telemetry,
             presentationFps:this.presentationVisible&&streamArrivedWithoutDecode?0:undefined,
+            presentationTargetFps:telemetry.remoteTargetFps,
           });
           if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
             this.appliedAutomaticReceiveQuality=automaticMode;

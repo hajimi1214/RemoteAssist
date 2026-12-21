@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -152,6 +152,7 @@ export class ReceiveQualityPolicy {
     const droppedFramePercent = sample?.droppedFramePercent;
     const jitterBufferMs = sample?.jitterBufferMs;
     const presentationFps = sample?.presentationFps;
+    const presentationTargetFps = sample?.presentationTargetFps;
     const presentationIntervalP95Ms = sample?.presentationIntervalP95Ms;
     const presentationIntervalP99Ms = sample?.presentationIntervalP99Ms;
     const presentationIntervalMaxMs = sample?.presentationIntervalMaxMs;
@@ -162,20 +163,34 @@ export class ReceiveQualityPolicy {
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
     const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0;
     const validPresentationFps = typeof presentationFps === "number" && Number.isFinite(presentationFps) && presentationFps >= 0;
+    const validPresentationTargetFps = typeof presentationTargetFps === "number" && Number.isFinite(presentationTargetFps) && presentationTargetFps >= 5 && presentationTargetFps <= 120;
     const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0;
     const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) && presentationIntervalP99Ms >= 0;
     const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) && presentationIntervalMaxMs >= 0;
     const validDecoderEfficiency = sample?.decoderPowerEfficient === true || sample?.decoderPowerEfficient === false;
+    const targetFrameIntervalMs = validPresentationTargetFps ? 1000 / presentationTargetFps : 0;
+    const presentationFpsPressureThreshold = validPresentationTargetFps
+      ? Math.min(20, presentationTargetFps * .75)
+      : 20;
+    const presentationFpsHealthyThreshold = validPresentationTargetFps
+      ? Math.min(25, presentationTargetFps * .8)
+      : 25;
+    const presentationP95PressureThresholdMs = Math.max(100, targetFrameIntervalMs * 2);
+    const presentationP99PressureThresholdMs = Math.max(200, targetFrameIntervalMs * 3);
+    const presentationMaxPressureThresholdMs = Math.max(500, targetFrameIntervalMs * 5);
+    const presentationP95HealthyThresholdMs = Math.max(50, targetFrameIntervalMs * 1.5);
+    const presentationP99HealthyThresholdMs = Math.max(100, targetFrameIntervalMs * 2);
+    const presentationMaxHealthyThresholdMs = Math.max(250, targetFrameIntervalMs * 3);
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
-      (validPresentationFps && presentationFps < 20) || (validPresentationInterval && presentationIntervalP95Ms >= 100) ||
-      (validPresentationP99 && presentationIntervalP99Ms >= 200) || (validPresentationMax && presentationIntervalMaxMs >= 500) || decoderInefficient;
+      (validPresentationFps && presentationFps < presentationFpsPressureThreshold) || (validPresentationInterval && presentationIntervalP95Ms >= presentationP95PressureThresholdMs) ||
+      (validPresentationP99 && presentationIntervalP99Ms >= presentationP99PressureThresholdMs) || (validPresentationMax && presentationIntervalMaxMs >= presentationMaxPressureThresholdMs) || decoderInefficient;
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
-    const presentationHealthy = (presentationFps === undefined || (validPresentationFps && presentationFps >= 25)) &&
-      (presentationIntervalP95Ms === undefined || (validPresentationInterval && presentationIntervalP95Ms < 50)) &&
-      (presentationIntervalP99Ms === undefined || (validPresentationP99 && presentationIntervalP99Ms < 100)) &&
-      (presentationIntervalMaxMs === undefined || (validPresentationMax && presentationIntervalMaxMs < 250));
+    const presentationHealthy = (presentationFps === undefined || (validPresentationFps && presentationFps >= presentationFpsHealthyThreshold)) &&
+      (presentationIntervalP95Ms === undefined || (validPresentationInterval && presentationIntervalP95Ms < presentationP95HealthyThresholdMs)) &&
+      (presentationIntervalP99Ms === undefined || (validPresentationP99 && presentationIntervalP99Ms < presentationP99HealthyThresholdMs)) &&
+      (presentationIntervalMaxMs === undefined || (validPresentationMax && presentationIntervalMaxMs < presentationMaxHealthyThresholdMs));
     const hasPresentationMetric = validPresentationFps || validPresentationInterval || validPresentationP99 || validPresentationMax;
     const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || sample?.decoderPowerEfficient === true) &&
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&

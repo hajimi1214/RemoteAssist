@@ -103,6 +103,42 @@ test("automatic receiver quality reacts to sustained WebView presentation pressu
   assert.equal(policy.observe(healthy,14_000),"auto");
 });
 
+test("automatic receiver quality can recover at the authenticated economy frame target",()=>{
+  for(const targetFps of [5,15,30,60,90]){
+    const policy=new ReceiveQualityPolicy();
+    const pressured={presentationFps:1,presentationTargetFps:targetFps};
+    assert.equal(policy.observe(pressured,0),undefined);
+    assert.equal(policy.observe(pressured,2_000),"economy");
+    const frameIntervalMs=1000/targetFps;
+    const healthy={presentationFps:targetFps,presentationTargetFps:targetFps,presentationIntervalP95Ms:frameIntervalMs,presentationIntervalP99Ms:frameIntervalMs,presentationIntervalMaxMs:frameIntervalMs};
+    for(const time of [4_000,6_000,8_000,10_000,12_000])assert.equal(policy.observe(healthy,time),undefined);
+    assert.equal(policy.observe(healthy,14_000),"auto",`${targetFps} FPS at its intended cadence can recover after the full healthy window`);
+    assert.equal(policy.observe(healthy,16_000),undefined);
+    assert.equal(policy.observe(healthy,18_000),undefined,"the intended low cadence does not force economy again");
+  }
+});
+
+test("missing or invalid sender targets keep the original presentation thresholds",()=>{
+  for(const presentationTargetFps of [undefined,0,4.9,-1,Number.NaN,Number.POSITIVE_INFINITY,121]){
+    const policy=new ReceiveQualityPolicy();
+    const sample={presentationFps:15,presentationTargetFps,presentationIntervalP95Ms:1000/15};
+    assert.equal(policy.observe(sample,0),undefined);
+    assert.equal(policy.observe(sample,2_000),"economy");
+  }
+});
+
+test("a low sender target cannot hide receive loss or presentation stalls during recovery",()=>{
+  for(const pressure of [{packetLossPercent:5},{freezeDelta:1},{presentationFps:6},{presentationIntervalP95Ms:150},{presentationIntervalP99Ms:250},{presentationIntervalMaxMs:600}]){
+    const policy=new ReceiveQualityPolicy();
+    assert.equal(policy.observe({freezeDelta:1},0),undefined);
+    assert.equal(policy.observe({freezeDelta:1},2_000),"economy");
+    const healthy={presentationTargetFps:15,presentationFps:15,presentationIntervalP95Ms:1000/15};
+    for(const time of [4_000,6_000,8_000,10_000,12_000,14_000])assert.equal(policy.observe({...healthy,...pressure},time),undefined);
+    for(const time of [16_000,18_000,20_000,22_000,24_000])assert.equal(policy.observe(healthy,time),undefined);
+    assert.equal(policy.observe(healthy,26_000),"auto");
+  }
+});
+
 test("automatic receiver quality reacts to sustained jitter-buffer delay",()=>{
   const policy=new ReceiveQualityPolicy();
   const pressured={jitterBufferMs:180};
