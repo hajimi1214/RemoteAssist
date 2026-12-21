@@ -6,7 +6,7 @@ import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDam
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
 import { CaptureFramePacingPolicy } from "./captureFramePacing";
-import { captureUploadPlanFromExtension } from "./captureUpload";
+import { captureTextureLayout, captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
@@ -140,10 +140,12 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       const resized = width !== nextWidth || height !== nextHeight;
       if (resized) {
         width = nextWidth; height = nextHeight; canvas.width = width; canvas.height = height; gl.viewport(0,0,width,height);
-        // Reallocate only on a real display-size change, not on every frame.
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, uploadPlan.format, gl.UNSIGNED_BYTE, null);
-        gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE,width,height,0,gl.LUMINANCE,gl.UNSIGNED_BYTE,null);
-        gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE_ALPHA,Math.ceil(width/2),Math.ceil(height/2),0,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,null);
+      }
+      if (resized || baseline?.format !== frame.format) {
+        const layout = captureTextureLayout(frame.format ?? "bgra8", width, height);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, layout.bgra.width, layout.bgra.height, 0, uploadPlan.format, gl.UNSIGNED_BYTE, null);
+        gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE,layout.luma.width,layout.luma.height,0,gl.LUMINANCE,gl.UNSIGNED_BYTE,null);
+        gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE_ALPHA,layout.chroma.width,layout.chroma.height,0,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,null);
         gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
         // A display-size change is rare; checking allocation errors here avoids a
         // synchronous GPU query after every ordinary upload and draw.
