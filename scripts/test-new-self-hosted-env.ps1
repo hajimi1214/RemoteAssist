@@ -85,7 +85,14 @@ function Invoke-Initializer([string]$Template, [string]$Output, [string]$Script 
     $stdout = $process.StandardOutput.ReadToEnd()
     $stderr = $process.StandardError.ReadToEnd()
     $process.WaitForExit()
-    $result = @{ ExitCode = $process.ExitCode; Stdout = $stdout; Stderr = $stderr }
+  $result = @{
+    ExitCode = $process.ExitCode
+    Stdout = $stdout
+    Stderr = $stderr
+    ParentEdition = [string]$PSVersionTable.PSEdition
+    ParentVersion = [string]$PSVersionTable.PSVersion
+    ShellName = [string]$shell.Name
+  }
     $script:lastInitializerResult = $result
     return $result
   } finally {
@@ -101,6 +108,7 @@ try {
 
   $launcher = @'
 $ErrorActionPreference = "Stop"
+ [Console]::Out.WriteLine("initializer_runtime edition=$($PSVersionTable.PSEdition); version=$($PSVersionTable.PSVersion)")
 $scriptPath = $env:REMOTEASSIST_TEST_ENV_INITIALIZER_SCRIPT
 try {
   $configuration = @{}
@@ -119,7 +127,9 @@ try {
   $safeMessage = $safeMessage -replace '(?i)\b[0-9a-f]{64}\b', '<redacted-secret>'
   $safeMessage = [regex]::Replace($safeMessage, '[\x00-\x1F\x7F]+', ' ').Trim()
   if ($safeMessage.Length -gt 240) { $safeMessage = $safeMessage.Substring(0, 240) }
-  $diagnostic = "Initializer invocation failed (category={0}; type={1}; code={2}). message={3}" -f $category, $exceptionType, $errorCode, $safeMessage
+  $childEdition = [string]$PSVersionTable.PSEdition
+  $childVersion = [string]$PSVersionTable.PSVersion
+  $diagnostic = "Initializer invocation failed (category={0}; type={1}; code={2}). message={3} child_edition={4}; child_version={5}" -f $category, $exceptionType, $errorCode, $safeMessage, $childEdition, $childVersion
   [Console]::Error.WriteLine($diagnostic)
   exit 1
 }
@@ -328,6 +338,7 @@ throw [System.IO.InvalidDataException]::new(($diagnosticLines -join [Environment
   $message = $_.Exception.Message
   if ($null -ne $lastInitializerResult) {
     $details = @("isolated initializer exit code: $($lastInitializerResult.ExitCode)")
+    $details += "parent_powershell edition=$($lastInitializerResult.ParentEdition); version=$($lastInitializerResult.ParentVersion); shell=$($lastInitializerResult.ShellName)"
     $safeStdout = Get-SafeInitializerText ([string]$lastInitializerResult.Stdout)
     $safeStderr = Get-SafeInitializerText ([string]$lastInitializerResult.Stderr)
     if ($safeStdout.Trim()) { $details += "isolated initializer stdout: $($safeStdout.Trim())" }
