@@ -194,3 +194,20 @@ test("changing pointer pacing recalculates a pending timer without early sends",
   assert.deepEqual(sent,[1,2]);
   queue.close();
 });
+
+test("a stale pointer timer cannot bypass a newer pacing interval",()=>{
+  let now=0;
+  const callbacks:(()=>void)[]=[];
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{sent.push(value);return true;},20,()=>now,fn=>{callbacks.push(fn);return callbacks.length as unknown as ReturnType<typeof setTimeout>;},()=>{});
+  queue.push(1);
+  now=1;
+  queue.push(2);
+  queue.setIntervalMs(30);
+  callbacks[0]?.();
+  assert.deepEqual(sent,[1]);
+  now=30;
+  callbacks[1]?.();
+  assert.deepEqual(sent,[1,2]);
+  queue.close();
+});

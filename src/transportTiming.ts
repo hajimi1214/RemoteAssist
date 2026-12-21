@@ -66,6 +66,7 @@ export class LatestPointer<T> {
   private queuedAt = 0;
   private lastSent = -Infinity;
   private scheduled?: ReturnType<typeof setTimeout>;
+  private scheduleGeneration = 0;
   private closed = false;
   private readonly send: (value: T) => boolean | void;
   private intervalMs: number;
@@ -88,8 +89,7 @@ export class LatestPointer<T> {
     if (this.closed || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs === this.intervalMs) return;
     this.intervalMs = intervalMs;
     if (this.scheduled != null) {
-      this.cancel(this.scheduled);
-      this.scheduled = undefined;
+      this.clearScheduled();
       this.flush();
     }
   }
@@ -101,12 +101,11 @@ export class LatestPointer<T> {
     else { this.value = value; this.queuedAt = now; }
     const remaining = this.intervalMs - (now - this.lastSent);
     if (remaining <= 0) this.flush();
-    else if (this.scheduled == null) this.scheduled = this.schedule(() => { this.scheduled = undefined; this.flush(); }, remaining);
+    else if (this.scheduled == null) this.scheduleRetry(remaining);
   }
 
   flush(): void {
-    if (this.scheduled != null) this.cancel(this.scheduled);
-    this.scheduled = undefined;
+    this.clearScheduled();
     if (this.closed || this.value === undefined) return;
     const now = this.now();
     const remainingAge = this.maxAgeMs - (now - this.queuedAt);
@@ -139,14 +138,24 @@ export class LatestPointer<T> {
   }
 
   private scheduleRetry(ms: number): void {
-    this.scheduled = this.schedule(() => { this.scheduled = undefined; this.flush(); }, ms);
+    const generation = ++this.scheduleGeneration;
+    this.scheduled = this.schedule(() => {
+      if (generation !== this.scheduleGeneration) return;
+      this.scheduled = undefined;
+      this.flush();
+    }, ms);
   }
 
   discard(): void {
-    if (this.scheduled != null) this.cancel(this.scheduled);
-    this.scheduled = undefined;
+    this.clearScheduled();
     this.value = undefined;
   }
 
   close(): void { this.discard(); this.closed = true; }
+
+  private clearScheduled(): void {
+    this.scheduleGeneration++;
+    if (this.scheduled != null) this.cancel(this.scheduled);
+    this.scheduled = undefined;
+  }
 }
