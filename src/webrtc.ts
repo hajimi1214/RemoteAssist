@@ -1499,7 +1499,11 @@ export class ControllerPeer extends SessionPeer {
     return this.sendKeyFrameRequest(heartbeat,now);
   }
   private sendKeyFrameRequest(heartbeat:HeartbeatTracker,now:number):boolean {
-    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true})){
+    const targetFps=this.latestRemoteSenderEncoding?.targetFps;
+    const presentationRecovery=targetFps!=null
+      ? {presentationVisible:true,presentationFps:1,presentationTargetFps:targetFps}
+      : {};
+    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,...presentationRecovery})){
       this.lastKeyFrameRequestAt=now;
       return true;
     }

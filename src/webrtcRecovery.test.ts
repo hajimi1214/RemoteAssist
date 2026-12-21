@@ -1778,12 +1778,17 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
       await controller.handleSignal(offer("session","host-manual-keyframe"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
+      const probeId=input.sent.find(message=>message.type==="ping")?.probeId;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId,senderEncoding:{targetFps:60},qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
       input.sent.length=0;
 
       assert.equal(controller.requestVideoRecoveryKeyFrame(),true);
       const requests=input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true);
       assert.equal(requests.length,1);
       assert.equal(requests[0]?.sessionToken,"controller-token");
+      assert.equal(requests[0]?.presentationFps,1);
+      assert.equal(requests[0]?.presentationTargetFps,60);
     }finally{controller.close();}
   });
 });
