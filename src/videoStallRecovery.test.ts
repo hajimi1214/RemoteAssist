@@ -131,14 +131,14 @@ test("manual session return preserves the video recovery reason without suggesti
   const playbackNotice = videoStallFailureNotice("playback-failed");
   const retryTimeoutNotice = videoStallFailureNotice("retry-timeout");
   assert.match(freezeNotice, /视频长时间未前进/);
-  assert.match(freezeNotice, /手动结束/);
+  assert.match(freezeNotice, /当前连接仍保持/);
   assert.match(endedNotice, /视频轨道已结束/);
   assert.match(endedNotice, /手动重新连接/);
   assert.doesNotMatch(endedNotice, /自动重连|自动连接|切换服务/);
   assert.match(playbackNotice, /未能恢复远程视频播放/);
-  assert.match(playbackNotice, /手动结束/);
+  assert.match(playbackNotice, /当前连接仍保持/);
   assert.match(retryTimeoutNotice, /手动重试播放后仍未收到新画面/);
-  assert.match(retryTimeoutNotice, /手动结束/);
+  assert.match(retryTimeoutNotice, /当前连接仍保持/);
   assert.equal(VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, 5_000);
   assert.equal(videoStallFailureNotice(null), "");
   assert.equal(videoStallFailureNotice("recovered"), "");

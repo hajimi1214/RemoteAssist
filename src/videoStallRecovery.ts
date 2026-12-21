@@ -102,10 +102,10 @@ export function canRecoverFromPresentedVideoFrame(state: VideoStallFailureKind):
 }
 
 export function videoStallFailureNotice(state: VideoStallFailureKind): string {
-  if (state === "frozen") return "远程视频长时间未前进；你已手动结束本次连接。";
+  if (state === "frozen") return "远程视频长时间未前进；当前连接仍保持。你可以手动重试播放，或断开后重新连接。";
   if (state === "track-ended") return "远程视频轨道已结束；请断开后返回设备列表并手动重新连接。";
-  if (state === "playback-failed") return "浏览器未能恢复远程视频播放；你已手动结束本次连接。";
-  if (state === "retry-timeout") return "手动重试播放后仍未收到新画面；你已手动结束本次连接。";
+  if (state === "playback-failed") return "浏览器未能恢复远程视频播放；当前连接仍保持。请手动重试，或断开后重新连接。";
+  if (state === "retry-timeout") return "手动重试播放后仍未收到新画面；当前连接仍保持。你可以再次重试，或断开后重新连接。";
   return "";
 }
 
