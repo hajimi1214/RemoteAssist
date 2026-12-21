@@ -75,6 +75,13 @@ test("multiple freezes within one fresh stats window request the high buffer tie
   assert.equal(policy.target(true),60);
 });
 
+test("continuous freeze evidence keeps the high buffer tier fresh beyond five seconds",()=>{
+  const policy=new ReceiveBufferPolicy();
+  for(const time of [0,2_000,4_000,6_000,8_000,10_000])policy.observe({freezeDelta:1},time);
+  assert.equal(policy.target(false),50,"ongoing freezes must not expire their own pressure evidence");
+  assert.equal(policy.target(true),60);
+});
+
 test("automatic receiver quality lowers on sustained freezes and recovers only after stable decode windows",()=>{
   const policy=new ReceiveQualityPolicy();
   assert.equal(policy.observe({freezeDelta:1,decodeMs:20,droppedFramePercent:0},0),undefined);

@@ -66,6 +66,7 @@ export class ReceiveBufferPolicy {
 
     const freezeDelta = sample?.freezeDelta;
     if (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0) {
+      this.lastValidEvidenceAtMs = observedAtMs;
       this.level = Math.min(2, this.level + Math.min(2, freezeDelta)) as 0 | 1 | 2;
       this.candidate = undefined;
       return;
