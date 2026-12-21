@@ -969,6 +969,7 @@ export class ControllerPeer extends SessionPeer {
     this.latestPresentationFps=undefined;
     this.latestPresentationFpsAt=0;
     this.lastPresentationFeedbackAt=0;
+    this.statsSampler.reset();
     this.receiveBufferPolicy.reset();
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.receiveQualityPolicy.reset();

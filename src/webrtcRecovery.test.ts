@@ -2234,7 +2234,8 @@ test("controller pauses receiver stats polling while hidden and resumes it in fo
     Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
     Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
     const pc=new FakePeerConnection({iceServers:[]});
-    const stats=new Map<string,Record<string,unknown>>([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0}]]);
+    const videoStats={id:"video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:0,packetsReceived:0,freezeCount:0};
+    const stats=new Map<string,Record<string,unknown>>([["video",videoStats]]);
     const receiver={getStats:async()=>{receiverReads++;return stats as unknown as RTCStatsReport;}} as unknown as RTCRtpReceiver;
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
@@ -2245,9 +2246,13 @@ test("controller pauses receiver stats polling while hidden and resumes it in fo
       controller.setPresentationVisible(false);
       fireTimeouts(2_000);await settle();
       assert.equal(receiverReads,0,"hiding the video cancels its pending periodic stats sample");
+      videoStats.timestamp=10_000;videoStats.bytesReceived=20_000;videoStats.framesDecoded=120;videoStats.packetsReceived=180;videoStats.freezeCount=2;
       controller.setPresentationVisible(true);
       fireTimeouts(2_000);await settle();
       assert.equal(receiverReads,1,"foreground return restarts receiver-scoped stats sampling");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,
+        "hidden-interval freeze counters establish a fresh baseline instead of triggering foreground recovery");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
