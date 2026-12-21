@@ -1126,7 +1126,11 @@ export class ControllerPeer extends SessionPeer {
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
     track.addEventListener("mute",()=>this.setRemoteVideoAvailability(track,false));
-    track.addEventListener("unmute",()=>this.setRemoteVideoAvailability(track,true));
+    track.addEventListener("unmute",()=>{
+      if(this.remoteVideoTrack!==track)return;
+      this.setRemoteVideoAvailability(track,true);
+      this.requestKeyFrameForReceiveStall();
+    });
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();

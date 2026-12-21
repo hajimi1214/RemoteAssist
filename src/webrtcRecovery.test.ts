@@ -1502,6 +1502,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       controller.observePresentedVideoFrame(1,6);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a frame while the current track is muted cannot open input");
       muted.emit("unmute");
+      assert.ok(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),"unmuting the current track requests a fresh synchronization frame");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"unmuting alone cannot reopen input before a fresh current-track frame");
       controller.observeFirstFramePresented();
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the generic callback cannot reuse a frame received while muted");
