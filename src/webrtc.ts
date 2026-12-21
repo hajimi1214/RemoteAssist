@@ -576,8 +576,9 @@ export class HostPeer extends SessionPeer {
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
+            const recoveryPresentationHint=msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined&&msg.presentationFps===1;
             if(visibilityChanged||
-              (msg.presentationVisible!==false&&msg.presentationTargetFps===this.appliedMaxFramerate&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
+              (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
               void this.applyVideoProfile();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
@@ -1502,7 +1503,7 @@ export class ControllerPeer extends SessionPeer {
     const targetFps=this.latestRemoteSenderEncoding?.targetFps;
     const presentationRecovery=targetFps!=null
       ? {presentationVisible:true,presentationFps:1,presentationTargetFps:targetFps}
-      : {};
+      : {presentationVisible:true,presentationFps:1};
     if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,...presentationRecovery})){
       this.lastKeyFrameRequestAt=now;
       return true;

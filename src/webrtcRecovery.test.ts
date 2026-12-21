@@ -354,6 +354,20 @@ test("host follows fresh controller presentation feedback when setting sender an
   });
 });
 
+test("host honors a low presentation hint attached to a recovery keyframe without a target",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps));
+    try{
+      assert.equal(captureFrameRates.at(-1),60);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,requestKeyFrame:true,presentationVisible:true,presentationFps:1})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),5,"a recovery stall hint lowers native capture without requiring a prior sender target");
+    }finally{started.host.close();}
+  });
+});
+
 test("browser sender rejection keeps native capture at its 60 fps default",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
