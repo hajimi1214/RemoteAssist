@@ -33,6 +33,14 @@ struct MftEventCallback {
     accepting: Arc<AtomicBool>,
 }
 
+impl MftEventCallback {
+    fn report_error(&self, error: windows::core::Error) {
+        if self.accepting.load(Ordering::Acquire) {
+            let _ = self.events.send(Err(error));
+        }
+    }
+}
+
 impl IMFAsyncCallback_Impl for MftEventCallback {
     fn GetParameters(&self, flags: *mut u32, queue: *mut u32) -> Result<()> {
         if flags.is_null() || queue.is_null() {
@@ -49,10 +57,19 @@ impl IMFAsyncCallback_Impl for MftEventCallback {
     }
 
     fn Invoke(&self, result: windows::core::Ref<IMFAsyncResult>) -> Result<()> {
-        let event = match unsafe { self.generator.EndGetEvent(result.ok()?) } {
+        let async_result = match result.ok() {
+            Ok(result) => result,
+            Err(error) => {
+                self.report_error(error);
+                return Ok(());
+            }
+        };
+        let event = match unsafe { self.generator.EndGetEvent(async_result) } {
             Ok(event) => event,
-            Err(_error) if !self.accepting.load(Ordering::Acquire) => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.report_error(error);
+                return Ok(());
+            }
         };
         if self.accepting.load(Ordering::Acquire) {
             let _ = self.events.send(Ok(event));
@@ -84,13 +101,13 @@ fn encode_synthetic_sample(
     let generator: IMFMediaEventGenerator = transform.cast()?;
     let (events, received) = mpsc::channel();
     let accepting = Arc::new(AtomicBool::new(true));
-    let _callback_lifetime = MftCallbackLifetime(accepting.clone());
     let callback: IMFAsyncCallback = MftEventCallback {
         generator: generator.clone(),
         events,
-        accepting,
+        accepting: accepting.clone(),
     }
     .into();
+    let _callback_lifetime = MftCallbackLifetime(accepting);
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut drained = false;
