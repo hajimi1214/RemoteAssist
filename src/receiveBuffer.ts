@@ -114,12 +114,14 @@ export class ReceiveQualityPolicy {
   private reduced = false;
   private candidate?: Candidate;
   private lastObservedAtMs?: number;
+  private lastValidEvidenceAtMs?: number;
 
   observe(sample?: ReceiveQualitySample, observedAtMs = performance.now()): "economy" | "auto" | undefined {
     if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
       this.candidate = undefined;
       return;
     }
+    if (this.expireStaleReduction(observedAtMs)) return "auto";
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
@@ -145,6 +147,7 @@ export class ReceiveQualityPolicy {
     const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0;
     const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) && presentationIntervalP99Ms >= 0;
     const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) && presentationIntervalMaxMs >= 0;
+    const validDecoderEfficiency = sample?.decoderPowerEfficient === true || sample?.decoderPowerEfficient === false;
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
@@ -156,10 +159,16 @@ export class ReceiveQualityPolicy {
       (presentationIntervalP99Ms === undefined || (validPresentationP99 && presentationIntervalP99Ms < 100)) &&
       (presentationIntervalMaxMs === undefined || (validPresentationMax && presentationIntervalMaxMs < 250));
     const hasPresentationMetric = validPresentationFps || validPresentationInterval || validPresentationP99 || validPresentationMax;
-    const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric) &&
+    const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || sample?.decoderPowerEfficient === true) &&
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&
       (!validJitterBuffer || jitterBufferMs < HEALTHY_JITTER_BUFFER_MS) &&
       presentationHealthy;
+    const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || validDecoderEfficiency;
+    if (!hasValidEvidence) {
+      this.candidate = undefined;
+      return;
+    }
+    this.lastValidEvidenceAtMs = observedAtMs;
     if (!pressure && !healthyWithPresentation) {
       this.candidate = undefined;
       return;
@@ -187,7 +196,17 @@ export class ReceiveQualityPolicy {
     this.reduced = false;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
+    this.lastValidEvidenceAtMs = undefined;
     return wasReduced;
+  }
+
+  private expireStaleReduction(observedAtMs: number): boolean {
+    if (!this.reduced || this.lastValidEvidenceAtMs === undefined || observedAtMs < this.lastValidEvidenceAtMs ||
+      observedAtMs - this.lastValidEvidenceAtMs <= MAX_SAMPLE_GAP_MS) return false;
+    this.reduced = false;
+    this.candidate = undefined;
+    this.lastValidEvidenceAtMs = undefined;
+    return true;
   }
 }
 

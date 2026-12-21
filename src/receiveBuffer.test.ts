@@ -116,6 +116,14 @@ test("automatic receiver quality reacts to sustained browser decoder inefficienc
   assert.equal(policy.observe(healthy,14_000),"auto");
 });
 
+test("stale receive quality evidence releases an automatic economy reduction",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({decoderPowerEfficient:false},0),undefined);
+  assert.equal(policy.observe({decoderPowerEfficient:false},2_000),"economy");
+  assert.equal(policy.observe(undefined,7_001),"auto");
+  assert.equal(policy.observe({decoderPowerEfficient:false},8_000),undefined);
+});
+
 test("automatic receiver quality reacts to a long presentation pause with fewer than one hundred samples",()=>{
   const policy=new ReceiveQualityPolicy();
   const pressured={presentationFps:30,presentationIntervalP95Ms:35,presentationIntervalMaxMs:600};
