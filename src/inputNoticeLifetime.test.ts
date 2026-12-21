@@ -48,3 +48,19 @@ test("disconnect clear cancels pending notice expiry",()=>{
   assert.equal(harness.notice(),"");
   assert.equal(harness.timers.size,0);
 });
+
+test("a stale rate-limit timer cannot clear a newer notice",()=>{
+  let notice="";
+  const callbacks:(()=>void)[]=[];
+  const lifetime=new InputNoticeLifetime(
+    update=>{ notice=typeof update === "function" ? update(notice) : update; },
+    callback=>{ callbacks.push(callback); return callbacks.length as unknown as ReturnType<typeof setTimeout>; },
+    ()=>{},
+  );
+  lifetime.report("limited");
+  lifetime.report("limited");
+  callbacks[0]?.();
+  assert.equal(notice,INPUT_RATE_LIMIT_NOTICE);
+  callbacks[1]?.();
+  assert.equal(notice,"");
+});

@@ -8,6 +8,7 @@ export const INPUT_REJECTED_NOTICE = "部分输入未送达电脑，请查看连
 
 export class InputNoticeLifetime {
   private timer?: ReturnType<typeof setTimeout>;
+  private timerGeneration = 0;
 
   constructor(
     private readonly updateNotice: (update: InputNoticeUpdate) => void,
@@ -22,7 +23,9 @@ export class InputNoticeLifetime {
       return;
     }
     this.updateNotice(INPUT_RATE_LIMIT_NOTICE);
+    const generation = ++this.timerGeneration;
     this.timer = this.schedule(() => {
+      if (generation !== this.timerGeneration) return;
       this.timer = undefined;
       this.updateNotice(current => current === INPUT_RATE_LIMIT_NOTICE ? "" : current);
     }, POINTER_RATE_LIMIT_RECOVERY_MS);
@@ -34,6 +37,7 @@ export class InputNoticeLifetime {
   }
 
   private cancelTimer(): void {
+    this.timerGeneration++;
     if (this.timer !== undefined) this.cancel(this.timer);
     this.timer = undefined;
   }
