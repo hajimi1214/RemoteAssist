@@ -96,6 +96,16 @@ test("resume authentication close is terminal while an HTTP upgrade failure rema
   await expectedRetry;
 });
 
+test("a signaling error without a close ends the resume attempt immediately", async () => {
+  const socket = new FakeSocket();
+  const waiting = waitForDirectHostResume(socket as unknown as WebSocket, "session", "host-token", 10_000);
+  socket.open();
+  socket.onerror?.(new Event("error"));
+  await assert.rejects(waiting, { message: "direct_host_resume_retryable" });
+  assert.equal(socket.onmessage, null);
+  assert.equal(socket.onclose, null);
+});
+
 test("resume deadline prevents another attempt after a transient attempt overruns it", async () => {
   let attempts = 0;
   await assert.rejects(retrySignalingResume(Date.now() + 10, async () => {

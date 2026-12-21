@@ -69,7 +69,7 @@ export function waitForDirectHostResume(
     };
     // Browser WebSocket hides the HTTP status for 409/503 upgrades. Those
     // failures never open the socket, so retry them only within the fixed lease.
-    const onError = () => {};
+    const onError = () => finish(new RetryableSignalingResumeError());
     const onClose = (event: CloseEvent) => {
       if (event.code === 1008 || event.code === 1001) {
         finish(new Error(event.code === 1008 ? "direct_host_resume_rejected" : "direct_host_resume_service_unavailable"));
