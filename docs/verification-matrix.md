@@ -1,5 +1,13 @@
 # Verification Matrix
 
+## 2026-12-21 local verification slices
+
+| Area | Status | Evidence and limits |
+|---|---|---|
+| Pointer geometry cache | **AUTOMATED — `src/inputEvents.test.ts` 12/12 PASS; `npm run build` PASS** | Mouse moves use a 16 ms cache, while button-edge events refresh it. This is synthetic/unit evidence only; no performance measurement is claimed. |
+| First-frame playback fallback | **AUTOMATED — `src/firstFrameTiming.test.ts src/videoPresentation.test.ts` 15/15 PASS; build PASS** | The fallback uses playback frame counters when `requestVideoFrameCallback` is unavailable or registration fails. WebView and physical endpoints remain **NOT VERIFIED**. |
+| MFT probe output allocation/lifecycle | **STATIC CHECKS PASS — `cargo fmt --check`; `cargo metadata --locked --no-deps`; diff check PASS** | The probe includes caller output buffers, alignment and status handling, plus quiescent late-callback handling. Rust compilation, Windows NVIDIA MFT, hardware engine, zero-copy, and WebRTC integration remain **NOT VERIFIED**. |
+
 ## Windows native BGRA-to-NV12 capture transport
 
 **IMPLEMENTED; protocol/pure-path checks PASS; limited live smoke, format fallback observed:** the Windows capture code uses the D3D11 Video Processor only when same-device BGRA-to-BT.709-NV12 input/output/conversion capability is reported and dimensions are even. HDR, odd displays, unavailable capability and processing failures can use the existing BGRA path; unsupported dimensions disable repeat NV12 capability probes until the display size changes. NV12 carries packed Y plus interleaved UV, even-aligned delta rectangles, and a full baseline whenever the wire pixel format changes. Force-full recovery serializes the latest NV12 staging image as a full NV12 packet, rather than using a stale BGRA staging baseline. WebGL uploads the two planes and converts to RGB for the existing Canvas/WebRTC path. Windows cargo check --lib passes; desktop_capture tests: 33 passed, one visible-desktop smoke ignored; focused TS packet/telemetry tests pass 18/18; npm run build passes. One explicit operator-only Windows x64 smoke at 2560×1600 completed 12 requests with 10 empty timeouts and two full pixel frames (one NV12, one BGRA); payload and format-adjusted raw equivalent both totaled 22,528,040 bytes. The near-idle sample does not establish sustained NV12, throughput, full color fidelity, GPU/CPU latency, IPC savings or remote WebRTC quality; the BGRA fallback cause remains unconfirmed. See implementation and trade-offs in performance-baseline.md.
