@@ -220,7 +220,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         continue;
       }
       startupAttempts++;
-      render(raw);
+      const submitted=render(raw);
+      if(!submitted&&!width&&!stopped&&performance.now()<firstDeadline)
+        await new Promise<void>(resolve=>setTimeout(resolve,STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS));
     }
     if (stopped || !width) throw new Error(startupFailure ? "capture_frame_request_failed" : "desktop produced no frame");
     stream = canvas.captureStream(0);
