@@ -368,6 +368,21 @@ test("host honors a low presentation hint attached to a recovery keyframe withou
   });
 });
 
+test("host accepts an authenticated mute stall hint without requesting a keyframe",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps));
+    try{
+      assert.equal(captureFrameRates.at(-1),60);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationVisible:true,presentationFps:1,presentationTargetFps:60,presentationStall:true})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),5,"a mute stall hint lowers native capture without forcing a keyframe");
+      assert.equal(pc.keyFrameOptionCalls.length,0);
+    }finally{started.host.close();}
+  });
+});
+
 test("browser sender rejection keeps native capture at its 60 fps default",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
@@ -1474,7 +1489,7 @@ test("controller clears an ended current video track and ignores stale ended tra
       previous.end();
       current.end();
       assert.equal(streams.length,3,"obsolete tracks cannot clear the latest replacement stream");
-      assert.deepEqual(input.sent.map(message=>message.type),["release_all","key_down"],"obsolete track endings do not release current input");
+      assert.deepEqual(input.sent.map(message=>message.type),["ping","release_all","key_down"],"obsolete track endings do not release current input");
       (latest.track as unknown as {readyState:MediaStreamTrackState}).readyState="ended";
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an ended track blocks input before the ended event is delivered");
       assert.equal(input.sent.at(-1)?.type,"release_all");

@@ -576,7 +576,7 @@ export class HostPeer extends SessionPeer {
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
-            const recoveryPresentationHint=msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined&&msg.presentationFps===1;
+            const recoveryPresentationHint=(msg.requestKeyFrame===true&&msg.presentationTargetFps===undefined||msg.presentationStall===true)&&msg.presentationFps===1;
             if(visibilityChanged||
               (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
               void this.applyVideoProfile();
@@ -1133,6 +1133,7 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.discard();
     this.relativePointer.discard();
     if(this.remoteVideoUnavailable)return;
+    this.sendPresentationStallHint();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
     this.remoteVideoUnavailable=true;
@@ -1160,6 +1161,12 @@ export class ControllerPeer extends SessionPeer {
       this.setRemoteVideoAvailability(track,true);
       this.requestKeyFrameForReceiveStall();
     });
+  }
+  private sendPresentationStallHint():boolean {
+    const now=performance.now();
+    if(!this.presentationVisible||!this.transportReady||!this.heartbeat||this.inputChannel?.readyState!=="open")return false;
+    const targetFps=this.latestRemoteSenderEncoding?.targetFps;
+    return this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:true,presentationFps:1,presentationStall:true,...(targetFps!=null?{presentationTargetFps:targetFps}:{})});
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
