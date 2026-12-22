@@ -6,9 +6,11 @@ export const POINTER_INTERVAL_MS = 1000 / 90;
 export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 90;
 export const RATE_LIMITED_POINTER_INTERVAL_MS = 1000 / 60;
 export const POINTER_RATE_LIMIT_RECOVERY_MS = 5_000;
+export const INTERACTIVE_INPUT_POINTER_RESERVE_MS = 1_000;
 
 export class PointerPacingBackoff {
   private limitedUntil = -Infinity;
+  private interactiveUntil = -Infinity;
   private readonly backpressuredChannels = new Set<"input" | "pointer">();
 
   noteLimited(now: number): void {
@@ -16,16 +18,21 @@ export class PointerPacingBackoff {
     this.limitedUntil = Math.max(this.limitedUntil, now + POINTER_RATE_LIMIT_RECOVERY_MS);
   }
 
+  noteInteractiveInput(now: number): void {
+    if (!Number.isFinite(now) || now < 0) return;
+    this.interactiveUntil = Math.max(this.interactiveUntil, now + INTERACTIVE_INPUT_POINTER_RESERVE_MS);
+  }
+
   noteBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.add(channel); }
   clearBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.delete(channel); }
 
   interval(defaultIntervalMs: number, now: number): number {
-    return this.backpressuredChannels.size > 0 || (Number.isFinite(now) && now < this.limitedUntil)
+    return this.backpressuredChannels.size > 0 || (Number.isFinite(now) && (now < this.limitedUntil || now < this.interactiveUntil))
       ? Math.max(defaultIntervalMs, RATE_LIMITED_POINTER_INTERVAL_MS)
       : defaultIntervalMs;
   }
 
-  reset(): void { this.limitedUntil = -Infinity; this.backpressuredChannels.clear(); }
+  reset(): void { this.limitedUntil = -Infinity; this.interactiveUntil = -Infinity; this.backpressuredChannels.clear(); }
 }
 
 // Monotonic time and individually correlated probes support RTTs longer than

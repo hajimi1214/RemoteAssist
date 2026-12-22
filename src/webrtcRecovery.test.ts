@@ -3,6 +3,7 @@ import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
 import { PEER_RECOVERY_WINDOW_MS } from "./peerRecovery.ts";
 import { ControllerPeer, HostPeer } from "./webrtc.ts";
+import { INTERACTIVE_INPUT_POINTER_RESERVE_MS, POINTER_INTERVAL_MS, RATE_LIMITED_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { watchVideoPlaybackProgress } from "./videoPresentation.ts";
 import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
@@ -1900,6 +1901,34 @@ test("control backpressure keeps reliable remote input fail-closed",async()=>{
       assert.equal(pc.closed,true,"a saturated reliable input channel still closes instead of silently losing a key edge");
       assert.deepEqual(failures,["input_congested"]);
     }finally{controller.close();}
+  });
+});
+
+test("controller reserves event budget for keyboard input and restores pointer pacing",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=100;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-keyboard-pointer-budget"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const pacing=(controller as unknown as {pointerRateLimitBackoff:{interval:(base:number,time:number)=>number}}).pointerRateLimitBackoff;
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),POINTER_INTERVAL_MS);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS,"keyboard activity reserves 30 input events per second for reliable key transitions");
+      now+=INTERACTIVE_INPUT_POINTER_RESERVE_MS-1;
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS);
+      now+=1;
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),POINTER_INTERVAL_MS,"pointer pacing returns to 90 Hz after the reserve window");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
   });
 });
 

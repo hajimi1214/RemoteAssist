@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeartbeatTracker, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerPacingBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { HeartbeatTracker, INTERACTIVE_INPUT_POINTER_RESERVE_MS, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerPacingBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 
 test("late pong is correlated with its probe after a newer ping", () => {
   const heartbeats = new HeartbeatTracker(0);
@@ -182,6 +182,22 @@ test("pointer-rate backoff lasts five clean seconds and extends on repeated limi
   assert.equal(pacing.interval(base,POINTER_RATE_LIMIT_RECOVERY_MS+4_001),base);
   pacing.reset();
   assert.equal(pacing.interval(base,5_000),base);
+});
+
+test("keyboard activity reserves reliable input budget with bounded pointer pacing",()=>{
+  const pacing=new PointerPacingBackoff();
+  const base=RELATIVE_POINTER_INTERVAL_MS;
+  pacing.noteInteractiveInput(100);
+  assert.equal(pacing.interval(base,100),RATE_LIMITED_POINTER_INTERVAL_MS);
+  assert.equal(pacing.interval(base,100+INTERACTIVE_INPUT_POINTER_RESERVE_MS-1),RATE_LIMITED_POINTER_INTERVAL_MS);
+  pacing.noteInteractiveInput(900);
+  assert.equal(pacing.interval(base,100+INTERACTIVE_INPUT_POINTER_RESERVE_MS),RATE_LIMITED_POINTER_INTERVAL_MS,"a new reliable input event extends the reserve window");
+  assert.equal(pacing.interval(base,900+INTERACTIVE_INPUT_POINTER_RESERVE_MS),base,"the pointer returns to 90 Hz after keyboard activity settles");
+  pacing.noteInteractiveInput(Number.NaN);
+  assert.equal(pacing.interval(base,900+INTERACTIVE_INPUT_POINTER_RESERVE_MS),base,"invalid timestamps cannot prolong the reserve");
+  pacing.noteInteractiveInput(2_000);
+  pacing.reset();
+  assert.equal(pacing.interval(base,2_001),base,"session reset clears the keyboard reserve");
 });
 
 test("channel backpressure slows pointer retries only until each channel drains",()=>{
