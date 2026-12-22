@@ -810,7 +810,7 @@ fn main() -> Result<()> {
                         ) {
                             Ok(output_bytes) => {
                                 synthetic_encoded_bytes = output_bytes;
-                                println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_samples=1 encoded_bytes={output_bytes} synthetic_input=true desktop_frames_acquired=0");
+                                println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_calls={process_output_calls} encoded_bytes={output_bytes} synthetic_input=true desktop_frames_acquired=0");
                             }
                             Err(error) => {
                                 println!("synthetic_mft_encode=failed candidate_index={index} input_calls={process_input_calls} output_calls={process_output_calls} error={error:?}");
