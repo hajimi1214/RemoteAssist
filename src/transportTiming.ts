@@ -7,10 +7,17 @@ export const RELATIVE_POINTER_INTERVAL_MS = 1000 / 90;
 export const RATE_LIMITED_POINTER_INTERVAL_MS = 1000 / 60;
 export const POINTER_RATE_LIMIT_RECOVERY_MS = 5_000;
 export const INTERACTIVE_INPUT_POINTER_RESERVE_MS = 1_000;
+export const MAX_POINTER_RATE_DURING_INTERACTION = 60;
+export const MIN_POINTER_RATE_DURING_INTERACTION = 15;
+export const INPUT_EVENT_RATE_BUDGET = 120;
+const INTERACTIVE_EVENT_BURST_CAPACITY = INPUT_EVENT_RATE_BUDGET * 2;
+const RELIABLE_INPUT_RESERVE_EVENTS_PER_SECOND = 15;
 
 export class PointerPacingBackoff {
   private limitedUntil = -Infinity;
-  private interactiveUntil = -Infinity;
+  private reliableInputTimes: number[] = [];
+  private reliableInputHead = 0;
+  private lastReliableInputAt?: number;
   private readonly backpressuredChannels = new Set<"input" | "pointer">();
 
   noteLimited(now: number): void {
@@ -20,19 +27,50 @@ export class PointerPacingBackoff {
 
   noteInteractiveInput(now: number): void {
     if (!Number.isFinite(now) || now < 0) return;
-    this.interactiveUntil = Math.max(this.interactiveUntil, now + INTERACTIVE_INPUT_POINTER_RESERVE_MS);
+    if (this.lastReliableInputAt !== undefined && now < this.lastReliableInputAt) {
+      this.reliableInputTimes = [];
+      this.reliableInputHead = 0;
+    }
+    this.lastReliableInputAt = now;
+    this.expireReliableInput(now);
+    this.reliableInputTimes.push(now);
+    if (this.reliableInputTimes.length - this.reliableInputHead > INTERACTIVE_EVENT_BURST_CAPACITY)
+      this.reliableInputHead = this.reliableInputTimes.length - INTERACTIVE_EVENT_BURST_CAPACITY;
   }
 
   noteBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.add(channel); }
   clearBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.delete(channel); }
 
   interval(defaultIntervalMs: number, now: number): number {
-    return this.backpressuredChannels.size > 0 || (Number.isFinite(now) && (now < this.limitedUntil || now < this.interactiveUntil))
-      ? Math.max(defaultIntervalMs, RATE_LIMITED_POINTER_INTERVAL_MS)
-      : defaultIntervalMs;
+    const validNow = Number.isFinite(now) && now >= 0;
+    if (validNow) this.expireReliableInput(now);
+    const rateLimited = this.backpressuredChannels.size > 0 || (validNow && now < this.limitedUntil);
+    const reliableInputCount = validNow ? this.reliableInputTimes.length - this.reliableInputHead : 0;
+    if (!rateLimited && reliableInputCount === 0) return defaultIntervalMs;
+    const reservedPointerRate = reliableInputCount > 0
+      ? Math.min(MAX_POINTER_RATE_DURING_INTERACTION, Math.max(MIN_POINTER_RATE_DURING_INTERACTION,
+        INPUT_EVENT_RATE_BUDGET - reliableInputCount - RELIABLE_INPUT_RESERVE_EVENTS_PER_SECOND))
+      : MAX_POINTER_RATE_DURING_INTERACTION;
+    return Math.max(defaultIntervalMs, 1_000 / (rateLimited ? Math.min(reservedPointerRate, MAX_POINTER_RATE_DURING_INTERACTION) : reservedPointerRate));
   }
 
-  reset(): void { this.limitedUntil = -Infinity; this.interactiveUntil = -Infinity; this.backpressuredChannels.clear(); }
+  reset(): void {
+    this.limitedUntil = -Infinity;
+    this.reliableInputTimes = [];
+    this.reliableInputHead = 0;
+    this.lastReliableInputAt = undefined;
+    this.backpressuredChannels.clear();
+  }
+
+  private expireReliableInput(now: number): void {
+    const cutoff = now - INTERACTIVE_INPUT_POINTER_RESERVE_MS;
+    while (this.reliableInputHead < this.reliableInputTimes.length && this.reliableInputTimes[this.reliableInputHead]! <= cutoff)
+      this.reliableInputHead++;
+    if (this.reliableInputHead > 32 && this.reliableInputHead * 2 > this.reliableInputTimes.length) {
+      this.reliableInputTimes = this.reliableInputTimes.slice(this.reliableInputHead);
+      this.reliableInputHead = 0;
+    }
+  }
 }
 
 // Monotonic time and individually correlated probes support RTTs longer than

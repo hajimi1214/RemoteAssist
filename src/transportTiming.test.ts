@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeartbeatTracker, INTERACTIVE_INPUT_POINTER_RESERVE_MS, LatestPointer, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerPacingBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { HeartbeatTracker, INPUT_EVENT_RATE_BUDGET, INTERACTIVE_INPUT_POINTER_RESERVE_MS, LatestPointer, MAX_POINTER_RATE_DURING_INTERACTION, MIN_POINTER_RATE_DURING_INTERACTION, POINTER_MAX_AGE_MS, POINTER_INTERVAL_MS, POINTER_RATE_LIMIT_RECOVERY_MS, PointerPacingBackoff, RATE_LIMITED_POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 
 test("late pong is correlated with its probe after a newer ping", () => {
   const heartbeats = new HeartbeatTracker(0);
@@ -198,6 +198,18 @@ test("keyboard activity reserves reliable input budget with bounded pointer paci
   pacing.noteInteractiveInput(2_000);
   pacing.reset();
   assert.equal(pacing.interval(base,2_001),base,"session reset clears the keyboard reserve");
+});
+
+test("pointer pacing follows reliable event bursts while preserving visible feedback",()=>{
+  const pacing=new PointerPacingBackoff();
+  const base=RELATIVE_POINTER_INTERVAL_MS;
+  for(let index=0;index<45;index++)pacing.noteInteractiveInput(index*10);
+  assert.equal(pacing.interval(base,440),1000/MAX_POINTER_RATE_DURING_INTERACTION,"light keyboard activity stays capped at 60 Hz");
+  for(let index=45;index<75;index++)pacing.noteInteractiveInput(index*10);
+  assert.equal(pacing.interval(base,740),1000/(INPUT_EVENT_RATE_BUDGET-75-15),"dense reliable input leaves a matching residual pointer budget");
+  for(let index=75;index<INPUT_EVENT_RATE_BUDGET;index++)pacing.noteInteractiveInput(index*10);
+  assert.equal(pacing.interval(base,1190),1000/MIN_POINTER_RATE_DURING_INTERACTION,"a full input event budget retains a visible 15 Hz pointer floor");
+  assert.equal(pacing.interval(base,2190),base,"expired event samples restore normal 90 Hz pointer pacing");
 });
 
 test("channel backpressure slows pointer retries only until each channel drains",()=>{

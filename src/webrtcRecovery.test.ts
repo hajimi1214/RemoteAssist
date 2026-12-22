@@ -1956,8 +1956,11 @@ test("controller reserves event budget for reliable input edges and restores poi
       assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),POINTER_INTERVAL_MS);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
       assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS,"keyboard activity reserves 30 input events per second for reliable key transitions");
+      for(let index=0;index<74;index++)
+        assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"b",code:`Burst${index}`}}),true);
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),1_000/30,"a dense reliable-input burst leaves a smaller pointer budget");
       now+=INTERACTIVE_INPUT_POINTER_RESERVE_MS-1;
-      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS);
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),1_000/30);
       now+=1;
       assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),POINTER_INTERVAL_MS,"pointer pacing returns to 90 Hz after the reserve window");
       assert.equal(controller.sendInput({type:"mouse_down",sessionToken:"controller-token",ts:Date.now(),payload:{x:32,y:18,button:0}}),true);
