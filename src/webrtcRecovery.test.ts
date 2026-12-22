@@ -1846,6 +1846,32 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
   });
 });
 
+test("temporary control-channel backpressure does not close an authorized session",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-control-backpressure"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const probeId=input.sent.find(message=>message.type==="ping")?.probeId;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      assert.equal(controller.setQualityMode("economy"),false,"a full control channel defers the quality message instead of tearing down the session");
+      assert.equal(pc.closed,false);
+      assert.deepEqual(failures,[]);
+
+      input.bufferedAmount=0;
+      assert.equal(controller.setQualityMode("economy"),true);
+      assert.equal(input.sent.at(-1)?.type,"quality_mode");
+    }finally{controller.close();}
+  });
+});
+
 test("controller queues a keyframe request above 64 KiB and sends one authenticated ping after input drains",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

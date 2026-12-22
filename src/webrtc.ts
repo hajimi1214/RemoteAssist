@@ -422,6 +422,11 @@ abstract class SessionPeer {
     if(this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER){this.fail("input_congested");return false;}
     try {this.inputChannel.send(JSON.stringify(value));return true;}catch{this.fail("input_channel_failed");return false;}
   }
+  protected sendControl(value: unknown): boolean {
+    if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
+    if(this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER)return false;
+    try {this.inputChannel.send(JSON.stringify(value));return true;}catch{this.fail("input_channel_failed");return false;}
+  }
   protected fail(reason: string) {
     if(this.closed)return;
     this.close();
@@ -568,7 +573,7 @@ export class HostPeer extends SessionPeer {
               this.qualityMode=mode;this.qualityModeAutomatic=automatic;this.appliedProfile="";this.encoderEfficiency.reset();
               this.remotePresentationRate.reset();
               this.applyVideoContentHint();
-              void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendReliable({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied,automatic:this.qualityModeAutomatic});});
+              void this.applyVideoProfile().then(applied=>{if(!this.closed)this.sendControl({type:"quality_mode_status",sessionId:this.sessionId,mode:this.qualityMode,applied,automatic:this.qualityModeAutomatic});});
             }
             return;
           }
@@ -590,7 +595,7 @@ export class HostPeer extends SessionPeer {
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
               : undefined;
-            this.sendReliable({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
           }
         }).catch(error=>{
@@ -760,7 +765,7 @@ export class HostPeer extends SessionPeer {
     const status={reason:reason==="input_rate_limited"?"limited" as const:"rejected" as const,rejected:this.rejectedInputs};
     this.callbacks.onInputStatus?.(status);
     // No input payload, key, coordinate, token value, or native exception text is reported.
-    this.sendReliable({type:"input_status",sessionId:this.sessionId,...status});
+    this.sendControl({type:"input_status",sessionId:this.sessionId,...status});
   }
   private applyingProfile?:Promise<boolean>;
   private profileDirty=false;
@@ -1080,7 +1085,7 @@ export class ControllerPeer extends SessionPeer {
       const targetFps=this.latestRemoteSenderEncoding?.targetFps;
       if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
         this.lastPresentationFeedbackAt=now;
-        this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationFps:summary.fps,presentationTargetFps:targetFps});
+        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationFps:summary.fps,presentationTargetFps:targetFps});
       }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;
@@ -1093,7 +1098,7 @@ export class ControllerPeer extends SessionPeer {
   }
 
   private sendQualityMode(mode:QualityMode,automatic=false):boolean {
-    return this.sendReliable({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode,automatic}});
+    return this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:mode==="game"&&!this.gameSupported?"auto":mode,automatic}});
   }
 
   private updateReceiveBuffer(game: boolean):number|undefined {
@@ -1178,7 +1183,7 @@ export class ControllerPeer extends SessionPeer {
     const now=performance.now();
     if(!this.presentationVisible||!this.transportReady||!this.heartbeat||this.inputChannel?.readyState!=="open")return false;
     const targetFps=this.latestRemoteSenderEncoding?.targetFps;
-    return this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:true,presentationFps:1,presentationStall:true,...(targetFps!=null?{presentationTargetFps:targetFps}:{})});
+    return this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:true,presentationFps:1,presentationStall:true,...(targetFps!=null?{presentationTargetFps:targetFps}:{})});
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
@@ -1494,7 +1499,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.heartbeat.expired(now)){this.fail("heartbeat_timeout");return;}
     const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
-    this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
   }
   private requestKeyFrameForReceiveStall():boolean {
     const now=performance.now();
@@ -1523,7 +1528,7 @@ export class ControllerPeer extends SessionPeer {
     const presentationRecovery=targetFps!=null
       ? {presentationVisible:true,presentationFps:1,presentationTargetFps:targetFps}
       : {presentationVisible:true,presentationFps:1};
-    if(this.sendReliable({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,...presentationRecovery})){
+    if(this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,...presentationRecovery})){
       this.lastKeyFrameRequestAt=now;
       return true;
     }
