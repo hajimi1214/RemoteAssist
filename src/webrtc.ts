@@ -1421,6 +1421,10 @@ export class ControllerPeer extends SessionPeer {
         this.flushPendingQualityModeRequest();
         if(recoveryWasPending&&channel.bufferedAmount>MAX_POINTER_BUFFER&&this.pointerChannel?.readyState!=="open")return;
       }
+      if(channel.bufferedAmount>MAX_POINTER_BUFFER){
+        channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
+        return;
+      }
       this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
     }};
     if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();}};

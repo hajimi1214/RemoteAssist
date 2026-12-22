@@ -2281,6 +2281,19 @@ test("controller bounds queued pointer data and flushes the latest position afte
       pointer.onclose?.();
       assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 2, "closing a congested pointer channel clears its pacing state and retries through the reliable channel");
       assert.deepEqual(input.sent.filter(message => message.type === "mouse_move").at(-1)?.payload, { x: 4, y: 1 });
+
+      input.bufferedAmount=2_049;
+      nowMs=70;
+      assert.equal(controller.sendInput(move(5)),true);
+      input.bufferedAmountLowThreshold=64*1024;
+      input.bufferedAmount=20*1024;
+      input.onbufferedamountlow?.();
+      assert.equal(input.bufferedAmountLowThreshold,1_024,"a control-channel low-water event rearms pointer draining at the smaller threshold");
+      assert.equal(input.sent.filter(message=>message.type==="mouse_move").length,2,"pointer pressure stays active until the fallback channel reaches the pointer budget");
+      input.bufferedAmount=1_000;
+      input.onbufferedamountlow?.();
+      assert.equal(input.sent.filter(message=>message.type==="mouse_move").length,3);
+      assert.deepEqual(input.sent.filter(message=>message.type==="mouse_move").at(-1)?.payload,{x:5,y:1});
     } finally {
       controller.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
