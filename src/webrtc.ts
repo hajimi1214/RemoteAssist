@@ -1416,10 +1416,8 @@ export class ControllerPeer extends SessionPeer {
     const source=channel.label==="pointer"?"pointer":"input";
     channel.onbufferedamountlow=()=>{if(!this.closed){
       if(source==="input"){
-        const recoveryWasPending=this.pendingKeyFrameRequest!==undefined;
         this.flushPendingKeyFrameRequest();
         this.flushPendingQualityModeRequest();
-        if(recoveryWasPending&&channel.bufferedAmount>MAX_POINTER_BUFFER&&this.pointerChannel?.readyState!=="open")return;
       }
       if(channel.bufferedAmount>MAX_POINTER_BUFFER){
         channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;

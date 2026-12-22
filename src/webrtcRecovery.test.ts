@@ -2285,6 +2285,9 @@ test("controller bounds queued pointer data and flushes the latest position afte
       input.bufferedAmount=2_049;
       nowMs=70;
       assert.equal(controller.sendInput(move(5)),true);
+      const recoveryState=controller as unknown as {lastKeyFrameRequestAt?:number;pendingKeyFrameRequest?:{expiresAt:number}};
+      recoveryState.lastKeyFrameRequestAt=nowMs;
+      recoveryState.pendingKeyFrameRequest={expiresAt:nowMs+10_000};
       input.bufferedAmountLowThreshold=64*1024;
       input.bufferedAmount=20*1024;
       input.onbufferedamountlow?.();
