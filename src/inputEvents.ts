@@ -34,6 +34,7 @@ export interface RemoteInputEvent {
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
 const maxWheelDelta = 120;
+const reliableInputRateReserve = 15;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
 export const POINTER_GEOMETRY_CACHE_MS = 16;
 
@@ -66,6 +67,7 @@ const validInputTypes = new Set<string>([
 
 export class InputEventGate {
   private hits: number[] = [];
+  private nonPriorityHits: number[] = [];
   private readonly pointerOrder = new PointerOrder();
   private readonly expectedSessionToken: string;
   private readonly isAuthorized: () => boolean;
@@ -183,22 +185,30 @@ export class InputEventGate {
       throw new Error("invalid_input_timestamp");
     }
     validatePayload(event);
-    if (!["key_up", "mouse_up", "release_all", "ping", "pong"].includes(event.type)) this.checkRate();
+    if (!["key_up", "mouse_up", "release_all", "ping", "pong"].includes(event.type)) {
+      const priority=["key_down","mouse_down","text_input"].includes(event.type);
+      this.checkRate(priority);
+    }
     if (!this.pointerOrder.accept(event.type, event.sequence)) throw new Error("stale_pointer_event");
     return event;
   }
 
-  private checkRate(): void {
+  private checkRate(priority:boolean): void {
     const now = this.monotonicNow();
-    let write = 0;
-    for (const seen of this.hits) {
-      if (now - seen < 1000) this.hits[write++] = seen;
-    }
-    this.hits.length = write;
+    const expire=(events:number[])=>{
+      let write=0;
+      for(const seen of events)if(now-seen<1000)events[write++]=seen;
+      events.length=write;
+    };
+    expire(this.hits);
+    expire(this.nonPriorityHits);
     if (this.hits.length >= this.maxPerSecond) {
       throw new Error("input_rate_limited");
     }
+    const reserved=Math.min(reliableInputRateReserve,Math.max(0,this.maxPerSecond-1));
+    if(!priority&&this.nonPriorityHits.length>=this.maxPerSecond-reserved)throw new Error("input_rate_limited");
     this.hits.push(now);
+    if(!priority)this.nonPriorityHits.push(now);
   }
 }
 

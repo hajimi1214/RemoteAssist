@@ -218,6 +218,15 @@ test("90Hz relative pointer leaves budget for 30 keyboard events",async()=>{
   await assert.rejects(gate.accept({type:"mouse_relative",sessionToken:"session-secret",ts:Date.now(),sequence:91,payload:{dx:1,dy:-1}}),/input_rate_limited/);
 });
 
+test("wheel bursts cannot consume the reserved reliable key and click budget",async()=>{
+  let delivered=0;
+  const gate=new InputEventGate("session-secret",()=>true,120,async()=>{delivered++;},()=>0);
+  for(let index=0;index<105;index++)await gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:120}});
+  for(let index=0;index<15;index++)await gate.accept({type:"key_down",sessionToken:"session-secret",ts:Date.now(),payload:{key:"a",code:"KeyA"}});
+  assert.equal(delivered,120);
+  await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:1}}),/input_rate_limited/);
+});
+
 test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
   const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
   const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});
