@@ -183,13 +183,13 @@ fn encode_synthetic_sample(
                         "MFT added output streams during single-stream synthetic encode",
                     ));
                 }
-                if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0 {
+                if output_status == MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32 {
                     return Err(windows::core::Error::new(
                         E_FAIL,
                         "MFT changed the negotiated output format during synthetic encode",
                     ));
                 }
-                if output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 {
+                if output_status == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32 {
                     break;
                 }
                 if let Some(output_sample) = output_sample {
@@ -205,7 +205,7 @@ fn encode_synthetic_sample(
                                 windows::core::Error::new(E_FAIL, "MFT output byte count overflow")
                             })?;
                 }
-                if output_status & (MFT_OUTPUT_DATA_BUFFER_INCOMPLETE.0 as u32) == 0 {
+                if output_status != MFT_OUTPUT_DATA_BUFFER_INCOMPLETE.0 as u32 {
                     break;
                 }
             }
