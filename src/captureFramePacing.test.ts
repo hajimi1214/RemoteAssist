@@ -17,6 +17,16 @@ test("sustained slow native frame replies halve capture rate even when GPU draw 
   assert.equal(policy.observe(evidence, 90, 500, 2), 45);
 });
 
+test("native reply pressure threshold follows the requested frame budget", () => {
+  const fast = new CaptureFramePacingPolicy();
+  assert.equal(fast.observe({ ...sample(3), replyP95Ms: 15 }, 90, 0, 1), 90);
+  assert.equal(fast.observe({ ...sample(3), replyP95Ms: 15 }, 90, 500, 2), 45);
+
+  const relaxed = new CaptureFramePacingPolicy();
+  assert.equal(relaxed.observe({ ...sample(3), replyP95Ms: 30 }, 30, 0, 1), 30);
+  assert.equal(relaxed.observe({ ...sample(3), replyP95Ms: 30 }, 30, 500, 2), 30);
+});
+
 test("native reply pressure must recover before the capture ceiling is released", () => {
   const policy = new CaptureFramePacingPolicy();
   policy.observe({ ...sample(9), replyP95Ms: 30 }, 90, 0, 1);

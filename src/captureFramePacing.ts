@@ -9,8 +9,8 @@ const RECOVERY_SAMPLES_REQUIRED = 6;
 const RECOVERY_DURATION_MS = 10_000;
 const PRESSURE_P95_MS = 8;
 const RECOVERY_P95_MS = 4;
-const REPLY_PRESSURE_P95_MS = 25;
-const REPLY_RECOVERY_P95_MS = 12;
+const REPLY_PRESSURE_FRAME_BUDGET_RATIO = 1.25;
+const REPLY_RECOVERY_FRAME_BUDGET_RATIO = 0.75;
 const MIN_PRESSURED_FPS = 15;
 
 type CandidateState = "pressure" | "recovery";
@@ -56,8 +56,10 @@ export class CaptureFramePacingPolicy {
     const frameBudgetMs = 1_000 / requestedFps;
     const pressureThresholdMs = Math.max(PRESSURE_P95_MS, frameBudgetMs * 0.75);
     const recoveryThresholdMs = Math.max(RECOVERY_P95_MS, frameBudgetMs * 0.35);
-    const replyPressure = sample.replyP95Ms !== undefined && sample.replyP95Ms >= REPLY_PRESSURE_P95_MS;
-    const replyHealthy = sample.replyP95Ms === undefined || sample.replyP95Ms <= REPLY_RECOVERY_P95_MS;
+    const replyPressureThresholdMs = frameBudgetMs * REPLY_PRESSURE_FRAME_BUDGET_RATIO;
+    const replyRecoveryThresholdMs = frameBudgetMs * REPLY_RECOVERY_FRAME_BUDGET_RATIO;
+    const replyPressure = sample.replyP95Ms !== undefined && sample.replyP95Ms >= replyPressureThresholdMs;
+    const replyHealthy = sample.replyP95Ms === undefined || sample.replyP95Ms <= replyRecoveryThresholdMs;
     const state: CandidateState | undefined = this.pressured
       ? sample.p95Ms <= recoveryThresholdMs && replyHealthy ? "recovery" : undefined
       : sample.p95Ms >= pressureThresholdMs || replyPressure ? "pressure" : undefined;
