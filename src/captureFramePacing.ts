@@ -9,13 +9,14 @@ const RECOVERY_SAMPLES_REQUIRED = 6;
 const RECOVERY_DURATION_MS = 10_000;
 const PRESSURE_P95_MS = 8;
 const RECOVERY_P95_MS = 4;
+const SEVERE_PRESSURE_MULTIPLIER = 2.5;
 const REPLY_PRESSURE_FRAME_BUDGET_RATIO = 1.25;
 const REPLY_RECOVERY_FRAME_BUDGET_RATIO = 0.75;
 const IPC_FAILURE_PRESSURE_PERCENT = 5;
 const IPC_FAILURE_RECOVERY_PERCENT = 2;
 const MIN_PRESSURED_FPS = 15;
 
-type CandidateState = "pressure" | "recovery";
+type CandidateState = "pressure" | "severe-pressure" | "recovery";
 
 function validEvidence(sample: CaptureFramePacingEvidence | undefined): sample is CaptureFramePacingEvidence {
   return !!sample && Number.isSafeInteger(sample.samples) && sample.samples >= MIN_EVIDENCE_SAMPLES &&
@@ -26,7 +27,7 @@ function validEvidence(sample: CaptureFramePacingEvidence | undefined): sample i
 }
 
 export class CaptureFramePacingPolicy {
-  private pressured = false;
+  private pressureLevel: 0 | 1 | 2 = 0;
   private lastObservedAtMs?: number;
   private lastValidEvidenceAtMs?: number;
   private lastRevision?: number;
@@ -65,9 +66,16 @@ export class CaptureFramePacingPolicy {
     const replyHealthy = sample.replyP95Ms === undefined || sample.replyP95Ms <= replyRecoveryThresholdMs;
     const failuresPressured = sample.failedRequestPercent !== undefined && sample.failedRequestPercent >= IPC_FAILURE_PRESSURE_PERCENT;
     const failuresHealthy = sample.failedRequestPercent === undefined || sample.failedRequestPercent <= IPC_FAILURE_RECOVERY_PERCENT;
-    const state: CandidateState | undefined = this.pressured
-      ? sample.p95Ms <= recoveryThresholdMs && replyHealthy && failuresHealthy ? "recovery" : undefined
-      : sample.p95Ms >= pressureThresholdMs || replyPressure || failuresPressured ? "pressure" : undefined;
+    const severePressure = sample.p95Ms >= pressureThresholdMs * SEVERE_PRESSURE_MULTIPLIER ||
+      (sample.replyP95Ms !== undefined && sample.replyP95Ms >= replyPressureThresholdMs * SEVERE_PRESSURE_MULTIPLIER) ||
+      (sample.failedRequestPercent !== undefined && sample.failedRequestPercent >= IPC_FAILURE_PRESSURE_PERCENT * SEVERE_PRESSURE_MULTIPLIER);
+    const recovery = sample.p95Ms <= recoveryThresholdMs && replyHealthy && failuresHealthy;
+    const pressure = sample.p95Ms >= pressureThresholdMs || replyPressure || failuresPressured;
+    const state: CandidateState | undefined = this.pressureLevel === 2
+      ? recovery ? "recovery" : undefined
+      : severePressure ? "severe-pressure"
+        : this.pressureLevel === 1 ? recovery ? "recovery" : undefined
+          : pressure ? "pressure" : undefined;
     if (!state) {
       this.candidate = undefined;
       return this.limit(requestedFps, observedAtMs);
@@ -75,11 +83,14 @@ export class CaptureFramePacingPolicy {
     if (this.candidate?.state === state) this.candidate.samples += 1;
     else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
     if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
-      this.pressured = true;
+      this.pressureLevel = 1;
+      this.candidate = undefined;
+    } else if (state === "severe-pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
+      this.pressureLevel = 2;
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
-      this.pressured = false;
+      this.pressureLevel = 0;
       this.candidate = undefined;
     }
     return this.limit(requestedFps, observedAtMs);
@@ -87,12 +98,13 @@ export class CaptureFramePacingPolicy {
 
   limit(requestedFps: number, observedAtMs = performance.now()): number {
     this.expireStalePressure(observedAtMs);
-    if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !this.pressured) return requestedFps;
-    return Math.min(requestedFps, Math.max(MIN_PRESSURED_FPS, requestedFps / 2));
+    if (!Number.isFinite(requestedFps) || requestedFps <= 0 || this.pressureLevel === 0) return requestedFps;
+    const pressureDivisor = this.pressureLevel === 2 ? 4 : 2;
+    return Math.min(requestedFps, Math.max(MIN_PRESSURED_FPS, requestedFps / pressureDivisor));
   }
 
   reset(): void {
-    this.pressured = false;
+    this.pressureLevel = 0;
     this.lastObservedAtMs = undefined;
     this.lastValidEvidenceAtMs = undefined;
     this.lastRevision = undefined;
@@ -100,9 +112,9 @@ export class CaptureFramePacingPolicy {
   }
 
   private expireStalePressure(observedAtMs: number): void {
-    if (!this.pressured || this.lastValidEvidenceAtMs === undefined || !Number.isFinite(observedAtMs) ||
+    if (this.pressureLevel === 0 || this.lastValidEvidenceAtMs === undefined || !Number.isFinite(observedAtMs) ||
       observedAtMs < this.lastValidEvidenceAtMs || observedAtMs - this.lastValidEvidenceAtMs <= MAX_EVIDENCE_GAP_MS) return;
-    this.pressured = false;
+    this.pressureLevel = 0;
     this.candidate = undefined;
     this.lastValidEvidenceAtMs = undefined;
   }
