@@ -475,6 +475,25 @@ test("track resume ignores an old queued frame callback until a fresh frame pres
   watcher.stop();
 });
 
+test("frame callback cancellation errors cannot interrupt resume or stop cleanup",()=>{
+  const video=createVideo();
+  const states:string[]=[];
+  video.video.cancelVideoFrameCallback=()=>{throw new Error("stale_callback_handle");};
+  const watcher=watchPostFirstFrameVideoStall(video.video,state=>states.push(state));
+  watcher.reportStall();
+  const oldHandle=video.pendingFrameHandle();
+  assert.ok(oldHandle);
+  watcher.reportResume();
+  assert.equal(watcher.getState(),"resuming");
+  video.fireFrameCallback(oldHandle);
+  assert.equal(watcher.getState(),"resuming");
+  const fresh=oldHandle+1;
+  video.presentFrame(fresh);
+  assert.equal(watcher.getState(),"clear");
+  assert.doesNotThrow(()=>watcher.stop());
+  assert.deepEqual(states,["pending","resuming","clear"]);
+});
+
 test("timeupdate and currentTime progress are used only without frame callbacks", () => {
   const video = createVideo({ withFrameCallback: false });
   const timers = createManualScheduler();
