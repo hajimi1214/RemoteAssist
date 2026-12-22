@@ -139,7 +139,7 @@ export class ReceiveQualityPolicy {
       this.candidate = undefined;
       return;
     }
-    if (this.expireStaleReduction(observedAtMs)) return "auto";
+    const expiredReduction = this.expireStaleReduction(observedAtMs);
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
@@ -199,18 +199,18 @@ export class ReceiveQualityPolicy {
     const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || validDecoderEfficiency;
     if (!hasValidEvidence) {
       this.candidate = undefined;
-      return;
+      return expiredReduction ? "auto" : undefined;
     }
     this.lastValidEvidenceAtMs = observedAtMs;
     if (!pressure && !healthyWithPresentation) {
       this.candidate = undefined;
-      return;
+      return expiredReduction ? "auto" : undefined;
     }
 
     const state = this.reduced ? "recover" : "degrade";
     if (!(this.reduced ? healthyWithPresentation : pressure)) {
       this.candidate = undefined;
-      return;
+      return expiredReduction ? "auto" : undefined;
     }
     if (this.candidate?.state === state) this.candidate.samples += 1;
     else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
@@ -222,6 +222,7 @@ export class ReceiveQualityPolicy {
       this.candidate = undefined;
       return this.reduced ? "economy" : "auto";
     }
+    return expiredReduction ? "auto" : undefined;
   }
 
   reset(): boolean {

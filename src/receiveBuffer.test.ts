@@ -167,6 +167,14 @@ test("stale receive quality evidence releases an automatic economy reduction",()
   assert.equal(policy.observe({decoderPowerEfficient:false},8_000),undefined);
 });
 
+test("a fresh pressure sample starts recovery assessment as stale economy is released",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({decodeMs:60},0),undefined);
+  assert.equal(policy.observe({decodeMs:60},2_000),"economy");
+  assert.equal(policy.observe({decodeMs:60},7_001),"auto");
+  assert.equal(policy.observe({decodeMs:60},9_001),"economy","the fresh post-expiry pressure sample counts toward the new decision window");
+});
+
 test("automatic receiver quality reacts to a long presentation pause with fewer than one hundred samples",()=>{
   const policy=new ReceiveQualityPolicy();
   const pressured={presentationFps:30,presentationIntervalP95Ms:35,presentationIntervalMaxMs:600};
