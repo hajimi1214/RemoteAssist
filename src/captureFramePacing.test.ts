@@ -27,6 +27,18 @@ test("native reply pressure threshold follows the requested frame budget", () =>
   assert.equal(relaxed.observe({ ...sample(3), replyP95Ms: 30 }, 30, 500, 2), 30);
 });
 
+test("sustained native IPC failures reduce capture and must clear before recovery", () => {
+  const policy = new CaptureFramePacingPolicy();
+  const failed = { ...sample(3), failedRequestPercent: 10 };
+  assert.equal(policy.observe(failed, 60, 0, 1), 60);
+  assert.equal(policy.observe(failed, 60, 500, 2), 30);
+  const recovered = { ...sample(3), failedRequestPercent: 0 };
+  for (let index = 0; index < 5; index++) {
+    assert.equal(policy.observe(recovered, 60, 1_000 + index * 2_000, 3 + index), 30);
+  }
+  assert.equal(policy.observe(recovered, 60, 11_000, 8), 60);
+});
+
 test("native reply pressure must recover before the capture ceiling is released", () => {
   const policy = new CaptureFramePacingPolicy();
   policy.observe({ ...sample(9), replyP95Ms: 30 }, 90, 0, 1);

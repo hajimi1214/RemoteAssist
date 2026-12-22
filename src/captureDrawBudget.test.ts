@@ -48,6 +48,15 @@ test("capture pressure evidence carries valid native reply latency to frame paci
   assert.equal(evidence?.replyP95Ms, 30);
 });
 
+test("capture pressure evidence carries bounded IPC failure rate without render timings", () => {
+  const evidence = captureDrawPressureEvidence({
+    samples: 0,
+    capture: { windowMs: 500, requests: 20, pixelFrames: 18, fullFrames: 18, deltaFrames: 0, cursorPackets: 0, emptyResponses: 0, failedRequests: 2, deltaRectangles: 0 },
+  });
+  assert.equal(evidence?.samples, 20);
+  assert.equal(evidence?.failedRequestPercent, 10);
+});
+
 test("CPU-only evidence below the minimum sample count is rejected", () => {
   assert.equal(captureDrawPressureEvidence({ samples: 19, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 }), undefined);
 });

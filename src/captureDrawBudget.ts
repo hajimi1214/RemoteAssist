@@ -27,14 +27,24 @@ export function captureDrawPressureEvidence(summary: CaptureTimingSummary | unde
   const replyP95Ms = Number.isFinite(summary.replyP95Ms) && summary.replyP95Ms! >= 0 && summary.replyP95Ms! <= maximumPressureEvidenceMs
     ? summary.replyP95Ms
     : undefined;
-  const withReply = (evidence: GpuImageTimingSummary): CaptureFramePacingEvidence =>
-    replyP95Ms === undefined ? evidence : { ...evidence, replyP95Ms };
+  const capture = summary.capture;
+  const failedRequestPercent = capture && capture.requests >= minimumPressureEvidenceSamples &&
+    capture.failedRequests <= capture.requests
+    ? capture.failedRequests * 100 / capture.requests
+    : undefined;
+  const withRuntimePressure = (evidence: GpuImageTimingSummary): CaptureFramePacingEvidence => ({
+    ...evidence,
+    ...(replyP95Ms !== undefined ? { replyP95Ms } : {}),
+    ...(failedRequestPercent !== undefined ? { failedRequestPercent } : {}),
+  });
   const cpu = validatedDrawPressureEvidence(summary.samples, summary.renderSubmitP50Ms, summary.renderSubmitP95Ms);
   const gpu = summary.gpuImageTiming &&
     validatedDrawPressureEvidence(summary.gpuImageTiming.samples, summary.gpuImageTiming.p50Ms, summary.gpuImageTiming.p95Ms);
-  if (!cpu) return gpu ? withReply(gpu) : undefined;
-  if (!gpu) return withReply(cpu);
-  return withReply({
+  if (!cpu && !gpu && failedRequestPercent === undefined) return undefined;
+  if (!cpu && !gpu) return withRuntimePressure({ samples: Math.min(capture!.requests, CAPTURE_TIMING_WINDOW), p50Ms: 0, p95Ms: 0 });
+  if (!cpu) return withRuntimePressure(gpu!);
+  if (!gpu) return withRuntimePressure(cpu);
+  return withRuntimePressure({
     samples: Math.min(cpu.samples, gpu.samples),
     p50Ms: Math.max(cpu.p50Ms, gpu.p50Ms),
     p95Ms: Math.max(cpu.p95Ms, gpu.p95Ms),

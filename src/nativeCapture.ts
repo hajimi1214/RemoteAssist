@@ -71,9 +71,13 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       else for (const milliseconds of gpuSamples) captureTiming.addGpuImageTime(milliseconds);
     }
     const timing = captureTiming.snapshot();
-    const pressureEvidence = captureDrawPressureEvidence(timing);
-    drawBudget.observe(pressureEvidence, now);
-    fps = framePacing.observe(pressureEvidence, requestedFps, now, frameTimingRevision);
+    const drawPressureEvidence = captureDrawPressureEvidence(timing);
+    const framePressureEvidence = captureDrawPressureEvidence({
+      ...(timing ?? { samples: 0 }),
+      capture: { ...runtimeStats },
+    });
+    drawBudget.observe(drawPressureEvidence, now);
+    fps = framePacing.observe(framePressureEvidence, requestedFps, now, frameTimingRevision);
     runtimeStats.windowMs = Math.max(1, now - timingWindowStarted);
     runtimeStats.pixelFps = Math.round(runtimeStats.pixelFrames * 1000 / runtimeStats.windowMs * 10) / 10;
     runtimeStats.fullFramePercent = runtimeStats.pixelFrames
