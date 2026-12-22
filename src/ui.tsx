@@ -160,11 +160,11 @@ const screenTools = [
 ] as const;
 type ScreenTool = (typeof screenTools)[number]["id"];
 
-export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameReady, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
+export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameReady, onRetryPlayback, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange }: {
   onMobileAction: (action: MobileAction) => boolean; textSupported: boolean; autoFullscreen?: boolean; deviceName?: string;
   onExitFullscreen?: () => void;
   gameInputSupported?: boolean; onGameMouse?: (action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>})=>boolean;
-  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; onFrameReady?: (sessionKey: string) => void; telemetry?: VideoTelemetry | null; latency?: number | null;
+  videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; onFrameReady?: (sessionKey: string) => void; onRetryPlayback?: () => void; telemetry?: VideoTelemetry | null; latency?: number | null;
   qualityMode?: QualityMode; onQualityModeChange?: (mode:QualityMode)=>void;
   onPointer: (type: "mouse_move" | "mouse_down" | "mouse_up", ev: PointerEvent<HTMLVideoElement>) => void;
   onKey: (type: "key_down" | "key_up", ev: KeyboardEvent<HTMLVideoElement>) => void;
@@ -298,6 +298,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
     const attempt=gate?.begin();
     if(!gate||attempt===undefined)return;
     setPlaybackRetryPending(true);
+    onRetryPlayback?.();
     initialPlaybackProbeRef.current?.();
     initialPlaybackProbeRef.current=undefined;
     setPlaybackRetryError(false);
