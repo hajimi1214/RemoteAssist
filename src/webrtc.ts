@@ -1105,7 +1105,7 @@ export class ControllerPeer extends SessionPeer {
       return true;
     }
     const channel=this.inputChannel;
-    if(!this.closed&&this.transportReady&&channel?.readyState==="open"&&channel.bufferedAmount>MAX_INPUT_BUFFER){
+    if(!this.closed&&channel?.readyState==="open"&&(!this.transportReady||channel.bufferedAmount>MAX_INPUT_BUFFER)){
       this.pendingQualityModeRequest={mode:requestedMode,automatic};
       channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
       return true;
@@ -1504,8 +1504,10 @@ export class ControllerPeer extends SessionPeer {
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.remoteVideoTrack&&this.hasRequiredVideoProgress())
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
-    if(this.desiredQuality==="auto"&&this.qualitySupported){
-      this.appliedAutomaticReceiveQuality=this.sendQualityMode("auto")?"auto":undefined;
+    if(this.desiredQuality&&this.qualitySupported){
+      const restoreAutomaticQuality=this.desiredQuality==="auto"&&this.appliedAutomaticReceiveQuality==="economy";
+      const applied=this.sendQualityMode(this.desiredQuality,restoreAutomaticQuality);
+      this.appliedAutomaticReceiveQuality=this.desiredQuality==="auto"&&applied?"auto":undefined;
     }
     this.flushPendingQualityModeRequest();
     this.startLatencyProbe();

@@ -1009,7 +1009,11 @@ test("controller answers a second ICE-restart offer on its existing peer and res
     await settle();
     input.sent.length=0;
     const before = input.sent.length;
+    assert.equal(controller.setQualityMode("sharp"),true,"a live manual profile is accepted before transport suspension");
+    input.sent.length=0;
     pc.emitState("disconnected");
+    assert.equal(controller.setQualityMode("economy"),true,"the latest explicit mode is queued while ICE recovery suspends transport input");
+    assert.equal(input.sent.filter(message=>message.type==="quality_mode").length,0,"the queued preference waits for transport recovery");
     pc.connectionState = "connected"; // No connected event has arrived for this recovery yet.
     await controller.handleSignal(offer("session", "host-restart"));
 
@@ -1024,8 +1028,10 @@ test("controller answers a second ICE-restart offer on its existing peer and res
     pc.emitState("connected");
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 2,
       "reconnection re-establishes a clean input state");
-    assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="auto").length,1,
-      "reconnection reasserts automatic quality so a temporary receiver downgrade does not persist");
+    const restoredMode=input.sent.filter(message=>message.type==="quality_mode");
+    assert.equal(restoredMode.length,1,"reconnection sends one authoritative quality selection");
+    assert.deepEqual(restoredMode[0]?.payload,{mode:"economy",automatic:false},
+      "reconnection preserves the latest explicit user mode rather than replacing it with an automatic default");
     controller.close();
   });
 });
