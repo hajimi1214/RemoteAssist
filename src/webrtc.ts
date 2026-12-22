@@ -1423,9 +1423,12 @@ export class ControllerPeer extends SessionPeer {
         channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
         return;
       }
-      this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
+      this.pointerRateLimitBackoff.clearBackpressure(source);
+      if(source==="pointer")this.relativePointer.resume();
+      if(!this.pointerRateLimitBackoff.isBackpressured("input")&&!this.pointerRateLimitBackoff.isBackpressured("pointer"))this.pointer.resume();
+      this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
     }};
-    if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.applyPointerPacing();}};
+    if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.relativePointer.discard();if(!this.pointerRateLimitBackoff.isBackpressured("input"))this.pointer.resume();this.applyPointerPacing();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
@@ -1434,6 +1437,7 @@ export class ControllerPeer extends SessionPeer {
     if(pointerChannel){
       if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER){
         this.pointerRateLimitBackoff.noteBackpressure("pointer");
+        this.pointer.pause();this.relativePointer.pause();
         this.applyPointerPacing();
         return false;
       }
@@ -1443,6 +1447,7 @@ export class ControllerPeer extends SessionPeer {
       if(event.type==="mouse_relative")return false;
       if(event.type==="mouse_move"&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
         this.pointerRateLimitBackoff.noteBackpressure("input");
+        this.pointer.pause();
         this.applyPointerPacing();
         return false;
       }

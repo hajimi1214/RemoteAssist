@@ -112,6 +112,21 @@ test("backpressure retains only the latest pointer and delivers it when the buff
   assert.deepEqual(harness.sent,[3,4]);
 });
 
+test("paused pointer queues cancel retry timers and resume with only fresh latest motion",()=>{
+  let now=0,callback:(()=>void)|undefined,attempts=0,blocked=true;
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{attempts++;if(blocked)return false;sent.push(value);return true;},20,()=>now,fn=>{callback=fn;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{callback=undefined;});
+  queue.push(1);
+  assert.equal(attempts,1);
+  queue.pause();
+  assert.equal(callback,undefined,"pausing cancels the pending retry timer");
+  now=40;queue.push(2);now=80;queue.push(3);
+  assert.equal(attempts,1,"new motion is coalesced without timer-driven retries while blocked");
+  blocked=false;queue.resume();
+  assert.deepEqual(sent,[3],"resume delivers only the freshest pending position");
+  queue.close();
+});
+
 test("congested pointer expires even if timers were delayed and is not replayed after draining", () => {
   const harness=pointerHarness(); harness.queue.push(1);
   harness.tick(POINTER_MAX_AGE_MS);

@@ -40,6 +40,7 @@ export class PointerPacingBackoff {
 
   noteBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.add(channel); }
   clearBackpressure(channel: "input" | "pointer"): void { this.backpressuredChannels.delete(channel); }
+  isBackpressured(channel: "input" | "pointer"): boolean { return this.backpressuredChannels.has(channel); }
 
   interval(defaultIntervalMs: number, now: number): number {
     const validNow = Number.isFinite(now) && now >= 0;
@@ -113,6 +114,7 @@ export class LatestPointer<T> {
   private scheduled?: ReturnType<typeof setTimeout>;
   private scheduleGeneration = 0;
   private closed = false;
+  private paused = false;
   private readonly send: (value: T) => boolean | void;
   private intervalMs: number;
   private readonly now: () => number;
@@ -139,11 +141,24 @@ export class LatestPointer<T> {
     }
   }
 
+  pause(): void {
+    if(this.closed||this.paused)return;
+    this.paused=true;
+    this.clearScheduled();
+  }
+
+  resume(): void {
+    if(this.closed||!this.paused)return;
+    this.paused=false;
+    this.flush();
+  }
+
   push(value: T): void {
     if (this.closed) return;
     const now = this.now();
     if (this.merge && this.value !== undefined && now - this.queuedAt < this.maxAgeMs) this.value = this.merge(this.value, value);
     else { this.value = value; this.queuedAt = now; }
+    if(this.paused)return;
     const remaining = this.intervalMs - (now - this.lastSent);
     if (remaining <= 0) this.flush();
     else if (this.scheduled == null) this.scheduleRetry(remaining);
@@ -151,7 +166,7 @@ export class LatestPointer<T> {
 
   flush(): void {
     this.clearScheduled();
-    if (this.closed || this.value === undefined) return;
+    if (this.closed || this.paused || this.value === undefined) return;
     const now = this.now();
     const remainingAge = this.maxAgeMs - (now - this.queuedAt);
     if (remainingAge <= 0) { this.value = undefined; return; }
@@ -164,7 +179,7 @@ export class LatestPointer<T> {
     const sent = this.send(value);
     // A failed send can close the peer and discard this queue synchronously.
     if (this.closed || this.value !== value) return;
-    if (sent === false) { this.scheduleRetry(Math.min(this.intervalMs, remainingAge)); return; }
+    if (sent === false) { if(!this.paused)this.scheduleRetry(Math.min(this.intervalMs, remainingAge)); return; }
     this.value = undefined;
     this.lastSent = now;
   }
@@ -184,7 +199,7 @@ export class LatestPointer<T> {
       if (!this.closed && this.value === undefined) {
         this.value = value;
         this.queuedAt = queuedAt;
-        this.scheduleRetry(Math.min(this.intervalMs, remainingAge));
+        if(!this.paused)this.scheduleRetry(Math.min(this.intervalMs, remainingAge));
       }
       return false;
     }
