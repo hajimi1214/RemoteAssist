@@ -202,6 +202,11 @@ export class ReceiveQualityPolicy {
       return expiredReduction ? "auto" : undefined;
     }
     this.lastValidEvidenceAtMs = observedAtMs;
+    if (expiredReduction && pressure) {
+      this.reduced = true;
+      this.candidate = undefined;
+      return;
+    }
     if (!pressure && !healthyWithPresentation) {
       this.candidate = undefined;
       return expiredReduction ? "auto" : undefined;

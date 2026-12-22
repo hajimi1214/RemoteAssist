@@ -167,12 +167,15 @@ test("stale receive quality evidence releases an automatic economy reduction",()
   assert.equal(policy.observe({decoderPowerEfficient:false},8_000),undefined);
 });
 
-test("a fresh pressure sample starts recovery assessment as stale economy is released",()=>{
+test("fresh pressure keeps economy active when stale evidence would otherwise release it",()=>{
   const policy=new ReceiveQualityPolicy();
   assert.equal(policy.observe({decodeMs:60},0),undefined);
   assert.equal(policy.observe({decodeMs:60},2_000),"economy");
-  assert.equal(policy.observe({decodeMs:60},7_001),"auto");
-  assert.equal(policy.observe({decodeMs:60},9_001),"economy","the fresh post-expiry pressure sample counts toward the new decision window");
+  assert.equal(policy.observe({decodeMs:60},7_001),undefined,"fresh pressure renews the reduced mode instead of briefly restoring a high-quality profile");
+  assert.equal(policy.observe({decodeMs:60},9_001),undefined,"continued pressure keeps economy active");
+  const healthy={decodeMs:20,droppedFramePercent:0};
+  for(const time of [11_001,13_001,15_001,17_001,19_001])assert.equal(policy.observe(healthy,time),undefined);
+  assert.equal(policy.observe(healthy,21_001),"auto","recovery still requires the full healthy hysteresis window");
 });
 
 test("automatic receiver quality reacts to a long presentation pause with fewer than one hundred samples",()=>{
