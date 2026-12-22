@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { InputEventGate } from "./inputEvents.ts";
 import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
@@ -106,6 +107,17 @@ test("coalesced scroll backlog is bounded so reversing direction does not replay
   const burst=Array.from({length:20},(_,index)=>p(2,30,100+index*100));
   assert.deepEqual(touchpad.moveMany(burst,{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}]);
   assert.deepEqual(touchpad.move(p(2,30,1800),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-20}}],"a short reversal cancels most of the bounded remainder instead of flushing a long stale-scroll backlog");
+});
+test("coalesced touchpad wheel output passes the authorized input gate",async()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10),false);touchpad.down(p(2,30,10),false);
+  const actions=touchpad.moveMany(Array.from({length:20},(_,index)=>p(2,30,100+index*100)),{width:100,height:100});
+  const delivered:Record<string,unknown>[]=[];
+  const gate=new InputEventGate("mobile-session",()=>true,120,async(command,args)=>{if(command==="send_input_event")delivered.push(args?.event as Record<string,unknown>);});
+  for(const action of actions)await gate.accept({ ...action,sessionToken:"mobile-session",ts:Date.now() });
+  assert.deepEqual(delivered.map(event=>event.type),["mouse_wheel"]);
+  assert.deepEqual(delivered[0]?.payload,{deltaX:0,deltaY:-120});
 });
 test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
   assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
