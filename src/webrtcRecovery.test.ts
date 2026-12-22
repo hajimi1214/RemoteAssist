@@ -1904,7 +1904,7 @@ test("control backpressure keeps reliable remote input fail-closed",async()=>{
   });
 });
 
-test("controller reserves event budget for keyboard input and restores pointer pacing",async()=>{
+test("controller reserves event budget for reliable input edges and restores pointer pacing",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
     let now=100;
@@ -1925,6 +1925,8 @@ test("controller reserves event budget for keyboard input and restores pointer p
       assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS);
       now+=1;
       assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),POINTER_INTERVAL_MS,"pointer pacing returns to 90 Hz after the reserve window");
+      assert.equal(controller.sendInput({type:"mouse_down",sessionToken:"controller-token",ts:Date.now(),payload:{x:32,y:18,button:0}}),true);
+      assert.equal(pacing.interval(POINTER_INTERVAL_MS,now),RATE_LIMITED_POINTER_INTERVAL_MS,"drag starts reserve reliable capacity before subsequent pointer movement");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
