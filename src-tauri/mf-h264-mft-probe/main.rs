@@ -177,6 +177,12 @@ fn encode_synthetic_sample(
                     }
                     return Err(error);
                 }
+                if process_status & (MFT_PROCESS_OUTPUT_STATUS_NEW_STREAMS.0 as u32) != 0 {
+                    return Err(windows::core::Error::new(
+                        E_FAIL,
+                        "MFT added output streams during single-stream synthetic encode",
+                    ));
+                }
                 if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0 {
                     return Err(windows::core::Error::new(
                         E_FAIL,
