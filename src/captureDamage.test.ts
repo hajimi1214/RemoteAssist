@@ -107,6 +107,14 @@ test("clustered damage reduces scissor draws within a bounded extra-area budget"
   assert.ok(shadedPixels - sourcePixels <= 50, "coalescing stays within 0.5 percent of the 100×100 surface");
 });
 
+test("dense 64-rect damage coalesces within the configured draw and extra-area budgets",()=>{
+  const patches=Array.from({length:64},(_value,index)=>({x:(index%8)*2,y:Math.floor(index/8)*2,width:1,height:1}));
+  const damage=captureDamage(patches,null,null,128,128,8);
+  assert.ok(damage.length<=8);
+  const shadedPixels=damage.reduce((total,rect)=>total+rect.width*rect.height,0);
+  assert.ok(shadedPixels-patches.length<=Math.floor(128*128*0.005));
+});
+
 test("a lower GPU-driven draw budget uses only the existing bounded coalescing area", () => {
   const patches = Array.from({ length: 24 }, (_value, index) => ({
     x: (index % 6) * 3,

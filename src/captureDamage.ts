@@ -47,10 +47,14 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
     const candidates: { first: number; second: number; bounds: DamageRect; extraPixels: number }[] = [];
     for (let first = 0; first < remaining.length; first++) {
       for (let second = first + 1; second < remaining.length; second++) {
-        const bounds = damageBounds(remaining[first], remaining[second]);
-        const sourceArea = remaining[first].width * remaining[first].height + remaining[second].width * remaining[second].height;
-        const extraPixels = Math.max(0, bounds.width * bounds.height - sourceArea);
-        if (extraPixels <= extraPixelBudget) candidates.push({ first, second, bounds, extraPixels });
+        const firstRect=remaining[first],secondRect=remaining[second];
+        const x=Math.min(firstRect.x,secondRect.x),y=Math.min(firstRect.y,secondRect.y);
+        const right=Math.max(firstRect.x+firstRect.width,secondRect.x+secondRect.width);
+        const bottom=Math.max(firstRect.y+firstRect.height,secondRect.y+secondRect.height);
+        const width=right-x,height=bottom-y;
+        const sourceArea=firstRect.width*firstRect.height+secondRect.width*secondRect.height;
+        const extraPixels=Math.max(0,width*height-sourceArea);
+        if(extraPixels<=extraPixelBudget)candidates.push({first,second,bounds:{x,y,width,height},extraPixels});
       }
     }
     if (!candidates.length) break;
