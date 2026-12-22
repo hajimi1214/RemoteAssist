@@ -10,7 +10,7 @@ import { captureFragmentShaderSource, captureTextureLayout, captureUploadPlanFro
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -218,8 +218,9 @@ export async function startNativeStream(token: string, onFailure: () => void, on
           sessionToken: token,
           timeoutMs: startupCaptureAcquireTimeoutMs(fps, startupAttempts),
         });
-      } catch {
+      } catch (error) {
         runtimeStats.failedRequests++;
+        if(!isTransientCaptureAcquireError(error))throw new Error("capture_frame_request_failed");
         startupFailure = true;
         startupAttempts++;
         const retryWaitMs=startupCaptureRetryWaitMs(performance.now()-requestStartedAt);

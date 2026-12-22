@@ -5,6 +5,13 @@ export const STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS = 100;
 export const STEADY_CAPTURE_RETRY_ATTEMPTS = 2;
 export const STEADY_CAPTURE_RETRY_DELAY_MS = STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
 const STARTUP_FAST_ATTEMPTS = 3;
+const TRANSIENT_CAPTURE_ACQUIRE_ERRORS = new Set(["capture_timeout","capture_busy"]);
+
+export function isTransientCaptureAcquireError(error:unknown):boolean {
+  const code=typeof error==="string"?error:error instanceof Error?error.message:
+    error&&typeof error==="object"&&"message" in error&&typeof error.message==="string"?error.message:"";
+  return TRANSIENT_CAPTURE_ACQUIRE_ERRORS.has(code);
+}
 
 /** Initial acquisition follows sender pacing; steady capture waits for DXGI events between frames. */
 export function captureAcquireTimeoutMs(fps: number, steadyState = false): number {
