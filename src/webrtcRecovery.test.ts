@@ -1872,6 +1872,26 @@ test("temporary control-channel backpressure does not close an authorized sessio
   });
 });
 
+test("control backpressure keeps reliable remote input fail-closed",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-input-backpressure"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.bufferedAmount=64*1024+1;
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false);
+      assert.equal(pc.closed,true,"a saturated reliable input channel still closes instead of silently losing a key edge");
+      assert.deepEqual(failures,["input_congested"]);
+    }finally{controller.close();}
+  });
+});
+
 test("controller queues a keyframe request above 64 KiB and sends one authenticated ping after input drains",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
