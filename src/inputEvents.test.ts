@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InputEventGate, inputFromPointer, wheelInput, MAX_PENDING_NATIVE_EVENTS, POINTER_GEOMETRY_CACHE_MS } from "./inputEvents.ts";
+import { InputEventGate, inputFromPointer, WheelDeltaAccumulator, wheelInput, MAX_PENDING_NATIVE_EVENTS, POINTER_GEOMETRY_CACHE_MS } from "./inputEvents.ts";
 import { relativeMouseSample } from "./gameInput.ts";
 
 test("pointer movement reuses short-lived geometry while button edges refresh it", () => {
@@ -57,6 +57,21 @@ test("wheel input is clamped at the sender and oversized remote deltas are rejec
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:121,deltaY:0}}),/invalid_wheel_payload/);
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:Number.POSITIVE_INFINITY}}),/invalid_wheel_payload/);
+});
+
+test("fractional wheel deltas accumulate per axis and reset across release or token changes",()=>{
+  const accumulator=new WheelDeltaAccumulator();
+  assert.equal(accumulator.sample("session-a",{deltaX:0,deltaY:.3}),null);
+  assert.equal(accumulator.sample("session-a",{deltaX:0,deltaY:.3}),null);
+  assert.equal(accumulator.sample("session-a",{deltaX:.2,deltaY:.4})?.payload?.deltaY,1);
+  assert.equal(accumulator.sample("session-a",{deltaX:.2,deltaY:0}),null,"an axis below one whole injection unit remains buffered without sending a zero event");
+  accumulator.reset();
+  assert.equal(accumulator.sample("session-a",{deltaX:.8,deltaY:0}),null);
+  assert.equal(accumulator.sample("session-b",{deltaX:.3,deltaY:0}),null,"a new session discards old fractional movement");
+  assert.equal(accumulator.sample("session-b",{deltaX:.7,deltaY:0})?.payload?.deltaX,1);
+  const reverse=new WheelDeltaAccumulator();
+  assert.equal(reverse.sample("session-r",{deltaX:0,deltaY:-.4}),null);
+  assert.equal(reverse.sample("session-r",{deltaX:0,deltaY:-.6})?.payload?.deltaY,-1);
 });
 
 test("presentation visibility, stall and keyframe recovery are restricted to authorized keepalives",async()=>{

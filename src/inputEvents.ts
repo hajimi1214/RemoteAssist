@@ -234,6 +234,40 @@ export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"d
   };
 }
 
+export class WheelDeltaAccumulator {
+  private sessionToken?: string;
+  private remainderX=0;
+  private remainderY=0;
+
+  sample(sessionToken:string,ev:Pick<WheelEvent,"deltaX"|"deltaY">&Partial<Pick<WheelEvent,"deltaMode">>):RemoteInputEvent|null {
+    if(this.sessionToken!==sessionToken){this.reset();this.sessionToken=sessionToken;}
+    const normalized=wheelInput(sessionToken,ev);
+    const payload=normalized.payload!;
+    const deltaX=this.accumulate(Number(payload.deltaX),"x");
+    const deltaY=this.accumulate(Number(payload.deltaY),"y");
+    return deltaX===0&&deltaY===0?null:{...normalized,payload:{deltaX,deltaY}};
+  }
+
+  reset():void {
+    this.sessionToken=undefined;
+    this.remainderX=0;
+    this.remainderY=0;
+  }
+
+  private accumulate(delta:number,axis:"x"|"y"):number {
+    const remainder=axis==="x"?this.remainderX:this.remainderY;
+    if(!Number.isFinite(delta)){if(axis==="x")this.remainderX=0;else this.remainderY=0;return 0;}
+    const total=delta+remainder;
+    if(Math.abs(total)>=maxWheelDelta){
+      if(axis==="x")this.remainderX=0;else this.remainderY=0;
+      return Math.sign(total)*maxWheelDelta;
+    }
+    const whole=Math.trunc(total+Math.sign(total)*1e-10);
+    if(axis==="x")this.remainderX=total-whole;else this.remainderY=total-whole;
+    return whole;
+  }
+}
+
 export function keyInput(type: "key_down" | "key_up", sessionToken: string, ev: React.KeyboardEvent): RemoteInputEvent {
   return {
     type,

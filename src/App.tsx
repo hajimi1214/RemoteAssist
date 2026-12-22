@@ -8,7 +8,7 @@ import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ComponentType } from "react";
-import { inputFromPointer, keyInput, wheelInput } from "./inputEvents";
+import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, SignalMessage } from "./webrtc";
@@ -1080,6 +1080,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden);
   const videoPlaybackRetryGateRef=useRef<VideoPlaybackRetryGate|null>(null);
   if(!videoPlaybackRetryGateRef.current)videoPlaybackRetryGateRef.current=new VideoPlaybackRetryGate();
+  const wheelDeltaAccumulatorRef=useRef<WheelDeltaAccumulator|null>(null);
+  if(!wheelDeltaAccumulatorRef.current)wheelDeltaAccumulatorRef.current=new WheelDeltaAccumulator();
   const videoStallWatcherRef=useRef<VideoStallRecoveryWatcher|null>(null);
   function updateVideoStallRecovery(next:VideoStallFailureKind){
     window.clearTimeout(videoStallRecoveryTimerRef.current);
@@ -1592,6 +1594,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }
 
   function releaseInputs() {
+    wheelDeltaAccumulatorRef.current?.reset();
     const current = sessionRef.current;
     if (current) peerRef.current?.sendInput({ type: "release_all", sessionToken: current.controllerToken, ts: Date.now() });
   }
@@ -1613,9 +1616,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }
 
   function sendWheel(ev: WheelEvent) {
-    if (!sessionRef.current) return;
+    const current=sessionRef.current;
+    if (!current) return;
     ev.preventDefault();
-    peerRef.current?.sendInput(wheelInput(sessionRef.current.controllerToken, ev));
+    const input=wheelDeltaAccumulatorRef.current?.sample(current.controllerToken,ev);
+    if(input)peerRef.current?.sendInput(input);
   }
 
   async function retryStalledVideoPlayback() {
