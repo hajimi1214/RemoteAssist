@@ -44,19 +44,24 @@ test("falls back to RGBA upload and shader swizzling when BGRA is unavailable", 
 });
 
 test("removes shader channel reversal only for BGRA upload", () => {
-  const swizzle = "vec4(c.b,c.g,c.r,1.)";
-  const source = swizzle + ";" + swizzle;
+  const source = "vec4 outputColor=nv12?c:(swizzle?vec4(c.b,c.g,c.r,1.):vec4(c.rgb,1.));";
   const bgraPlan = captureUploadPlan(0x1908, { BGRA_EXT: 0x80e1 });
   const rgbaPlan = captureUploadPlan(0x1908, null);
 
-  assert.equal(captureFragmentShaderSource(source, bgraPlan), "vec4(c.rgb,1.);vec4(c.rgb,1.)");
+  assert.equal(captureFragmentShaderSource(source, bgraPlan), "vec4 outputColor=nv12?c:vec4(c.rgb,1.);");
   assert.equal(captureFragmentShaderSource(source, rgbaPlan), source);
 });
 
+test("leaves separated NV12-like fragments unchanged instead of rewriting unrelated shader code",()=>{
+  const source="vec4 c=texture2D(frame,uv);void unrelated(){c=vec4(y+1.5748*cr,y-.187324*cb-.468124*cr,y+1.8556*cb,1.);}vec4 outputColor=";
+  const plan=captureUploadPlan(0x1908,{BGRA_EXT:0x80e1});
+  assert.equal(captureFragmentShaderSource(source,plan),source);
+});
+
 test("format-aware shader sampling skips the inactive BGRA plane for NV12 frames",()=>{
-  const source="void main(){vec4 c=texture2D(frame,uv);if(nv12){float y=0.;float cb=0.;float cr=0.;c=vec4(y+1.5748*cr,y-.187324*cb-.468124*cr,y+1.8556*cb,1.);}vec4 outputColor=nv12?c:vec4(c.rgb,1.);}";
+  const source="void main(){vec4 c=texture2D(frame,uv);if(nv12){float y=(texture2D(luma,uv).r*255.-16.)/219.;vec4 uvSample=texture2D(chroma,uv);float cb=(uvSample.r*255.-128.)/224.;float cr=(uvSample.a*255.-128.)/224.;c=vec4(y+1.5748*cr,y-.187324*cb-.468124*cr,y+1.8556*cb,1.);}vec4 outputColor=nv12?c:(swizzle?vec4(c.b,c.g,c.r,1.):vec4(c.rgb,1.));}";
   const sampling=captureFragmentShaderSource(source,captureUploadPlan(0x1908,null));
-  assert.match(sampling,/if\(nv12\)\{float y=0\.;float cb=0\.;float cr=0\.;c=vec4\(/);
+  assert.match(sampling,/if\(nv12\)\{float y=\(texture2D\(luma,uv\)\.r\*255\.-16\.\)\/219\.;vec4 uvSample=texture2D\(chroma,uv\)/);
   assert.match(sampling,/\}else\{c=texture2D\(frame,uv\);\}vec4 outputColor=/);
   assert.doesNotMatch(sampling,/void main\(\)\{vec4 c=texture2D\(frame,uv\);if\(nv12\)/);
 });
