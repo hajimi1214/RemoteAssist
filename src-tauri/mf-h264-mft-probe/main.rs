@@ -163,10 +163,11 @@ fn encode_synthetic_sample(
                     unsafe { output_sample.AddBuffer(&buffer)? };
                     buffers[0].pSample = ManuallyDrop::new(Some(output_sample));
                 }
-                let mut output_status = 0u32;
+                let mut process_status = 0u32;
                 *output_calls += 1;
                 let process_result =
-                    unsafe { transform.ProcessOutput(0, &mut buffers, &mut output_status) };
+                    unsafe { transform.ProcessOutput(0, &mut buffers, &mut process_status) };
+                let output_status = buffers[0].dwStatus;
                 let output_sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
                 let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
                 drop(output_events);
