@@ -62,6 +62,14 @@ test("invalid, missing, stale and out-of-order evidence cannot alter active pres
   assert.equal(policy.limit(60, 7_001), 60, "expired encoder evidence releases the stale cap");
 });
 
+test("a fresh sample expires an old frame-rate ceiling before starting a new window", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500), 48);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 7_001), undefined);
+  assert.equal(policy.limit(60, 7_001), 60);
+});
+
 test("pressure ceilings never raise a low requested rate", () => {
   const policy = new EncoderFramePacingPolicy();
   policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
