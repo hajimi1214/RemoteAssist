@@ -10,13 +10,21 @@ test("sender caps game capture near the fresh receiver presentation rate", () =>
   assert.equal(policy.limit(30, 2_000), 30);
 });
 
+test("presentation headroom never lets a quantization bucket exceed the measured receive cadence",()=>{
+  const policy=new RemotePresentationRatePolicy();
+  assert.equal(policy.observe(37.6,1_000),true);
+  const ceiling=policy.limit(90,1_001);
+  assert.equal(ceiling,39);
+  assert.ok(ceiling<=37.6+2,"the sender ceiling remains within the configured two-FPS headroom");
+});
+
 test("very low receiver presentation cadence can lower capture below the normal profile floor",()=>{
   const stalled=new RemotePresentationRatePolicy();
   assert.equal(stalled.observe(1,0),true);
   assert.equal(stalled.limit(90,1),5);
   const slow=new RemotePresentationRatePolicy();
   assert.equal(slow.observe(8,0),true);
-  assert.equal(slow.limit(90,1),12);
+  assert.equal(slow.limit(90,1),10);
 });
 
 test("hidden presentation pins capture low and foreground restoration re-probes instead of trusting stale FPS",()=>{

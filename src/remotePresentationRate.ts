@@ -1,7 +1,6 @@
 export const REMOTE_PRESENTATION_RATE_MAX_AGE_MS = 5_000;
 const MIN_REMOTE_PRESENTATION_FPS = 1;
 const MAX_REMOTE_PRESENTATION_FPS = 120;
-const PRESENTATION_RATE_BUCKET = 5;
 const PRESENTATION_RATE_HEADROOM = 2;
 const MIN_ADAPTIVE_CAPTURE_FPS = 5;
 const FOREGROUND_PROBE_CAPTURE_FPS = 30;
@@ -27,8 +26,7 @@ export class RemotePresentationRatePolicy {
       this.clearRecoveryCandidate();
     }
     this.observedAtMs = observedAtMs;
-    const measuredCeiling = Math.max(MIN_ADAPTIVE_CAPTURE_FPS,
-      Math.round(fps / PRESENTATION_RATE_BUCKET) * PRESENTATION_RATE_BUCKET + PRESENTATION_RATE_HEADROOM);
+    const measuredCeiling = Math.max(MIN_ADAPTIVE_CAPTURE_FPS, Math.floor(fps + PRESENTATION_RATE_HEADROOM));
     if (this.presentationCeiling === undefined || measuredCeiling < this.presentationCeiling) {
       this.presentationCeiling = measuredCeiling;
       this.clearRecoveryCandidate();
