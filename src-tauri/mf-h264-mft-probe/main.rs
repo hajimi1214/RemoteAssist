@@ -163,21 +163,26 @@ fn encode_synthetic_sample(
             let output_sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
             let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
             drop(output_events);
-            process_result?;
-            if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0 {
-                continue;
-            }
-            if output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 {
-                continue;
-            }
-            let output_bytes = if let Some(output_sample) = output_sample {
-                unsafe {
-                    output_sample
-                        .ConvertToContiguousBuffer()?
-                        .GetCurrentLength()?
+            let output_bytes = match process_result {
+                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => 0,
+                Err(error) => return Err(error),
+                Ok(())
+                    if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0
+                        || output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 =>
+                {
+                    0
                 }
-            } else {
-                0
+                Ok(()) => {
+                    if let Some(output_sample) = output_sample {
+                        unsafe {
+                            output_sample
+                                .ConvertToContiguousBuffer()?
+                                .GetCurrentLength()?
+                        }
+                    } else {
+                        0
+                    }
+                }
             };
             if output_bytes > 0 {
                 return Ok(output_bytes);
