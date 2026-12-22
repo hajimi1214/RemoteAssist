@@ -30,10 +30,10 @@ test("small-cost patches coalesce below the general draw budget", () => {
   const before = {x: 12, y: 12};
 
   const damage=captureDamage(patches, before, {...before}, 100, 100);
-  assert.equal(damage.length,8);
+  assert.equal(damage.length,1);
   const sourcePixels=patches.reduce((total,patch)=>total+patch.width*patch.height,0);
   const shadedPixels=damage.reduce((total,patch)=>total+patch.width*patch.height,0);
-  assert.ok(shadedPixels-sourcePixels<=damage.length*4);
+  assert.ok(shadedPixels-sourcePixels<=Math.floor(100*100*0.005));
 });
 
 test("damage avoids a second draw when a changed cursor is already inside a dirty patch", () => {
@@ -58,13 +58,13 @@ test("damage merges touching patches when at most four extra pixels avoid a draw
   ],null,null,100,100),[{x:1,y:1,width:4,height:3}]);
 });
 
-test("damage keeps touching patches separate when the bounding box adds more than four pixels",()=>{
+test("damage keeps touching patches separate when the bounding box adds more than sixteen pixels",()=>{
   assert.deepEqual(captureDamage([
     {x:1,y:1,width:2,height:2},
-    {x:3,y:3,width:2,height:2},
+    {x:6,y:3,width:2,height:2},
   ],null,null,100,100),[
     {x:1,y:1,width:2,height:2},
-    {x:3,y:3,width:2,height:2},
+    {x:6,y:3,width:2,height:2},
   ]);
 });
 
@@ -75,13 +75,13 @@ test("damage bridges a two-column gap when its shaded cost equals one draw heade
   ],null,null,100,100),[{x:1,y:1,width:6,height:2}]);
 });
 
-test("damage does not bridge gaps whose shaded cost exceeds one draw header",()=>{
+test("damage does not bridge gaps whose shaded cost exceeds the local merge threshold",()=>{
   assert.deepEqual(captureDamage([
     {x:1,y:1,width:2,height:2},
-    {x:6,y:1,width:2,height:2},
+    {x:6,y:3,width:2,height:2},
   ],null,null,100,100),[
     {x:1,y:1,width:2,height:2},
-    {x:6,y:1,width:2,height:2},
+    {x:6,y:3,width:2,height:2},
   ]);
 });
 
@@ -113,6 +113,17 @@ test("dense 64-rect budget reduction filters expensive candidates and respects t
   assert.ok(damage.length<=8);
   const shadedPixels=damage.reduce((total,rect)=>total+rect.width*rect.height,0);
   assert.ok(shadedPixels-patches.length<=Math.floor(1_024*1_024*0.005));
+});
+
+test("contained-rect premerges share the frame-wide extra-area budget",()=>{
+  const patches=Array.from({length:14},(_,index)=>{
+    const x=(index%7)*14,y=Math.floor(index/7)*50+10;
+    return [{x,y,width:1,height:1},{x:x+1,y:y+2,width:1,height:1}];
+  }).flat();
+  const damage=captureDamage(patches,null,null,100,100,8);
+  const sourceArea=patches.reduce((area,rect)=>area+rect.width*rect.height,0);
+  const plannedArea=damage.reduce((area,rect)=>area+rect.width*rect.height,0);
+  assert.ok(plannedArea-sourceArea<=50,"all merge stages together stay within the 0.5 percent frame budget");
 });
 
 test("a lower GPU-driven draw budget uses only the existing bounded coalescing area", () => {

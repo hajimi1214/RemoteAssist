@@ -1,11 +1,10 @@
 export type DamageRect = { x: number; y: number; width: number; height: number };
 export type CaptureCursor = { x: number; y: number } | null;
-type DamageRegion = DamageRect & { sourceArea: number };
 type DamageMergeCandidate = { first: number; second: number; extraPixels: number };
 
 const maxDamageDraws = 16;
 const maxExtraDamageRatio = 0.005;
-const maxExtraPixelsPerMerge = 4;
+const maxExtraPixelsPerMerge = 16;
 
 export function visibleCaptureCursor(x: number, y: number, width: number, height: number): CaptureCursor {
   return x >= 0 && y >= 0 && x < width && y < height ? { x, y } : null;
@@ -23,28 +22,24 @@ export function captureDamage(patches: readonly DamageRect[], before: CaptureCur
     const x = Math.max(0, point.x - 1), y = Math.max(0, point.y - 1);
     rects.push({x, y, width: Math.min(width, point.x + 13) - x, height: Math.min(height, point.y + 21) - y});
   }
-  return reduceDamageDrawCalls(mergeContainedDamageRects(rects), width, height, maximumDraws);
+  const mergeBudget = Math.floor(width * height * maxExtraDamageRatio);
+  const merged = mergeContainedDamageRects(rects, mergeBudget);
+  return reduceDamageDrawCalls(merged.rects, width, height, maximumDraws, merged.remainingExtraPixels);
 }
 
 function hasMergeableDamageRects(rects: readonly DamageRect[]): boolean {
   for (let index = 0; index < rects.length; index++) {
     for (let candidate = index + 1; candidate < rects.length; candidate++) {
       const first = rects[index], second = rects[candidate];
-      const left = Math.min(first.x, second.x), top = Math.min(first.y, second.y);
-      const right = Math.max(first.x + first.width, second.x + second.width);
-      const bottom = Math.max(first.y + first.height, second.y + second.height);
-      const extraPixels = Math.max(0, (right - left) * (bottom - top) -
-        first.width * first.height - second.width * second.height);
-      if (extraPixels <= maxExtraPixelsPerMerge) return true;
+      if (damageMergeExtraPixels(first, second) <= maxExtraPixelsPerMerge) return true;
     }
   }
   return false;
 }
 
-function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: number, maximumDraws: number): DamageRect[] {
-  const regions: Array<DamageRegion | undefined> = rects.map(damageRegion);
+function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: number, maximumDraws: number, extraPixelBudget: number): DamageRect[] {
+  const regions: Array<DamageRect | undefined> = [...rects];
   const candidates: DamageMergeCandidate[] = [];
-  let extraPixelBudget = Math.floor(width * height * maxExtraDamageRatio);
   const compare = (first: DamageMergeCandidate, second: DamageMergeCandidate) =>
     first.extraPixels - second.extraPixels || first.first - second.first || first.second - second.second;
   const push = (candidate: DamageMergeCandidate) => {
@@ -95,7 +90,7 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
     const firstRect = regions[first], secondRect = regions[second];
     if (!firstRect || !secondRect) return;
     const bounds = damageBounds(firstRect, secondRect);
-    const extraPixels = Math.max(0, bounds.width * bounds.height - firstRect.sourceArea - secondRect.sourceArea);
+    const extraPixels = damageMergeExtraPixels(firstRect, secondRect);
     if (extraPixels <= extraPixelBudget) {
       const candidate = { first, second, extraPixels };
       if (initial) candidates.push(candidate);
@@ -116,13 +111,12 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
     regions[candidate.first] = undefined;
     regions[candidate.second] = undefined;
     const mergedIndex = regions.length;
-    regions.push({ ...bounds, sourceArea: firstRect.sourceArea + secondRect.sourceArea });
+    regions.push(bounds);
     activeCount--;
     extraPixelBudget -= candidate.extraPixels;
     for (let index = 0; index < mergedIndex; index++) if (regions[index]) addCandidate(index, mergedIndex);
   }
-  return regions.filter((region): region is DamageRegion => region !== undefined)
-    .map(({ x, y, width, height }) => ({ x, y, width, height }));
+  return regions.filter((region): region is DamageRect => region !== undefined);
 }
 
 function damageBounds(first: DamageRect, second: DamageRect): DamageRect {
@@ -132,25 +126,25 @@ function damageBounds(first: DamageRect, second: DamageRect): DamageRect {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-function damageRegion(rect: DamageRect): DamageRegion {
-  return { ...rect, sourceArea: rect.width * rect.height };
-}
-
-function canMergeDamageRects(first: DamageRegion, second: DamageRegion): boolean {
+function damageMergeExtraPixels(first: DamageRect, second: DamageRect): number {
   const bounds = damageBounds(first, second);
-  return Math.max(0, bounds.width * bounds.height - first.sourceArea - second.sourceArea) <= maxExtraPixelsPerMerge;
+  const overlapWidth = Math.max(0, Math.min(first.x + first.width, second.x + second.width) - Math.max(first.x, second.x));
+  const overlapHeight = Math.max(0, Math.min(first.y + first.height, second.y + second.height) - Math.max(first.y, second.y));
+  const unionArea = first.width * first.height + second.width * second.height - overlapWidth * overlapHeight;
+  return Math.max(0, bounds.width * bounds.height - unionArea);
 }
 
-function mergeContainedDamageRects(rects: DamageRect[]): DamageRect[] {
-  const remaining = rects.map(damageRegion);
+function mergeContainedDamageRects(rects: DamageRect[], extraPixelBudget: number): { rects: DamageRect[]; remainingExtraPixels: number } {
+  const remaining = [...rects];
   let merged = true;
-  while (merged) {
+  while (merged && extraPixelBudget >= 0) {
     merged = false;
     for (let index = 0; index < remaining.length && !merged; index++) {
       for (let candidate = index + 1; candidate < remaining.length; candidate++) {
-        const combined = mergedDamageRect(remaining[index], remaining[candidate]);
+        const combined = mergedDamageRect(remaining[index], remaining[candidate], extraPixelBudget);
         if (combined) {
-          remaining[index] = combined;
+          remaining[index] = combined.rect;
+          extraPixelBudget -= combined.extraPixels;
           remaining.splice(candidate, 1);
           merged = true;
           break;
@@ -158,12 +152,13 @@ function mergeContainedDamageRects(rects: DamageRect[]): DamageRect[] {
       }
     }
   }
-  return remaining.map(({x,y,width,height})=>({x,y,width,height}));
+  return { rects: remaining, remainingExtraPixels: extraPixelBudget };
 }
 
-function mergedDamageRect(first: DamageRegion, second: DamageRegion): DamageRegion | undefined {
-  if (!canMergeDamageRects(first, second)) return undefined;
-  return {...damageBounds(first, second),sourceArea:first.sourceArea+second.sourceArea};
+function mergedDamageRect(first: DamageRect, second: DamageRect, extraPixelBudget: number): { rect: DamageRect; extraPixels: number } | undefined {
+  const extraPixels = damageMergeExtraPixels(first, second);
+  if (extraPixels > maxExtraPixelsPerMerge || extraPixels > extraPixelBudget) return undefined;
+  return { rect: damageBounds(first, second), extraPixels };
 }
 
 export function damageScissor(rect: DamageRect, height: number): [number, number, number, number] {
