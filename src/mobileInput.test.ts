@@ -90,6 +90,14 @@ test("touchpad repositions relatively without jumping to a new finger contact",(
   assert.deepEqual(t.down(p(1,80,80,200),false)[0].payload,{x:.6000000000000001,y:.8,button:0});
   assert.deepEqual(t.up(p(1,80,80,300)).map(action=>action.type),["mouse_down","mouse_up"]);
 });
+test("touchpad drag applies the final pointer-up movement before releasing the button",()=>{
+  const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),true);
+  assert.deepEqual(touchpad.up(p(1,30,40,10),{width:100,height:100}),[
+    {type:"mouse_move",payload:{x:.75,y:.875,button:0}},
+    {type:"mouse_up",payload:{x:.75,y:.875,button:0}},
+  ]);
+});
 test("coalesced touchpad scroll remains within one bounded wheel event and preserves the remainder",()=>{
   const touchpad=new TouchpadController();
   touchpad.setPointer({x:.5,y:.5});

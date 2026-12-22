@@ -127,8 +127,18 @@ export class TouchpadController {
     }
     return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
-  up(point:TouchPoint):MobileAction[] {
+  up(point:TouchPoint,bounds?:{width:number;height:number}):MobileAction[] {
     if(!this.points.has(point.id))return[];
+    const previous=this.points.get(point.id)!;
+    const finalMove:MobileAction[]=[];
+    if(!this.multiple&&this.pointer&&bounds&&[bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0)){
+      const deltaX=(point.clientX-previous.clientX)/bounds.width*this.sensitivity;
+      const deltaY=(point.clientY-previous.clientY)/bounds.height*this.sensitivity;
+      if(Number.isFinite(deltaX)&&Number.isFinite(deltaY)&&(deltaX!==0||deltaY!==0)){
+        this.pointer={x:Math.max(0,Math.min(1,this.pointer.x+deltaX)),y:Math.max(0,Math.min(1,this.pointer.y+deltaY))};
+        finalMove.push({type:"mouse_move",payload:{...this.pointer,button:0}});
+      }
+    }
     if(this.multiple&&this.points.size===2){
       this.points.set(point.id,point);
       const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
@@ -138,7 +148,8 @@ export class TouchpadController {
     const payload=this.pointer?{...this.pointer,button:0}:undefined;
     const click=!this.moved&&this.start&&point.at-this.start.at<TOUCH_TAP_MAX_MS&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)<=TOUCH_TAP_SLOP;
     const wasMultiple=this.multiple;
-    const actions:MobileAction[]=!payload||wasMultiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
+    const terminalActions:MobileAction[]=!payload||wasMultiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
+    const actions:MobileAction[]=[...finalMove,...terminalActions];
     if(!this.points.size){
       while(wasMultiple&&Math.abs(this.scrollPending)>=1){
         const deltaY=Math.max(-120,Math.min(120,this.scrollPending));

@@ -50,7 +50,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
           send(touchpad.moveMany(points,{width:rect.width,height:rect.height}));
         }else send(gesture.current.move(point));
       }
-      else{send(pad?touchpad.up(point):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
+      else{send(pad?touchpad.up(point,{width:rect.width,height:rect.height}):gesture.current.up(point));if(video.hasPointerCapture(event.pointerId))video.releasePointerCapture(event.pointerId);}
     };
     const down=(event:PointerEvent)=>handle("down",event),move=(event:PointerEvent)=>handle("move",event),up=(event:PointerEvent)=>handle("up",event);
     const cancel=()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();};
