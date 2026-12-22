@@ -1,7 +1,7 @@
 export type DamageRect = { x: number; y: number; width: number; height: number };
 export type CaptureCursor = { x: number; y: number } | null;
 type DamageRegion = DamageRect & { sourceArea: number };
-type DamageMergeCandidate = { first: number; second: number; bounds: DamageRect; extraPixels: number };
+type DamageMergeCandidate = { first: number; second: number; extraPixels: number };
 
 const maxDamageDraws = 16;
 const maxExtraDamageRatio = 0.005;
@@ -97,7 +97,7 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
     const bounds = damageBounds(firstRect, secondRect);
     const extraPixels = Math.max(0, bounds.width * bounds.height - firstRect.sourceArea - secondRect.sourceArea);
     if (extraPixels <= extraPixelBudget) {
-      const candidate = { first, second, bounds, extraPixels };
+      const candidate = { first, second, extraPixels };
       if (initial) candidates.push(candidate);
       else push(candidate);
     }
@@ -112,10 +112,11 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
     if (candidate.extraPixels > extraPixelBudget) break;
     const firstRect = regions[candidate.first], secondRect = regions[candidate.second];
     if (!firstRect || !secondRect) continue;
+    const bounds = damageBounds(firstRect, secondRect);
     regions[candidate.first] = undefined;
     regions[candidate.second] = undefined;
     const mergedIndex = regions.length;
-    regions.push({ ...candidate.bounds, sourceArea: firstRect.sourceArea + secondRect.sourceArea });
+    regions.push({ ...bounds, sourceArea: firstRect.sourceArea + secondRect.sourceArea });
     activeCount--;
     extraPixelBudget -= candidate.extraPixels;
     for (let index = 0; index < mergedIndex; index++) if (regions[index]) addCandidate(index, mergedIndex);
