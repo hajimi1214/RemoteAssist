@@ -90,7 +90,7 @@ export class CaptureFramePacingPolicy {
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
-      this.pressureLevel = 0;
+      this.pressureLevel = this.pressureLevel === 2 ? 1 : 0;
       this.candidate = undefined;
     }
     return this.limit(requestedFps, observedAtMs);

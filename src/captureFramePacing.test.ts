@@ -10,14 +10,18 @@ test("sustained high render pressure halves a fast requested capture rate", () =
   assert.equal(policy.observe(sample(9), 90, 500, 2), 45);
 });
 
-test("severe sustained pressure applies a deeper capture reduction and retains recovery hysteresis", () => {
+test("severe pressure recovers one capture tier at a time after separate healthy windows", () => {
   const policy = new CaptureFramePacingPolicy();
   assert.equal(policy.observe(sample(24), 90, 0, 1), 90);
   assert.equal(policy.observe(sample(24), 90, 500, 2), 22.5);
   for (let index = 0; index < 5; index++) {
     assert.equal(policy.observe(sample(3), 90, 1_000 + index * 2_000, 3 + index), 22.5);
   }
-  assert.equal(policy.observe(sample(3), 90, 11_000, 8), 90);
+  assert.equal(policy.observe(sample(3), 90, 11_000, 8), 45);
+  for (let index = 0; index < 5; index++) {
+    assert.equal(policy.observe(sample(3), 90, 12_000 + index * 2_000, 9 + index), 45);
+  }
+  assert.equal(policy.observe(sample(3), 90, 22_000, 14), 90);
 });
 
 test("sustained slow native frame replies halve capture rate even when GPU draw is healthy", () => {
