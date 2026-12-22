@@ -97,7 +97,7 @@ test("coalesced touchpad scroll remains within one bounded wheel event and prese
   const coalesced=Array.from({length:4},(_,index)=>p(2,30,100+index*100));
   const first=touchpad.moveMany(coalesced,{width:100,height:100});
   assert.deepEqual(first,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}]);
-  const remainder=touchpad.move(p(2,30,501),{width:100,height:100});
+  const remainder=touchpad.move(p(2,30,501,16),{width:100,height:100});
   assert.deepEqual(remainder,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}],"the remaining coalesced scroll is drained by later movement without exceeding the native payload bound");
 });
 test("coalesced scroll backlog is bounded so reversing direction does not replay stale wheel motion",()=>{
@@ -106,7 +106,7 @@ test("coalesced scroll backlog is bounded so reversing direction does not replay
   touchpad.down(p(1,10,10),false);touchpad.down(p(2,30,10),false);
   const burst=Array.from({length:20},(_,index)=>p(2,30,100+index*100));
   assert.deepEqual(touchpad.moveMany(burst,{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}]);
-  assert.deepEqual(touchpad.move(p(2,30,1800),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-20}}],"a short reversal cancels most of the bounded remainder instead of flushing a long stale-scroll backlog");
+  assert.deepEqual(touchpad.move(p(2,30,1800,16),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-20}}],"a short reversal cancels most of the bounded remainder instead of flushing a long stale-scroll backlog");
 });
 test("coalesced touchpad wheel output passes the authorized input gate",async()=>{
   const touchpad=new TouchpadController();
@@ -118,6 +118,17 @@ test("coalesced touchpad wheel output passes the authorized input gate",async()=
   for(const action of actions)await gate.accept({ ...action,sessionToken:"mobile-session",ts:Date.now() });
   assert.deepEqual(delivered.map(event=>event.type),["mouse_wheel"]);
   assert.deepEqual(delivered[0]?.payload,{deltaX:0,deltaY:-120});
+});
+test("touchpad scroll pacing coalesces 120Hz motion below the reserved input budget",()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),false);touchpad.down(p(2,30,10,0),false);
+  const first=touchpad.move(p(2,30,20,0),{width:100,height:100});
+  const second=touchpad.move(p(2,30,30,8),{width:100,height:100});
+  const third=touchpad.move(p(2,30,40,16),{width:100,height:100});
+  assert.deepEqual(first,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
+  assert.deepEqual(second,[],"a touch sample inside the 90Hz interval is accumulated, not rate-limited by the host");
+  assert.deepEqual(third,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
 });
 test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
   assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
