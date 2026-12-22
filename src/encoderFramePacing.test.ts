@@ -15,6 +15,17 @@ test("dropped-frame pressure can cap pacing when encode duration is unavailable"
   assert.equal(policy.observe({ targetFps: 90, droppedFramePercent: 20 }, 1_500), 72);
 });
 
+test("severe encoder pressure lowers the cap further and moderate pressure cannot release it",()=>{
+  const policy=new EncoderFramePacingPolicy();
+  assert.equal(policy.observe({targetFps:60,encodeMs:20},0),undefined);
+  assert.equal(policy.observe({targetFps:60,encodeMs:20},1_500),48);
+  assert.equal(policy.observe({targetFps:60,encodeMs:40},3_000),30);
+  assert.equal(policy.observe({targetFps:60,encodeMs:20},4_500),30);
+  const recovered={targetFps:60,encodeMs:9,droppedFramePercent:1};
+  for(const time of [6_000,8_000,10_000,12_000,14_000])assert.equal(policy.observe(recovered,time),30);
+  assert.equal(policy.observe(recovered,16_000),36,"severe pressure recovers by one gradual step after the healthy window");
+});
+
 test("persistent encoder pressure recalculates the cap after the sender target changes", () => {
   const policy = new EncoderFramePacingPolicy();
   policy.observe({ targetFps: 60, encodeMs: 20 }, 0);

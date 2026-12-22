@@ -5,14 +5,17 @@ type EncoderFramePacingSample = {
 };
 
 type CandidateState = "pressure" | "recovery";
+type Candidate = { state: CandidateState; startedAtMs: number; samples: number; severe?: boolean };
 
 const MAX_SAMPLE_GAP_MS = 5_000;
 const PRESSURE_SAMPLES_REQUIRED = 2;
 const RECOVERY_SAMPLES_REQUIRED = 6;
 const RECOVERY_DURATION_MS = 10_000;
 const ENCODE_PRESSURE_RATIO = 1.15;
+const SEVERE_ENCODE_PRESSURE_RATIO = 2;
 const ENCODE_RECOVERY_RATIO = 0.65;
 const DROPPED_FRAME_PRESSURE_PERCENT = 15;
+const SEVERE_DROPPED_FRAME_PRESSURE_PERCENT = 30;
 const DROPPED_FRAME_RECOVERY_PERCENT = 2;
 const MIN_CAPTURE_FPS = 15;
 const MAX_CAPTURE_FPS = 120;
@@ -20,7 +23,8 @@ const MAX_ENCODE_MS = 1_000;
 
 export class EncoderFramePacingPolicy {
   private ceiling?: number;
-  private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
+  private severeCeiling = false;
+  private candidate?: Candidate;
   private lastObservedAtMs?: number;
   private lastValidAtMs?: number;
 
@@ -45,10 +49,13 @@ export class EncoderFramePacingPolicy {
     const frameBudgetMs = 1_000 / sample.targetFps;
     const pressured = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * ENCODE_PRESSURE_RATIO) ||
       (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT);
+    const severePressure = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * SEVERE_ENCODE_PRESSURE_RATIO) ||
+      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= SEVERE_DROPPED_FRAME_PRESSURE_PERCENT);
     const recovered = (sample.encodeMs === undefined || sample.encodeMs <= frameBudgetMs * ENCODE_RECOVERY_RATIO) &&
       (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT);
     if (this.ceiling !== undefined && pressured) {
-      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * 0.8));
+      this.severeCeiling ||= severePressure;
+      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8)));
       this.candidate = undefined;
       return this.ceiling;
     }
@@ -60,15 +67,18 @@ export class EncoderFramePacingPolicy {
       return this.ceiling;
     }
     if (this.candidate?.state === state) this.candidate.samples += 1;
-    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1, ...(state === "pressure" && severePressure ? { severe: true } : {}) };
+    if (state === "pressure" && severePressure) this.candidate.severe = true;
 
     if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
-      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * 0.8));
+      this.severeCeiling = this.candidate.severe === true;
+      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8)));
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
       const recoveryCeiling = Math.min(sample.targetFps, Math.round((this.ceiling ?? sample.targetFps) * 1.2));
       this.ceiling = recoveryCeiling >= sample.targetFps ? undefined : recoveryCeiling;
+      if (this.ceiling === undefined) this.severeCeiling = false;
       this.candidate = undefined;
     }
     return this.ceiling;
@@ -82,6 +92,7 @@ export class EncoderFramePacingPolicy {
 
   reset(): void {
     this.ceiling = undefined;
+    this.severeCeiling = false;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
     this.lastValidAtMs = undefined;
@@ -91,6 +102,7 @@ export class EncoderFramePacingPolicy {
     if (this.lastValidAtMs === undefined || !Number.isFinite(nowMs) || nowMs < this.lastValidAtMs ||
       nowMs - this.lastValidAtMs <= MAX_SAMPLE_GAP_MS) return;
     this.ceiling = undefined;
+    this.severeCeiling = false;
     this.candidate = undefined;
     this.lastValidAtMs = undefined;
   }
