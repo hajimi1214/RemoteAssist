@@ -1757,7 +1757,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       const resumedSessionId=session?.id;
       if(resumedSessionId&&sessionRef.current?.id===resumedSessionId){
         if(currentFrameReady)setFrameReadySessionId(resumedSessionId);
-        markVideoRecoverySucceeded(resumedSessionId);
+        if(currentFrameReady)markVideoRecoverySucceeded(resumedSessionId);
       }
       const summary = presentation.add(now, metadata.presentedFrames);
       if (summary) {
