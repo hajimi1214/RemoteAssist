@@ -1861,13 +1861,17 @@ test("temporary control-channel backpressure does not close an authorized sessio
       input.sent.length=0;
       input.bufferedAmount=64*1024+1;
 
-      assert.equal(controller.setQualityMode("economy"),false,"a full control channel defers the quality message instead of tearing down the session");
+      assert.equal(controller.setQualityMode("economy"),true,"a full control channel queues the latest quality preference without tearing down the session");
       assert.equal(pc.closed,false);
       assert.deepEqual(failures,[]);
+      assert.equal(controller.setQualityMode("sharp"),true,"a later explicit selection replaces the queued preference");
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode").length,0);
 
       input.bufferedAmount=0;
-      assert.equal(controller.setQualityMode("economy"),true);
+      input.onbufferedamountlow?.();
+      input.onbufferedamountlow?.();
       assert.equal(input.sent.at(-1)?.type,"quality_mode");
+      assert.deepEqual(input.sent.at(-1)?.payload,{mode:"sharp",automatic:false},"buffer recovery sends exactly the latest user-selected mode");
     }finally{controller.close();}
   });
 });
