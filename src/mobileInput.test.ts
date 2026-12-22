@@ -139,6 +139,19 @@ test("touchpad release flushes one bounded scroll tail when pacing deferred it",
   assert.deepEqual(touchpad.up(p(2,30,40,6)),[]);
   assert.deepEqual(touchpad.up(p(1,10,10,7)),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
 });
+test("touchpad release drains the full bounded pending tail as two safe wheel events",()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),false);touchpad.down(p(2,30,10,0),false);
+  assert.deepEqual(touchpad.move(p(2,30,20,0),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
+  const burst=Array.from({length:8},(_,index)=>p(2,30,100+index*100,5));
+  assert.deepEqual(touchpad.moveMany(burst,{width:100,height:100}),[]);
+  assert.deepEqual(touchpad.up(p(2,30,800,6)),[]);
+  assert.deepEqual(touchpad.up(p(1,10,10,21)),[
+    {type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}},
+    {type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}},
+  ]);
+});
 test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
   assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
   assert.equal(normalizeTouchpadSensitivity("low"),"low");

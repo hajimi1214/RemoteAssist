@@ -134,9 +134,10 @@ export class TouchpadController {
     const wasMultiple=this.multiple;
     const actions:MobileAction[]=!payload||wasMultiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
     if(!this.points.size){
-      if(wasMultiple&&Math.abs(this.scrollPending)>=1){
+      while(wasMultiple&&Math.abs(this.scrollPending)>=1){
         const deltaY=Math.max(-120,Math.min(120,this.scrollPending));
         actions.push({type:"mouse_wheel",payload:{deltaX:0,deltaY}});
+        this.scrollPending-=deltaY;
       }
       this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;
     }
