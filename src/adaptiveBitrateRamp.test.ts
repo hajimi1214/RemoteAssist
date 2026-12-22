@@ -20,8 +20,12 @@ test("bandwidth pressure lowers the bitrate immediately", () => {
   assert.equal(rampVideoBitrateIncrease(8_000_000, 3_000_000), 3_000_000);
 });
 
+test("recovery from a zero bandwidth ceiling rises within the elapsed ramp budget", () => {
+  assert.equal(rampVideoBitrateIncrease(0, 8_000_000), 1_000_000);
+  assert.equal(rampVideoBitrateIncrease(0, 8_000_000, 150), 100_000);
+});
+
 test("missing and invalid prior bitrate values do not block the selected target", () => {
-  assert.equal(rampVideoBitrateIncrease(0, 8_000_000), 8_000_000);
   assert.equal(rampVideoBitrateIncrease(Number.NaN, 8_000_000), 8_000_000);
   assert.equal(rampVideoBitrateIncrease(2_000_000, 0), 0);
 });
