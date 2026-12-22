@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { InputEventGate, inputFromPointer, MAX_PENDING_NATIVE_EVENTS, POINTER_GEOMETRY_CACHE_MS } from "./inputEvents.ts";
+import { InputEventGate, inputFromPointer, wheelInput, MAX_PENDING_NATIVE_EVENTS, POINTER_GEOMETRY_CACHE_MS } from "./inputEvents.ts";
 import { relativeMouseSample } from "./gameInput.ts";
 
 test("pointer movement reuses short-lived geometry while button edges refresh it", () => {
@@ -47,6 +47,13 @@ test("quality requests stay bounded and rate limited",async()=>{
   const value={type:"quality_mode",sessionToken:"session-secret",ts:Date.now(),payload:{mode:"economy"}};
   await gate.accept(value);await assert.rejects(gate.accept(value),/rate_limited/);
   await assert.rejects(gate.accept({...value,ts:0}),/timestamp/);
+});
+
+test("wheel input is clamped at the sender and oversized remote deltas are rejected",async()=>{
+  assert.deepEqual(wheelInput("session-secret",{deltaX:500,deltaY:-240}).payload,{deltaX:120,deltaY:-120});
+  const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
+  await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:121,deltaY:0}}),/invalid_wheel_payload/);
+  await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:Number.POSITIVE_INFINITY}}),/invalid_wheel_payload/);
 });
 
 test("presentation visibility, stall and keyframe recovery are restricted to authorized keepalives",async()=>{

@@ -33,6 +33,7 @@ export interface RemoteInputEvent {
 
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
+const maxWheelDelta = 120;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
 export const POINTER_GEOMETRY_CACHE_MS = 16;
 
@@ -223,11 +224,12 @@ export function inputFromPointer(
 }
 
 export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"deltaY">): RemoteInputEvent {
+  const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-maxWheelDelta,Math.min(maxWheelDelta,value)):value;
   return {
     type: "mouse_wheel",
     sessionToken,
     ts: Date.now(),
-    payload: { deltaX: ev.deltaX, deltaY: ev.deltaY }
+    payload: { deltaX: clampDelta(ev.deltaX), deltaY: clampDelta(ev.deltaY) }
   };
 }
 
@@ -274,7 +276,8 @@ function validatePayload(event: RemoteInputEvent): void {
       return;
     }
     if (event.type === "mouse_wheel") {
-      if (!Number.isFinite(payload.deltaX) || !Number.isFinite(payload.deltaY)) {
+      if (!Number.isFinite(payload.deltaX) || !Number.isFinite(payload.deltaY) ||
+          Math.abs(payload.deltaX as number) > maxWheelDelta || Math.abs(payload.deltaY as number) > maxWheelDelta) {
         throw new Error("invalid_wheel_payload");
       }
       return;
