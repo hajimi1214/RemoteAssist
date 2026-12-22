@@ -119,6 +119,21 @@ test("coalesced touchpad wheel output passes the authorized input gate",async()=
   assert.deepEqual(delivered.map(event=>event.type),["mouse_wheel"]);
   assert.deepEqual(delivered[0]?.payload,{deltaX:0,deltaY:-120});
 });
+test("a paced touchpad gesture delivers its bounded release tail through the input gate",async()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),false);touchpad.down(p(2,30,10,0),false);
+  const actions=[
+    ...touchpad.move(p(2,30,20,0),{width:100,height:100}),
+    ...touchpad.move(p(2,30,40,5),{width:100,height:100}),
+    ...touchpad.up(p(2,30,40,6)),
+    ...touchpad.up(p(1,10,10,7)),
+  ];
+  const delivered:Record<string,unknown>[]=[];
+  const gate=new InputEventGate("mobile-session",()=>true,120,async(command,args)=>{if(command==="send_input_event")delivered.push(args?.event as Record<string,unknown>);});
+  for(const action of actions)await gate.accept({...action,sessionToken:"mobile-session",ts:Date.now()});
+  assert.deepEqual(delivered.map(event=>(event.payload as Record<string,unknown>).deltaY),[-5,-10]);
+});
 test("touchpad scroll pacing coalesces 120Hz motion below the reserved input budget",()=>{
   const touchpad=new TouchpadController();
   touchpad.setPointer({x:.5,y:.5});
