@@ -2369,12 +2369,17 @@ test("game button edges send the pending relative delta over the ordered input c
       nowMs=1;
       assert.equal(controller.sendInput(move(2)),true);
       assert.equal(pointer.sent.length,1);
-      nowMs=2;
+      pointer.bufferedAmount=2_049;
+      nowMs=12;
+      assert.equal(controller.sendInput(move(3)),true);
+      const queues=controller as unknown as {relativePointer:{scheduled?:unknown}};
+      assert.equal(queues.relativePointer.scheduled,undefined,"relative pointer retries stop while the unordered channel is above its budget");
+      nowMs=13;
       assert.equal(controller.sendInput({type:"mouse_down",sessionToken:"controller-token",ts:Date.now(),payload:{button:0,relative:true}}),true);
 
       const orderedPointerEvents=input.sent.filter(message=>message.type==="mouse_relative"||message.type==="mouse_down");
       assert.deepEqual(orderedPointerEvents.map(message=>message.type),["mouse_relative","mouse_down"]);
-      assert.equal((orderedPointerEvents[0].payload as Record<string,number>).dx,2);
+      assert.equal((orderedPointerEvents[0].payload as Record<string,number>).dx,5,"the paused latest relative sample is accumulated and flushed before the click over the reliable channel");
       assert.ok(Number(orderedPointerEvents[0].sequence)<Number(orderedPointerEvents[1].sequence));
       fireTimeouts(100);
       assert.equal(pointer.sent.length,1,"the queued delta is not replayed on the unordered channel after the click");
