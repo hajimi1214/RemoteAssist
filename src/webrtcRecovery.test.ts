@@ -347,7 +347,12 @@ test("host follows fresh controller presentation feedback when setting sender an
       assert.equal(captureFrameRates.at(-1),62,"a stable 60 fps receiver caps game capture with two frames of headroom");
       assert.equal(pc.appliedVideoFramerates.at(-1),62,"sender and native capture use the same receiver-aware target");
 
-      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:3,presentationFps:30,presentationTargetFps:62})} as MessageEvent);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:3,presentationFps:37.6,presentationTargetFps:62})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),39,"fractional receiver cadence does not get rounded into excess sender FPS");
+      assert.equal(pc.appliedVideoFramerates.at(-1),39,"WebRTC and native capture preserve the two-FPS feedback headroom");
+
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:4,presentationFps:30,presentationTargetFps:39})} as MessageEvent);
       await settle();
       assert.equal(captureFrameRates.at(-1),32);
       assert.equal(pc.appliedVideoFramerates.at(-1),32);
