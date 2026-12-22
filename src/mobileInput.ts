@@ -98,15 +98,13 @@ export class TouchpadController {
     return this.moveMany([point],bounds);
   }
   moveMany(points:readonly TouchPoint[],bounds:{width:number;height:number}):MobileAction[] {
-    let wheelDelta=0,wheelChanged=false,pointerChanged=false;
+    let pointerChanged=false;
     for(const point of points){
       const previous=this.points.get(point.id);if(!previous)continue;
       this.points.set(point.id,point);
       if(this.multiple){
         if(this.points.size!==2)continue;
         const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
-        if(Math.abs(this.scrollPending)<1)continue;
-        wheelDelta+=Math.max(-120,Math.min(120,this.scrollPending));this.scrollPending=0;wheelChanged=true;
         continue;
       }
       if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))continue;
@@ -114,7 +112,11 @@ export class TouchpadController {
       this.pointer={x:Math.max(0,Math.min(1,this.pointer.x+(point.clientX-previous.clientX)/bounds.width*this.sensitivity)),y:Math.max(0,Math.min(1,this.pointer.y+(point.clientY-previous.clientY)/bounds.height*this.sensitivity))};
       pointerChanged=true;
     }
-    if(wheelChanged)return wheelDelta===0?[]:[{type:"mouse_wheel",payload:{deltaX:0,deltaY:wheelDelta}}];
+    if(this.multiple&&Math.abs(this.scrollPending)>=1){
+      const deltaY=Math.max(-120,Math.min(120,this.scrollPending));
+      this.scrollPending-=deltaY;
+      return [{type:"mouse_wheel",payload:{deltaX:0,deltaY}}];
+    }
     return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
   up(point:TouchPoint):MobileAction[] {

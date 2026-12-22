@@ -89,6 +89,16 @@ test("touchpad repositions relatively without jumping to a new finger contact",(
   assert.deepEqual(t.down(p(1,80,80,200),false)[0].payload,{x:.6000000000000001,y:.8,button:0});
   assert.deepEqual(t.up(p(1,80,80,300)).map(action=>action.type),["mouse_down","mouse_up"]);
 });
+test("coalesced touchpad scroll remains within one bounded wheel event and preserves the remainder",()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10),false);touchpad.down(p(2,30,10),false);
+  const coalesced=Array.from({length:4},(_,index)=>p(2,30,100+index*100));
+  const first=touchpad.moveMany(coalesced,{width:100,height:100});
+  assert.deepEqual(first,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}]);
+  const remainder=touchpad.move(p(2,30,501),{width:100,height:100});
+  assert.deepEqual(remainder,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}}],"the remaining coalesced scroll is drained by later movement without exceeding the native payload bound");
+});
 test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
   assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
   assert.equal(normalizeTouchpadSensitivity("low"),"low");
