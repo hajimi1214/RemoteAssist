@@ -2257,6 +2257,8 @@ test("controller bounds queued pointer data and flushes the latest position afte
       nowMs = 12;
       assert.equal(controller.sendInput(move(2)), true);
       assert.equal(pointer.sent.length, 1, "a congested unreliable channel does not accumulate stale positions");
+      const pointerQueue=(controller as unknown as {pointer:{scheduled?:unknown}}).pointer;
+      assert.equal(pointerQueue.scheduled,undefined,"pointer-channel backpressure cancels retry polling until its low-water event");
 
       pointer.bufferedAmount = 1_000;
       pointer.onbufferedamountlow?.();
@@ -2268,6 +2270,7 @@ test("controller bounds queued pointer data and flushes the latest position afte
       nowMs = 34;
       assert.equal(controller.sendInput(move(3)), true);
       assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 0, "the ordered fallback channel also queues motion while congested");
+      assert.equal(pointerQueue.scheduled,undefined,"input fallback backpressure also pauses pointer retry polling");
       input.bufferedAmount = 1_000;
       input.onbufferedamountlow?.();
       assert.equal(input.sent.filter(message => message.type === "mouse_move").length, 1);
