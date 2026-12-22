@@ -154,6 +154,14 @@ test("touchpad release flushes one bounded scroll tail when pacing deferred it",
   assert.deepEqual(touchpad.up(p(2,30,40,6)),[]);
   assert.deepEqual(touchpad.up(p(1,10,10,7)),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
 });
+test("touchpad release includes the final pointer-up position in its scroll tail",()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),false);touchpad.down(p(2,30,10,0),false);
+  assert.deepEqual(touchpad.move(p(2,30,20,0),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
+  assert.deepEqual(touchpad.up(p(2,30,40,5)),[]);
+  assert.deepEqual(touchpad.up(p(1,10,10,6)),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
+});
 test("touchpad release drains the full bounded pending tail as two safe wheel events",()=>{
   const touchpad=new TouchpadController();
   touchpad.setPointer({x:.5,y:.5});
@@ -206,7 +214,7 @@ test("touchpad clamps only actual captured motion and never clicks after multi-t
   const t=new TouchpadController();assert.equal(t.position(),undefined);assert.deepEqual(t.move(p(1),{width:100,height:100}),[]);
   t.down(p(1,20,20),true);t.move(p(1,400,-400),{width:100,height:100});assert.deepEqual(t.position(),{x:1,y:0});
   assert.equal(t.down(p(2,30,30),false)[0].type,"release_all");assert.equal(t.move(p(2,30,70),{width:100,height:100})[0].type,"mouse_wheel");
-  assert.deepEqual(t.up(p(1,20,20,100)),[]);assert.deepEqual(t.up(p(2,30,70,100)),[]);
+  assert.deepEqual(t.up(p(1,400,-400,100)),[]);assert.deepEqual(t.up(p(2,30,70,100)),[]);
   t.down(p(),true);assert.equal(t.cancel()[0].type,"release_all");assert.deepEqual(t.up(p(1,20,20,200)),[]);
 });
 test("one-shot chords release target and modifiers in reverse order",()=>{

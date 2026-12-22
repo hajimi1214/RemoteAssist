@@ -128,7 +128,13 @@ export class TouchpadController {
     return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
   up(point:TouchPoint):MobileAction[] {
-    if(!this.points.has(point.id))return[];this.points.delete(point.id);
+    if(!this.points.has(point.id))return[];
+    if(this.multiple&&this.points.size===2){
+      this.points.set(point.id,point);
+      const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
+      this.scrollPending=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPending));
+    }
+    this.points.delete(point.id);
     const payload=this.pointer?{...this.pointer,button:0}:undefined;
     const click=!this.moved&&this.start&&point.at-this.start.at<TOUCH_TAP_MAX_MS&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)<=TOUCH_TAP_SLOP;
     const wasMultiple=this.multiple;
