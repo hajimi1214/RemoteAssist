@@ -130,6 +130,15 @@ test("touchpad scroll pacing coalesces 120Hz motion below the reserved input bud
   assert.deepEqual(second,[],"a touch sample inside the 90Hz interval is accumulated, not rate-limited by the host");
   assert.deepEqual(third,[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
 });
+test("touchpad release flushes one bounded scroll tail when pacing deferred it",()=>{
+  const touchpad=new TouchpadController();
+  touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),false);touchpad.down(p(2,30,10,0),false);
+  assert.deepEqual(touchpad.move(p(2,30,20,0),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
+  assert.deepEqual(touchpad.move(p(2,30,40,5),{width:100,height:100}),[]);
+  assert.deepEqual(touchpad.up(p(2,30,40,6)),[]);
+  assert.deepEqual(touchpad.up(p(1,10,10,7)),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-10}}]);
+});
 test("touchpad sensitivity preferences accept the three levels and default missing or invalid values to standard",()=>{
   assert.deepEqual(touchpadSensitivityMultiplier,{low:0.75,standard:1.25,high:2});
   assert.equal(normalizeTouchpadSensitivity("low"),"low");

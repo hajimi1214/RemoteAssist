@@ -131,8 +131,15 @@ export class TouchpadController {
     if(!this.points.has(point.id))return[];this.points.delete(point.id);
     const payload=this.pointer?{...this.pointer,button:0}:undefined;
     const click=!this.moved&&this.start&&point.at-this.start.at<TOUCH_TAP_MAX_MS&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)<=TOUCH_TAP_SLOP;
-    const actions:MobileAction[]=!payload||this.multiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
-    if(!this.points.size){this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;}
+    const wasMultiple=this.multiple;
+    const actions:MobileAction[]=!payload||wasMultiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
+    if(!this.points.size){
+      if(wasMultiple&&Math.abs(this.scrollPending)>=1){
+        const deltaY=Math.max(-120,Math.min(120,this.scrollPending));
+        actions.push({type:"mouse_wheel",payload:{deltaX:0,deltaY}});
+      }
+      this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;
+    }
     return actions;
   }
   cancel():MobileAction[]{this.points.clear();this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
