@@ -916,6 +916,7 @@ export class HostPeer extends SessionPeer {
         await this.applyVideoProfile();
       }catch{
         if(!this.closed&&generation===this.qualityGeneration&&this.transportReady){
+          this.bitrateCeiling.observe(undefined);
           if(this.clearStaleOutgoingBandwidth())await this.applyVideoProfile();
           if(!this.closed&&generation===this.qualityGeneration&&this.transportReady)this.callbacks.onQuality?.("Browser managed");
         }
