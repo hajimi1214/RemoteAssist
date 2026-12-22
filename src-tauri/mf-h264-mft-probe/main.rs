@@ -110,7 +110,7 @@ fn encode_synthetic_sample(
     let _callback_lifetime = MftCallbackLifetime(accepting);
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut drained = false;
+    let mut total_output_bytes = 0u32;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let event = received
@@ -128,77 +128,96 @@ fn encode_synthetic_sample(
                 }
             }
         } else if event_type == METransformHaveOutput.0 as u32 {
-            let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
-            buffers[0].dwStreamID = 0;
-            let output_info = unsafe { transform.GetOutputStreamInfo(0)? };
-            let provides_samples =
-                output_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
-            let can_provide_samples =
-                output_info.dwFlags & (MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
-            if !provides_samples && !(can_provide_samples && output_info.cbSize == 0) {
-                if output_info.cbSize == 0 {
+            loop {
+                if Instant::now() >= deadline {
                     return Err(windows::core::Error::new(
                         E_FAIL,
-                        "MFT requires a caller output sample but reports zero output size",
+                        "MFT synthetic output drain timed out",
                     ));
                 }
-                let buffer = if output_info.cbAlignment == 0 {
-                    unsafe { MFCreateMemoryBuffer(output_info.cbSize)? }
-                } else {
-                    unsafe {
-                        MFCreateAlignedMemoryBuffer(
-                            output_info.cbSize,
-                            output_info.cbAlignment - 1,
-                        )?
+                let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
+                buffers[0].dwStreamID = 0;
+                let output_info = unsafe { transform.GetOutputStreamInfo(0)? };
+                let provides_samples =
+                    output_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+                let can_provide_samples =
+                    output_info.dwFlags & (MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
+                if !provides_samples && !(can_provide_samples && output_info.cbSize == 0) {
+                    if output_info.cbSize == 0 {
+                        return Err(windows::core::Error::new(
+                            E_FAIL,
+                            "MFT requires a caller output sample but reports zero output size",
+                        ));
                     }
-                };
-                let output_sample = unsafe { MFCreateSample()? };
-                unsafe { output_sample.AddBuffer(&buffer)? };
-                buffers[0].pSample = ManuallyDrop::new(Some(output_sample));
-            }
-            let mut output_status = 0u32;
-            *output_calls += 1;
-            let process_result =
-                unsafe { transform.ProcessOutput(0, &mut buffers, &mut output_status) };
-            let output_sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
-            let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
-            drop(output_events);
-            let output_bytes = match process_result {
-                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => 0,
-                Err(error) => return Err(error),
-                Ok(())
-                    if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0
-                        || output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 =>
-                {
-                    0
-                }
-                Ok(()) => {
-                    if let Some(output_sample) = output_sample {
-                        unsafe {
-                            output_sample
-                                .ConvertToContiguousBuffer()?
-                                .GetCurrentLength()?
-                        }
+                    let buffer = if output_info.cbAlignment == 0 {
+                        unsafe { MFCreateMemoryBuffer(output_info.cbSize)? }
                     } else {
-                        0
-                    }
+                        unsafe {
+                            MFCreateAlignedMemoryBuffer(
+                                output_info.cbSize,
+                                output_info.cbAlignment - 1,
+                            )?
+                        }
+                    };
+                    let output_sample = unsafe { MFCreateSample()? };
+                    unsafe { output_sample.AddBuffer(&buffer)? };
+                    buffers[0].pSample = ManuallyDrop::new(Some(output_sample));
                 }
-            };
-            if output_bytes > 0 {
-                return Ok(output_bytes);
+                let mut output_status = 0u32;
+                *output_calls += 1;
+                let process_result =
+                    unsafe { transform.ProcessOutput(0, &mut buffers, &mut output_status) };
+                let output_sample = unsafe { ManuallyDrop::take(&mut buffers[0].pSample) };
+                let output_events = unsafe { ManuallyDrop::take(&mut buffers[0].pEvents) };
+                drop(output_events);
+                if let Err(error) = process_result {
+                    if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+                        break;
+                    }
+                    return Err(error);
+                }
+                if output_status & (MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE.0 as u32) != 0 {
+                    return Err(windows::core::Error::new(
+                        E_FAIL,
+                        "MFT changed the negotiated output format during synthetic encode",
+                    ));
+                }
+                if output_status & (MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE.0 as u32) != 0 {
+                    break;
+                }
+                if let Some(output_sample) = output_sample {
+                    let output_bytes = unsafe {
+                        output_sample
+                            .ConvertToContiguousBuffer()?
+                            .GetCurrentLength()?
+                    };
+                    total_output_bytes =
+                        total_output_bytes
+                            .checked_add(output_bytes)
+                            .ok_or_else(|| {
+                                windows::core::Error::new(E_FAIL, "MFT output byte count overflow")
+                            })?;
+                }
+                if output_status & (MFT_OUTPUT_DATA_BUFFER_INCOMPLETE.0 as u32) == 0 {
+                    break;
+                }
             }
         } else if event_type == METransformDrainComplete.0 as u32 {
-            drained = true;
-            break;
+            return if total_output_bytes > 0 {
+                Ok(total_output_bytes)
+            } else {
+                Err(windows::core::Error::new(
+                    E_FAIL,
+                    "MFT drain completed without encoded bytes",
+                ))
+            };
         }
         unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     }
-    let reason = if drained {
-        "MFT drain produced no encoded bytes"
-    } else {
-        "MFT did not complete synthetic encoding"
-    };
-    Err(windows::core::Error::new(E_FAIL, reason))
+    Err(windows::core::Error::new(
+        E_FAIL,
+        "MFT did not complete synthetic encoding",
+    ))
 }
 
 struct MediaFoundationSession;
