@@ -455,6 +455,26 @@ test("track resume cancels a pending freeze without claiming a frame was present
   watcher.stop();
 });
 
+test("track resume ignores an old queued frame callback until a fresh frame presents",()=>{
+  const video=createVideo();
+  const states:string[]=[];
+  const watcher=watchPostFirstFrameVideoStall(video.video,state=>states.push(state));
+  const beforeResume=video.pendingFrameHandle();
+  assert.ok(beforeResume);
+  watcher.reportStall();
+  watcher.reportResume();
+  const afterResume=video.pendingFrameHandle();
+  assert.ok(afterResume);
+  assert.notEqual(afterResume,beforeResume);
+  assert.equal(video.wasFrameCancelled(beforeResume),true);
+  video.fireFrameCallback(beforeResume);
+  assert.equal(watcher.getState(),"resuming","a queued callback from before the resume is not fresh-frame evidence");
+  video.presentFrame(afterResume);
+  assert.equal(watcher.getState(),"clear");
+  assert.deepEqual(states,["pending","resuming","clear"]);
+  watcher.stop();
+});
+
 test("timeupdate and currentTime progress are used only without frame callbacks", () => {
   const video = createVideo({ withFrameCallback: false });
   const timers = createManualScheduler();

@@ -198,18 +198,17 @@ export function watchPostFirstFrameVideoStall(
     if (stopped || !useFrameCallbacks || !video.requestVideoFrameCallback) return;
     const generation = ++frameCallbackGeneration;
     try {
-      frameCallbackHandle = video.requestVideoFrameCallback(() => onPresentedFrame(generation));
+      frameCallbackHandle = video.requestVideoFrameCallback(() => {
+        if (stopped || generation !== frameCallbackGeneration) return;
+        frameCallbackHandle = undefined;
+        clearStall();
+        requestNextFrame();
+      });
     } catch {
       useFrameCallbacks = false;
       frameCallbackHandle = undefined;
       lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
     }
-  };
-  const onPresentedFrame = (generation: number) => {
-    if (stopped || generation !== frameCallbackGeneration) return;
-    frameCallbackHandle = undefined;
-    clearStall();
-    requestNextFrame();
   };
   const reportResume = () => {
     if (stopped || state === "clear") return;
@@ -217,7 +216,11 @@ export function watchPostFirstFrameVideoStall(
     hasStallTimer = false;
     stallTimerHandle = undefined;
     stallGeneration++;
+    frameCallbackGeneration++;
+    if (frameCallbackHandle !== undefined) video.cancelVideoFrameCallback?.(frameCallbackHandle);
+    frameCallbackHandle = undefined;
     setState("resuming");
+    requestNextFrame();
   };
 
   const stop = () => {
@@ -227,7 +230,6 @@ export function watchPostFirstFrameVideoStall(
     hasStallTimer = false;
     stallTimerHandle = undefined;
     stallGeneration++;
-    frameCallbackGeneration++;
     video.removeEventListener("waiting", onStall);
     video.removeEventListener("stalled", onStall);
     video.removeEventListener("timeupdate", onTimeUpdate);
