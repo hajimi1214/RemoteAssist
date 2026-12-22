@@ -1119,9 +1119,13 @@ export class ControllerPeer extends SessionPeer {
     const channel=this.inputChannel;
     if(this.closed){this.pendingQualityModeRequest=undefined;return;}
     if(!this.transportReady||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER)return;
-    if(this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:pending.mode,automatic:pending.automatic}}))
+    if(this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:pending.mode,automatic:pending.automatic}})){
       this.pendingQualityModeRequest=undefined;
-    else if(channel.bufferedAmount<=MAX_INPUT_BUFFER)this.pendingQualityModeRequest=undefined;
+      channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
+    } else if(channel.bufferedAmount<=MAX_INPUT_BUFFER){
+      this.pendingQualityModeRequest=undefined;
+      channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
+    }
   }
 
   private updateReceiveBuffer(game: boolean):number|undefined {

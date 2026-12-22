@@ -1872,6 +1872,7 @@ test("temporary control-channel backpressure does not close an authorized sessio
       input.onbufferedamountlow?.();
       assert.equal(input.sent.at(-1)?.type,"quality_mode");
       assert.deepEqual(input.sent.at(-1)?.payload,{mode:"sharp",automatic:false},"buffer recovery sends exactly the latest user-selected mode");
+      assert.equal(input.bufferedAmountLowThreshold,1024,"quality recovery restores the normal pointer low-water mark");
     }finally{controller.close();}
   });
 });
