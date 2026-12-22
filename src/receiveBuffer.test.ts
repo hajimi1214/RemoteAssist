@@ -278,6 +278,18 @@ test("stale receive evidence releases an elevated buffer target",()=>{
   assert.equal(policy.target(false),15,"missing stats cannot keep a high-latency buffer indefinitely");
 });
 
+test("zero freeze deltas recover an elevated buffer when network counters are unavailable",()=>{
+  const policy=new ReceiveBufferPolicy();
+  policy.observe({freezeDelta:1},0);
+  assert.equal(policy.target(false),30);
+  for(const time of [2_000,4_000,6_000,8_000,10_000]){
+    policy.observe({freezeDelta:0},time);
+    assert.equal(policy.target(false),30);
+  }
+  policy.observe({freezeDelta:0},12_000);
+  assert.equal(policy.target(false),15,"freeze-only healthy windows return to the low-latency target after the full recovery hysteresis");
+});
+
 test("missing invalid and transitional samples cannot manufacture recovery after stale pressure expires", () => {
   const policy = new ReceiveBufferPolicy();
   policy.observe({jitterMs: 20}, 0);

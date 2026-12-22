@@ -39,7 +39,7 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
 
   if (isPressureSample(sample)) return "pressure";
   if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter) || (freezeDelta !== undefined && !validFreezeDelta)) return "neutral";
-  if (!validLoss && !validJitter) return "neutral";
+  if (!validLoss && !validJitter) return validFreezeDelta ? "healthy" : "neutral";
   if ((validLoss && packetLossPercent > HEALTHY_PACKET_LOSS_PERCENT) ||
     (validJitter && jitterMs > HEALTHY_JITTER_MS)) return "neutral";
   return "healthy";
