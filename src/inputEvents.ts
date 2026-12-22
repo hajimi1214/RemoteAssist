@@ -223,8 +223,9 @@ export function inputFromPointer(
   };
 }
 
-export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"deltaY">): RemoteInputEvent {
-  const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-maxWheelDelta,Math.min(maxWheelDelta,value)):value;
+export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"deltaY"> & Partial<Pick<WheelEvent,"deltaMode">>): RemoteInputEvent {
+  const unitScale=ev.deltaMode===1?40:ev.deltaMode===2?maxWheelDelta:1;
+  const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-maxWheelDelta,Math.min(maxWheelDelta,value*unitScale)):value;
   return {
     type: "mouse_wheel",
     sessionToken,

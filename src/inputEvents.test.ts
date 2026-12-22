@@ -51,6 +51,9 @@ test("quality requests stay bounded and rate limited",async()=>{
 
 test("wheel input is clamped at the sender and oversized remote deltas are rejected",async()=>{
   assert.deepEqual(wheelInput("session-secret",{deltaX:500,deltaY:-240}).payload,{deltaX:120,deltaY:-120});
+  assert.deepEqual(wheelInput("session-secret",{deltaX:0,deltaY:3,deltaMode:1}).payload,{deltaX:0,deltaY:120},"three DOM lines normalize to one Windows wheel notch");
+  assert.deepEqual(wheelInput("session-secret",{deltaX:-1,deltaY:0,deltaMode:2}).payload,{deltaX:-120,deltaY:0},"one DOM page normalizes to one Windows wheel notch");
+  assert.deepEqual(wheelInput("session-secret",{deltaX:0,deltaY:12,deltaMode:0}).payload,{deltaX:0,deltaY:12},"pixel-mode touchpad deltas remain in pixel units");
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:121,deltaY:0}}),/invalid_wheel_payload/);
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:Number.POSITIVE_INFINITY}}),/invalid_wheel_payload/);
