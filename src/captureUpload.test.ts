@@ -53,6 +53,14 @@ test("removes shader channel reversal only for BGRA upload", () => {
   assert.equal(captureFragmentShaderSource(source, rgbaPlan), source);
 });
 
+test("format-aware shader sampling skips the inactive BGRA plane for NV12 frames",()=>{
+  const source="void main(){vec4 c=texture2D(frame,uv);if(nv12){float y=0.;float cb=0.;float cr=0.;c=vec4(y+1.5748*cr,y-.187324*cb-.468124*cr,y+1.8556*cb,1.);}vec4 outputColor=nv12?c:vec4(c.rgb,1.);}";
+  const sampling=captureFragmentShaderSource(source,captureUploadPlan(0x1908,null));
+  assert.match(sampling,/if\(nv12\)\{float y=0\.;float cb=0\.;float cr=0\.;c=vec4\(/);
+  assert.match(sampling,/\}else\{c=texture2D\(frame,uv\);\}vec4 outputColor=/);
+  assert.doesNotMatch(sampling,/void main\(\)\{vec4 c=texture2D\(frame,uv\);if\(nv12\)/);
+});
+
 test("a throwing WebGL extension query falls back to RGBA without aborting capture setup", () => {
   assert.deepEqual(captureUploadPlanFromExtension(0x1908, () => {
     throw new Error("synthetic extension query failure");

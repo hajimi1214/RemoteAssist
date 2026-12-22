@@ -6,7 +6,7 @@ import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDam
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
 import { CaptureFramePacingPolicy } from "./captureFramePacing";
-import { captureTextureLayout, captureUploadPlanFromExtension } from "./captureUpload";
+import { captureFragmentShaderSource, captureTextureLayout, captureUploadPlanFromExtension } from "./captureUpload";
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
@@ -37,7 +37,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
   const shader = (type: number, source: string) => {
     const value = gl.createShader(type); if (!value) throw new Error("GPU shader unavailable");
     shaders.push(value);
-    gl.shaderSource(value, source); gl.compileShader(value);
+    gl.shaderSource(value, type===gl.FRAGMENT_SHADER?captureFragmentShaderSource(source,uploadPlan):source); gl.compileShader(value);
     if (!gl.getShaderParameter(value, gl.COMPILE_STATUS)) throw new Error("GPU shader unavailable");
     return value;
   };
