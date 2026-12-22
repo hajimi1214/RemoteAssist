@@ -630,6 +630,42 @@ test("host applies a zero outgoing-bandwidth estimate instead of retaining a sta
   });
 });
 
+test("host ramps sender bitrate gradually after a zero-bandwidth outage", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
+    let now = 1_000;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    const pair = { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 8_000_000 };
+    pc.stats.set("pair", pair);
+    let host: HostPeer | undefined;
+    const sample = async (bandwidth: number) => {
+      now += 1_500;
+      pair.availableOutgoingBitrate = bandwidth;
+      fireTimeouts(1_500);
+      await settle();
+    };
+    try {
+      host = (await startedHost(pc, new FakeSocket())).host;
+      await settle();
+      await sample(0);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 0);
+      await sample(8_000_000);
+      await sample(8_000_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "two healthy estimates retain the zero ceiling during recovery hysteresis");
+      await sample(8_000_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "the confirmed recovery starts with the bitrate increase allowed by elapsed time");
+    } finally {
+      host?.close();
+      if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+});
+
 test("host restarts bitrate recovery after a failed WebRTC stats sample",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
