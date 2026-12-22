@@ -2300,6 +2300,15 @@ test("controller bounds queued pointer data and flushes the latest position afte
       input.onbufferedamountlow?.();
       assert.equal(input.sent.filter(message=>message.type==="mouse_move").length,3);
       assert.deepEqual(input.sent.filter(message=>message.type==="mouse_move").at(-1)?.payload,{x:5,y:1});
+
+      input.bufferedAmount=2_049;
+      nowMs=90;
+      assert.equal(controller.sendInput(move(6)),true);
+      assert.equal(pointerQueue.scheduled,undefined);
+      assert.equal((controller as unknown as {pointer:{paused:boolean}}).pointer.paused,true);
+      await (controller as unknown as {onTransportSuspended:()=>Promise<void>}).onTransportSuspended();
+      assert.equal((controller as unknown as {pointer:{paused:boolean}}).pointer.paused,false,"transport suspension discards stale motion and clears its old queue pause");
+      assert.equal((controller as unknown as {relativePointer:{paused:boolean}}).relativePointer.paused,false);
     } finally {
       controller.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);

@@ -1480,6 +1480,8 @@ export class ControllerPeer extends SessionPeer {
     this.pointerRateLimitBackoff.reset();
     this.pointer.discard();
     this.relativePointer.discard();
+    this.pointer.resume();
+    this.relativePointer.resume();
     this.applyPointerPacing();
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
     this.pingTimer=undefined;
@@ -1513,6 +1515,8 @@ export class ControllerPeer extends SessionPeer {
     this.remoteRestartAnswerApplied=false;
     this.pointer.discard();
     this.relativePointer.discard();
+    this.pointer.resume();
+    this.relativePointer.resume();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.remoteVideoTrack&&this.hasRequiredVideoProgress())
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
