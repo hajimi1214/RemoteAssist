@@ -606,6 +606,30 @@ test("host lowers sender bitrate immediately but requires three good BWE samples
   });
 });
 
+test("host applies a zero outgoing-bandwidth estimate instead of retaining a stale high ceiling", async () => {
+  await withBrowserGlobals(async fireTimeouts => {
+    Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
+    const pc = new FakePeerConnection({ iceServers: [] });
+    pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
+    const pair = { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 8_000_000 };
+    pc.stats.set("pair", pair);
+    let host: HostPeer | undefined;
+    try {
+      host = (await startedHost(pc, new FakeSocket())).host;
+      await settle();
+      const initialCeiling = pc.appliedVideoBitrates.at(-1);
+      assert.ok(typeof initialCeiling === "number" && initialCeiling > 0);
+      pair.availableOutgoingBitrate = 0;
+      fireTimeouts(1_500);
+      await settle();
+      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "a valid zero estimate immediately removes the old positive ceiling");
+    } finally {
+      host?.close();
+    }
+  });
+});
+
 test("host restarts bitrate recovery after a failed WebRTC stats sample",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
