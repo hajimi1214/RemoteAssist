@@ -5,6 +5,7 @@ export type PointerMovementSample = Pick<PointerEvent, "clientX" | "clientY">;
 export type TouchPoint = { id: number; x: number; y: number; clientX: number; clientY: number; at: number };
 export const TOUCH_TAP_SLOP = 14;
 export const TOUCH_TAP_MAX_MS = 850;
+const MAX_TOUCHPAD_SCROLL_PENDING = 240;
 export type TouchMode = "direct" | "touchpad";
 export type TouchpadSensitivity = "low" | "standard" | "high";
 export const touchpadSensitivityMultiplier: Record<TouchpadSensitivity, number> = { low: 0.75, standard: 1.25, high: 2 };
@@ -105,6 +106,7 @@ export class TouchpadController {
       if(this.multiple){
         if(this.points.size!==2)continue;
         const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
+        this.scrollPending=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPending));
         continue;
       }
       if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))continue;
