@@ -32,3 +32,8 @@ export function startupCaptureAcquireTimeoutMs(fps: number, attempts: number): n
   }
   return captureAcquireTimeoutMs(fps);
 }
+
+export function startupCaptureRetryWaitMs(requestDurationMs: number): number {
+  if (!Number.isFinite(requestDurationMs) || requestDurationMs < 0) return STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
+  return Math.max(0, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS - requestDurationMs);
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing.ts";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing.ts";
 
 test("DXGI acquire timeout follows the requested sender frame interval", () => {
   assert.equal(captureAcquireTimeoutMs(60), 17);
@@ -31,6 +31,14 @@ test("startup capture keeps three fast attempts, then backs off empty IPC polls"
   assert.equal(startupCaptureAcquireTimeoutMs(60, 3), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
   assert.equal(startupCaptureAcquireTimeoutMs(15, 99), STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
   assert.equal(startupCaptureAcquireTimeoutMs(60, Number.NaN), 17);
+});
+
+test("startup retry keeps the total empty-poll interval bounded without a second timeout-length sleep",()=>{
+  assert.equal(startupCaptureRetryWaitMs(0),STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
+  assert.equal(startupCaptureRetryWaitMs(17),83);
+  assert.equal(startupCaptureRetryWaitMs(100),0);
+  assert.equal(startupCaptureRetryWaitMs(500),0);
+  assert.equal(startupCaptureRetryWaitMs(Number.NaN),STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
 });
 
 test("steady capture retries are short and bounded",()=>{

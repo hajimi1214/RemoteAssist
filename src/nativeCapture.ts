@@ -10,7 +10,7 @@ import { captureFragmentShaderSource, captureTextureLayout, captureUploadPlanFro
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -211,6 +211,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
     while (!stopped && !width && performance.now() < firstDeadline) {
       runtimeStats.requests++;
       let raw: ArrayBuffer;
+      const requestStartedAt=performance.now();
       try {
         raw = await invoke<ArrayBuffer>("next_desktop_frame", {
           sessionToken: token,
@@ -220,15 +221,17 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         runtimeStats.failedRequests++;
         startupFailure = true;
         startupAttempts++;
-        if (!stopped && performance.now() < firstDeadline) {
-          await new Promise<void>(resolve => setTimeout(resolve, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS));
+        const retryWaitMs=startupCaptureRetryWaitMs(performance.now()-requestStartedAt);
+        if (!stopped && retryWaitMs>0 && performance.now() < firstDeadline) {
+          await new Promise<void>(resolve => setTimeout(resolve, retryWaitMs));
         }
         continue;
       }
       startupAttempts++;
       const submitted=render(raw);
-      if(!submitted&&!width&&!stopped&&performance.now()<firstDeadline)
-        await new Promise<void>(resolve=>setTimeout(resolve,STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS));
+      const retryWaitMs=startupCaptureRetryWaitMs(performance.now()-requestStartedAt);
+      if(!submitted&&!width&&!stopped&&retryWaitMs>0&&performance.now()<firstDeadline)
+        await new Promise<void>(resolve=>setTimeout(resolve,retryWaitMs));
     }
     if (stopped || !width) throw new Error(startupFailure ? "capture_frame_request_failed" : "desktop produced no frame");
     stream = canvas.captureStream(0);
