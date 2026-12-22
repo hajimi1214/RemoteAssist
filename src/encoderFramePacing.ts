@@ -67,7 +67,8 @@ export class EncoderFramePacingPolicy {
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
-      this.ceiling = undefined;
+      const recoveryCeiling = Math.min(sample.targetFps, Math.round((this.ceiling ?? sample.targetFps) * 1.2));
+      this.ceiling = recoveryCeiling >= sample.targetFps ? undefined : recoveryCeiling;
       this.candidate = undefined;
     }
     return this.ceiling;

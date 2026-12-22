@@ -23,15 +23,20 @@ test("persistent encoder pressure recalculates the cap after the sender target c
   assert.equal(policy.limit(90, 3_000), 72);
 });
 
-test("recovery requires six healthy windows spanning ten seconds", () => {
+test("recovery raises the encoder ceiling gradually across separate healthy windows", () => {
   const policy = new EncoderFramePacingPolicy();
   policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
   policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500);
   for (let index = 1; index <= 5; index++) {
     assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 1_500 + index * 2_000), 48);
   }
-  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500), undefined);
-  assert.equal(policy.limit(60, 13_500), 60);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500), 58);
+  assert.equal(policy.limit(60, 13_500), 58);
+  for (let index = 1; index <= 5; index++) {
+    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500 + index * 2_000), 58);
+  }
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 25_500), undefined);
+  assert.equal(policy.limit(60, 25_500), 60);
 });
 
 test("invalid, missing, stale and out-of-order evidence cannot alter active pressure", () => {
