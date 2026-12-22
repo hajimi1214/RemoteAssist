@@ -39,9 +39,11 @@ test("delta is rejected without its exact baseline and stale full frames cannot 
   assert.throws(() => parseCaptureFrame(full(), base, 16384));
 });
 test("only delta baseline discontinuities request a full capture resync",()=>{
-  for(const reason of ["stale_capture_packet","delta_without_capture_baseline","invalid_capture_delta_sequence"]){
+  for(const reason of ["stale_capture_packet","cursor_without_capture_baseline","delta_without_capture_baseline","invalid_capture_delta_sequence"]){
     assert.equal(shouldResyncCaptureFrame(new Error(reason)),true);
   }
+  const cursor=new ArrayBuffer(16),header=new DataView(cursor);header.setUint32(0,8,true);header.setUint32(4,6,true);
+  assert.throws(()=>parseCaptureFrame(cursor,null,16384),error=>shouldResyncCaptureFrame(error));
   for(const reason of ["invalid_capture_rect","invalid_capture_dimensions","capture_frame_request_failed"]){
     assert.equal(shouldResyncCaptureFrame(new Error(reason)),false);
   }

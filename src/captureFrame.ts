@@ -7,7 +7,7 @@ const maximumPixels = 33_177_600;
 const maximumRects = 64;
 
 export function shouldResyncCaptureFrame(error: unknown): boolean {
-  return error instanceof Error && ["stale_capture_packet", "delta_without_capture_baseline", "invalid_capture_delta_sequence"].includes(error.message);
+  return error instanceof Error && ["stale_capture_packet", "cursor_without_capture_baseline", "delta_without_capture_baseline", "invalid_capture_delta_sequence"].includes(error.message);
 }
 
 export type CapturePixelFormat = "bgra8" | "nv12";
