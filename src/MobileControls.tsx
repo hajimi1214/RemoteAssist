@@ -18,12 +18,20 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   const [drag,setDrag]=useState(false),[keyboard,setKeyboard]=useState(false),[text,setText]=useState(""),[message,setMessage]=useState("");
   const [modifiers,setModifiers]=useState<RemoteModifier[]>([]),[hasPoint,setHasPoint]=useState(false);
   const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController());
+  const previousEnabled=useRef(enabled);
   const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity]));
   const lastPoint=useRef<NormalizedPoint|undefined>(undefined);
   const live=useRef({enabled,drag,touchMode,onAction,onRelease});live.current={enabled,drag,touchMode,onAction,onRelease};
   const id=useId();
   useEffect(()=>{writePreference("remoteassist.touchMode",touchMode);onModeChange?.(touchMode);},[touchMode,onModeChange]);
-  useEffect(()=>{if(!enabled){gesture.current.cancel();touchpad.cancel();setDrag(false);setKeyboard(false);setText("");setModifiers([]);}},[enabled,touchpad]);
+  useEffect(()=>{
+    const wasEnabled=previousEnabled.current;
+    previousEnabled.current=enabled;
+    if(!enabled){
+      gesture.current.cancel();touchpad.cancel();setDrag(false);setKeyboard(false);setText("");setModifiers([]);
+      if(wasEnabled)live.current.onRelease();
+    }
+  },[enabled,touchpad]);
   useEffect(()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();setModifiers([]);},[resetKey,touchpad]);
   useEffect(()=>{if(!open){setKeyboard(false);setText("");setMessage("");setModifiers([]);}},[open]);
   useEffect(()=>{
