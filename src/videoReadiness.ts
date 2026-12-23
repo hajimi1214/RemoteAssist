@@ -19,7 +19,9 @@ export function requestVideoPlaybackWhenMetadata(video: HTMLVideoElement, onResu
     if (!active || requested || video.srcObject === null || video.readyState < 1) return;
     requested = true;
     void requestVideoPlayback(video).then(played => {
-      if (active) onResult(played);
+      if (active) {
+        try { onResult(played); } catch {}
+      }
     });
   };
   video.addEventListener("loadedmetadata", requestPlayback);

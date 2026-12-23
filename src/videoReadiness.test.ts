@@ -61,6 +61,16 @@ test("reports an early metadata-triggered playback rejection immediately", async
   assert.equal(await result, false);
 });
 
+test("a playback result observer failure does not create an unhandled recovery rejection", async () => {
+  const mock = mockPlaybackVideo(async () => {});
+  let calls = 0;
+  const stop = requestVideoPlaybackWhenMetadata(mock.video, () => { calls++; throw new Error("observer failed"); });
+  mock.fireMetadata();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  stop();
+});
+
 test("ignores metadata-triggered playback results after the watcher stops", async () => {
   let settlePlayback!: () => void;
   const mock = mockPlaybackVideo(() => new Promise<void>(resolve => { settlePlayback = resolve; }));
