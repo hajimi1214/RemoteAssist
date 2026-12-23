@@ -24,7 +24,7 @@ export function bindFirstFrameTiming(timing: FirstFrameTiming, sessionId: string
 export function markFirstFramePresented(timing: FirstFrameTiming, sample: PresentedFrameSample): FirstFrameTiming {
   if (!sample.sessionId || timing.sessionId !== sample.sessionId || timing.elapsedMs !== undefined ||
     !Number.isFinite(timing.startedAt) || !Number.isFinite(sample.now) || sample.now < timing.startedAt ||
-    !Number.isFinite(sample.presentedFrames) || sample.presentedFrames <= 0 ||
+    !Number.isSafeInteger(sample.presentedFrames) || sample.presentedFrames <= 0 ||
     !Number.isFinite(sample.width) || sample.width <= 0 || !Number.isFinite(sample.height) || sample.height <= 0) return timing;
   const elapsedMs = Math.round(sample.now - timing.startedAt);
   if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return timing;

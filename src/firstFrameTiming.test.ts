@@ -37,6 +37,12 @@ test("rejects invalid and backwards timestamps without latching a value", () => 
   assert.equal(timing.elapsedMs, 50, "a valid callback after rejected timestamps should still latch");
 });
 
+test("rejects fractional presented-frame counters", () => {
+  const timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
+  const result = markFirstFramePresented(timing, { sessionId: "session-a", now: 150, presentedFrames: 1.5, width: 1280, height: 720 });
+  assert.equal(result.elapsedMs, undefined);
+});
+
 test("latches the first presented time through repeated callbacks and same-session recovery", () => {
   let timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
   timing = markFirstFramePresented(timing, { sessionId: "session-a", now: 420, presentedFrames: 1, width: 1280, height: 720 });
