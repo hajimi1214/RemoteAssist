@@ -16,16 +16,17 @@ export function watchRemoteVideoTrackLifecycle(
 ): RemoteVideoTrackLifecycleWatcher {
   let stopped = false;
   let ended = false;
+  const notify = (state: RemoteVideoTrackLifecycleState) => { try { onStateChange(state); } catch {} };
   const onMute: EventListener = () => {
-    if (!stopped && !ended) onStateChange("muted");
+    if (!stopped && !ended) notify("muted");
   };
   const onUnmute: EventListener = () => {
-    if (!stopped && !ended) onStateChange("unmuted");
+    if (!stopped && !ended) notify("unmuted");
   };
   const onEnded: EventListener = () => {
     if (stopped || ended) return;
     ended = true;
-    onStateChange("ended");
+    notify("ended");
   };
 
   track.addEventListener("mute", onMute);
@@ -145,6 +146,7 @@ export function watchPostFirstFrameVideoStall(
 ): VideoStallRecoveryWatcher {
   let state: VideoStallRecoveryState = "clear";
   let stopped = false;
+  const notify = (next: VideoStallRecoveryState) => { try { onStateChange(next); } catch {} };
   let stallGeneration = 0;
   let stallTimerHandle: unknown;
   let hasStallTimer = false;
@@ -156,7 +158,7 @@ export function watchPostFirstFrameVideoStall(
   const setState = (next: VideoStallRecoveryState) => {
     if (state === next) return;
     state = next;
-    if (!stopped) onStateChange(next);
+    if (!stopped) notify(next);
   };
 
   const clearStall = () => {
@@ -181,7 +183,7 @@ export function watchPostFirstFrameVideoStall(
       setState("recoverable");
     }, VIDEO_STALL_RECOVERY_DELAY_MS);
     hasStallTimer = true;
-    onStateChange("pending");
+    notify("pending");
   };
 
   const onTimeUpdate: EventListener = () => {

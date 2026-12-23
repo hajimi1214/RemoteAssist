@@ -216,6 +216,19 @@ test("stopping remote track lifecycle watching suppresses events", () => {
   assert.deepEqual(states, []);
 });
 
+test("track lifecycle observer failures do not disable later terminal events", () => {
+  const remote = createRemoteVideoTrack();
+  let calls = 0;
+  const watcher = watchRemoteVideoTrackLifecycle(remote.track, () => {
+    calls++;
+    if (calls === 1) throw new Error("observer failed");
+  });
+  remote.emit("mute");
+  remote.emit("ended");
+  assert.equal(calls, 2);
+  watcher.stop();
+});
+
 test("frame recovery outcome remains successful when presentation and stall callbacks race", () => {
   const presentationOutcome = videoStallFrameOutcome("frozen");
   assert.equal(presentationOutcome, "recovered");
@@ -325,6 +338,22 @@ test("waiting and stalled become recoverable only after one bounded delay", () =
   assert.deepEqual(states, ["pending", "recoverable"]);
   assert.equal(playbackRequests, 0);
   assert.equal(reconnectRequests, 0);
+  watcher.stop();
+});
+
+test("stall observer failures do not stop the recovery state machine", () => {
+  const video = createVideo();
+  const timers = createManualScheduler();
+  let calls = 0;
+  const watcher = watchPostFirstFrameVideoStall(video.video, () => {
+    calls++;
+    if (calls === 1) throw new Error("observer failed");
+  }, timers.scheduler);
+  video.emit("stalled");
+  const timerHandle = timers.latestHandle();
+  timers.fire(timerHandle);
+  assert.equal(calls, 2);
+  assert.equal(watcher.getState(), "recoverable");
   watcher.stop();
 });
 
