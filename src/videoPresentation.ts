@@ -65,7 +65,7 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
       const { totalVideoFrames, droppedVideoFrames } = quality;
       if (!Number.isSafeInteger(totalVideoFrames) || !Number.isSafeInteger(droppedVideoFrames) || droppedVideoFrames < 0 || totalVideoFrames < droppedVideoFrames) return;
       const displayedFrames = totalVideoFrames - droppedVideoFrames;
-      if (displayedFrames <= lastDisplayedFrames) return;
+      if (displayedFrames === lastDisplayedFrames) return;
       lastDisplayedFrames = displayedFrames;
       onSample(displayedFrames);
     } catch {
