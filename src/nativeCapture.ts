@@ -163,13 +163,17 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       let gpuQueryEnded = false;
       try {
         gl.uniform2f(dimensionsUniform, width, height); gl.uniform2f(cursorUniform, (nextCursor?.x ?? 0) / width, (nextCursor?.y ?? 0) / height); gl.uniform1i(visibleUniform, nextCursor ? 1 : 0);gl.uniform1i(nv12Uniform,frame.format==="nv12"?1:0);
-        if(frame.format!=="nv12")gl.bindTexture(gl.TEXTURE_2D,texture);
+        if(frame.format==="nv12"){
+          gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);
+          gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);
+          gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
+        }else gl.bindTexture(gl.TEXTURE_2D,texture);
         for (const rect of frame.rects) {
           if(frame.format==="nv12"){
             if(!rect.chroma)throw new Error("missing_nv12_chroma_plane");
-            gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,lumaTexture);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x,rect.y,rect.width,rect.height,gl.LUMINANCE,gl.UNSIGNED_BYTE,rect.pixels);
-            gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,chromaTexture);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x/2,rect.y/2,rect.width/2,rect.height/2,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,rect.chroma);
-            gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texture);
+            gl.activeTexture(gl.TEXTURE1);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x,rect.y,rect.width,rect.height,gl.LUMINANCE,gl.UNSIGNED_BYTE,rect.pixels);
+            gl.activeTexture(gl.TEXTURE2);gl.texSubImage2D(gl.TEXTURE_2D,0,rect.x/2,rect.y/2,rect.width/2,rect.height/2,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,rect.chroma);
+            gl.activeTexture(gl.TEXTURE0);
           }else gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, uploadPlan.format, gl.UNSIGNED_BYTE, rect.pixels);
           runtimeStats.textureUploadCalls = (runtimeStats.textureUploadCalls ?? 0) + (frame.format==="nv12"?2:1);
           runtimeStats.textureUploadBytes = (runtimeStats.textureUploadBytes ?? 0) + rect.pixels.byteLength + (rect.chroma?.byteLength??0);
