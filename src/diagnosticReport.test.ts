@@ -47,6 +47,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.ok(report.includes("WebGL 纹理子上传：220 次 / 18 MiB"));
   assert.match(report, /GPU 图像更新 P50\/P95\/P99\/最大：0\.8 ms \/ 1\.2 ms \/ 1\.8 ms \/ 2\.4 ms/);
   assert.match(report, /WebView 呈现回调 FPS：59\.9 fps/);
+  assert.match(report, /WebView 呈现 FPS \/ 电脑发送目标：59\.9 fps \/ 90 fps/);
   assert.match(report, /端到端延迟/);
   for (const sensitiveValue of ["sessionToken", "Authorization", "candidateAddress", "192.0.2.88", "198.51.100.99", "54789", "54790", "v=0", "private-peer", "https://service.example.invalid", "account-id-secret", "device-id-secret", "access-token-secret", "画面像素", "键盘内容"]) assert.equal(report.includes(sensitiveValue), false);
 });

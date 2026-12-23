@@ -90,6 +90,7 @@ export function createDiagnosticReport(
   }
   if (sample.presentation) {
     report.push(`WebView 呈现回调 FPS：${number(sample.presentation.fps, "fps")}`);
+    if (sample.direction === "receive" && sample.remoteTargetFps != null) report.push(`WebView 呈现 FPS / 电脑发送目标：${number(sample.presentation.fps, "fps")} / ${number(sample.remoteTargetFps, "fps", 0)}`);
     report.push(`回调间隔 P50/P95/P99/最大：${number(sample.presentation.intervalP50Ms, "ms")} / ${number(sample.presentation.intervalP95Ms, "ms")} / ${number(sample.presentation.intervalP99Ms, "ms")} / ${number(sample.presentation.intervalMaxMs, "ms")}`);
     report.push(`呈现回调窗口帧数：${sample.presentation.presentedFrames}`);
   }
