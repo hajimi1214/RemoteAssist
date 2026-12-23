@@ -90,6 +90,13 @@ test("fractional byte counters do not manufacture bitrate evidence",()=>{
   assert.equal(sampler.sample(make(2000,200.5),"receive").bitrateKbps,undefined);
 });
 
+test("fractional video dimensions do not pollute reported resolution",()=>{
+  const make=(width:number,height:number)=>new Map([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:1000,bytesReceived:100,framesDecoded:1,frameWidth:width,frameHeight:height}]]) as unknown as RTCStatsReport;
+  const sample=new VideoStatsSampler().sample(make(1920.5,1080),"receive");
+  assert.equal(sample.width,undefined);
+  assert.equal(sample.height,undefined);
+});
+
 test("derives sender-side remote packet loss from matching RTCP counter deltas",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([

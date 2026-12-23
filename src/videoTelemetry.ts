@@ -65,6 +65,10 @@ function counter(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function dimension(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 const MAX_STATS_INTERVAL_MS = 10_000;
 
 // Store counters only, never addresses, SDP, video frames, or input contents.
@@ -217,7 +221,7 @@ export class VideoStatsSampler {
         if(current.dropped!=null&&before.dropped!=null&&current.dropped>=before.dropped){dropped+=current.dropped-before.dropped;measuredDropped=true;}
         if(current.sendDelay!=null&&before.sendDelay!=null&&current.sent!=null&&before.sent!=null&&current.sendDelay>=before.sendDelay&&current.sent>before.sent){sendDelay+=current.sendDelay-before.sendDelay;sent+=current.sent-before.sent;}
       }
-      const width = numeric(report.frameWidth); const height = numeric(report.frameHeight);
+      const width = dimension(report.frameWidth); const height = dimension(report.frameHeight);
       if (width && height && width*height > (result.width??0)*(result.height??0)) { result.width=width; result.height=height; }
       const codec=report.codecId?stats.get(report.codecId):undefined;
       if (typeof codec?.mimeType === "string") {
