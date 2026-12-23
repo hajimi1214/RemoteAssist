@@ -54,6 +54,19 @@ test("sustained severe network pressure escalates from moderate to high receive 
   }
 });
 
+test("severe pressure escalates an existing moderate receive buffer only after a fresh sustained window",()=>{
+  const policy=new ReceiveBufferPolicy();
+  for(const time of [0,2_000,4_000])policy.observe({packetLossPercent:3},time);
+  assert.equal(policy.target(false),30);
+  const severe={jitterMs:50};
+  for(const time of [6_000,8_000]){
+    policy.observe(severe,time);
+    assert.equal(policy.target(false),30,"partial severe evidence preserves the current tier");
+  }
+  policy.observe(severe,10_000);
+  assert.equal(policy.target(false),50);
+});
+
 test("fresh freezes raise buffering in bounded steps and healthy windows recover one step at a time",()=>{
   const policy=new ReceiveBufferPolicy();
   policy.observe({freezeDelta:0,packetLossPercent:.5,jitterMs:5},0);
