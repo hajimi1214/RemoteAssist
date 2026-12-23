@@ -218,7 +218,13 @@ fn encode_synthetic_sample(
         let event_type = unsafe { event.GetType()? };
         if event_type == METransformNeedInput.0 as u32 {
             let stream_id = unsafe { event.GetUINT32(&MF_EVENT_MFT_INPUT_STREAM_ID)? };
-            if stream_id == 0 && *input_calls == 0 {
+            if stream_id != 0 {
+                return Err(windows::core::Error::new(
+                    E_FAIL,
+                    "MFT requested an unsupported synthetic input stream",
+                ));
+            }
+            if *input_calls == 0 {
                 unsafe {
                     *input_calls += 1;
                     transform.ProcessInput(0, sample, 0)?;
