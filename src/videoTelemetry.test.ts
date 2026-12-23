@@ -74,6 +74,15 @@ test("derives a bounded dropped-frame rate from matching sender counter windows"
   assert.equal(missing.sample(withoutDropped,"send").droppedFramePercent,undefined,"missing counters remain unknown");
 });
 
+test("fractional media counters do not manufacture FPS or drop-rate evidence",()=>{
+  const make=(timestamp:number,decoded:number,dropped:number)=>new Map([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp,bytesReceived:timestamp,framesDecoded:decoded,framesDropped:dropped}]]) as unknown as RTCStatsReport;
+  const sampler=new VideoStatsSampler();
+  sampler.sample(make(1000,30,0),"receive");
+  const sample=sampler.sample(make(2000,30.5,1),"receive");
+  assert.equal(sample.fps,undefined);
+  assert.equal(sample.droppedFramePercent,undefined);
+});
+
 test("derives sender-side remote packet loss from matching RTCP counter deltas",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([

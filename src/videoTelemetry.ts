@@ -61,6 +61,10 @@ function numeric(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+function counter(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 const MAX_STATS_INTERVAL_MS = 10_000;
 
 // Store counters only, never addresses, SDP, video frames, or input contents.
@@ -173,13 +177,13 @@ export class VideoStatsSampler {
       const timestamp = numeric(report.timestamp);
       if (bytes == null || timestamp == null) { if(direction==="send")invalidDropRate=true; return; }
       const current: Counters = {
-        timestamp, bytes, frames: numeric(direction === "send" ? report.framesEncoded : report.framesDecoded),
-        received: numeric(report.packetsReceived), lost: numeric(report.packetsLost),
+        timestamp, bytes, frames: counter(direction === "send" ? report.framesEncoded : report.framesDecoded),
+        received: counter(report.packetsReceived), lost: counter(report.packetsLost),
         processingTime: numeric(direction === "send" ? report.totalEncodeTime : report.totalDecodeTime),
-        bufferDelay: numeric(report.jitterBufferDelay), bufferCount: numeric(report.jitterBufferEmittedCount),
-        dropped: numeric(report.framesDropped),
-        freezes: numeric(report.freezeCount),
-        sendDelay:numeric(report.totalPacketSendDelay),sent:numeric(report.packetsSent)
+        bufferDelay: numeric(report.jitterBufferDelay), bufferCount: counter(report.jitterBufferEmittedCount),
+        dropped: counter(report.framesDropped),
+        freezes: counter(report.freezeCount),
+        sendDelay:numeric(report.totalPacketSendDelay),sent:counter(report.packetsSent)
       };
       next.set(report.id, current);
       const before = previous.get(report.id);
