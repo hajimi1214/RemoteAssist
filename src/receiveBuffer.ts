@@ -179,10 +179,10 @@ export class ReceiveQualityPolicy {
     const validDecoderEfficiency = sample?.decoderPowerEfficient === true || sample?.decoderPowerEfficient === false;
     const targetFrameIntervalMs = validPresentationTargetFps ? 1000 / presentationTargetFps : 0;
     const presentationFpsPressureThreshold = validPresentationTargetFps
-      ? Math.min(20, presentationTargetFps * .75)
+      ? presentationTargetFps * .75
       : 20;
     const presentationFpsHealthyThreshold = validPresentationTargetFps
-      ? Math.min(25, presentationTargetFps * .8)
+      ? presentationTargetFps * .8
       : 25;
     const presentationP95PressureThresholdMs = Math.max(100, targetFrameIntervalMs * 2);
     const presentationP99PressureThresholdMs = Math.max(200, targetFrameIntervalMs * 3);

@@ -145,6 +145,13 @@ test("automatic receiver quality can recover at the authenticated economy frame 
   }
 });
 
+test("automatic receiver quality reacts when presentation falls behind a high authenticated sender target",()=>{
+  const policy=new ReceiveQualityPolicy();
+  const pressured={presentationFps:30,presentationTargetFps:60,presentationIntervalP95Ms:33.3};
+  assert.equal(policy.observe(pressured,0),undefined);
+  assert.equal(policy.observe(pressured,2_000),"economy");
+});
+
 test("missing or invalid sender targets keep the original presentation thresholds",()=>{
   for(const presentationTargetFps of [undefined,0,4.9,-1,Number.NaN,Number.POSITIVE_INFINITY,121]){
     const policy=new ReceiveQualityPolicy();
