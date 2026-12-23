@@ -18,6 +18,7 @@ export function createDiagnosticReport(
   const safeServiceVersion = serviceVersion && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(serviceVersion)
     ? serviceVersion
     : "未知";
+  const healthAdvice = sample.direction === "receive" ? connectionHealth(sample) : undefined;
   const protocol = [sample.localProtocol, sample.remoteProtocol].filter(Boolean).join("/") || "未知";
   const route = sample.route === "TURN Relay"
     ? `中继 ${sample.relayProtocol?.toUpperCase() ?? "传输未知"} · 媒体 ${protocol}`
@@ -63,7 +64,7 @@ export function createDiagnosticReport(
     `间隔丢弃帧：${number(sample.framesDropped, "帧", 0)}`,
     `累计冻结次数：${number(sample.freezes, "次", 0)}`,
     `编码目标上限：${number(sample.targetFps, "fps", 0)} / ${number(sample.targetBitrateKbps, "kbps", 0)}`,
-    ...(sample.direction === "receive" ? [`连接健康提示：${connectionHealth(sample).title} · ${connectionHealth(sample).detail}`] : []),
+    ...(healthAdvice ? [`连接健康级别：${healthAdvice.severity}`, `连接健康提示：${healthAdvice.title} · ${healthAdvice.detail}`] : []),
   ];
   if (sample.captureTiming) {
     report.push(`采集窗口样本：${sample.captureTiming.samples}`);

@@ -138,6 +138,7 @@ test("diagnostic export labels remote RTCP packet loss separately",()=>{
 });
 test("diagnostic export includes the same safe health advice shown in the connection panel",()=>{
   const report=createDiagnosticReport({direction:"receive",route:"P2P",remoteTargetFps:60,presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:35}},"0.16.0-alpha");
+  assert.match(report,/连接健康级别：warning/);
   assert.match(report,/连接健康提示：接收呈现帧率低于发送目标/);
   assert.match(report,/解码或 GPU 压力/);
 });
