@@ -80,10 +80,10 @@ test("playback fallback samples timeupdate only while usable video is playing an
   };
   const samples: number[] = [];
   const stop = watchVideoPlaybackProgress(video, displayedFrames => samples.push(displayedFrames));
-  assert.deepEqual(samples, [], "the fallback waits for a timeupdate event before sampling");
+  assert.deepEqual(samples, [8], "the fallback samples an already-present frame immediately");
   const queuedListener = listener!;
   queuedListener({} as Event);
-  assert.deepEqual(samples, [8], "the first event establishes a displayed-frame baseline");
+  assert.deepEqual(samples, [8], "a duplicate timeupdate does not repeat the displayed-frame baseline");
   quality.totalVideoFrames = 11;
   queuedListener({} as Event);
   assert.deepEqual(samples, [8, 9]);

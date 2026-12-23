@@ -56,6 +56,7 @@ export interface VideoPlaybackProgressVideo {
 
 export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, onSample: (displayedFrames: number) => void): () => void {
   let stopped = false;
+  let lastDisplayedFrames = -1;
   const sample = () => {
     if (stopped || video.paused || video.ended || video.seeking || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
     try {
@@ -63,12 +64,16 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
       if (!quality) return;
       const { totalVideoFrames, droppedVideoFrames } = quality;
       if (!Number.isSafeInteger(totalVideoFrames) || !Number.isSafeInteger(droppedVideoFrames) || droppedVideoFrames < 0 || totalVideoFrames < droppedVideoFrames) return;
-      onSample(totalVideoFrames - droppedVideoFrames);
+      const displayedFrames = totalVideoFrames - droppedVideoFrames;
+      if (displayedFrames <= lastDisplayedFrames) return;
+      lastDisplayedFrames = displayedFrames;
+      onSample(displayedFrames);
     } catch {
       return;
     }
   };
   video.addEventListener("timeupdate", sample);
+  sample();
   return () => {
     stopped = true;
     video.removeEventListener("timeupdate", sample);
