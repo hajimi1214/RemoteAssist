@@ -155,6 +155,22 @@ test("automatic receiver quality reacts to sustained WebView presentation pressu
   assert.equal(policy.observe(healthy,14_000),"auto");
 });
 
+test("severe receive freezes, decode stalls and packet loss lower quality immediately",()=>{
+  const severeSamples=[
+    {freezeDelta:2},
+    {packetLossPercent:25},
+    {decodeMs:120},
+    {droppedFramePercent:60},
+    {jitterBufferMs:300},
+    {presentationIntervalMaxMs:1_000},
+  ];
+  for(const sample of severeSamples){
+    const policy=new ReceiveQualityPolicy();
+    assert.equal(policy.observe(sample,0),"economy",JSON.stringify(sample));
+    assert.equal(policy.observe(sample,2_000),undefined,"continued pressure does not emit duplicate mode changes");
+  }
+});
+
 test("automatic receiver quality can recover at the authenticated economy frame target",()=>{
   for(const targetFps of [5,15,30,60,90]){
     const policy=new ReceiveQualityPolicy();

@@ -14,6 +14,12 @@ const HEALTHY_MIN_DURATION_MS = 10_000;
 const MAX_SAMPLE_GAP_MS = 5_000;
 const DEGRADED_JITTER_BUFFER_MS = 150;
 const HEALTHY_JITTER_BUFFER_MS = 80;
+const SEVERE_RECEIVE_FREEZE_DELTA = 2;
+const SEVERE_RECEIVE_PACKET_LOSS_PERCENT = 25;
+const SEVERE_RECEIVE_DECODE_MS = 120;
+const SEVERE_RECEIVE_DROPPED_FRAME_PERCENT = 60;
+const SEVERE_RECEIVE_JITTER_BUFFER_MS = 300;
+const SEVERE_RECEIVE_PRESENTATION_STALL_MS = 1_000;
 const INTERACTIVE_JITTER_BUFFER_MS = 5;
 
 type PolicySignal = "pressure" | "severe-pressure" | "healthy" | "neutral";
@@ -204,6 +210,13 @@ export class ReceiveQualityPolicy {
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
       (validPresentationFps && presentationFps < presentationFpsPressureThreshold) || (validPresentationInterval && presentationIntervalP95Ms >= presentationP95PressureThresholdMs) ||
       (validPresentationP99 && presentationIntervalP99Ms >= presentationP99PressureThresholdMs) || (validPresentationMax && presentationIntervalMaxMs >= presentationMaxPressureThresholdMs) || decoderInefficient;
+    const severePressure = (validFreeze && freezeDelta >= SEVERE_RECEIVE_FREEZE_DELTA) ||
+      (validLoss && packetLossPercent >= SEVERE_RECEIVE_PACKET_LOSS_PERCENT) ||
+      (validDecode && decodeMs >= SEVERE_RECEIVE_DECODE_MS) ||
+      (validDropped && droppedFramePercent >= SEVERE_RECEIVE_DROPPED_FRAME_PERCENT) ||
+      (validJitterBuffer && jitterBufferMs >= SEVERE_RECEIVE_JITTER_BUFFER_MS) ||
+      (validPresentationP99 && presentationIntervalP99Ms >= SEVERE_RECEIVE_PRESENTATION_STALL_MS) ||
+      (validPresentationMax && presentationIntervalMaxMs >= SEVERE_RECEIVE_PRESENTATION_STALL_MS);
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
     const presentationHealthy = (presentationFps === undefined || (validPresentationFps && presentationFps >= presentationFpsHealthyThreshold)) &&
       (presentationIntervalP95Ms === undefined || (validPresentationInterval && presentationIntervalP95Ms < presentationP95HealthyThresholdMs)) &&
@@ -220,6 +233,11 @@ export class ReceiveQualityPolicy {
       return expiredReduction ? "auto" : undefined;
     }
     this.lastValidEvidenceAtMs = observedAtMs;
+    if(!this.reduced&&severePressure){
+      this.reduced=true;
+      this.candidate=undefined;
+      return "economy";
+    }
     if (expiredReduction && pressure) {
       this.reduced = true;
       this.candidate = undefined;
