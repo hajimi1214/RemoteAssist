@@ -56,7 +56,7 @@ export class EncoderFramePacingPolicy {
       (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT);
     if (this.ceiling !== undefined && pressured) {
       this.severeCeiling ||= severePressure;
-      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8)));
+      this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.min(this.ceiling, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8))));
       this.candidate = undefined;
       return this.ceiling;
     }

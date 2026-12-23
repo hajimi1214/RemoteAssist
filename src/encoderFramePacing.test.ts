@@ -26,12 +26,14 @@ test("severe encoder pressure lowers the cap further and moderate pressure canno
   assert.equal(policy.observe(recovered,16_000),36,"severe pressure recovers by one gradual step after the healthy window");
 });
 
-test("persistent encoder pressure recalculates the cap after the sender target changes", () => {
+test("persistent encoder pressure only tightens the cap after the sender target changes", () => {
   const policy = new EncoderFramePacingPolicy();
   policy.observe({ targetFps: 60, encodeMs: 20 }, 0);
   assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_500), 48);
-  assert.equal(policy.observe({ targetFps: 90, encodeMs: 20 }, 3_000), 72);
-  assert.equal(policy.limit(90, 3_000), 72);
+  assert.equal(policy.observe({ targetFps: 90, encodeMs: 20 }, 3_000), 48);
+  assert.equal(policy.limit(90, 3_000), 48);
+  assert.equal(policy.observe({ targetFps: 30, encodeMs: 40 }, 4_500), 24);
+  assert.equal(policy.limit(30, 4_500), 24);
 });
 
 test("recovery raises the encoder ceiling gradually across separate healthy windows", () => {
