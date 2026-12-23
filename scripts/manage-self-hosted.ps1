@@ -110,8 +110,11 @@ function Get-ManageClientAddress {
 function Write-ManageCapturedOutput([object[]]$CapturedOutput) {
   foreach ($item in $CapturedOutput) {
     if ($item -is [System.Management.Automation.ErrorRecord]) {
-      if ([string]$item.Exception.Message -like "*existing PostgreSQL volume is missing a configured migration or runtime role*") {
+      $errorMessage = [string]$item.Exception.Message
+      if ($errorMessage -like "*existing PostgreSQL volume is missing a configured migration or runtime role*") {
         $script:ManageFailureCode = "postgres_roles_missing"
+      } elseif ($errorMessage -like "*External HTTPS /healthz verification failed*") {
+        $script:ManageFailureCode = "health_check_failed"
       }
       throw "Managed command reported an error."
     }
@@ -134,6 +137,10 @@ function Set-ManageFailureCode([System.Management.Automation.ErrorRecord]$Failur
   while ($null -ne $exception) {
     if ($exception.Message -like "*existing PostgreSQL volume is missing a configured migration or runtime role*") {
       $script:ManageFailureCode = "postgres_roles_missing"
+      return
+    }
+    if ($exception.Message -like "*External HTTPS /healthz verification failed*") {
+      $script:ManageFailureCode = "health_check_failed"
       return
     }
     $exception = $exception.InnerException
@@ -475,6 +482,12 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
             }
           }
         } elseif ([string]::Equals($recoveryChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
+          Invoke-ManageAction "Diagnose"
+        }
+      } elseif ($script:ManageFailureCode -ceq "health_check_failed") {
+        Write-Host "Startup completed some service operations, but the external HTTPS /healthz check failed. No automatic restart or retry was performed."
+        $diagnoseChoice = Read-ManageInput "Enter D to run read-only Diagnose, or anything else to return"
+        if ([string]::Equals($diagnoseChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
           Invoke-ManageAction "Diagnose"
         }
       } else {

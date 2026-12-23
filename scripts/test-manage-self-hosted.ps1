@@ -649,6 +649,14 @@ try {
     Assert-ManageFixture ($directStartFailure.RemainingResponses -eq 0) "Direct -Action Start unexpectedly prompted for input."
     Write-Host "PASS direct -Action Start still propagates delegated failure without prompting"
     Write-Host "PASS startup failure recovery fixture"
+    $healthFailure = Invoke-ManageFixture -Responses @("3", $healthCheckUrl, "D", $healthCheckUrl, "0") -Action "Menu" -FailScriptName "start-self-hosted" -FailureMessage "External HTTPS /healthz verification failed. Check DNS, certificate trust, and service health before retrying." -EmitSafeDiagnosticOutput
+    Assert-ManageFixture ($null -eq $healthFailure.Failure) "An external health-check failure did not return safely to the menu: $($healthFailure.Failure.Exception.Message)"
+    Assert-ManageFixture (($healthFailure.Calls.script -join ",") -ceq "start-self-hosted,status-self-hosted,logs-self-hosted") "An external health-check failure did not offer only the requested read-only Diagnose."
+    $healthFailureText = [string]::Join([Environment]::NewLine, [string[]]@($healthFailure.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($healthFailureText.Contains("external HTTPS /healthz check failed") -and $healthFailureText.Contains("No automatic restart or retry was performed") -and $healthFailureText.Contains("Diagnosis collection: COMPLETE.")) "An external health-check failure did not expose safe diagnosis and no-retry guidance."
+    Assert-ManageFixture ($healthFailure.Prompts -ccontains "Enter D to run read-only Diagnose, or anything else to return") "An external health-check failure omitted the explicit Diagnose choice."
+    Assert-ManageFixture (!$healthFailureText.Contains($secretMarker) -and !$healthFailureText.Contains("Synthetic delegated failure")) "An external health-check failure exposed raw delegated output."
+    Write-Host "PASS external HTTPS health-check failure offers opt-in read-only Diagnose without restart"
     return
   }
 
