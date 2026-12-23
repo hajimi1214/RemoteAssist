@@ -40,6 +40,20 @@ test("policy degrades on sustained WebRTC jitter measured in milliseconds", () =
   assert.equal(policy.target(false), 30);
 });
 
+test("sustained severe network pressure escalates from moderate to high receive buffering",()=>{
+  for(const severe of [{packetLossPercent:10},{jitterMs:50}]){
+    const policy=new ReceiveBufferPolicy();
+    assert.equal(policy.target(false),15);
+    policy.observe(severe,0);
+    assert.equal(policy.target(false),15,"one severe sample does not add buffering latency");
+    policy.observe(severe,2_000);
+    assert.equal(policy.target(false),15,"two severe samples do not complete the pressure window");
+    policy.observe(severe,4_000);
+    assert.equal(policy.target(false),50);
+    assert.equal(policy.target(true),60);
+  }
+});
+
 test("fresh freezes raise buffering in bounded steps and healthy windows recover one step at a time",()=>{
   const policy=new ReceiveBufferPolicy();
   policy.observe({freezeDelta:0,packetLossPercent:.5,jitterMs:5},0);

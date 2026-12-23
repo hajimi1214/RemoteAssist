@@ -3,6 +3,8 @@ export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: numbe
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
+const SEVERE_PACKET_LOSS_PERCENT = 10;
+const SEVERE_JITTER_MS = 50;
 const HEALTHY_PACKET_LOSS_PERCENT = 1;
 const HEALTHY_JITTER_MS = 10;
 const DEGRADED_MIN_SAMPLES = 3;
@@ -13,8 +15,8 @@ const MAX_SAMPLE_GAP_MS = 5_000;
 const DEGRADED_JITTER_BUFFER_MS = 150;
 const HEALTHY_JITTER_BUFFER_MS = 80;
 
-type PolicySignal = "pressure" | "healthy" | "neutral";
-type Candidate = {state: "degrade" | "recover"; startedAtMs: number; samples: number};
+type PolicySignal = "pressure" | "severe-pressure" | "healthy" | "neutral";
+type Candidate = {state: "degrade" | "severe-degrade" | "escalate" | "recover"; startedAtMs: number; samples: number};
 
 function isPressureSample(sample?: ReceiveNetworkSample): boolean {
   const packetLossPercent = sample?.packetLossPercent;
@@ -37,6 +39,9 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
   const validJitter = typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= 0;
   const validFreezeDelta = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
 
+  const severeLoss = validLoss && packetLossPercent >= SEVERE_PACKET_LOSS_PERCENT;
+  const severeJitter = validJitter && jitterMs >= SEVERE_JITTER_MS;
+  if (severeLoss || severeJitter) return "severe-pressure";
   if (isPressureSample(sample)) return "pressure";
   if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter) || (freezeDelta !== undefined && !validFreezeDelta)) return "neutral";
   if (!validLoss && !validJitter) return validFreezeDelta ? "healthy" : "neutral";
@@ -84,10 +89,11 @@ export class ReceiveBufferPolicy {
       return;
     }
 
-    const degraded = this.level > 0;
-    const state = degraded ? "recover" : "degrade";
-    const matchingSignal = degraded ? signal === "healthy" : signal === "pressure";
-    if (!matchingSignal) {
+    const state: Candidate["state"] | undefined = this.level === 0
+      ? signal === "pressure" ? "degrade" : signal === "severe-pressure" ? "severe-degrade" : undefined
+      : signal === "healthy" ? "recover"
+        : this.level === 1 && signal === "severe-pressure" ? "escalate" : undefined;
+    if (!state) {
       this.candidate = undefined;
       return;
     }
@@ -98,10 +104,13 @@ export class ReceiveBufferPolicy {
       this.candidate = {state, startedAtMs: observedAtMs, samples: 1};
     }
 
-    const minSamples = state === "degrade" ? DEGRADED_MIN_SAMPLES : HEALTHY_MIN_SAMPLES;
-    const minDurationMs = state === "degrade" ? DEGRADED_MIN_DURATION_MS : HEALTHY_MIN_DURATION_MS;
+    const isRecovery = state === "recover";
+    const minSamples = isRecovery ? HEALTHY_MIN_SAMPLES : DEGRADED_MIN_SAMPLES;
+    const minDurationMs = isRecovery ? HEALTHY_MIN_DURATION_MS : DEGRADED_MIN_DURATION_MS;
     if (this.candidate.samples >= minSamples && observedAtMs - this.candidate.startedAtMs >= minDurationMs) {
-      this.level = state === "degrade" ? 1 : Math.max(0, this.level - 1) as 0 | 1 | 2;
+      this.level = state === "degrade" ? 1
+        : state === "severe-degrade" || state === "escalate" ? 2
+          : Math.max(0, this.level - 1) as 0 | 1 | 2;
       this.candidate = undefined;
     }
   }
