@@ -217,6 +217,18 @@ test("uses only TURN servers with relay-only peers and completes a fixed probe r
   assertDoesNotExposeSecrets(result);
 });
 
+test("accepts a single runtime TURN URL string without treating TURN as unconfigured", async () => {
+  const factory = factoryFor("relay");
+  const result = await testTurnRelay([{ urls: "turn:relay.example.test:3478?transport=udp" } as never], {
+    createPeerConnection: factory.createPeerConnection,
+  });
+
+  assert.deepEqual(result, { status: "passed", relayProtocol: "udp" });
+  assert.deepEqual(factory.peers[0]?.configuration.iceServers, [{ urls: ["turn:relay.example.test:3478?transport=udp"] }]);
+  assertResourcesClosed(factory.peers);
+  assertDoesNotExposeSecrets(result);
+});
+
 test("rejects a selected non-relay candidate pair without exposing ICE details", async () => {
   const factory = factoryFor("direct");
   const result = await testTurnRelay(turnServers(), { timeoutMs: 10, createPeerConnection: factory.createPeerConnection });

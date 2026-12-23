@@ -30,8 +30,13 @@ class CheckAborted extends Error {}
 
 function turnOnlyServers(servers: IceServer[]): IceServer[] {
   return servers.flatMap(server => {
-    if (!server || !Array.isArray(server.urls)) return [];
-    const urls = server.urls.filter(url => typeof url === "string" && /^turns?:/i.test(url));
+    if (!server) return [];
+    const rawUrls = Array.isArray(server.urls)
+      ? server.urls
+      : typeof (server as unknown as {urls?: unknown}).urls === "string"
+        ? [(server as unknown as {urls: string}).urls]
+        : [];
+    const urls = rawUrls.filter(url => typeof url === "string" && /^turns?:/i.test(url));
     return urls.length ? [{ ...server, urls }] : [];
   });
 }
