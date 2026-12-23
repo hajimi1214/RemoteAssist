@@ -152,7 +152,7 @@ fn contains_annex_b_h264_nal(bytes: &[u8]) -> bool {
         }
         let header = bytes[header_offset];
         let nal_unit_type = header & 0x1f;
-        if header & 0x80 == 0 && (1..=23).contains(&nal_unit_type) {
+        if header & 0x80 == 0 && (1..=5).contains(&nal_unit_type) {
             return true;
         }
         offset = header_offset + 1;
@@ -192,10 +192,27 @@ mod annex_b_tests {
     }
 
     #[test]
+    fn scanner_requires_a_vcl_nal_instead_of_parameter_sets() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        scanner.observe(&[0, 0, 1, 0x67, 0x00, 0, 0, 1, 0x68, 0x00]);
+        assert!(!scanner.found);
+    }
+
+    #[test]
+    fn scanner_accepts_valid_idr_and_slice_nals() {
+        for header in [0x65, 0x41] {
+            let mut scanner = AnnexBStartCodeScanner::default();
+            scanner.observe(&[0, 0, 1, header]);
+            assert!(scanner.found, "valid VCL NAL header {header:#04x}");
+        }
+    }
+
+    #[test]
     fn scanner_rejects_start_codes_without_a_valid_nal_header() {
         for output in [
             &[0, 0, 1, 0x80][..],
             &[0, 0, 1, 0x85][..],
+            &[0, 0, 1, 0xe1][..],
             &[0, 0, 1, 0][..],
             &[0, 0, 1, 0x78][..],
         ] {
@@ -370,7 +387,7 @@ fn encode_synthetic_sample(
             } else if total_output_bytes > 0 {
                 Err(windows::core::Error::new(
                     E_FAIL,
-                    "MFT H.264 output did not contain an Annex B start code",
+                    "MFT H.264 output did not contain an Annex B VCL NAL",
                 ))
             } else {
                 Err(windows::core::Error::new(
