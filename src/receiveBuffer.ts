@@ -1,4 +1,4 @@
-export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number};
+export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number; jitterBufferMs?: number};
 export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
@@ -22,9 +22,11 @@ function isPressureSample(sample?: ReceiveNetworkSample): boolean {
   const packetLossPercent = sample?.packetLossPercent;
   const jitterMs = sample?.jitterMs;
   const freezeDelta = sample?.freezeDelta;
+  const jitterBufferMs = sample?.jitterBufferMs;
   return (typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
     packetLossPercent >= DEGRADED_PACKET_LOSS_PERCENT && packetLossPercent <= 100) ||
     (typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= DEGRADED_JITTER_MS) ||
+    (typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
     (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0);
 }
 
@@ -34,19 +36,23 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
   const packetLossPercent = sample.packetLossPercent;
   const jitterMs = sample.jitterMs;
   const freezeDelta = sample.freezeDelta;
+  const jitterBufferMs = sample.jitterBufferMs;
   const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) &&
     packetLossPercent >= 0 && packetLossPercent <= 100;
   const validJitter = typeof jitterMs === "number" && Number.isFinite(jitterMs) && jitterMs >= 0;
+  const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0;
   const validFreezeDelta = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
 
   const severeLoss = validLoss && packetLossPercent >= SEVERE_PACKET_LOSS_PERCENT;
   const severeJitter = validJitter && jitterMs >= SEVERE_JITTER_MS;
   if (severeLoss || severeJitter) return "severe-pressure";
   if (isPressureSample(sample)) return "pressure";
-  if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter) || (freezeDelta !== undefined && !validFreezeDelta)) return "neutral";
-  if (!validLoss && !validJitter) return validFreezeDelta ? "healthy" : "neutral";
+  if ((packetLossPercent !== undefined && !validLoss) || (jitterMs !== undefined && !validJitter) ||
+    (jitterBufferMs !== undefined && !validJitterBuffer) || (freezeDelta !== undefined && !validFreezeDelta)) return "neutral";
+  if (!validLoss && !validJitter && !validJitterBuffer) return validFreezeDelta ? "healthy" : "neutral";
   if ((validLoss && packetLossPercent > HEALTHY_PACKET_LOSS_PERCENT) ||
-    (validJitter && jitterMs > HEALTHY_JITTER_MS)) return "neutral";
+    (validJitter && jitterMs > HEALTHY_JITTER_MS) ||
+    (validJitterBuffer && jitterBufferMs > HEALTHY_JITTER_BUFFER_MS)) return "neutral";
   return "healthy";
 }
 
@@ -81,6 +87,7 @@ export class ReceiveBufferPolicy {
     const hasValidEvidence = !!sample && (
       (typeof sample.packetLossPercent === "number" && Number.isFinite(sample.packetLossPercent) && sample.packetLossPercent >= 0 && sample.packetLossPercent <= 100) ||
       (typeof sample.jitterMs === "number" && Number.isFinite(sample.jitterMs) && sample.jitterMs >= 0) ||
+      (typeof sample.jitterBufferMs === "number" && Number.isFinite(sample.jitterBufferMs) && sample.jitterBufferMs >= 0) ||
       (typeof sample.freezeDelta === "number" && Number.isSafeInteger(sample.freezeDelta) && sample.freezeDelta >= 0)
     );
     if (hasValidEvidence) this.lastValidEvidenceAtMs = observedAtMs;
