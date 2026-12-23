@@ -15,8 +15,15 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
 
 function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {
   const fmtp = codec.sdpFmtpLine?.toLowerCase() ?? "";
-  return (fmtp.includes("packetization-mode=1") ? 0 : 2) +
-    (fmtp.includes("profile-level-id=42e01f") ? 0 : 1);
+  return (hasFmtpParameter(fmtp, "packetization-mode", "1") ? 0 : 2) +
+    (hasFmtpParameter(fmtp, "profile-level-id", "42e01f") ? 0 : 1);
+}
+
+function hasFmtpParameter(fmtp: string, name: string, expected: string): boolean {
+  return fmtp.split(";").some(parameter => {
+    const separator = parameter.indexOf("=");
+    return separator >= 0 && parameter.slice(0, separator).trim() === name && parameter.slice(separator + 1).trim() === expected;
+  });
 }
 
 export function applyH264VideoCodecPreference<SenderCodec extends VideoCodecCapability, ReceiverCodec extends VideoCodecCapability>(
