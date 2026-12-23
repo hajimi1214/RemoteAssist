@@ -64,6 +64,7 @@ export interface PeerOptions {
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_INPUT_BUFFER = 64 * 1024;
+const MIN_VIDEO_SENDER_BITRATE = 320_000;
 const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
 const KEYFRAME_REQUEST_PENDING_TIMEOUT_MS = 5_000;
 const MAX_POINTER_BUFFER = 2 * 1024;
@@ -803,7 +804,7 @@ export class HostPeer extends SessionPeer {
     const key=[quality,this.preference,this.qualityMode,settings.width,settings.height].join(":");
     try{
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
-      if(bandwidthCeiling!=null)encoding.maxBitrate=Math.min(encoding.maxBitrate,bandwidthCeiling);
+      if(bandwidthCeiling!=null)encoding.maxBitrate=Math.max(MIN_VIDEO_SENDER_BITRATE,Math.min(encoding.maxBitrate,bandwidthCeiling));
       encoding.maxFramerate=this.remotePresentationRate.limit(encoding.maxFramerate,now);
       encoding.maxFramerate=this.encoderFramePacing.limit(encoding.maxFramerate,now);
       const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
