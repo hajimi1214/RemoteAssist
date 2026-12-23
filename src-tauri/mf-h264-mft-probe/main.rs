@@ -183,12 +183,19 @@ mod annex_b_tests {
         scanner.observe(&[1]);
         scanner.observe(&[0x65]);
         assert!(scanner.found);
+
+        let mut four_byte = AnnexBStartCodeScanner::default();
+        four_byte.observe(&[0, 0]);
+        four_byte.observe(&[0, 1]);
+        four_byte.observe(&[0x65]);
+        assert!(four_byte.found);
     }
 
     #[test]
     fn scanner_rejects_start_codes_without_a_valid_nal_header() {
         for output in [
             &[0, 0, 1, 0x80][..],
+            &[0, 0, 1, 0x85][..],
             &[0, 0, 1, 0][..],
             &[0, 0, 1, 0x78][..],
         ] {
