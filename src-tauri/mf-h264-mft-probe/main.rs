@@ -86,6 +86,104 @@ impl Drop for MftCallbackLifetime {
     }
 }
 
+struct LockedMediaBuffer<'a> {
+    buffer: &'a IMFMediaBuffer,
+    data: *mut u8,
+    length: usize,
+}
+
+impl Drop for LockedMediaBuffer<'_> {
+    fn drop(&mut self) {
+        let _ = unsafe { self.buffer.Unlock() };
+    }
+}
+
+#[derive(Default)]
+struct AnnexBStartCodeScanner {
+    tail: [u8; 2],
+    tail_length: usize,
+    found: bool,
+}
+
+impl AnnexBStartCodeScanner {
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.found {
+            return;
+        }
+        let mut boundary = [0u8; 5];
+        let prefix_length = bytes.len().min(3);
+        boundary[..self.tail_length].copy_from_slice(&self.tail[..self.tail_length]);
+        boundary[self.tail_length..self.tail_length + prefix_length]
+            .copy_from_slice(&bytes[..prefix_length]);
+        self.found = contains_annex_b_start_code(&boundary[..self.tail_length + prefix_length])
+            || contains_annex_b_start_code(bytes);
+        self.tail_length = bytes.len().min(self.tail.len());
+        if self.tail_length > 0 {
+            self.tail[..self.tail_length].copy_from_slice(&bytes[bytes.len() - self.tail_length..]);
+        }
+    }
+}
+
+fn contains_annex_b_start_code(bytes: &[u8]) -> bool {
+    bytes.windows(3).any(|window| window == [0, 0, 1])
+}
+
+#[cfg(test)]
+mod annex_b_tests {
+    use super::AnnexBStartCodeScanner;
+
+    #[test]
+    fn scanner_accepts_three_and_four_byte_annex_b_prefixes() {
+        let mut three_byte = AnnexBStartCodeScanner::default();
+        three_byte.observe(&[0, 0, 1, 0x65]);
+        assert!(three_byte.found);
+
+        let mut four_byte = AnnexBStartCodeScanner::default();
+        four_byte.observe(&[0, 0, 0, 1, 0x65]);
+        assert!(four_byte.found);
+    }
+
+    #[test]
+    fn scanner_detects_prefix_split_across_output_samples() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        scanner.observe(&[0]);
+        scanner.observe(&[0]);
+        scanner.observe(&[1, 0x65]);
+        assert!(scanner.found);
+    }
+}
+
+fn observe_encoded_sample(sample: &IMFSample, scanner: &mut AnnexBStartCodeScanner) -> Result<u32> {
+    let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
+    let mut data = ptr::null_mut();
+    let mut maximum_length = 0u32;
+    let mut current_length = 0u32;
+    unsafe {
+        buffer.Lock(
+            &mut data,
+            Some(&mut maximum_length),
+            Some(&mut current_length),
+        )?;
+    }
+    let locked = LockedMediaBuffer {
+        buffer: &buffer,
+        data,
+        length: current_length as usize,
+    };
+    if current_length == 0 {
+        return Ok(0);
+    }
+    if locked.data.is_null() || current_length > maximum_length {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            "MFT returned an invalid encoded output buffer",
+        ));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(locked.data, locked.length) };
+    scanner.observe(bytes);
+    Ok(current_length)
+}
+
 fn encode_synthetic_sample(
     transform: &IMFTransform,
     sample: &IMFSample,
@@ -111,6 +209,7 @@ fn encode_synthetic_sample(
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut total_output_bytes = 0u32;
+    let mut annex_b_scanner = AnnexBStartCodeScanner::default();
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let event = received
@@ -193,11 +292,8 @@ fn encode_synthetic_sample(
                     break;
                 }
                 if let Some(output_sample) = output_sample {
-                    let output_bytes = unsafe {
-                        output_sample
-                            .ConvertToContiguousBuffer()?
-                            .GetCurrentLength()?
-                    };
+                    let output_bytes =
+                        observe_encoded_sample(&output_sample, &mut annex_b_scanner)?;
                     total_output_bytes =
                         total_output_bytes
                             .checked_add(output_bytes)
@@ -210,8 +306,13 @@ fn encode_synthetic_sample(
                 }
             }
         } else if event_type == METransformDrainComplete.0 as u32 {
-            return if total_output_bytes > 0 {
+            return if total_output_bytes > 0 && annex_b_scanner.found {
                 Ok(total_output_bytes)
+            } else if total_output_bytes > 0 {
+                Err(windows::core::Error::new(
+                    E_FAIL,
+                    "MFT H.264 output did not contain an Annex B start code",
+                ))
             } else {
                 Err(windows::core::Error::new(
                     E_FAIL,

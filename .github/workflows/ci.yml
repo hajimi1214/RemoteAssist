@@ -88,6 +88,8 @@ jobs:
         working-directory: src-tauri
       - name: Compile isolated Media Foundation H.264 probe
         run: cargo +stable check --locked --manifest-path src-tauri/mf-h264-mft-probe/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Test isolated Media Foundation H.264 probe
+        run: cargo +stable test --locked --manifest-path src-tauri/mf-h264-mft-probe/Cargo.toml --target x86_64-pc-windows-msvc
       - run: cargo +stable test --locked
         working-directory: src-tauri
       - name: Build isolated Media Foundation H.264 probe release
