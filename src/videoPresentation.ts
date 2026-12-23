@@ -67,7 +67,7 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
       const displayedFrames = totalVideoFrames - droppedVideoFrames;
       if (displayedFrames === lastDisplayedFrames) return;
       lastDisplayedFrames = displayedFrames;
-      onSample(displayedFrames);
+      try { onSample(displayedFrames); } catch { return; }
     } catch {
       return;
     }
@@ -119,7 +119,7 @@ export function watchVideoFrameCallbackSilence(
       lastCallbackAt = scheduler.now();
       schedule();
     } else if (elapsed >= VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) {
-      onSilence();
+      try { onSilence(); } catch { if (!stopped) schedule(); }
     } else {
       schedule(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS - elapsed);
     }

@@ -44,6 +44,42 @@ test("a valid but silent frame callback reaches the bounded playback fallback an
   assert.equal(fallbacks.length, 2);
 });
 
+test("a failing silence fallback callback keeps the monitor retryable", () => {
+  let now = 0;
+  let nextHandle = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const scheduler = {
+    now: () => now,
+    setTimeout(callback: () => void, delayMs: number) {
+      const handle = ++nextHandle;
+      timers.set(handle, { at: now + delayMs, callback });
+      return handle;
+    },
+    clearTimeout(handle: unknown) { timers.delete(handle as number); },
+    advanceBy(durationMs: number) {
+      const target = now + durationMs;
+      while (true) {
+        const next = [...timers.entries()].sort((left, right) => left[1].at - right[1].at)[0];
+        if (!next || next[1].at > target) break;
+        timers.delete(next[0]);
+        now = next[1].at;
+        next[1].callback();
+      }
+      now = target;
+    },
+  };
+  let attempts = 0;
+  const watch = watchVideoFrameCallbackSilence(() => {
+    attempts++;
+    if (attempts === 1) throw new Error("fallback setup failed");
+  }, scheduler);
+  scheduler.advanceBy(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS);
+  assert.equal(attempts, 1);
+  scheduler.advanceBy(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS);
+  assert.equal(attempts, 2);
+  watch.stop();
+});
+
 test("a stale silence timer cannot trigger fallback after a newer callback reschedules it", () => {
   let now = 0;
   let nextHandle = 0;
@@ -109,6 +145,27 @@ test("playback fallback samples playback progress events while usable video is p
   video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 20, droppedVideoFrames: 0 });
   queuedListener({} as Event);
   assert.deepEqual(samples, [8, 9], "a queued event cannot report progress after cleanup");
+});
+
+test("a playback observer failure does not escape the media event callback", () => {
+  const listeners = new Map<string, EventListener>();
+  let quality = { totalVideoFrames: 3, droppedVideoFrames: 0 };
+  const video: VideoPlaybackProgressVideo = {
+    getVideoPlaybackQuality: () => quality, readyState: 2, videoWidth: 1280, videoHeight: 720, paused: false, ended: false, seeking: false,
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { listeners.delete(type); },
+  };
+  let calls = 0;
+  const samples: number[] = [];
+  const stop = watchVideoPlaybackProgress(video, displayedFrames => {
+    calls++;
+    if (calls === 1) throw new Error("observer failed");
+    samples.push(displayedFrames);
+  });
+  quality = { totalVideoFrames: 4, droppedVideoFrames: 0 };
+  listeners.get("timeupdate")?.({} as Event);
+  assert.deepEqual(samples, [4]);
+  stop();
 });
 
 test("playback fallback responds to canplay before the next timeupdate",()=>{
