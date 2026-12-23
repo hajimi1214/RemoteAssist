@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS, VideoPresentationWindow, watchVideoFrameCallbackSilence, watchVideoPlaybackProgress } from "./videoPresentation.ts";
+import { cancelVideoPresentationCallback, isCurrentVideoPresentation, PRESENTATION_WINDOW_SAMPLES, requestVideoPresentationCallback, VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS, VIDEO_PLAYBACK_PROGRESS_POLL_MS, VideoPresentationWindow, watchVideoFrameCallbackSilence, watchVideoPlaybackProgress } from "./videoPresentation.ts";
 import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
 
 test("a valid but silent frame callback reaches the bounded playback fallback and can resume", () => {
@@ -183,6 +183,30 @@ test("playback fallback responds to canplay before the next timeupdate",()=>{
   listeners.get("canplay")?.({} as Event);
   assert.deepEqual(samples,[4]);
   stop();
+});
+
+test("playback fallback polls frame progress when media events stay silent", () => {
+  let poll: (() => void) | undefined;
+  let cleared = false;
+  let quality = { totalVideoFrames: 4, droppedVideoFrames: 0 };
+  const video: VideoPlaybackProgressVideo = {
+    getVideoPlaybackQuality: () => quality,
+    readyState: 2, videoWidth: 1280, videoHeight: 720, paused: false, ended: false, seeking: false,
+    addEventListener() {}, removeEventListener() {},
+  };
+  const stop = watchVideoPlaybackProgress(video, frames => {
+    if (frames === 4) return;
+    assert.equal(frames, 5);
+  }, {
+    setInterval(callback, delayMs) { assert.equal(delayMs, VIDEO_PLAYBACK_PROGRESS_POLL_MS); poll = callback; return 1; },
+    clearInterval(handle) { assert.equal(handle, 1); cleared = true; },
+  });
+  quality = { totalVideoFrames: 5, droppedVideoFrames: 0 };
+  poll?.();
+  stop();
+  assert.equal(cleared, true);
+  quality = { totalVideoFrames: 6, droppedVideoFrames: 0 };
+  poll?.();
 });
 
 test("presentation callback registration failures are contained and invalid handles are ignored",()=>{

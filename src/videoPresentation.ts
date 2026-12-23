@@ -54,7 +54,23 @@ export interface VideoPlaybackProgressVideo {
   removeEventListener(type: "timeupdate" | "loadeddata" | "canplay" | "playing", listener: EventListener): void;
 }
 
-export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, onSample: (displayedFrames: number) => void): () => void {
+export const VIDEO_PLAYBACK_PROGRESS_POLL_MS = 250;
+
+export interface VideoPlaybackProgressScheduler {
+  setInterval(callback: () => void, delayMs: number): unknown;
+  clearInterval(handle: unknown): void;
+}
+
+const browserPlaybackProgressScheduler: VideoPlaybackProgressScheduler = {
+  setInterval: (callback, delayMs) => globalThis.setInterval(callback, delayMs),
+  clearInterval: handle => globalThis.clearInterval(handle as ReturnType<typeof globalThis.setInterval>),
+};
+
+export function watchVideoPlaybackProgress(
+  video: VideoPlaybackProgressVideo,
+  onSample: (displayedFrames: number) => void,
+  scheduler: VideoPlaybackProgressScheduler = browserPlaybackProgressScheduler,
+): () => void {
   let stopped = false;
   let lastDisplayedFrames = -1;
   const sample = () => {
@@ -75,8 +91,14 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
   const progressEvents = ["timeupdate", "loadeddata", "canplay", "playing"] as const;
   for (const eventType of progressEvents) video.addEventListener(eventType, sample);
   sample();
+  let pollHandle: unknown;
+  try { pollHandle = scheduler.setInterval(sample, VIDEO_PLAYBACK_PROGRESS_POLL_MS); } catch { pollHandle = undefined; }
   return () => {
     stopped = true;
+    if (pollHandle !== undefined) {
+      try { scheduler.clearInterval(pollHandle); } catch { /* Best-effort cleanup. */ }
+      pollHandle = undefined;
+    }
     for (const eventType of progressEvents) video.removeEventListener(eventType, sample);
   };
 }
