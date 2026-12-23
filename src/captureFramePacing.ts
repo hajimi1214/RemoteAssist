@@ -28,6 +28,7 @@ function validEvidence(sample: CaptureFramePacingEvidence | undefined): sample i
 
 export class CaptureFramePacingPolicy {
   private pressureLevel: 0 | 1 | 2 = 0;
+  private frameRateCeiling?: number;
   private lastObservedAtMs?: number;
   private lastValidEvidenceAtMs?: number;
   private lastRevision?: number;
@@ -91,6 +92,9 @@ export class CaptureFramePacingPolicy {
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
       this.pressureLevel = this.pressureLevel === 2 ? 1 : 0;
+      this.frameRateCeiling = this.pressureLevel === 0
+        ? undefined
+        : Math.max(MIN_PRESSURED_FPS, Math.round(requestedFps / 2));
       this.candidate = undefined;
     }
     return this.limit(requestedFps, observedAtMs);
@@ -100,11 +104,16 @@ export class CaptureFramePacingPolicy {
     this.expireStalePressure(observedAtMs);
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || this.pressureLevel === 0) return requestedFps;
     const pressureDivisor = this.pressureLevel === 2 ? 4 : 2;
-    return Math.min(requestedFps, Math.max(MIN_PRESSURED_FPS, requestedFps / pressureDivisor));
+    const calculatedCeiling = Math.max(MIN_PRESSURED_FPS, requestedFps / pressureDivisor);
+    this.frameRateCeiling = this.frameRateCeiling === undefined
+      ? calculatedCeiling
+      : Math.min(this.frameRateCeiling, calculatedCeiling);
+    return Math.min(requestedFps, this.frameRateCeiling);
   }
 
   reset(): void {
     this.pressureLevel = 0;
+    this.frameRateCeiling = undefined;
     this.lastObservedAtMs = undefined;
     this.lastValidEvidenceAtMs = undefined;
     this.lastRevision = undefined;
@@ -115,6 +124,7 @@ export class CaptureFramePacingPolicy {
     if (this.pressureLevel === 0 || this.lastValidEvidenceAtMs === undefined || !Number.isFinite(observedAtMs) ||
       observedAtMs < this.lastValidEvidenceAtMs || observedAtMs - this.lastValidEvidenceAtMs <= MAX_EVIDENCE_GAP_MS) return;
     this.pressureLevel = 0;
+    this.frameRateCeiling = undefined;
     this.candidate = undefined;
     this.lastValidEvidenceAtMs = undefined;
   }
