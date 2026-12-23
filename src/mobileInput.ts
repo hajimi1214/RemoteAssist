@@ -78,8 +78,10 @@ export class TouchpadController {
   private dragging = false;
   private multiple = false;
   private moved = false;
+  private scrollX = 0;
   private scrollY = 0;
-  private scrollPending = 0;
+  private scrollPendingX = 0;
+  private scrollPendingY = 0;
   private lastScrollAt?: number;
   private sensitivity:number;
   constructor(sensitivity = 1.25) {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;}
@@ -90,7 +92,7 @@ export class TouchpadController {
   position(): NormalizedPoint | undefined { return this.pointer ? {...this.pointer} : undefined; }
   down(point:TouchPoint,drag:boolean):MobileAction[] {
     this.points.set(point.id,point);
-    if(this.points.size>1){this.multiple=true;this.dragging=false;this.scrollY=this.centroid();this.scrollPending=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
+    if(this.points.size>1){const centroid=this.centroid();this.multiple=true;this.dragging=false;this.scrollX=centroid.x;this.scrollY=centroid.y;this.scrollPendingX=0;this.scrollPendingY=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
     // The first deliberate contact establishes a real mapped location; later
     // contacts retain the cursor instead of jumping it to the finger.
     if(!this.pointer)this.setPointer(point);
@@ -107,8 +109,9 @@ export class TouchpadController {
       this.points.set(point.id,point);
       if(this.multiple){
         if(this.points.size!==2)continue;
-        const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
-        this.scrollPending=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPending));
+        const next=this.centroid();this.scrollPendingX+=this.scrollX-next.x;this.scrollPendingY+=this.scrollY-next.y;this.scrollX=next.x;this.scrollY=next.y;
+        this.scrollPendingX=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPendingX));
+        this.scrollPendingY=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPendingY));
         continue;
       }
       if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))continue;
@@ -119,11 +122,13 @@ export class TouchpadController {
     const observedAt=points.at(-1)?.at;
     const scrollPacingReady=this.lastScrollAt===undefined||
       (Number.isFinite(observedAt)&&observedAt!-this.lastScrollAt>=TOUCHPAD_SCROLL_INTERVAL_MS);
-    if(this.multiple&&Math.abs(this.scrollPending)>=1&&scrollPacingReady){
-      const deltaY=Math.max(-120,Math.min(120,this.scrollPending));
-      this.scrollPending-=deltaY;
+    if(this.multiple&&(Math.abs(this.scrollPendingX)>=1||Math.abs(this.scrollPendingY)>=1)&&scrollPacingReady){
+      const deltaX=Math.max(-120,Math.min(120,this.scrollPendingX));
+      const deltaY=Math.max(-120,Math.min(120,this.scrollPendingY));
+      this.scrollPendingX-=deltaX;
+      this.scrollPendingY-=deltaY;
       this.lastScrollAt=observedAt;
-      return [{type:"mouse_wheel",payload:{deltaX:0,deltaY}}];
+      return [{type:"mouse_wheel",payload:{deltaX,deltaY}}];
     }
     return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
@@ -141,8 +146,9 @@ export class TouchpadController {
     }
     if(this.multiple&&this.points.size===2){
       this.points.set(point.id,point);
-      const next=this.centroid();this.scrollPending+=this.scrollY-next;this.scrollY=next;
-      this.scrollPending=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPending));
+      const next=this.centroid();this.scrollPendingX+=this.scrollX-next.x;this.scrollPendingY+=this.scrollY-next.y;this.scrollX=next.x;this.scrollY=next.y;
+      this.scrollPendingX=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPendingX));
+      this.scrollPendingY=Math.max(-MAX_TOUCHPAD_SCROLL_PENDING,Math.min(MAX_TOUCHPAD_SCROLL_PENDING,this.scrollPendingY));
     }
     this.points.delete(point.id);
     const payload=this.pointer?{...this.pointer,button:0}:undefined;
@@ -151,18 +157,20 @@ export class TouchpadController {
     const terminalActions:MobileAction[]=!payload||wasMultiple?[]:this.dragging?[{type:"mouse_up",payload}]:click?[{type:"mouse_down",payload},{type:"mouse_up",payload}]:[];
     const actions:MobileAction[]=[...finalMove,...terminalActions];
     if(!this.points.size){
-      while(wasMultiple&&Math.abs(this.scrollPending)>=1){
-        const deltaY=Math.max(-120,Math.min(120,this.scrollPending));
-        actions.push({type:"mouse_wheel",payload:{deltaX:0,deltaY}});
-        this.scrollPending-=deltaY;
+      while(wasMultiple&&(Math.abs(this.scrollPendingX)>=1||Math.abs(this.scrollPendingY)>=1)){
+        const deltaX=Math.max(-120,Math.min(120,this.scrollPendingX));
+        const deltaY=Math.max(-120,Math.min(120,this.scrollPendingY));
+        actions.push({type:"mouse_wheel",payload:{deltaX,deltaY}});
+        this.scrollPendingX-=deltaX;
+        this.scrollPendingY-=deltaY;
       }
-      this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;
+      this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPendingX=0;this.scrollPendingY=0;this.lastScrollAt=undefined;
     }
     return actions;
   }
-  cancel():MobileAction[]{this.points.clear();this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPending=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
+  cancel():MobileAction[]{this.points.clear();this.start=undefined;this.multiple=false;this.dragging=false;this.scrollPendingX=0;this.scrollPendingY=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
   hasPointer(id:number):boolean{return this.points.has(id);}
-  private centroid(){return[...this.points.values()].reduce((sum,point)=>sum+point.clientY,0)/this.points.size;}
+  private centroid(){const total=[...this.points.values()].reduce((sum,point)=>({x:sum.x+point.clientX,y:sum.y+point.clientY}),{x:0,y:0});return{x:total.x/this.points.size,y:total.y/this.points.size};}
 }
 
 /** One-shot modifiers are never held between UI button taps. */

@@ -27,6 +27,10 @@ test("touchpad coalesces multi-touch scroll samples into one cumulative wheel ev
   const points=pointerMovementSamples(event).map(sample=>({...p(2,40,30),clientX:sample.clientX,clientY:sample.clientY}));
   assert.deepEqual(touchpad.moveMany(points,{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:0,deltaY:-5}}]);
 });
+test("touchpad preserves horizontal two-finger scroll in the bounded wheel payload",()=>{
+  const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);touchpad.down(p(2,40,20),false);
+  assert.deepEqual(touchpad.move(p(2,50,20),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:-5,deltaY:0}}]);
+});
 test("touch taps click only on release, movement does not accidentally click",()=>{
   const t=new TouchController(); assert.equal(t.down(p(),false)[0].type,"mouse_move");
   assert.deepEqual(t.up(p(1,20,20,100)).map(a=>a.type),["mouse_down","mouse_up"]);
