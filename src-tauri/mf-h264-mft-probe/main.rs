@@ -611,6 +611,21 @@ fn video_type(subtype: GUID, bitrate: Option<u32>) -> Result<IMFMediaType> {
     Ok(media_type)
 }
 
+fn verify_negotiated_output_type(transform: &IMFTransform) -> Result<()> {
+    let current_type = unsafe { transform.GetOutputCurrentType(0)? };
+    let major_type = unsafe { current_type.GetGUID(&MF_MT_MAJOR_TYPE)? };
+    let subtype = unsafe { current_type.GetGUID(&MF_MT_SUBTYPE)? };
+    if major_type != MFMediaType_Video || subtype != MFVideoFormat_H264 {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            format!(
+                "GetOutputCurrentType(0) returned major_type={major_type:?} (expected {MFMediaType_Video:?}), subtype={subtype:?} (expected {MFVideoFormat_H264:?})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn adapter_name(description: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
     let name_length = description
         .Description
@@ -891,7 +906,8 @@ fn main() -> Result<()> {
             transform
                 .SetOutputType(0, &output_type, 0)
                 .and_then(|_| transform.SetInputType(0, &input_type, 0))
-        };
+        }
+        .and_then(|_| verify_negotiated_output_type(transform));
         match negotiation {
             Ok(()) => {
                 negotiated += 1;
