@@ -77,9 +77,13 @@ test("an increased sender profile probes afresh instead of remaining trapped by 
   const policy = new RemotePresentationRatePolicy();
   assert.equal(policy.limit(30, 0), 30);
   policy.observe(30, 100);
-  assert.equal(policy.limit(60, 200), 60);
+  assert.equal(policy.limit(60, 200), 30, "a profile increase starts with a bounded fresh presentation probe");
   policy.observe(30, 300);
-  assert.equal(policy.limit(60, 400), 32);
+  assert.equal(policy.limit(60, 400), 30, "the first fresh sample keeps the bounded probe");
+  policy.observe(30, 500);
+  assert.equal(policy.limit(60, 600), 30, "the second fresh sample keeps recovery hysteretic");
+  policy.observe(30, 700);
+  assert.equal(policy.limit(60, 800), 32);
 });
 
 test("receiver pressure lowers capture pacing immediately while recovery requires three fresh windows",()=>{

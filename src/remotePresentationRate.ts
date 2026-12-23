@@ -68,8 +68,10 @@ export class RemotePresentationRatePolicy {
   limit(requestedFps: number, nowMs: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0) return requestedFps;
     if (this.lastRequestedFps !== undefined && requestedFps > this.lastRequestedFps) {
-      this.presentationCeiling = this.presentationVisible ? undefined : MIN_ADAPTIVE_CAPTURE_FPS;
-      this.observedAtMs = this.presentationVisible ? undefined : nowMs;
+      this.presentationCeiling = this.presentationVisible
+        ? Math.min(requestedFps, FOREGROUND_PROBE_CAPTURE_FPS)
+        : MIN_ADAPTIVE_CAPTURE_FPS;
+      this.observedAtMs = nowMs;
       this.clearRecoveryCandidate();
     }
     this.lastRequestedFps = requestedFps;
