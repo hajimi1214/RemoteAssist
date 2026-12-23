@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing.ts";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, nextCapturePollAtAfterEmpty, STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS, STEADY_CAPTURE_EMPTY_RESPONSE_DELAY_MS, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing.ts";
 
 test("DXGI acquire timeout follows the requested sender frame interval", () => {
   assert.equal(captureAcquireTimeoutMs(60), 17);
@@ -58,4 +58,11 @@ test("capture polling preserves the frame interval after fast replies but waits 
   assert.equal(nextCapturePollAt(1_000, 1_005, 60), 1_000 + 1000 / 60);
   assert.equal(nextCapturePollAt(1_000, 1_500, 60), 1_500 + 1000 / 60);
   assert.equal(nextCapturePollAt(Number.NaN, 2_000, 0), 2_000 + 1000 / DEFAULT_CAPTURE_FPS);
+});
+
+test("empty steady-state replies add a bounded IPC backoff without delaying real frames", () => {
+  assert.equal(STEADY_CAPTURE_EMPTY_RESPONSE_DELAY_MS, 100);
+  assert.equal(nextCapturePollAtAfterEmpty(1_000, 1_005, 60, false), 1_000 + 1000 / 60);
+  assert.equal(nextCapturePollAtAfterEmpty(1_000, 1_005, 60, true), 1_105);
+  assert.equal(nextCapturePollAtAfterEmpty(1_000, 1_500, 60, true), 1_600);
 });

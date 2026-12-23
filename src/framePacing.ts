@@ -4,6 +4,7 @@ export const STEADY_CAPTURE_ACQUIRE_TIMEOUT_MS = 500;
 export const STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS = 100;
 export const STEADY_CAPTURE_RETRY_ATTEMPTS = 2;
 export const STEADY_CAPTURE_RETRY_DELAY_MS = STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
+export const STEADY_CAPTURE_EMPTY_RESPONSE_DELAY_MS = STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS;
 const STARTUP_FAST_ATTEMPTS = 3;
 const TRANSIENT_CAPTURE_ACQUIRE_ERRORS = new Set(["capture_timeout","capture_busy"]);
 
@@ -31,6 +32,14 @@ export function nextCapturePollAt(lastPullAt: number, completedAt: number, fps: 
   const interval = captureFrameIntervalMs(fps);
   const scheduledNext = last + interval;
   return completed > scheduledNext ? completed + interval : scheduledNext;
+}
+
+export function nextCapturePollAtAfterEmpty(lastPullAt: number, completedAt: number, fps: number, emptyResponse: boolean): number {
+  const next = nextCapturePollAt(lastPullAt, completedAt, fps);
+  if (!emptyResponse) return next;
+  const completed = Number.isFinite(completedAt) && completedAt >= 0 ? completedAt :
+    Number.isFinite(lastPullAt) && lastPullAt >= 0 ? lastPullAt : 0;
+  return Math.max(next, completed + STEADY_CAPTURE_EMPTY_RESPONSE_DELAY_MS);
 }
 
 export function startupCaptureAcquireTimeoutMs(fps: number, attempts: number): number {

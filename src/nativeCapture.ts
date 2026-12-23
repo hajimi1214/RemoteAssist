@@ -10,7 +10,7 @@ import { captureFragmentShaderSource, captureTextureLayout, captureUploadPlanFro
 import { CaptureTimingWindow } from "./captureTiming";
 import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTiming";
 import { createAsyncGpuTimer } from "./gpuTiming";
-import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
+import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, nextCapturePollAtAfterEmpty, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
 
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
 export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
@@ -262,12 +262,14 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (stopped) return;
       lastPull = performance.now();
       let requestFailed = false;
+      let emptyResponse = false;
       try {
         const replyStarted = performance.now();
         runtimeStats.requests++;
         let raw: ArrayBuffer;
         try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true), forceFull: forceFullFrame }); transientRequestFailures = 0; }
         catch { runtimeStats.failedRequests++; requestFailed = true; throw new Error("capture_frame_request_failed"); }
+        emptyResponse = raw.byteLength === 0;
         const replyMs = performance.now() - replyStarted;
         const renderStarted = performance.now();
         const submitted = render(raw, () => video.requestFrame());
@@ -294,7 +296,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         if (!stopped) { stop(); onFailure(); }
         return;
       }
-      nextPullAt = nextCapturePollAt(lastPull, performance.now(), fps);
+      nextPullAt = nextCapturePollAtAfterEmpty(lastPull, performance.now(), fps, emptyResponse);
       if (!stopped) schedulePull();
     };
     schedulePull();
