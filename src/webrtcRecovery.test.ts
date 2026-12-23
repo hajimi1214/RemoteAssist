@@ -2500,6 +2500,49 @@ test("game button edges send the pending relative delta over the ordered input c
   });
 });
 
+test("a congested relative button edge drops stale motion instead of replaying it after the barrier",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-game-pointer-barrier-backpressure"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      controller.observePresentedVideoFrame(1,1);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
+      await settle();
+      const move=(dx:number)=>({type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx,dy:1}});
+      assert.equal(controller.sendInput(move(1)),true);
+      nowMs=1;
+      assert.equal(controller.sendInput(move(2)),true);
+      pointer.bufferedAmount=2_049;
+      nowMs=12;
+      assert.equal(controller.sendInput(move(3)),true);
+      input.bufferedAmount=65_537;
+      nowMs=13;
+      assert.equal(controller.sendInput({type:"mouse_down",sessionToken:"controller-token",ts:Date.now(),payload:{button:0,relative:true}}),false);
+      pointer.bufferedAmount=1_000;
+      input.bufferedAmount=1_000;
+      pointer.onbufferedamountlow?.();
+      input.onbufferedamountlow?.();
+      fireTimeouts(100);
+      assert.equal(pointer.sent.filter(message=>message.type==="mouse_relative").length,1,"a failed button barrier does not replay stale relative motion");
+      assert.equal(input.sent.filter(message=>message.type==="mouse_relative").length,0);
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);
+      else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("host accepts the ordered relative-motion barrier before a game click",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

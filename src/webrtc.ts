@@ -1402,7 +1402,8 @@ export class ControllerPeer extends SessionPeer {
     // A key/wheel/quality message is independent of camera displacement. Clearing
     // on every key edge discarded pending motion while moving and aiming together.
     if((event.type==="mouse_down"||event.type==="mouse_up")&&event.payload?.relative===true){
-      this.relativePointer.flushWith(motion=>this.sendReliable({...motion,sequence:++this.inputSequence}));
+      const flushed=this.relativePointer.flushWith(motion=>this.sendReliable({...motion,sequence:++this.inputSequence}));
+      if(!flushed)this.relativePointer.discard();
     }else if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.relativePointer.discard();
     if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.pointer.discard();
     return this.deliverInput(event);
