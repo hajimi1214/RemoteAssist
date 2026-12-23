@@ -1033,6 +1033,7 @@ export class ControllerPeer extends SessionPeer {
     const previous=this.latestPlaybackFrameCount;
     this.latestPlaybackFrameCount=displayedFrames;
     if(previous===undefined||displayedFrames<previous){
+      if(previous!==undefined)this.resetReceiveMediaPolicies();
       this.requiredPlaybackFrameCountAfter=displayedFrames;
       this.setRemoteVideoAvailability(track,false);
       return false;
