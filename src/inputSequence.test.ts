@@ -31,6 +31,15 @@ test("release-all prevents late pointer motion from moving the host after local 
   assert.equal(order.accept("mouse_move",4),true);
 });
 
+test("a delayed mouse-down cannot advance the sequence watermark while suspended",()=>{
+  const order=new PointerOrder();
+  assert.equal(order.accept("mouse_move",1),true);
+  order.suspend();
+  assert.equal(order.accept("mouse_down",4),false);
+  assert.equal(order.accept("release_all",2),true);
+  assert.equal(order.accept("mouse_move",3),true);
+});
+
 test("sequenced release-all advances the watermark and unsequenced release-all still releases",()=>{
   const order=new PointerOrder();
   assert.equal(order.accept("mouse_move",10),true);
