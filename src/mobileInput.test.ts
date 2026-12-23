@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
-import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadMotionAcceleration, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touchpad pointer coalescing keeps the final position and falls back safely",()=>{
@@ -30,6 +30,19 @@ test("touchpad coalesces multi-touch scroll samples into one cumulative wheel ev
 test("touchpad preserves horizontal two-finger scroll in the bounded wheel payload",()=>{
   const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);touchpad.down(p(2,40,20),false);
   assert.deepEqual(touchpad.move(p(2,50,20),{width:100,height:100}),[{type:"mouse_wheel",payload:{deltaX:-5,deltaY:0}}]);
+});
+test("touchpad cursor acceleration preserves slow precision and bounds fast sweeps",()=>{
+  assert.equal(touchpadMotionAcceleration(10,100),1);
+  assert.equal(touchpadMotionAcceleration(10,0),1);
+  assert.equal(touchpadMotionAcceleration(Number.NaN,5),1);
+  assert.equal(touchpadMotionAcceleration(10,5),1.75);
+
+  const precise=new TouchpadController(1);precise.setPointer({x:.5,y:.5});precise.down(p(1,10,10,0),false);
+  const preciseMove=precise.move(p(1,20,10,100),{width:100,height:100})[0];
+  assert.equal(preciseMove?.payload?.x,.6);
+  const fast=new TouchpadController(1);fast.setPointer({x:.5,y:.5});fast.down(p(1,10,10,0),false);
+  const fastMove=fast.move(p(1,20,10,5),{width:100,height:100})[0];
+  assert.equal(fastMove?.payload?.x,.675,"the same fast finger sweep covers more remote desktop distance");
 });
 test("touch taps click only on release, movement does not accidentally click",()=>{
   const t=new TouchController(); assert.equal(t.down(p(),false)[0].type,"mouse_move");
@@ -97,7 +110,7 @@ test("touchpad repositions relatively without jumping to a new finger contact",(
 test("touchpad drag applies the final pointer-up movement before releasing the button",()=>{
   const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});
   touchpad.down(p(1,10,10,0),true);
-  assert.deepEqual(touchpad.up(p(1,30,40,10),{width:100,height:100}),[
+  assert.deepEqual(touchpad.up(p(1,30,40,100),{width:100,height:100}),[
     {type:"mouse_move",payload:{x:.75,y:.875,button:0}},
     {type:"mouse_up",payload:{x:.75,y:.875,button:0}},
   ]);
@@ -198,7 +211,7 @@ test("touchpad sensitivity levels scale the same relative finger movement",()=>{
   for(const [level,multiplier] of Object.entries(touchpadSensitivityMultiplier)){
     const t=new TouchpadController(multiplier);t.setPointer({x:.5,y:.5});
     t.down(p(1,20,20),false);
-    const move=t.move(p(1,30,20,30),{width:100,height:100})[0];
+    const move=t.move(p(1,30,20,100),{width:100,height:100})[0];
     assert.equal(move.type,"mouse_move",`${level} must retain relative cursor movement`);
     assert.ok(Math.abs(Number(move.payload?.x)-(.5+.1*multiplier))<1e-12,`${level} must apply ${multiplier}x horizontal sensitivity`);
     assert.equal(move.payload?.y,.5,`${level} must not change the unmoved axis`);
@@ -208,13 +221,13 @@ test("touchpad applies a dynamically selected sensitivity to subsequent movement
   const t=new TouchpadController(touchpadSensitivityMultiplier.standard);t.setPointer({x:.5,y:.5});
   t.down(p(1,20,20),false);
   t.setSensitivity(touchpadSensitivityMultiplier.high);
-  t.move(p(1,30,20,30),{width:100,height:100});
+  t.move(p(1,30,20,100),{width:100,height:100});
   assert.ok(Math.abs((t.position()?.x??0)-.7)<1e-12,"switching from standard to high must apply 2x to the subsequent move");
 });
 test("touchpad sensitivity keeps edge clamping and the default standard multiplier",()=>{
   const defaultTouchpad=new TouchpadController();defaultTouchpad.setPointer({x:.5,y:.5});
   defaultTouchpad.down(p(1,20,20),false);
-  defaultTouchpad.move(p(1,30,20,30),{width:100,height:100});
+  defaultTouchpad.move(p(1,30,20,100),{width:100,height:100});
   assert.ok(Math.abs((defaultTouchpad.position()?.x??0)-.625)<1e-12,"the default constructor must retain 1.25x movement");
 
   const highSensitivity=new TouchpadController(touchpadSensitivityMultiplier.high);highSensitivity.setPointer({x:.9,y:.1});

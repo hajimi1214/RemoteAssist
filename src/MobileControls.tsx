@@ -93,7 +93,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
       <button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}})}>向上滚动</button><button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:120}})}>向下滚动</button>
       <button disabled={!enabled} aria-expanded={keyboard} aria-controls={`${id}-keyboard`} onClick={()=>{releaseGestures();setModifiers([]);setKeyboard(!keyboard);if(!keyboard)requestAnimationFrame(()=>textRef.current?.focus());}}>键盘 / 文字</button>
     </div>
-    <p className="touch-instructions">{enabled?touchMode==="touchpad"?"画面就是触控板：单指滑动移动光标，轻点点击，双指上下滚动。首次触点定位鼠标，后续抬手不跳位。":"轻点点击 · 单指移动光标 · 双指上下滚动。开启拖拽后可移动窗口或选择内容。":available?"输入已暂停，点击“恢复操作”继续。":"设备连接并出现画面后，即可触屏操作。"}</p>
+    <p className="touch-instructions">{enabled?touchMode==="touchpad"?"画面就是触控板：慢滑更精确，快滑移动更远；轻点点击，双指上下滚动。首次触点定位鼠标，后续抬手不跳位。":"轻点点击 · 单指移动光标 · 双指上下滚动。开启拖拽后可移动窗口或选择内容。":available?"输入已暂停，点击“恢复操作”继续。":"设备连接并出现画面后，即可触屏操作。"}</p>
     <button className="touch-stop compact-stop" disabled={!enabled} onClick={()=>{releaseGestures();setModifiers([]);onSuspend();}}>暂停全部输入</button>
     {keyboard&&enabled&&<div className="mobile-keyboard-panel" id={`${id}-keyboard`}>
       <div className="mobile-modifiers" role="group" aria-label="一次性组合修饰键">{(["Control","Alt","Shift"]as const).map(modifier=><button key={modifier} aria-pressed={modifiers.includes(modifier)} onClick={()=>setModifiers(previous=>previous.includes(modifier)?previous.filter(value=>value!==modifier):[...previous,modifier])}>{modifier==="Control"?"Ctrl":modifier}</button>)}</div>
