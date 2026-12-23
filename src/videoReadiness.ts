@@ -42,7 +42,9 @@ export function watchForFirstVideoFrame(video: HTMLVideoElement, onFrame: () => 
   const hasDimensions = () => video.videoWidth > 0 && video.videoHeight > 0;
   const stop = () => {
     stopped = true;
-    if (callbackHandle !== undefined) frameVideo.cancelVideoFrameCallback?.(callbackHandle);
+    if (callbackHandle !== undefined) {
+      try { frameVideo.cancelVideoFrameCallback?.(callbackHandle); } catch {}
+    }
     video.removeEventListener("loadeddata", onLoadedData);
   };
   const onLoadedData = () => {

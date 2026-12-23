@@ -227,6 +227,18 @@ test("prefers presented-frame callbacks and waits for nonzero video dimensions",
   assert.equal(mock.callbacks.size, 0);
 });
 
+test("a stale frame-callback cancellation failure cannot block first-frame readiness", () => {
+  const mock = mockVideo(true);
+  let frames = 0;
+  mock.video.cancelVideoFrameCallback = () => { throw new Error("stale callback handle"); };
+  const stop = watchForFirstVideoFrame(mock.video, () => frames++);
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  assert.doesNotThrow(() => mock.frame());
+  assert.equal(frames, 1);
+  assert.doesNotThrow(stop);
+});
+
 test("an already presented current frame marks the session ready without registering a callback", () => {
   const mock = mockVideo(true);
   mock.video.videoWidth = 1280;
