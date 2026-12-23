@@ -176,6 +176,27 @@ test("a release barrier drops a pending mouse move but remains ordered after the
   assert.deepEqual(calls.map(call=>call.args?.event ? (call.args.event as {type:string}).type : call.command),["mouse_move","mouse_up"]);
 });
 
+test("disconnect drops a pending mouse move before clearing input authorization",async()=>{
+  const calls:Array<{command:string;args?:Record<string,unknown>}> = [];
+  let finishFirst:(()=>void)|undefined;
+  const firstDelivery=new Promise<void>(resolve=>{finishFirst=resolve;});
+  let signalFirstStarted:(()=>void)|undefined;
+  const firstStarted=new Promise<void>(resolve=>{signalFirstStarted=resolve;});
+  const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{
+    calls.push({command,args});
+    if(calls.length===1){signalFirstStarted?.();await firstDelivery;}
+  });
+  const move=(sequence:number,x:number)=>({type:"mouse_move" as const,sessionToken:"session-secret",ts:Date.now(),sequence,payload:{x,y:20}});
+  const first=gate.accept(move(1,10));
+  await firstStarted;
+  const pendingMove=gate.accept(move(2,11));
+  const disconnect=gate.accept({type:"disconnect",sessionToken:"session-secret",ts:Date.now(),sequence:3});
+  finishFirst?.();
+  await Promise.all([first,pendingMove,disconnect]);
+
+  assert.deepEqual(calls.map(call=>call.args?.event ? (call.args.event as {type:string}).type : call.command),["mouse_move","clear_input_authorization"]);
+});
+
 test("native IPC backlog fails closed and releases all held inputs instead of dropping an up edge",async()=>{
   const calls:Array<{command:string;args?:Record<string,unknown>}> = [];
   let authorized=true;

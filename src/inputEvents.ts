@@ -105,6 +105,7 @@ export class InputEventGate {
       return;
     }
     if (event.type === "disconnect") {
+      this.pendingPointerEvent = undefined;
       await this.deliverInOrder("clear_input_authorization", undefined, false);
       return;
     }
