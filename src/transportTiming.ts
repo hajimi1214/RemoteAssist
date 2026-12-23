@@ -81,19 +81,20 @@ export class HeartbeatTracker {
   private readonly pending = new Map<number, number>();
   private acknowledgedAt: number;
 
-  constructor(startedAt: number) { this.acknowledgedAt = startedAt; }
+  constructor(startedAt: number) { this.acknowledgedAt = validMonotonicTime(startedAt) ? startedAt : 0; }
 
   probe(now: number): number {
-    for (const [id, sent] of this.pending) if (now - sent >= HEARTBEAT_TIMEOUT_MS) this.pending.delete(id);
+    const observedAt = validMonotonicTime(now) ? now : this.acknowledgedAt;
+    for (const [id, sent] of this.pending) if (observedAt - sent >= HEARTBEAT_TIMEOUT_MS) this.pending.delete(id);
     const id = ++this.sequence;
-    this.pending.set(id, now);
+    this.pending.set(id, observedAt);
     // This class also stays bounded if a caller sends more often than intended.
     while (this.pending.size > 8) this.pending.delete(this.pending.keys().next().value!);
     return id;
   }
 
   acknowledge(id: unknown, now: number): number | null {
-    if (typeof id !== "number" || !Number.isSafeInteger(id)) return null;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || !validMonotonicTime(now)) return null;
     const sent = this.pending.get(id);
     if (sent == null || now < sent || now - sent >= HEARTBEAT_TIMEOUT_MS) return null;
     this.pending.delete(id);
@@ -101,8 +102,10 @@ export class HeartbeatTracker {
     return Math.round(now - sent);
   }
 
-  expired(now: number): boolean { return now - this.acknowledgedAt >= HEARTBEAT_TIMEOUT_MS; }
+  expired(now: number): boolean { return !validMonotonicTime(now) || now - this.acknowledgedAt >= HEARTBEAT_TIMEOUT_MS; }
 }
+
+function validMonotonicTime(value: number): boolean { return Number.isFinite(value) && value >= 0; }
 
 // Keep only the latest position while pacing or briefly backpressured. A false
 // send result retries, but never replays motion older than the short age limit.

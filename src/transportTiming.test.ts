@@ -22,6 +22,15 @@ test("expired or invalid pongs cannot keep the connection alive", () => {
   assert.equal(heartbeats.expired(8000), true);
 });
 
+test("invalid monotonic times cannot create a live heartbeat or acknowledge a probe", () => {
+  const heartbeats = new HeartbeatTracker(0);
+  const id = heartbeats.probe(Number.NaN);
+  assert.equal(heartbeats.acknowledge(id, Number.POSITIVE_INFINITY), null);
+  assert.equal(heartbeats.acknowledge(id, -1), null);
+  assert.equal(heartbeats.expired(Number.NaN), true);
+  assert.equal(heartbeats.acknowledge(id, 1), 1);
+});
+
 test("pointer burst sends first and final positions, not stale queued movement", () => {
   let now = 0;
   let callback: (() => void) | undefined;
