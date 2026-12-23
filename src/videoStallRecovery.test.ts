@@ -475,6 +475,22 @@ test("track resume ignores an old queued frame callback until a fresh frame pres
   watcher.stop();
 });
 
+test("timeupdate fallback resets its current-time baseline when a resumed track already rewound",()=>{
+  const video=createVideo({withFrameCallback:false,currentTime:2});
+  const timers=createManualScheduler();
+  const states:string[]=[];
+  const watcher=watchPostFirstFrameVideoStall(video.video,state=>states.push(state),timers.scheduler);
+  watcher.reportStall();
+  timers.fire(timers.latestHandle());
+  video.setCurrentTime(0.2);
+  watcher.reportResume();
+  video.setCurrentTime(0.3);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(),"clear");
+  assert.deepEqual(states,["pending","recoverable","resuming","clear"]);
+  watcher.stop();
+});
+
 test("frame callback cancellation errors cannot interrupt resume or stop cleanup",()=>{
   const video=createVideo();
   const states:string[]=[];

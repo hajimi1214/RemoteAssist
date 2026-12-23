@@ -226,6 +226,7 @@ export function watchPostFirstFrameVideoStall(
     frameCallbackGeneration++;
     if (frameCallbackHandle !== undefined) cancelFrameCallback(frameCallbackHandle);
     frameCallbackHandle = undefined;
+    if (!useFrameCallbacks) lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
     setState("resuming");
     requestNextFrame();
   };
