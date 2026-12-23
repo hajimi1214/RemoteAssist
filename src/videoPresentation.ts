@@ -50,8 +50,8 @@ export interface VideoPlaybackProgressVideo {
   paused: boolean;
   ended: boolean;
   seeking: boolean;
-  addEventListener(type: "timeupdate", listener: EventListener): void;
-  removeEventListener(type: "timeupdate", listener: EventListener): void;
+  addEventListener(type: "timeupdate" | "loadeddata" | "canplay" | "playing", listener: EventListener): void;
+  removeEventListener(type: "timeupdate" | "loadeddata" | "canplay" | "playing", listener: EventListener): void;
 }
 
 export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, onSample: (displayedFrames: number) => void): () => void {
@@ -72,11 +72,12 @@ export function watchVideoPlaybackProgress(video: VideoPlaybackProgressVideo, on
       return;
     }
   };
-  video.addEventListener("timeupdate", sample);
+  const progressEvents = ["timeupdate", "loadeddata", "canplay", "playing"] as const;
+  for (const eventType of progressEvents) video.addEventListener(eventType, sample);
   sample();
   return () => {
     stopped = true;
-    video.removeEventListener("timeupdate", sample);
+    for (const eventType of progressEvents) video.removeEventListener(eventType, sample);
   };
 }
 

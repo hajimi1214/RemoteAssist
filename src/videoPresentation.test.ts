@@ -70,18 +70,18 @@ test("a stale silence timer cannot trigger fallback after a newer callback resch
   watch.stop();
 });
 
-test("playback fallback samples timeupdate only while usable video is playing and stops cleanly", () => {
-  let listener: EventListener | undefined;
+test("playback fallback samples playback progress events while usable video is playing and stops cleanly", () => {
+  const listeners = new Map<string, EventListener>();
   let quality = { totalVideoFrames: 10, droppedVideoFrames: 2 };
   const video: VideoPlaybackProgressVideo = {
     getVideoPlaybackQuality: () => quality, readyState: 2, videoWidth: 1920, videoHeight: 1080, paused: false, ended: false, seeking: false,
-    addEventListener(type, callback) { assert.equal(type, "timeupdate"); listener = callback; },
-    removeEventListener(type, callback) { assert.equal(type, "timeupdate"); assert.equal(listener, callback); listener = undefined; },
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { assert.equal(listeners.get(type), callback); listeners.delete(type); },
   };
   const samples: number[] = [];
   const stop = watchVideoPlaybackProgress(video, displayedFrames => samples.push(displayedFrames));
   assert.deepEqual(samples, [8], "the fallback samples an already-present frame immediately");
-  const queuedListener = listener!;
+  const queuedListener = listeners.get("timeupdate")!;
   queuedListener({} as Event);
   assert.deepEqual(samples, [8], "a duplicate timeupdate does not repeat the displayed-frame baseline");
   quality.totalVideoFrames = 11;
@@ -105,10 +105,27 @@ test("playback fallback samples timeupdate only while usable video is playing an
   queuedListener({} as Event);
   assert.deepEqual(samples, [8, 9], "unavailable playback-quality APIs cannot supply frame evidence");
   stop();
-  assert.equal(listener, undefined);
+  assert.equal(listeners.size, 0);
   video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 20, droppedVideoFrames: 0 });
   queuedListener({} as Event);
   assert.deepEqual(samples, [8, 9], "a queued event cannot report progress after cleanup");
+});
+
+test("playback fallback responds to canplay before the next timeupdate",()=>{
+  const listeners=new Map<string,EventListener>();
+  const video:VideoPlaybackProgressVideo={
+    getVideoPlaybackQuality:()=>({totalVideoFrames:4,droppedVideoFrames:0}),
+    readyState:1,videoWidth:0,videoHeight:0,paused:false,ended:false,seeking:false,
+    addEventListener(type,listener){listeners.set(type,listener);},
+    removeEventListener(type,listener){if(listeners.get(type)===listener)listeners.delete(type);},
+  };
+  const samples:number[]=[];
+  const stop=watchVideoPlaybackProgress(video,frames=>samples.push(frames));
+  assert.deepEqual(samples,[]);
+  video.readyState=2;video.videoWidth=1280;video.videoHeight=720;
+  listeners.get("canplay")?.({} as Event);
+  assert.deepEqual(samples,[4]);
+  stop();
 });
 
 test("presentation callback registration failures are contained and invalid handles are ignored",()=>{
