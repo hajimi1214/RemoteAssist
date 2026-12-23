@@ -170,6 +170,19 @@ test("waits until ten seconds before showing the fixed first-frame hint", () => 
   assert.equal(FIRST_FRAME_TIMEOUT_MESSAGE, "尚未收到电脑画面，请检查电脑端是否仍在共享及双方网络；可以继续等待，或断开后重试");
 }));
 
+test("a readiness observer failure does not stop timeout and ready transitions", () => withFakeClock(clock => {
+  let calls = 0;
+  const readiness = createVideoReadiness(() => {
+    calls++;
+    if (calls === 1) throw new Error("observer failed");
+  });
+  const session = readiness.start();
+  clock.advance(FIRST_FRAME_TIMEOUT_MS);
+  assert.equal(readiness.getState(), "timed-out");
+  assert.equal(readiness.markReady(session), true);
+  assert.equal(calls, 3);
+}));
+
 test("a late first frame clears the hint and remains ready", () => withFakeClock(clock => {
   const states: string[] = [];
   const readiness = createVideoReadiness(state => states.push(state));

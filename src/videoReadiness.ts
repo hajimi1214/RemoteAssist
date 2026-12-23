@@ -102,6 +102,7 @@ export function createVideoReadiness(onChange: (state: VideoReadiness) => void) 
   let generation = 0;
   let state: VideoReadiness = "idle";
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const notify = (next: VideoReadiness) => { try { onChange(next); } catch {} };
 
   function clearTimer() {
     if (timer !== undefined) clearTimeout(timer);
@@ -119,11 +120,11 @@ export function createVideoReadiness(onChange: (state: VideoReadiness) => void) 
       clearTimer();
       const current = ++generation;
       state = "waiting";
-      onChange(state);
+      notify(state);
       timer = setTimeout(() => {
         if (generation !== current || state !== "waiting") return;
         state = "timed-out";
-        onChange(state);
+        notify(state);
       }, FIRST_FRAME_TIMEOUT_MS);
       return current;
     },
@@ -131,7 +132,7 @@ export function createVideoReadiness(onChange: (state: VideoReadiness) => void) 
       if (generation !== current || state === "idle" || state === "ready") return false;
       clearTimer();
       state = "ready";
-      onChange(state);
+      notify(state);
       return true;
     },
     stop() {
