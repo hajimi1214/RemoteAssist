@@ -4,13 +4,17 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
   senderCodecs: readonly SenderCodec[] | null | undefined,
   receiverCodecs: readonly ReceiverCodec[] | null | undefined,
 ): ReceiverCodec[] | undefined {
-  if (!senderCodecs?.some(codec => codec.mimeType.toLowerCase() === "video/h264")) return;
+  if (!senderCodecs?.some(codec => normalizedMimeType(codec) === "video/h264")) return;
   if (!receiverCodecs) return;
   const h264 = receiverCodecs
-    .filter(codec => codec.mimeType.toLowerCase() === "video/h264")
+    .filter(codec => normalizedMimeType(codec) === "video/h264")
     .sort((left, right) => h264HardwarePreferenceScore(left) - h264HardwarePreferenceScore(right));
   if (h264.length === 0) return;
-  return [...h264, ...receiverCodecs.filter(codec => codec.mimeType.toLowerCase() !== "video/h264")];
+  return [...h264, ...receiverCodecs.filter(codec => normalizedMimeType(codec) !== "video/h264")];
+}
+
+function normalizedMimeType(codec: VideoCodecCapability): string {
+  return codec.mimeType.trim().toLowerCase();
 }
 
 function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {

@@ -37,6 +37,10 @@ test("H.264 preference parses padded and mixed-case fmtp parameters",()=>{
   const receiver=[codec("video/H264"," PROFILE-LEVEL-ID = 42E01F ; PACKETIZATION-MODE = 1 "),codec("video/H264","profile-level-id=4d0032;packetization-mode=1")];
   assert.equal(h264PreferredVideoCodecs(sender,receiver)![0]?.sdpFmtpLine,receiver[0]?.sdpFmtpLine);
 });
+test("H.264 preference trims capability MIME type before matching",()=>{
+  const preferred=h264PreferredVideoCodecs([codec(" video/H264 ")],[codec(" video/H264 "),codec("video/VP9")])!;
+  assert.equal(preferred[0]?.mimeType," video/H264 ");
+});
 
 test("H.264 preference is skipped when the sender or transceiver cannot support it", () => {
   assert.equal(h264PreferredVideoCodecs([codec("video/VP8")], [codec("video/H264")]), undefined);
