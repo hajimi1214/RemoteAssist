@@ -2061,6 +2061,31 @@ test("controller queues a keyframe request above 64 KiB and sends one authentica
   });
 });
 
+test("control backpressure queues one fresh heartbeat probe and flushes it after input drains",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-heartbeat-backpressure"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      (controller as unknown as {sendPresentationProbe:(now:number)=>void}).sendPresentationProbe(performance.now());
+      assert.equal(input.sent.length,0,"a congested control channel does not create an unsendable heartbeat probe");
+      assert.equal(input.bufferedAmountLowThreshold,64*1024);
+
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+      const probes=input.sent.filter(message=>message.type==="ping");
+      assert.equal(probes.length,1,"the low-water callback flushes one fresh probe");
+      assert.equal(probes[0]?.sessionToken,"controller-token");
+      assert.equal(input.bufferedAmountLowThreshold,1_024,"the probe flush restores the normal low-water threshold");
+    }finally{controller.close();}
+  });
+});
+
 test("a fresh presented frame cancels a queued keyframe recovery request",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

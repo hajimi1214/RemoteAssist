@@ -969,6 +969,7 @@ export class ControllerPeer extends SessionPeer {
   private lastPresentationFeedbackAt=0;
   private lastKeyFrameRequestAt?:number;
   private pendingKeyFrameRequest?:{expiresAt:number;timer?:number};
+  private pendingPresentationProbe=false;
   private pendingQualityModeRequest?:{mode:QualityMode;automatic:boolean};
   private presentationVisible=true;
   private confirmedGameVideo=false;
@@ -1419,6 +1420,7 @@ export class ControllerPeer extends SessionPeer {
     const source=channel.label==="pointer"?"pointer":"input";
     channel.onbufferedamountlow=()=>{if(!this.closed){
       if(source==="input"){
+        this.flushPendingPresentationProbe();
         this.flushPendingKeyFrameRequest();
         this.flushPendingQualityModeRequest();
       }
@@ -1459,6 +1461,7 @@ export class ControllerPeer extends SessionPeer {
   }
   override close(){
     this.clearPendingKeyFrameRequest();
+    this.pendingPresentationProbe=false;
     this.pendingQualityModeRequest=undefined;
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
@@ -1472,6 +1475,7 @@ export class ControllerPeer extends SessionPeer {
   }
   protected override onTransportSuspended(){
     this.clearPendingKeyFrameRequest();
+    this.pendingPresentationProbe=false;
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
@@ -1548,9 +1552,28 @@ export class ControllerPeer extends SessionPeer {
   private sendPresentationProbe(now:number){
     if(this.closed||!this.transportReady||!this.heartbeat)return;
     if(this.heartbeat.expired(now)){this.fail("heartbeat_timeout");return;}
+    const channel=this.inputChannel;
+    if(!channel||channel.readyState!=="open")return;
+    if(channel.bufferedAmount>MAX_INPUT_BUFFER){
+      this.pendingPresentationProbe=true;
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      return;
+    }
     const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
-    this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    const probeId=this.heartbeat.probe(now);
+    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    if(sent){
+      this.pendingPresentationProbe=false;
+      channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
+    }else if(!this.closed&&channel.readyState==="open"&&channel.bufferedAmount>MAX_INPUT_BUFFER){
+      this.pendingPresentationProbe=true;
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+    }
+  }
+  private flushPendingPresentationProbe():void {
+    if(!this.pendingPresentationProbe)return;
+    this.sendPresentationProbe(performance.now());
   }
   private requestKeyFrameForReceiveStall():boolean {
     const now=performance.now();
