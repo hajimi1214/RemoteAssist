@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { mapVideoPoint } from "./pointerMapping";
-import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
-import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadSensitivity } from "./mobileInput";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, normalizeTouchpadMotionMode, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput";
+import type { MobileAction, NormalizedPoint, RemoteModifier, TouchMode, TouchPoint, TouchpadMotionMode, TouchpadSensitivity } from "./mobileInput";
 import { androidClient } from "./platform";
 import { readPreference, writePreference } from "./preferenceStore";
 
 function storedTouchMode():TouchMode {return readPreference("remoteassist.touchMode")==="touchpad"?"touchpad":"direct";}
 function storedTouchpadSensitivity():TouchpadSensitivity {return normalizeTouchpadSensitivity(readPreference("remoteassist.touchpadSensitivity"));}
+function storedTouchpadMotionMode():TouchpadMotionMode {return normalizeTouchpadMotionMode(readPreference("remoteassist.touchpadAcceleration"));}
 export function MobileControls({ videoRef, enabled, available, textSupported, onAction, onRelease, onSuspend, open = true, resetKey = "", onModeChange }: {
   videoRef:RefObject<HTMLVideoElement|null>;enabled:boolean;available:boolean;textSupported:boolean;
   onAction:(action:MobileAction)=>boolean;onRelease:()=>void;onSuspend:()=>void;open?:boolean;resetKey?:string;onModeChange?:(mode:TouchMode)=>void;
@@ -15,12 +16,13 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   const [visible,setVisible]=useState(androidClient||navigator.maxTouchPoints>0);
   const [touchMode,setTouchMode]=useState<TouchMode>(storedTouchMode);
   const [touchpadSensitivity,setTouchpadSensitivity]=useState<TouchpadSensitivity>(storedTouchpadSensitivity);
+  const [touchpadMotionMode,setTouchpadMotionMode]=useState<TouchpadMotionMode>(storedTouchpadMotionMode);
   const [drag,setDrag]=useState(false),[keyboard,setKeyboard]=useState(false),[text,setText]=useState(""),[message,setMessage]=useState("");
   const [modifiers,setModifiers]=useState<RemoteModifier[]>([]),[hasPoint,setHasPoint]=useState(false);
   const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController());
   const previousActive=useRef(enabled&&open);
   const previousResetKey=useRef<string|undefined>(undefined);
-  const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity]));
+  const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity],touchpadMotionMode==="accelerated"));
   const lastPoint=useRef<NormalizedPoint|undefined>(undefined);
   const live=useRef({enabled,drag,touchMode,onAction,onRelease});live.current={enabled,drag,touchMode,onAction,onRelease};
   const id=useId();
@@ -56,7 +58,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
         else send(gesture.current.down(point,live.current.drag));
       }else if(kind==="move"){
         if(pad){
-          const points=pointerMovementSamples(event).map(sample=>({...point,clientX:sample.clientX,clientY:sample.clientY}));
+          const points=pointerMovementSamples(event).map(sample=>({...point,clientX:sample.clientX,clientY:sample.clientY,at:sample.timeStamp??point.at}));
           send(touchpad.moveMany(points,{width:rect.width,height:rect.height}));
         }else send(gesture.current.move(point));
       }
@@ -73,6 +75,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   function releaseGestures(){gesture.current.cancel();touchpad.cancel();onRelease();}
   function changeMode(mode:TouchMode){releaseGestures();setDrag(false);setTouchMode(mode);setMessage("");}
   function changeTouchpadSensitivity(sensitivity:TouchpadSensitivity){touchpad.setSensitivity(touchpadSensitivityMultiplier[sensitivity]);setTouchpadSensitivity(sensitivity);writePreference("remoteassist.touchpadSensitivity",sensitivity);}
+  function changeTouchpadMotionMode(mode:TouchpadMotionMode){touchpad.setAccelerationEnabled(mode==="accelerated");setTouchpadMotionMode(mode);writePreference("remoteassist.touchpadAcceleration",mode);}
   function key(key:string,code:string,explicit?:RemoteModifier[]){
     if(!enabled)return;releaseGestures();
     const success=dispatchKeyChord(onAction,key,code,explicit??modifiers);setModifiers([]);
@@ -87,13 +90,14 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   return<section className="touch-controls" aria-label="触屏控制工具">
     <fieldset className="touch-mode-options"><legend>控制方式</legend>{([{value:"direct",label:"直触",detail:"点哪里，鼠标就到哪里"},{value:"touchpad",label:"触控板",detail:"滑动相对移动，抬手不跳位"}]as const).map(option=><label key={option.value} className={touchMode===option.value?"selected":""}><input type="radio" name={`${id}-touch-mode`} checked={touchMode===option.value} onChange={()=>changeMode(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>
     {touchMode==="touchpad"&&<fieldset className="touch-mode-options touch-sensitivity-options"><legend>触控板灵敏度</legend>{([{value:"low",label:"低",detail:"更精细"},{value:"standard",label:"标准",detail:"当前默认"},{value:"high",label:"高",detail:"移动更快"}]as const).map(option=><label key={option.value} className={touchpadSensitivity===option.value?"selected":""}><input type="radio" name={`${id}-touchpad-sensitivity`} checked={touchpadSensitivity===option.value} onChange={()=>changeTouchpadSensitivity(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>}
+    {touchMode==="touchpad"&&<fieldset className="touch-mode-options touch-sensitivity-options"><legend>触控板移动</legend>{([{value:"accelerated",label:"加速",detail:"快滑移动更远"},{value:"linear",label:"线性",detail:"按手指距离移动"}]as const).map(option=><label key={option.value} className={touchpadMotionMode===option.value?"selected":""}><input type="radio" name={id+"-touchpad-motion"} checked={touchpadMotionMode===option.value} onChange={()=>changeTouchpadMotionMode(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>}
     <div className="touch-control-actions">
       <button disabled={!enabled} aria-pressed={drag} className={drag?"touch-selected":""} onClick={()=>{releaseGestures();setDrag(!drag);}}>{drag?"拖拽：开启":"拖拽：关闭"}</button>
       <button disabled={!enabled||!hasPoint} onClick={()=>click(0)}>左键</button><button disabled={!enabled||!hasPoint} onClick={()=>click(2)}>右键</button>
       <button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}})}>向上滚动</button><button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:120}})}>向下滚动</button>
       <button disabled={!enabled} aria-expanded={keyboard} aria-controls={`${id}-keyboard`} onClick={()=>{releaseGestures();setModifiers([]);setKeyboard(!keyboard);if(!keyboard)requestAnimationFrame(()=>textRef.current?.focus());}}>键盘 / 文字</button>
     </div>
-    <p className="touch-instructions">{enabled?touchMode==="touchpad"?"画面就是触控板：慢滑更精确，快滑移动更远；轻点点击，双指上下滚动。首次触点定位鼠标，后续抬手不跳位。":"轻点点击 · 单指移动光标 · 双指上下滚动。开启拖拽后可移动窗口或选择内容。":available?"输入已暂停，点击“恢复操作”继续。":"设备连接并出现画面后，即可触屏操作。"}</p>
+    <p className="touch-instructions">{enabled?touchMode==="touchpad"?("画面就是触控板："+(touchpadMotionMode==="accelerated"?"慢滑更精确，快滑移动更远":"按手指距离线性移动")+"；轻点点击，双指上下滚动。首次触点定位鼠标，后续抬手不跳位。"):"轻点点击 · 单指移动光标 · 双指上下滚动。开启拖拽后可移动窗口或选择内容。":available?"输入已暂停，点击“恢复操作”继续。":"设备连接并出现画面后，即可触屏操作。"}</p>
     <button className="touch-stop compact-stop" disabled={!enabled} onClick={()=>{releaseGestures();setModifiers([]);onSuspend();}}>暂停全部输入</button>
     {keyboard&&enabled&&<div className="mobile-keyboard-panel" id={`${id}-keyboard`}>
       <div className="mobile-modifiers" role="group" aria-label="一次性组合修饰键">{(["Control","Alt","Shift"]as const).map(modifier=><button key={modifier} aria-pressed={modifiers.includes(modifier)} onClick={()=>setModifiers(previous=>previous.includes(modifier)?previous.filter(value=>value!==modifier):[...previous,modifier])}>{modifier==="Control"?"Ctrl":modifier}</button>)}</div>

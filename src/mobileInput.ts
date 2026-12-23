@@ -1,7 +1,7 @@
 import { allowsLanHttp, allowsLocalDevelopmentHttp, developmentBuild } from "./lanTest.ts";
 
 export type MobileAction = { type: "mouse_move" | "mouse_down" | "mouse_up" | "mouse_wheel" | "key_down" | "key_up" | "text_input" | "release_all"; payload?: Record<string, unknown> };
-export type PointerMovementSample = Pick<PointerEvent, "clientX" | "clientY">;
+export type PointerMovementSample = Pick<PointerEvent, "clientX" | "clientY"> & Partial<Pick<PointerEvent, "timeStamp">>;
 export type TouchPoint = { id: number; x: number; y: number; clientX: number; clientY: number; at: number };
 export const TOUCH_TAP_SLOP = 14;
 export const TOUCH_TAP_MAX_MS = 850;
@@ -10,9 +10,21 @@ const TOUCHPAD_SCROLL_INTERVAL_MS = 1000 / 90;
 const TOUCHPAD_ACCELERATION_START_PX_PER_MS = 0.6;
 const TOUCHPAD_ACCELERATION_FULL_PX_PER_MS = 2;
 const TOUCHPAD_MAX_ACCELERATION = 1.75;
+const TOUCHPAD_ACCELERATION_IDLE_GAP_MS = 100;
+const TOUCHPAD_ACCELERATION_SAMPLE_INTERVAL_MS = 1000 / 60;
 export type TouchMode = "direct" | "touchpad";
 export type TouchpadSensitivity = "low" | "standard" | "high";
+export type TouchpadMotionMode = "accelerated" | "linear";
 export const touchpadSensitivityMultiplier: Record<TouchpadSensitivity, number> = { low: 0.75, standard: 1.25, high: 2 };
+export function normalizeTouchpadMotionMode(value: string | null | undefined): TouchpadMotionMode {
+  return value === "linear" ? "linear" : "accelerated";
+}
+function touchpadMotionElapsedMs(at: number, previousAt: number | undefined): number {
+  const elapsedMs = previousAt === undefined ? Number.NaN : at - previousAt;
+  return Number.isFinite(elapsedMs) && elapsedMs > TOUCHPAD_ACCELERATION_IDLE_GAP_MS
+    ? TOUCHPAD_ACCELERATION_SAMPLE_INTERVAL_MS
+    : elapsedMs;
+}
 export function touchpadMotionAcceleration(distancePx: number, elapsedMs: number): number {
   if (!Number.isFinite(distancePx) || distancePx <= 0 || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return 1;
   const speed = distancePx / elapsedMs;
@@ -30,10 +42,14 @@ export type NormalizedPoint = { x: number; y: number };
 export function pointerMovementSamples(event: PointerMovementSample & { getCoalescedEvents?: () => PointerMovementSample[] }): PointerMovementSample[] {
   let coalesced: PointerMovementSample[] = [];
   try { coalesced = event.getCoalescedEvents?.() ?? []; } catch {}
-  const samples = coalesced.filter(sample => Number.isFinite(sample.clientX) && Number.isFinite(sample.clientY));
+  const samples = coalesced.filter(sample => Number.isFinite(sample.clientX) && Number.isFinite(sample.clientY)).map(sample => ({
+    clientX: sample.clientX,
+    clientY: sample.clientY,
+    ...(Number.isFinite(sample.timeStamp) ? { timeStamp: sample.timeStamp } : {}),
+  }));
   const latest = samples.at(-1);
   const current = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
-    ? { clientX: event.clientX, clientY: event.clientY }
+    ? { clientX: event.clientX, clientY: event.clientY, ...(Number.isFinite(event.timeStamp) ? { timeStamp: event.timeStamp } : {}) }
     : undefined;
   if (current && (!latest || latest.clientX !== current.clientX || latest.clientY !== current.clientY)) samples.push(current);
   return samples.length ? samples : current ? [current] : [];
@@ -96,8 +112,10 @@ export class TouchpadController {
   private lastScrollAt?: number;
   private lastPointerMotionAt?: number;
   private sensitivity:number;
-  constructor(sensitivity = 1.25) {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;}
+  private accelerationEnabled:boolean;
+  constructor(sensitivity = 1.25, accelerationEnabled = true) {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;this.accelerationEnabled=accelerationEnabled;}
   setSensitivity(sensitivity:number):void {this.sensitivity=Number.isFinite(sensitivity)&&sensitivity>0?sensitivity:1.25;}
+  setAccelerationEnabled(enabled:boolean):void {this.accelerationEnabled=enabled;}
   setPointer(point: NormalizedPoint): void {
     if(Number.isFinite(point.x)&&Number.isFinite(point.y))this.pointer={x:Math.max(0,Math.min(1,point.x)),y:Math.max(0,Math.min(1,point.y))};
   }
@@ -116,7 +134,6 @@ export class TouchpadController {
   }
   moveMany(points:readonly TouchPoint[],bounds:{width:number;height:number}):MobileAction[] {
     let pointerChanged=false;
-    let pointerDeltaX=0,pointerDeltaY=0;
     for(const point of points){
       const previous=this.points.get(point.id);if(!previous)continue;
       this.points.set(point.id,point);
@@ -129,20 +146,19 @@ export class TouchpadController {
       }
       if(!this.pointer||![bounds.width,bounds.height].every(value=>Number.isFinite(value)&&value>0))continue;
       if(this.start&&Math.hypot(point.clientX-this.start.clientX,point.clientY-this.start.clientY)>TOUCH_TAP_SLOP)this.moved=true;
-      pointerDeltaX+=point.clientX-previous.clientX;
-      pointerDeltaY+=point.clientY-previous.clientY;
+      const deltaX=point.clientX-previous.clientX;
+      const deltaY=point.clientY-previous.clientY;
+      if(deltaX===0&&deltaY===0)continue;
+      const elapsedMs=touchpadMotionElapsedMs(point.at,this.lastPointerMotionAt);
+      const acceleration=this.accelerationEnabled?touchpadMotionAcceleration(Math.hypot(deltaX,deltaY),elapsedMs):1;
+      this.pointer={
+        x:Math.max(0,Math.min(1,this.pointer.x+deltaX/bounds.width*this.sensitivity*acceleration)),
+        y:Math.max(0,Math.min(1,this.pointer.y+deltaY/bounds.height*this.sensitivity*acceleration)),
+      };
       pointerChanged=true;
+      if(Number.isFinite(point.at)&&(this.lastPointerMotionAt===undefined||point.at>this.lastPointerMotionAt))this.lastPointerMotionAt=point.at;
     }
     const observedAt=points.at(-1)?.at;
-    if(pointerChanged&&this.pointer){
-      const elapsedMs=observedAt!==undefined&&this.lastPointerMotionAt!==undefined?observedAt-this.lastPointerMotionAt:undefined;
-      const acceleration=touchpadMotionAcceleration(Math.hypot(pointerDeltaX,pointerDeltaY),elapsedMs??Number.NaN);
-      this.pointer={
-        x:Math.max(0,Math.min(1,this.pointer.x+pointerDeltaX/bounds.width*this.sensitivity*acceleration)),
-        y:Math.max(0,Math.min(1,this.pointer.y+pointerDeltaY/bounds.height*this.sensitivity*acceleration)),
-      };
-      if(observedAt!==undefined&&Number.isFinite(observedAt)&&(this.lastPointerMotionAt===undefined||observedAt>this.lastPointerMotionAt))this.lastPointerMotionAt=observedAt;
-    }
     const scrollPacingReady=this.lastScrollAt===undefined||
       (Number.isFinite(observedAt)&&observedAt!-this.lastScrollAt>=TOUCHPAD_SCROLL_INTERVAL_MS);
     if(this.multiple&&(Math.abs(this.scrollPendingX)>=1||Math.abs(this.scrollPendingY)>=1)&&scrollPacingReady){
@@ -163,8 +179,8 @@ export class TouchpadController {
       const deltaX=(point.clientX-previous.clientX)/bounds.width*this.sensitivity;
       const deltaY=(point.clientY-previous.clientY)/bounds.height*this.sensitivity;
       if(Number.isFinite(deltaX)&&Number.isFinite(deltaY)&&(deltaX!==0||deltaY!==0)){
-        const elapsedMs=Number.isFinite(point.at)&&this.lastPointerMotionAt!==undefined?point.at-this.lastPointerMotionAt:point.at-previous.at;
-        const acceleration=touchpadMotionAcceleration(Math.hypot(point.clientX-previous.clientX,point.clientY-previous.clientY),elapsedMs);
+        const elapsedMs=touchpadMotionElapsedMs(point.at,this.lastPointerMotionAt??previous.at);
+        const acceleration=this.accelerationEnabled?touchpadMotionAcceleration(Math.hypot(point.clientX-previous.clientX,point.clientY-previous.clientY),elapsedMs):1;
         this.pointer={x:Math.max(0,Math.min(1,this.pointer.x+deltaX*acceleration)),y:Math.max(0,Math.min(1,this.pointer.y+deltaY*acceleration))};
         finalMove.push({type:"mouse_move",payload:{...this.pointer,button:0}});
       }

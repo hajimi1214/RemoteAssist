@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
-import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadMotionAcceleration, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
+import { TouchController, TouchpadController, dispatchKeyChord, dispatchMouseClick, filledVideoLayout, isSameServerAddress, normalizeServerAddress, normalizeTouchpadMotionMode, normalizeTouchpadSensitivity, pointerMovementSamples, touchpadMotionAcceleration, touchpadSensitivityMultiplier, validRemoteText } from "./mobileInput.ts";
 import type { MobileAction } from "./mobileInput.ts";
 const p=(id=1,x=20,y=20,at=0)=>({id,x:x/100,y:y/100,clientX:x,clientY:y,at});
 test("touchpad pointer coalescing keeps the final position and falls back safely",()=>{
   const event={clientX:30,clientY:40,getCoalescedEvents:()=>[{clientX:24,clientY:30},{clientX:28,clientY:36}]};
   assert.deepEqual(pointerMovementSamples(event).map(({clientX,clientY})=>({clientX,clientY})),[{clientX:24,clientY:30},{clientX:28,clientY:36},{clientX:30,clientY:40}]);
+  assert.deepEqual(pointerMovementSamples({clientX:30,clientY:40,timeStamp:18,getCoalescedEvents:()=>[{clientX:24,clientY:30,timeStamp:12},{clientX:28,clientY:36,timeStamp:15}]}).map(sample=>sample.timeStamp),[12,15,18]);
   assert.deepEqual(pointerMovementSamples({clientX:5,clientY:7,getCoalescedEvents:()=>[]}),[{clientX:5,clientY:7}]);
   assert.deepEqual(pointerMovementSamples({clientX:8,clientY:9,getCoalescedEvents:()=>{throw new Error("unsupported");}}),[{clientX:8,clientY:9}]);
   assert.deepEqual(pointerMovementSamples({clientX:Number.NaN,clientY:9,getCoalescedEvents:()=>[]}),[]);
@@ -20,6 +21,24 @@ test("touchpad integrates coalesced finger samples into one final remote positio
   assert.equal(finalMove?.type,"mouse_move");
   assert.ok(Math.abs(Number(finalMove?.payload?.x)-.625)<1e-12);
   assert.ok(Math.abs(Number(finalMove?.payload?.y)-.75)<1e-12);
+});
+test("touchpad clamps each coalesced sample before integrating a reversal at the edge",()=>{
+  const touchpad=new TouchpadController(1,false);touchpad.setPointer({x:.9,y:.5});touchpad.down(p(1,20,20,0),false);
+  const [move]=touchpad.moveMany([p(1,50,20,100),p(1,0,20,200)],{width:100,height:100});
+  assert.equal(move?.type,"mouse_move");
+  assert.equal(move?.payload?.x,.5,"the first sample reaches the edge before the reverse sample is applied");
+});
+test("touchpad fast coalesced motion after an idle gap uses sample timing and bounded acceleration",()=>{
+  const touchpad=new TouchpadController(1);touchpad.setPointer({x:.1,y:.5});touchpad.down(p(1,0,20,0),false);
+  const samples=pointerMovementSamples({clientX:23,clientY:20,timeStamp:1005,getCoalescedEvents:()=>[
+    {clientX:20,clientY:20,timeStamp:1000},
+    {clientX:23,clientY:20,timeStamp:1005},
+  ]}).map(sample=>({...p(1,sample.clientX,sample.clientY,sample.timeStamp??1005),clientX:sample.clientX,clientY:sample.clientY}));
+  const [move]=touchpad.moveMany(samples,{width:100,height:100});
+  const expected=.1+.2*touchpadMotionAcceleration(20,1000/60)+.03*touchpadMotionAcceleration(3,5);
+  assert.equal(move?.type,"mouse_move");
+  assert.ok(Math.abs(Number(move?.payload?.x)-expected)<1e-12,"idle time must not dilute the fast first sample, and each sample keeps its own speed estimate");
+  assert.ok((touchpad.position()?.x??0)<=.1+.23*1.75,"acceleration must remain within the existing upper bound");
 });
 test("touchpad coalesces multi-touch scroll samples into one cumulative wheel event",()=>{
   const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);touchpad.down(p(2,40,20),false);
@@ -206,6 +225,20 @@ test("touchpad sensitivity preferences accept the three levels and default missi
   assert.equal(normalizeTouchpadSensitivity("standard"),"standard");
   assert.equal(normalizeTouchpadSensitivity("high"),"high");
   for(const value of [null,undefined,"","invalid","1.25"])assert.equal(normalizeTouchpadSensitivity(value),"standard");
+});
+test("touchpad motion preference defaults to accelerated and accepts explicit linear mode",()=>{
+  assert.equal(normalizeTouchpadMotionMode("accelerated"),"accelerated");
+  assert.equal(normalizeTouchpadMotionMode("linear"),"linear");
+  for(const value of [null,undefined,"","invalid"])assert.equal(normalizeTouchpadMotionMode(value),"accelerated");
+});
+test("linear touchpad motion keeps sensitivity and releases a held drag",()=>{
+  const touchpad=new TouchpadController(touchpadSensitivityMultiplier.high);touchpad.setPointer({x:.5,y:.5});
+  touchpad.down(p(1,10,10,0),true);touchpad.setAccelerationEnabled(false);
+  assert.deepEqual(touchpad.up(p(1,30,20,5),{width:100,height:100}),[
+    {type:"mouse_move",payload:{x:.9,y:.7,button:0}},
+    {type:"mouse_up",payload:{x:.9,y:.7,button:0}},
+  ]);
+  assert.equal(touchpad.hasPointer(1),false);
 });
 test("touchpad sensitivity levels scale the same relative finger movement",()=>{
   for(const [level,multiplier] of Object.entries(touchpadSensitivityMultiplier)){
