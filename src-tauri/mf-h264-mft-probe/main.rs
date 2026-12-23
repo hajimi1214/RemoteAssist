@@ -152,7 +152,8 @@ fn contains_annex_b_h264_nal(bytes: &[u8]) -> bool {
         }
         let header = bytes[header_offset];
         let nal_unit_type = header & 0x1f;
-        if header & 0x80 == 0 && (1..=5).contains(&nal_unit_type) {
+        if header & 0x80 == 0 && (1..=5).contains(&nal_unit_type) && header_offset + 1 < bytes.len()
+        {
             return true;
         }
         offset = header_offset + 1;
@@ -205,6 +206,18 @@ mod annex_b_tests {
             scanner.observe(&[0, 0, 1, header]);
             assert!(scanner.found, "valid VCL NAL header {header:#04x}");
         }
+    }
+
+    #[test]
+    fn scanner_requires_vcl_payload_after_the_nal_header() {
+        let mut header_only = AnnexBStartCodeScanner::default();
+        header_only.observe(&[0, 0, 1, 0x65]);
+        assert!(!header_only.found);
+
+        let mut split_payload = AnnexBStartCodeScanner::default();
+        split_payload.observe(&[0, 0, 1, 0x65]);
+        split_payload.observe(&[0x88]);
+        assert!(split_payload.found);
     }
 
     #[test]
