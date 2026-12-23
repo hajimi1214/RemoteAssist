@@ -90,6 +90,17 @@ jobs:
         run: cargo +stable check --locked --manifest-path src-tauri/mf-h264-mft-probe/Cargo.toml --target x86_64-pc-windows-msvc
       - run: cargo +stable test --locked
         working-directory: src-tauri
+      - name: Build isolated Media Foundation H.264 probe release
+        run: cargo +stable build --locked --release --manifest-path src-tauri/mf-h264-mft-probe/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Upload isolated Media Foundation H.264 probe
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-mf-h264-mft-probe-${{ github.sha }}
+          path: |
+            src-tauri/mf-h264-mft-probe/target/x86_64-pc-windows-msvc/release/mf-h264-mft-probe.exe
+            src-tauri/mf-h264-mft-probe/README.md
+          if-no-files-found: error
+          retention-days: 7
 
   windows-installer:
     runs-on: windows-latest

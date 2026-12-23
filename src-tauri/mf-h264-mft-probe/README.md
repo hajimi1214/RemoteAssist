@@ -12,6 +12,19 @@ cargo +stable run --locked --manifest-path src-tauri/mf-h264-mft-probe/Cargo.tom
 cargo +stable run --locked --manifest-path src-tauri/mf-h264-mft-probe/Cargo.toml --target x86_64-pc-windows-msvc -- --encode-synthetic
 ```
 
+## Run the GitHub Actions artifact on Windows
+
+From the `desktop-windows` job for the desired commit, download the `RemoteAssist-mf-h264-mft-probe-<commit SHA>` artifact and extract it on a Windows host with an NVIDIA GPU. The artifact is retained for 7 days. From the extracted artifact root, run the included executable in Windows PowerShell:
+
+```powershell
+$probe = '.\target\x86_64-pc-windows-msvc\release\mf-h264-mft-probe.exe'
+& $probe
+& $probe --surface-preflight
+& $probe --encode-synthetic
+```
+
+The first two commands enumerate candidates and run the optional surface preflight; only the last command explicitly opts in to submitting one synthetic sample. The Actions runner compiles the executable but does not run it against a GPU, so a successful artifact build does not establish that a real GPU MFT or encoding succeeds. This isolated probe is not connected to the production capture or WebRTC send path.
+
 The opt-in encode-synthetic mode creates the synthetic cross-device NV12 sample described below, submits exactly one sample to the NVIDIA H.264 MFT, consumes its asynchronous events, drains output, and requires a non-zero encoded byte count. It never acquires desktop frames or sends network traffic and is not connected to production capture, WebRTC, Tauri IPC or WebView. Even if output bytes are produced, physical GPU Video Encode engine execution, end-to-end zero-copy, WebRTC integration and latency/throughput improvement remain NOT VERIFIED. The default and surface-preflight modes submit no sample to the encoder.
 
 `MFT_ENUM_FLAG_HARDWARE` candidates, activation, D3D manager binding and accepted media types identify a possible native path only. They do not prove that the GPU executed an encoded frame, that the candidate avoids CPU copies, or that it connects to WebRTC. Do not report this probe as hardware-encoding or performance evidence. A later frame-output experiment must separately verify the selected GPU engine and compare against the browser/WebRTC path.
