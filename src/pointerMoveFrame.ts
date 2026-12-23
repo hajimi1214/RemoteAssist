@@ -1,5 +1,16 @@
 type FrameScheduler = (callback: () => void) => number;
 
+function schedulePointerFrame(callback: () => void): number {
+  if (typeof globalThis.requestAnimationFrame === "function") return globalThis.requestAnimationFrame(callback);
+  queueMicrotask(callback);
+  return Number.NaN;
+}
+
+function cancelPointerFrame(frameId: number): void {
+  if (Number.isSafeInteger(frameId) && typeof globalThis.cancelAnimationFrame === "function")
+    globalThis.cancelAnimationFrame(frameId);
+}
+
 export class LatestFrame<T> {
   private pending: { value: T } | undefined;
   private frameId: number | undefined;
@@ -8,8 +19,8 @@ export class LatestFrame<T> {
 
   constructor(
     private readonly send: (value: T) => void,
-    private readonly schedule: FrameScheduler = callback => { queueMicrotask(callback); return 0; },
-    private readonly cancel: (frameId: number) => void = () => {}
+    private readonly schedule: FrameScheduler = schedulePointerFrame,
+    private readonly cancel: (frameId: number) => void = cancelPointerFrame
   ) {}
 
   push(value: T): void {

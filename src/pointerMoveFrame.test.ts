@@ -48,6 +48,40 @@ test("the default pointer coalescer flushes in a microtask before the next timer
   assert.deepEqual(sent, [2]);
 });
 
+test("the browser default coalesces pointer bursts to one animation frame", () => {
+  const originalRequest = globalThis.requestAnimationFrame;
+  const originalCancel = globalThis.cancelAnimationFrame;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const cancelled: number[] = [];
+  let nextId = 0;
+  globalThis.requestAnimationFrame = callback => {
+    const id = ++nextId;
+    callbacks.set(id, callback);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = id => { cancelled.push(id); callbacks.delete(id); };
+  try {
+    const sent: number[] = [];
+    const queue = new LatestFrame(value => sent.push(value));
+    queue.push(1); queue.push(2); queue.push(3);
+    assert.equal(callbacks.size, 1);
+    const [frameId, callback] = [...callbacks.entries()][0]!;
+    callbacks.delete(frameId);
+    callback(0);
+    assert.deepEqual(sent, [3]);
+
+    queue.push(4);
+    const staleFrameId = [...callbacks.keys()][0]!;
+    queue.discard();
+    assert.deepEqual(cancelled, [staleFrameId]);
+    assert.equal(callbacks.has(staleFrameId), false);
+    queue.close();
+  } finally {
+    globalThis.requestAnimationFrame = originalRequest;
+    globalThis.cancelAnimationFrame = originalCancel;
+  }
+});
+
 test("flush preserves edge ordering and invalidates the scheduled callback", () => {
   const scheduler = createScheduler();
   const sent: string[] = [];
