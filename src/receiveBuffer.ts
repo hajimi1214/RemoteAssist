@@ -20,6 +20,10 @@ const SEVERE_RECEIVE_DECODE_MS = 120;
 const SEVERE_RECEIVE_DROPPED_FRAME_PERCENT = 60;
 const SEVERE_RECEIVE_JITTER_BUFFER_MS = 300;
 const SEVERE_RECEIVE_PRESENTATION_STALL_MS = 1_000;
+const MAX_RECEIVE_FREEZE_DELTA = 1_000;
+const MAX_RECEIVE_DECODE_MS = 10_000;
+const MAX_RECEIVE_JITTER_BUFFER_MS = 60_000;
+const MAX_PRESENTATION_INTERVAL_MS = 60_000;
 const INTERACTIVE_JITTER_BUFFER_MS = 5;
 
 type PolicySignal = "pressure" | "severe-pressure" | "healthy" | "neutral";
@@ -181,16 +185,16 @@ export class ReceiveQualityPolicy {
     const presentationIntervalP99Ms = sample?.presentationIntervalP99Ms;
     const presentationIntervalMaxMs = sample?.presentationIntervalMaxMs;
     const decoderInefficient = sample?.decoderPowerEfficient === false;
-    const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0;
+    const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0 && freezeDelta <= MAX_RECEIVE_FREEZE_DELTA;
     const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
-    const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0;
+    const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0 && decodeMs <= MAX_RECEIVE_DECODE_MS;
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
-    const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0;
+    const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0 && jitterBufferMs <= MAX_RECEIVE_JITTER_BUFFER_MS;
     const validPresentationFps = typeof presentationFps === "number" && Number.isFinite(presentationFps) && presentationFps >= 0;
     const validPresentationTargetFps = typeof presentationTargetFps === "number" && Number.isFinite(presentationTargetFps) && presentationTargetFps >= 5 && presentationTargetFps <= 120;
-    const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0;
-    const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) && presentationIntervalP99Ms >= 0;
-    const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) && presentationIntervalMaxMs >= 0;
+    const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0 && presentationIntervalP95Ms <= MAX_PRESENTATION_INTERVAL_MS;
+    const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) && presentationIntervalP99Ms >= 0 && presentationIntervalP99Ms <= MAX_PRESENTATION_INTERVAL_MS;
+    const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) && presentationIntervalMaxMs >= 0 && presentationIntervalMaxMs <= MAX_PRESENTATION_INTERVAL_MS;
     const validDecoderEfficiency = sample?.decoderPowerEfficient === true || sample?.decoderPowerEfficient === false;
     const targetFrameIntervalMs = validPresentationTargetFps ? 1000 / presentationTargetFps : 0;
     const presentationFpsPressureThreshold = validPresentationTargetFps

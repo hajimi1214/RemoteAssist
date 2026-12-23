@@ -171,6 +171,19 @@ test("severe receive freezes, decode stalls and packet loss lower quality immedi
   }
 });
 
+test("extreme finite receive statistics cannot fabricate severe quality pressure",()=>{
+  for(const sample of [
+    {freezeDelta:Number.MAX_SAFE_INTEGER},
+    {decodeMs:Number.MAX_VALUE},
+    {jitterBufferMs:Number.MAX_VALUE},
+    {presentationIntervalP99Ms:Number.MAX_VALUE},
+    {presentationIntervalMaxMs:Number.MAX_VALUE},
+  ]){
+    const policy=new ReceiveQualityPolicy();
+    assert.equal(policy.observe(sample,0),undefined,JSON.stringify(sample));
+  }
+});
+
 test("automatic receiver quality can recover at the authenticated economy frame target",()=>{
   for(const targetFps of [5,15,30,60,90]){
     const policy=new ReceiveQualityPolicy();
