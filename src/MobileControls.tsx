@@ -18,31 +18,24 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   const [drag,setDrag]=useState(false),[keyboard,setKeyboard]=useState(false),[text,setText]=useState(""),[message,setMessage]=useState("");
   const [modifiers,setModifiers]=useState<RemoteModifier[]>([]),[hasPoint,setHasPoint]=useState(false);
   const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController());
-  const previousEnabled=useRef(enabled);
-  const previousOpen=useRef(open);
+  const previousActive=useRef(enabled&&open);
+  const previousResetKey=useRef<string|undefined>(undefined);
   const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity]));
   const lastPoint=useRef<NormalizedPoint|undefined>(undefined);
   const live=useRef({enabled,drag,touchMode,onAction,onRelease});live.current={enabled,drag,touchMode,onAction,onRelease};
   const id=useId();
   useEffect(()=>{writePreference("remoteassist.touchMode",touchMode);onModeChange?.(touchMode);},[touchMode,onModeChange]);
   useEffect(()=>{
-    const wasEnabled=previousEnabled.current;
-    previousEnabled.current=enabled;
-    if(!enabled){
-      gesture.current.cancel();touchpad.cancel();setDrag(false);setKeyboard(false);setText("");setModifiers([]);
-      if(wasEnabled)live.current.onRelease();
-    }
-  },[enabled,touchpad]);
-  useEffect(()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();setModifiers([]);},[resetKey,touchpad]);
-  useEffect(()=>{
-    const wasOpen=previousOpen.current;
-    previousOpen.current=open;
-    if(!open){
-      gesture.current.cancel();touchpad.cancel();
-      if(wasOpen)live.current.onRelease();
-      setKeyboard(false);setText("");setMessage("");setModifiers([]);
-    }
-  },[open,touchpad]);
+    const wasActive=previousActive.current;
+    const active=enabled&&open;
+    const resetChanged=previousResetKey.current!==resetKey;
+    previousActive.current=active;
+    previousResetKey.current=resetKey;
+    if(!enabled||!open){gesture.current.cancel();touchpad.cancel();}
+    if(!enabled){setDrag(false);setKeyboard(false);setText("");setModifiers([]);}
+    if(!open){setKeyboard(false);setText("");setMessage("");setModifiers([]);}
+    if((wasActive&&!active)||resetChanged)live.current.onRelease();
+  },[enabled,open,resetKey,touchpad]);
   useEffect(()=>{
     const video=videoRef.current;if(!video)return;
     const remember=(actions:MobileAction[])=>{for(const action of actions){const{x,y}=action.payload??{};if(typeof x==="number"&&typeof y==="number"){lastPoint.current={x,y};setHasPoint(true);}}};
