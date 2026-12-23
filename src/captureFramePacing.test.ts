@@ -50,6 +50,18 @@ test("capture pressure never widens its ceiling when the requested frame rate in
   assert.equal(policy.observe(sample(24),30,1_500,4),15);
 });
 
+test("capture ceiling tightens on severe escalation and clears on reset or stale severe evidence",()=>{
+  const policy=new CaptureFramePacingPolicy();
+  assert.equal(policy.observe(sample(24),90,0,1),90);
+  assert.equal(policy.observe(sample(24),90,500,2),22.5);
+  assert.equal(policy.observe(sample(24),120,1_000,3),22.5,"pressure escalation cannot widen the quarter-rate cap");
+  policy.reset();
+  assert.equal(policy.limit(120,1_001),120);
+  assert.equal(policy.observe(sample(24),90,2_000,1),90);
+  assert.equal(policy.observe(sample(24),90,2_500,2),22.5);
+  assert.equal(policy.limit(90,7_501),90,"stale severe evidence clears the absolute cap");
+});
+
 test("sustained native IPC failures reduce capture and must clear before recovery", () => {
   const policy = new CaptureFramePacingPolicy();
   const failed = { ...sample(3), failedRequestPercent: 10 };
