@@ -14,6 +14,7 @@ const HEALTHY_MIN_DURATION_MS = 10_000;
 const MAX_SAMPLE_GAP_MS = 5_000;
 const DEGRADED_JITTER_BUFFER_MS = 150;
 const HEALTHY_JITTER_BUFFER_MS = 80;
+const INTERACTIVE_JITTER_BUFFER_MS = 5;
 
 type PolicySignal = "pressure" | "severe-pressure" | "healthy" | "neutral";
 type Candidate = {state: "degrade" | "severe-degrade" | "escalate" | "recover"; startedAtMs: number; samples: number};
@@ -122,9 +123,10 @@ export class ReceiveBufferPolicy {
     }
   }
 
-  target(gameMode: boolean): number {
+  target(gameMode: boolean, interactive = false): number {
     if (this.level === 2) return gameMode ? 60 : 50;
     if (this.level === 1) return gameMode ? 40 : 30;
+    if (interactive) return INTERACTIVE_JITTER_BUFFER_MS;
     return gameMode ? 10 : 15;
   }
 
@@ -266,7 +268,8 @@ export class ReceiveQualityPolicy {
 }
 
 /** Browser hint only; the implementation may clamp or ignore this target. */
-export function receiveJitterBufferTarget(gameMode: boolean, sample?: ReceiveNetworkSample): number {
+export function receiveJitterBufferTarget(gameMode: boolean, sample?: ReceiveNetworkSample, interactive = false): number {
   if (isPressureSample(sample)) return gameMode ? 40 : 30;
+  if (interactive) return INTERACTIVE_JITTER_BUFFER_MS;
   return gameMode ? 10 : 15;
 }

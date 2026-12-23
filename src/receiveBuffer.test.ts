@@ -13,6 +13,20 @@ test("legacy receiver hint preserves its low-latency and immediate pressure targ
   assert.equal(receiveJitterBufferTarget(false, {packetLossPercent: 101, jitterMs: 20}), 30);
 });
 
+test("interactive input requests a shorter healthy jitter target without bypassing pressure buffering", () => {
+  const policy = new ReceiveBufferPolicy();
+  assert.equal(policy.target(false, true), 5);
+  assert.equal(policy.target(true, true), 5);
+  assert.equal(receiveJitterBufferTarget(false, undefined, true), 5);
+  assert.equal(receiveJitterBufferTarget(true, {packetLossPercent: 3}, true), 40);
+  assert.equal(receiveJitterBufferTarget(false, {freezeDelta: 1}, true), 30);
+
+  policy.observe({packetLossPercent: 3}, 0);
+  policy.observe({packetLossPercent: 3}, 2_000);
+  policy.observe({packetLossPercent: 3}, 4_000);
+  assert.equal(policy.target(false, true), 30, "sustained pressure keeps the safety target during interaction");
+});
+
 test("policy starts low-latency and degrades only after three loss samples over four seconds", () => {
   const policy = new ReceiveBufferPolicy();
   const otherPeer = new ReceiveBufferPolicy();

@@ -972,6 +972,8 @@ export class ControllerPeer extends SessionPeer {
   private pendingPresentationProbe=false;
   private pendingPresentationStallHint=false;
   private pendingQualityModeRequest?:{mode:QualityMode;automatic:boolean};
+  private interactiveInputUntil=0;
+  private interactiveInputTimer?:number;
   private presentationVisible=true;
   private confirmedGameVideo=false;
   private desiredQuality?:QualityMode;
@@ -991,6 +993,7 @@ export class ControllerPeer extends SessionPeer {
     this.latestPresentationFpsAt=0;
     this.lastPresentationFeedbackAt=0;
     this.statsSampler.reset();
+    if(!visible)this.clearInteractiveInputHint();
     this.receiveBufferPolicy.reset();
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.receiveQualityPolicy.reset();
@@ -1137,8 +1140,28 @@ export class ControllerPeer extends SessionPeer {
   private updateReceiveBuffer(game: boolean):number|undefined {
     const receiver=this.videoReceiver;
     if(!receiver || !("jitterBufferTarget" in receiver)) return;
-    const target=this.receiveBufferPolicy.target(game);
+    const target=this.receiveBufferPolicy.target(game, this.presentationVisible && this.interactiveInputUntil > performance.now());
     try { if(receiver.jitterBufferTarget!==target)receiver.jitterBufferTarget=target;return target; } catch {return undefined;}
+  }
+  private noteInteractiveInput():void {
+    if(this.closed||!this.presentationVisible)return;
+    const now=performance.now();
+    this.interactiveInputUntil=Math.max(this.interactiveInputUntil, now+500);
+    this.updateReceiveBuffer(this.confirmedGameVideo);
+    if(this.interactiveInputTimer==null)this.interactiveInputTimer=window.setTimeout(()=>this.refreshInteractiveInputHint(),500);
+  }
+  private refreshInteractiveInputHint():void {
+    this.interactiveInputTimer=undefined;
+    if(this.closed)return;
+    const remaining=this.interactiveInputUntil-performance.now();
+    this.updateReceiveBuffer(this.confirmedGameVideo);
+    if(remaining>0)this.interactiveInputTimer=window.setTimeout(()=>this.refreshInteractiveInputHint(),Math.min(500,remaining));
+    else this.interactiveInputUntil=0;
+  }
+  private clearInteractiveInputHint():void {
+    this.interactiveInputUntil=0;
+    if(this.interactiveInputTimer!=null)window.clearTimeout(this.interactiveInputTimer);
+    this.interactiveInputTimer=undefined;
   }
   private endRemoteVideoTrack(track:MediaStreamTrack){
     if(this.closed||this.remoteVideoTrack!==track)return;
@@ -1417,6 +1440,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(!this.canSendRemoteInput(event))return false;
     if(gameMouse(event) && !this.gameSupported)return false;
+    if(["mouse_move","mouse_relative","mouse_down","mouse_up","mouse_wheel","key_down","key_up","text_input"].includes(event.type))this.noteInteractiveInput();
     if(event.type==="key_down"||event.type==="key_up"||event.type==="text_input"||event.type==="mouse_wheel"||event.type==="mouse_down"||event.type==="mouse_up"){
       this.pointerRateLimitBackoff.noteInteractiveInput(performance.now());
       this.applyPointerPacing();
@@ -1492,6 +1516,7 @@ export class ControllerPeer extends SessionPeer {
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
     this.pendingQualityModeRequest=undefined;
+    this.clearInteractiveInputHint();
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteStreamlessTrack=undefined;
@@ -1506,6 +1531,7 @@ export class ControllerPeer extends SessionPeer {
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
+    this.clearInteractiveInputHint();
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
