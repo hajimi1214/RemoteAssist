@@ -17,7 +17,15 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   const remoteTargetFps=safe(sample.remoteTargetFps);
   if(receive&&presentationTail&&presentationTail.samples>=10&&remoteTargetFps!=null&&remoteTargetFps>=5&&remoteTargetFps<=120&&presentationTail.fps<remoteTargetFps*.6)return{severity:"warning",title:"接收呈现帧率低于发送目标",detail:"WebView 当前呈现帧率明显低于电脑端发送目标；自动画质可能正在降档，也可能存在接收端解码或 GPU 压力。请结合冻结、解码耗时和实际操作感受判断。"};
   if(receive&&presentationTail&&((presentationTail.intervalP99Ms??0)>=200||(presentationTail.intervalMaxMs??0)>=500))return{severity:"warning",title:"画面呈现出现长尾停顿",detail:"WebView 最近的少数呈现间隔明显变长；自动画质可能已暂时降档。可观察画面是否恢复，并检查接收设备的解码与 GPU 负载。"};
-  if((!receive&&(sample.sendQueueMs??0)>50)||(receive&&(sample.jitterBufferMs??0)>120))return{severity:"warning",title:receive?"接收缓冲较高":"发送排队较高",detail:receive?"可能存在网络抖动或接收端处理压力；先观察缓冲与实际画面是否同时改善。":"发送端数据正在排队，可能增加画面延迟；先减少其他下载，再观察排队是否下降。"};
+  if((!receive&&(sample.sendQueueMs??0)>50)||(receive&&(sample.jitterBufferMs??0)>120)){
+    if(receive){
+      const bufferMs=safe(sample.jitterBufferMs)!;
+      const targetMs=safe(sample.jitterBufferTargetMs);
+      const targetText=targetMs===undefined?"":`；浏览器提示目标约 ${Math.round(targetMs)} ms`;
+      return{severity:"warning",title:"接收缓冲较高",detail:`当前接收抖动缓冲约 ${Math.round(bufferMs)} ms${targetText}，可能存在网络抖动或接收端处理压力；先观察缓冲与实际画面是否同时改善。`};
+    }
+    return{severity:"warning",title:"发送排队较高",detail:"发送端数据正在排队，可能增加画面延迟；先减少其他下载，再观察排队是否下降。"};
+  }
   if((!receive&&(sample.qualityLimitation==="cpu"||(sample.encodeMs??0)>50))||(receive&&(sample.decodeMs??0)>50))return{severity:"warning",title:receive?"接收端解码压力较高":"电脑端编码压力较高",detail:receive?"当前接收设备处理视频较慢；可先尝试流畅模式或关闭占用 GPU 的应用。":"电脑端编码处理较慢；可先尝试流畅模式或关闭占用 GPU/CPU 的应用。"};
   if(receive&&sample.decoderPowerEfficient===false)return{severity:"normal",title:"浏览器未报告高能效解码路径",detail:"这是浏览器提供的解码能效提示，不等于硬件解码保证；若画面不流畅，可先尝试流畅模式或关闭占用 GPU 的应用，并结合解码耗时和呈现帧率观察。"};
   if(receive&&sample.decoderPowerEfficient===true)return{severity:"normal",title:"浏览器报告高能效解码路径",detail:"这是浏览器提供的解码能效提示，不等于硬件解码保证；仍需结合解码耗时、冻结次数和呈现帧率判断实际表现。"};
