@@ -2210,6 +2210,42 @@ test("controller raises receive buffer after a fresh WebRTC freeze-counter delta
   });
 });
 
+test("controller escalates the applied receive buffer after sustained severe network jitter",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    setInboundVideoJitter(pc,.03);
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-severe-receive-jitter"));
+      const receiver=fakeVideoReceiver(pc.stats,99);
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(receiver.jitterBufferTarget,15);
+      fireTimeouts(2_000);await settle();
+      for(const time of [2_000,4_000]){
+        nowMs=time;fireTimeouts(2_000);await settle();
+      }
+      assert.equal(receiver.jitterBufferTarget,30,"moderate network jitter selects the medium receive-buffer tier");
+      setInboundVideoJitter(pc,.05);
+      for(const time of [6_000,8_000]){
+        nowMs=time;fireTimeouts(2_000);await settle();
+        assert.equal(receiver.jitterBufferTarget,30,"partial severe-jitter evidence preserves the current buffer tier");
+      }
+      nowMs=10_000;fireTimeouts(2_000);await settle();
+      assert.equal(receiver.jitterBufferTarget,50,"a fresh severe-jitter window applies the high receive-buffer hint");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller requests a keyframe when packets arrive without decode progress and freeze counters are absent",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
