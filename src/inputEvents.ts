@@ -196,6 +196,7 @@ export class InputEventGate {
       throw new Error("invalid_input_timestamp");
     }
     validatePayload(event);
+    if (!this.pointerOrder.canAccept(event.type, event.sequence)) throw new Error("stale_pointer_event");
     if (!["key_up", "mouse_up", "release_all", "ping", "pong"].includes(event.type)) {
       const priority=["key_down","mouse_down","text_input"].includes(event.type);
       this.checkRate(priority);

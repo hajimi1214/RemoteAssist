@@ -8,14 +8,22 @@ export class PointerOrder {
     this.suspended = true;
   }
 
-  accept(type: string, sequence: unknown): boolean {
+  canAccept(type: string, sequence: unknown): boolean {
     const barrier=type==="release_all"||type==="disconnect";
     if (this.suspended && type === "mouse_down") return false;
     if (!barrier&&(!type.startsWith("mouse_") || type === "mouse_wheel")) return true;
     if (barrier && sequence == null) return true;
     if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence <= 0) return false;
     const pointerMotion = type === "mouse_move" || type === "mouse_relative";
-    if (pointerMotion && (this.suspended || sequence <= this.latest)) return false;
+    return !pointerMotion || (!this.suspended && sequence > this.latest);
+  }
+
+  accept(type: string, sequence: unknown): boolean {
+    if (!this.canAccept(type, sequence)) return false;
+    const barrier=type==="release_all"||type==="disconnect";
+    if (!barrier&&(!type.startsWith("mouse_") || type === "mouse_wheel")) return true;
+    if (barrier && sequence == null) return true;
+    if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence <= 0) return false;
     const previous = this.latest;
     this.latest = Math.max(this.latest, sequence);
     if (type === "release_all" && this.suspended && sequence > previous) this.suspended = false;

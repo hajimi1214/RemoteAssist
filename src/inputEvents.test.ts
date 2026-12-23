@@ -281,6 +281,22 @@ test("suspension blocks in-flight pointer motion until a sequenced resume releas
   assert.equal((commands[3].args?.event as {sequence:number}).sequence,4);
 });
 
+test("stale pointer replays are rejected before consuming the motion rate budget", async () => {
+  const gate = new InputEventGate("session-secret", () => true, 17, async () => {});
+  const move = (sequence: number) => ({
+    type: "mouse_move" as const,
+    sessionToken: "session-secret",
+    ts: Date.now(),
+    sequence,
+    payload: { x: sequence, y: 20 },
+  });
+
+  await gate.accept(move(1));
+  await assert.rejects(gate.accept(move(1)), /stale_pointer_event/);
+  await gate.accept(move(2));
+  await assert.rejects(gate.accept(move(3)), /input_rate_limited/);
+});
+
 test("suspension blocks queued keyboard and wheel input until release-all resumes the gate",async()=>{
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
   await gate.suspend();
