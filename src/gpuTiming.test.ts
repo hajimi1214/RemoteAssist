@@ -5,7 +5,7 @@ import type { DisjointTimerQueryExtension } from "./gpuTiming.ts";
 
 type TestQuery = { available: boolean; nanoseconds: number };
 
-function timerHarness() {
+function timerHarness(numericBooleans = false) {
   const queries: TestQuery[] = [];
   const deleted: TestQuery[] = [];
   const state = { disjoint: false, checks: 0, availabilityChecks: 0 };
@@ -24,13 +24,13 @@ function timerHarness() {
     getQueryObjectEXT: (query, parameter) => {
       if (parameter === extension.QUERY_RESULT_AVAILABLE_EXT) {
         state.availabilityChecks++;
-        return (query as TestQuery).available;
+        return numericBooleans ? ((query as TestQuery).available ? 1 : 0) : (query as TestQuery).available;
       }
       return (query as TestQuery).nanoseconds;
     },
     deleteQueryEXT: query => { deleted.push(query as TestQuery); },
   };
-  const gl = { getParameter: () => { state.checks++; return state.disjoint; } } as unknown as WebGLRenderingContext;
+  const gl = { getParameter: () => { state.checks++; return numericBooleans ? (state.disjoint ? 1 : 0) : state.disjoint; } } as unknown as WebGLRenderingContext;
   return { timer: (interval = 1, limit = 8) => new AsyncGpuTimer(gl, extension, interval, limit), queries, deleted, state };
 }
 
@@ -62,6 +62,21 @@ test("GPU timer polls each pending query availability once per collection", () =
   first.nanoseconds = 500_000;
   assert.deepEqual(timer.collect(), [0.5]);
   assert.equal(harness.state.availabilityChecks, 2);
+});
+
+test("GPU timer accepts numeric WebGL boolean query results", () => {
+  const harness = timerHarness(true);
+  const timer = harness.timer(1);
+  const query = timer.begin() as TestQuery;
+  timer.end(query);
+  query.available = true;
+  query.nanoseconds = 750_000;
+  assert.deepEqual(timer.collect(), [0.75]);
+  const disjointQuery = timer.begin() as TestQuery;
+  timer.end(disjointQuery);
+  disjointQuery.available = true;
+  harness.state.disjoint = true;
+  assert.equal(timer.collect(), null);
 });
 
 test("GPU timer bounds pending work and drops disjoint measurements", () => {

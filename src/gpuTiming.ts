@@ -77,10 +77,10 @@ export class AsyncGpuTimer {
     if (this.pendingQueries.length === 0) return [];
     try {
       const availability = this.pendingQueries.map(query =>
-        this.extension.getQueryObjectEXT(query, this.extension.QUERY_RESULT_AVAILABLE_EXT) === true);
+        glBoolean(this.extension.getQueryObjectEXT(query, this.extension.QUERY_RESULT_AVAILABLE_EXT)));
       const hasAvailableQuery = availability.some(Boolean);
       if (!hasAvailableQuery) return [];
-      if (this.gl.getParameter(this.extension.GPU_DISJOINT_EXT) === true) {
+      if (glBoolean(this.gl.getParameter(this.extension.GPU_DISJOINT_EXT))) {
         this.clearPending();
         return null;
       }
@@ -134,6 +134,10 @@ export class AsyncGpuTimer {
   private deleteQuery(query: GpuQuery): void {
     try { this.extension.deleteQueryEXT(query); } catch { /* Ignore cleanup errors during context loss. */ }
   }
+}
+
+function glBoolean(value: unknown): boolean {
+  return value === true || value === 1;
 }
 
 export function createAsyncGpuTimer(gl: WebGLRenderingContext): AsyncGpuTimer | undefined {
