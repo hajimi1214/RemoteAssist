@@ -56,6 +56,13 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
+  class WheelDeltaAccumulator { reset() {} sample() { return undefined; } }
+  const watchVideoPlaybackProgress = (_video, _onProgress) => () => {};
+  const watchVideoFrameCallbackSilence = () => ({ stop() {}, noteCallback() {} });
+  const requestVideoPresentationCallback = () => undefined;
+  const cancelVideoPresentationCallback = () => {};
+  const isCurrentVideoPresentation = () => true;
+  class VideoPresentationWindow { add() { return undefined; } reset() {} }
   const window = { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout: () => 1 };
   const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 `;

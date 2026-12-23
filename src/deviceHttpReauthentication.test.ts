@@ -41,6 +41,13 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
+  class WheelDeltaAccumulator { reset() {} sample() { return undefined; } }
+  const watchVideoPlaybackProgress = (_video, _onProgress) => () => {};
+  const watchVideoFrameCallbackSilence = () => ({ stop() {}, noteCallback() {} });
+  const requestVideoPresentationCallback = () => undefined;
+  const cancelVideoPresentationCallback = () => {};
+  const isCurrentVideoPresentation = () => true;
+  class VideoPresentationWindow { add() { return undefined; } reset() {} }
   const window = {
     clearTimeout() {},
     setTimeout(callback, delay) { if (delay === 0) queueMicrotask(callback); return 1; },

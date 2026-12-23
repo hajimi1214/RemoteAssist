@@ -8,7 +8,7 @@ import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ComponentType } from "react";
-import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents";
+import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents.ts";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, SignalMessage } from "./webrtc";

@@ -611,7 +611,7 @@ test("host lowers sender bitrate immediately but requires three good BWE samples
   });
 });
 
-test("host applies a zero outgoing-bandwidth estimate instead of retaining a stale high ceiling", async () => {
+test("host applies a zero outgoing-bandwidth estimate without disabling recovery traffic", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
     Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
@@ -628,14 +628,14 @@ test("host applies a zero outgoing-bandwidth estimate instead of retaining a sta
       pair.availableOutgoingBitrate = 0;
       fireTimeouts(1_500);
       await settle();
-      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "a valid zero estimate immediately removes the old positive ceiling");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "a valid zero estimate applies the recovery floor instead of disabling video");
     } finally {
       host?.close();
     }
   });
 });
 
-test("host ramps sender bitrate gradually after a zero-bandwidth outage", async () => {
+test("host keeps the sender recovery floor after a zero-bandwidth outage", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     Object.defineProperty(window, "setTimeout", { configurable: true, value: globalThis.setTimeout });
     Object.defineProperty(window, "clearTimeout", { configurable: true, value: globalThis.clearTimeout });
@@ -657,12 +657,12 @@ test("host ramps sender bitrate gradually after a zero-bandwidth outage", async 
       host = (await startedHost(pc, new FakeSocket())).host;
       await settle();
       await sample(0);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 0);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000);
       await sample(8_000_000);
       await sample(8_000_000);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 0, "two healthy estimates retain the zero ceiling during recovery hysteresis");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "two healthy estimates retain the recovery floor during recovery hysteresis");
       await sample(8_000_000);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "the confirmed recovery starts with the bitrate increase allowed by elapsed time");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "the first confirmed recovery window retains the safe bitrate floor");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
