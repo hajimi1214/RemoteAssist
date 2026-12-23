@@ -195,6 +195,7 @@ test("disconnect drops a pending mouse move before clearing input authorization"
   await Promise.all([first,pendingMove,disconnect]);
 
   assert.deepEqual(calls.map(call=>call.args?.event ? (call.args.event as {type:string}).type : call.command),["mouse_move","clear_input_authorization"]);
+  await assert.rejects(gate.accept(move(4,12)),/input_not_authorized/);
 });
 
 test("native IPC backlog fails closed and releases all held inputs instead of dropping an up edge",async()=>{
