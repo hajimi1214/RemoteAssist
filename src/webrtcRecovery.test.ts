@@ -2061,6 +2061,32 @@ test("controller queues a keyframe request above 64 KiB and sends one authentica
   });
 });
 
+test("controller queues a frozen-presentation hint above 64 KiB and sends it after input drains",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-stall-hint-backpressure"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.bufferedAmount=64*1024+1;
+
+      assert.equal((controller as unknown as {sendPresentationStallHint:()=>boolean}).sendPresentationStallHint(),true);
+      assert.equal(input.sent.length,0,"a saturated control channel queues the frozen-presentation hint");
+      assert.equal(input.bufferedAmountLowThreshold,64*1024);
+
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+      const hints=input.sent.filter(message=>message.type==="ping"&&message.presentationStall===true);
+      assert.equal(hints.length,1,"the low-water callback sends one frozen-presentation hint");
+      assert.equal(hints[0]?.presentationFps,1);
+      assert.equal(hints[0]?.sessionToken,"controller-token");
+      assert.equal(input.bufferedAmountLowThreshold,1_024);
+    }finally{controller.close();}
+  });
+});
+
 test("control backpressure queues one fresh heartbeat probe and flushes it after input drains",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

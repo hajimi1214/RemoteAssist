@@ -970,6 +970,7 @@ export class ControllerPeer extends SessionPeer {
   private lastKeyFrameRequestAt?:number;
   private pendingKeyFrameRequest?:{expiresAt:number;timer?:number};
   private pendingPresentationProbe=false;
+  private pendingPresentationStallHint=false;
   private pendingQualityModeRequest?:{mode:QualityMode;automatic:boolean};
   private presentationVisible=true;
   private confirmedGameVideo=false;
@@ -994,6 +995,7 @@ export class ControllerPeer extends SessionPeer {
     this.updateReceiveBuffer(this.confirmedGameVideo);
     this.receiveQualityPolicy.reset();
     if(!visible){
+      this.pendingPresentationStallHint=false;
       this.clearPendingKeyFrameRequest();
       this.telemetryGeneration++;
       if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
@@ -1212,9 +1214,33 @@ export class ControllerPeer extends SessionPeer {
   }
   private sendPresentationStallHint():boolean {
     const now=performance.now();
-    if(!this.presentationVisible||!this.transportReady||!this.heartbeat||this.inputChannel?.readyState!=="open")return false;
+    const channel=this.inputChannel;
+    if(!this.presentationVisible||!this.transportReady||!this.heartbeat||channel?.readyState!=="open")return false;
+    if(channel.bufferedAmount>MAX_INPUT_BUFFER){
+      this.pendingPresentationStallHint=true;
+      this.pendingPresentationProbe=false;
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      return true;
+    }
     const targetFps=this.latestRemoteSenderEncoding?.targetFps;
-    return this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationVisible:true,presentationFps:1,presentationStall:true,...(targetFps!=null?{presentationTargetFps:targetFps}:{})});
+    const probeId=this.heartbeat.probe(now);
+    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:true,presentationFps:1,presentationStall:true,...(targetFps!=null?{presentationTargetFps:targetFps}:{})});
+    if(sent){
+      this.pendingPresentationStallHint=false;
+      channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
+      return true;
+    }
+    if(!this.closed&&channel.readyState==="open"&&channel.bufferedAmount>MAX_INPUT_BUFFER){
+      this.pendingPresentationStallHint=true;
+      this.pendingPresentationProbe=false;
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      return true;
+    }
+    return false;
+  }
+  private flushPendingPresentationStallHint():void {
+    if(!this.pendingPresentationStallHint)return;
+    this.sendPresentationStallHint();
   }
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
@@ -1420,6 +1446,8 @@ export class ControllerPeer extends SessionPeer {
     const source=channel.label==="pointer"?"pointer":"input";
     channel.onbufferedamountlow=()=>{if(!this.closed){
       if(source==="input"){
+        this.flushPendingPresentationStallHint();
+        if(this.pendingPresentationStallHint)return;
         this.flushPendingPresentationProbe();
         this.flushPendingKeyFrameRequest();
         this.flushPendingQualityModeRequest();
@@ -1462,6 +1490,7 @@ export class ControllerPeer extends SessionPeer {
   override close(){
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
+    this.pendingPresentationStallHint=false;
     this.pendingQualityModeRequest=undefined;
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
@@ -1476,6 +1505,7 @@ export class ControllerPeer extends SessionPeer {
   protected override onTransportSuspended(){
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
+    this.pendingPresentationStallHint=false;
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
