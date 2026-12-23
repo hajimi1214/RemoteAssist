@@ -100,7 +100,7 @@ impl Drop for LockedMediaBuffer<'_> {
 
 #[derive(Default)]
 struct AnnexBStartCodeScanner {
-    tail: [u8; 2],
+    tail: [u8; 3],
     tail_length: usize,
     found: bool,
 }
@@ -112,31 +112,52 @@ impl AnnexBStartCodeScanner {
         }
         let previous_tail = self.tail;
         let previous_tail_length = self.tail_length;
-        let mut boundary = [0u8; 5];
-        let prefix_length = bytes.len().min(3);
+        let mut boundary = [0u8; 7];
+        let prefix_length = bytes.len().min(4);
         boundary[..previous_tail_length].copy_from_slice(&previous_tail[..previous_tail_length]);
         boundary[previous_tail_length..previous_tail_length + prefix_length]
             .copy_from_slice(&bytes[..prefix_length]);
-        self.found = contains_annex_b_start_code(&boundary[..previous_tail_length + prefix_length])
-            || contains_annex_b_start_code(bytes);
-        if bytes.len() >= self.tail.len() {
-            self.tail_length = self.tail.len();
-            self.tail[..self.tail_length].copy_from_slice(&bytes[bytes.len() - self.tail_length..]);
-        } else if let Some(&last_byte) = bytes.last() {
-            if previous_tail_length > 0 {
-                self.tail[0] = previous_tail[previous_tail_length - 1];
-                self.tail[1] = last_byte;
-                self.tail_length = self.tail.len();
-            } else {
-                self.tail[0] = last_byte;
-                self.tail_length = 1;
-            }
+        self.found = contains_annex_b_h264_nal(&boundary[..previous_tail_length + prefix_length])
+            || contains_annex_b_h264_nal(bytes);
+        let copied_from_bytes = bytes.len().min(self.tail.len());
+        let copied_from_tail = (self.tail.len() - copied_from_bytes).min(previous_tail_length);
+        if copied_from_tail > 0 {
+            self.tail[..copied_from_tail].copy_from_slice(
+                &previous_tail[previous_tail_length - copied_from_tail..previous_tail_length],
+            );
         }
+        if copied_from_bytes > 0 {
+            self.tail[copied_from_tail..copied_from_tail + copied_from_bytes]
+                .copy_from_slice(&bytes[bytes.len() - copied_from_bytes..]);
+        }
+        self.tail_length = copied_from_tail + copied_from_bytes;
     }
 }
 
-fn contains_annex_b_start_code(bytes: &[u8]) -> bool {
-    bytes.windows(3).any(|window| window == [0, 0, 1])
+fn contains_annex_b_h264_nal(bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while offset + 3 <= bytes.len() {
+        let start_code_length =
+            if offset + 4 <= bytes.len() && bytes[offset..offset + 4] == [0, 0, 0, 1] {
+                4
+            } else if bytes[offset..offset + 3] == [0, 0, 1] {
+                3
+            } else {
+                offset += 1;
+                continue;
+            };
+        let header_offset = offset + start_code_length;
+        if header_offset >= bytes.len() {
+            return false;
+        }
+        let header = bytes[header_offset];
+        let nal_unit_type = header & 0x1f;
+        if header & 0x80 == 0 && (1..=23).contains(&nal_unit_type) {
+            return true;
+        }
+        offset = header_offset + 1;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -159,8 +180,22 @@ mod annex_b_tests {
         let mut scanner = AnnexBStartCodeScanner::default();
         scanner.observe(&[0]);
         scanner.observe(&[0]);
-        scanner.observe(&[1, 0x65]);
+        scanner.observe(&[1]);
+        scanner.observe(&[0x65]);
         assert!(scanner.found);
+    }
+
+    #[test]
+    fn scanner_rejects_start_codes_without_a_valid_nal_header() {
+        for output in [
+            &[0, 0, 1, 0x80][..],
+            &[0, 0, 1, 0][..],
+            &[0, 0, 1, 0x78][..],
+        ] {
+            let mut scanner = AnnexBStartCodeScanner::default();
+            scanner.observe(output);
+            assert!(!scanner.found, "invalid H.264 NAL header {output:?}");
+        }
     }
 }
 
