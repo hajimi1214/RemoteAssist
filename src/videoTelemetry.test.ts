@@ -83,6 +83,13 @@ test("fractional media counters do not manufacture FPS or drop-rate evidence",()
   assert.equal(sample.droppedFramePercent,undefined);
 });
 
+test("fractional byte counters do not manufacture bitrate evidence",()=>{
+  const make=(timestamp:number,bytes:number)=>new Map([["video",{id:"video",type:"inbound-rtp",kind:"video",timestamp,bytesReceived:bytes,framesDecoded:30}]]) as unknown as RTCStatsReport;
+  const sampler=new VideoStatsSampler();
+  sampler.sample(make(1000,100),"receive");
+  assert.equal(sampler.sample(make(2000,200.5),"receive").bitrateKbps,undefined);
+});
+
 test("derives sender-side remote packet loss from matching RTCP counter deltas",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([

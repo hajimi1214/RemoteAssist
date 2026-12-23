@@ -173,7 +173,7 @@ export class VideoStatsSampler {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") || (report.kind ?? report.mediaType) !== "video") return;
       videoReportCount++;
       if(direction==="receive")receiveVideoReportCount++;
-      const bytes = numeric(direction === "send" ? report.bytesSent : report.bytesReceived);
+      const bytes = counter(direction === "send" ? report.bytesSent : report.bytesReceived);
       const timestamp = numeric(report.timestamp);
       if (bytes == null || timestamp == null) { if(direction==="send")invalidDropRate=true; return; }
       const current: Counters = {
