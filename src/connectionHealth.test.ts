@@ -34,6 +34,12 @@ test("receive health surfaces long-tail presentation stalls",()=>{
   assert.equal(advice.title,"画面呈现出现长尾停顿");
   assert.match(advice.detail,/自动画质/);
 });
+test("receive health surfaces sustained presentation below the authenticated sender target",()=>{
+  const advice=connectionHealth({direction:"receive",route:"P2P",remoteTargetFps:60,presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:35}});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"接收呈现帧率低于发送目标");
+  assert.match(advice.detail,/解码或 GPU 压力/);
+});
 test("sender health explains remote RTCP packet loss separately from local queue pressure",()=>{
   assert.equal(connectionHealth({direction:"send",route:"P2P",remotePacketLossPercent:8}).title,"远端反馈存在丢包");
   assert.equal(connectionHealth({direction:"receive",route:"P2P",remotePacketLossPercent:8}).severity,"pending");
