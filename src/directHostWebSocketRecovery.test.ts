@@ -129,3 +129,10 @@ test("resume deadline prevents another attempt after a transient attempt overrun
 
   assert.equal(attempts, 1);
 });
+
+test("a resume result that arrives after the deadline is rejected", async () => {
+  await assert.rejects(retrySignalingResume(Date.now() + 10, async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return "late-resume";
+  }), { message: "direct_host_resume_timeout" });
+});

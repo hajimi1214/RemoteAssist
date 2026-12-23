@@ -19,7 +19,9 @@ export async function retrySignalingResume<T>(
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error("direct_host_resume_timeout");
     try {
-      return await attempt(Math.min(remaining, maxAttemptMs));
+      const result = await attempt(Math.min(remaining, maxAttemptMs));
+      if (deadlineAt - Date.now() <= 0) throw new Error("direct_host_resume_timeout");
+      return result;
     } catch (error) {
       if (!(error instanceof RetryableSignalingResumeError)) throw error;
       const nextRemaining = deadlineAt - Date.now();
