@@ -1,4 +1,5 @@
 import type { VideoTelemetry } from "./videoTelemetry.ts";
+import { connectionHealth } from "./connectionHealth.ts";
 import { isIceCandidateType } from "./connectionQuality.ts";
 import { serviceProfileLabel } from "./serviceProfile.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
@@ -62,6 +63,7 @@ export function createDiagnosticReport(
     `间隔丢弃帧：${number(sample.framesDropped, "帧", 0)}`,
     `累计冻结次数：${number(sample.freezes, "次", 0)}`,
     `编码目标上限：${number(sample.targetFps, "fps", 0)} / ${number(sample.targetBitrateKbps, "kbps", 0)}`,
+    ...(sample.direction === "receive" ? [`连接健康提示：${connectionHealth(sample).title} · ${connectionHealth(sample).detail}`] : []),
   ];
   if (sample.captureTiming) {
     report.push(`采集窗口样本：${sample.captureTiming.samples}`);
