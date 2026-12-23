@@ -269,8 +269,10 @@ export class WheelDeltaAccumulator {
     if(!Number.isFinite(delta)){if(axis==="x")this.remainderX=0;else this.remainderY=0;return 0;}
     const total=delta+remainder;
     if(Math.abs(total)>=maxWheelDelta){
-      if(axis==="x")this.remainderX=0;else this.remainderY=0;
-      return Math.sign(total)*maxWheelDelta;
+      const emitted=Math.sign(total)*maxWheelDelta;
+      const remaining=total-emitted;
+      if(axis==="x")this.remainderX=remaining;else this.remainderY=remaining;
+      return emitted;
     }
     const whole=Math.trunc(total+Math.sign(total)*1e-10);
     if(axis==="x")this.remainderX=total-whole;else this.remainderY=total-whole;

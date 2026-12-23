@@ -74,6 +74,13 @@ test("fractional wheel deltas accumulate per axis and reset across release or to
   assert.equal(reverse.sample("session-r",{deltaX:0,deltaY:-.6})?.payload?.deltaY,-1);
 });
 
+test("wheel accumulator preserves fractional remainder when emitting a bounded notch",()=>{
+  const accumulator=new WheelDeltaAccumulator();
+  assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:119.5})?.payload?.deltaY,119);
+  assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:120})?.payload?.deltaY,120);
+  assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:.5})?.payload?.deltaY,1);
+});
+
 test("presentation visibility, stall and keyframe recovery are restricted to authorized keepalives",async()=>{
   const commands:string[]=[];
   const gate=new InputEventGate("session-secret",()=>true,120,async command=>{commands.push(command);});
