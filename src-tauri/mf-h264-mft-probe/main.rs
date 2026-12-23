@@ -110,16 +110,27 @@ impl AnnexBStartCodeScanner {
         if self.found {
             return;
         }
+        let previous_tail = self.tail;
+        let previous_tail_length = self.tail_length;
         let mut boundary = [0u8; 5];
         let prefix_length = bytes.len().min(3);
-        boundary[..self.tail_length].copy_from_slice(&self.tail[..self.tail_length]);
-        boundary[self.tail_length..self.tail_length + prefix_length]
+        boundary[..previous_tail_length].copy_from_slice(&previous_tail[..previous_tail_length]);
+        boundary[previous_tail_length..previous_tail_length + prefix_length]
             .copy_from_slice(&bytes[..prefix_length]);
-        self.found = contains_annex_b_start_code(&boundary[..self.tail_length + prefix_length])
+        self.found = contains_annex_b_start_code(&boundary[..previous_tail_length + prefix_length])
             || contains_annex_b_start_code(bytes);
-        self.tail_length = bytes.len().min(self.tail.len());
-        if self.tail_length > 0 {
+        if bytes.len() >= self.tail.len() {
+            self.tail_length = self.tail.len();
             self.tail[..self.tail_length].copy_from_slice(&bytes[bytes.len() - self.tail_length..]);
+        } else if let Some(&last_byte) = bytes.last() {
+            if previous_tail_length > 0 {
+                self.tail[0] = previous_tail[previous_tail_length - 1];
+                self.tail[1] = last_byte;
+                self.tail_length = self.tail.len();
+            } else {
+                self.tail[0] = last_byte;
+                self.tail_length = 1;
+            }
         }
     }
 }
