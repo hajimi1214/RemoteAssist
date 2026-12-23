@@ -43,6 +43,12 @@ test("rejects fractional presented-frame counters", () => {
   assert.equal(result.elapsedMs, undefined);
 });
 
+test("rejects fractional presented-frame dimensions", () => {
+  const timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
+  const result = markFirstFramePresented(timing, { sessionId: "session-a", now: 150, presentedFrames: 1, width: 1280.5, height: 720 });
+  assert.equal(result.elapsedMs, undefined);
+});
+
 test("latches the first presented time through repeated callbacks and same-session recovery", () => {
   let timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
   timing = markFirstFramePresented(timing, { sessionId: "session-a", now: 420, presentedFrames: 1, width: 1280, height: 720 });
