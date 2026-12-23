@@ -207,12 +207,19 @@ export function watchPostFirstFrameVideoStall(
     if (stopped || !useFrameCallbacks || !video.requestVideoFrameCallback) return;
     const generation = ++frameCallbackGeneration;
     try {
-      frameCallbackHandle = video.requestVideoFrameCallback(() => {
+      const handle = video.requestVideoFrameCallback(() => {
         if (stopped || generation !== frameCallbackGeneration) return;
         frameCallbackHandle = undefined;
         clearStall();
         requestNextFrame();
       });
+      if (!Number.isSafeInteger(handle) || handle < 0) {
+        useFrameCallbacks = false;
+        frameCallbackHandle = undefined;
+        lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
+        return;
+      }
+      frameCallbackHandle = handle;
     } catch {
       useFrameCallbacks = false;
       frameCallbackHandle = undefined;

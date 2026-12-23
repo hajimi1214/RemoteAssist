@@ -413,6 +413,23 @@ test("frame callback registration failure falls back to timeupdate stall recover
   watcher.stop();
 });
 
+test("an invalid frame callback handle falls back to timeupdate stall recovery", () => {
+  const video = createVideo({ withFrameCallback: false, currentTime: 1 });
+  video.video.requestVideoFrameCallback = () => Number.NaN;
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  video.emit("stalled");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+  video.setCurrentTime(1.1);
+  video.emit("timeupdate");
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
 test("a callback that later fails to re-register switches to timeupdate recovery", () => {
   const video = createVideo();
   const register = video.video.requestVideoFrameCallback!;
