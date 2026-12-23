@@ -19,6 +19,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   const [modifiers,setModifiers]=useState<RemoteModifier[]>([]),[hasPoint,setHasPoint]=useState(false);
   const textRef=useRef<HTMLTextAreaElement>(null),gesture=useRef(new TouchController());
   const previousEnabled=useRef(enabled);
+  const previousOpen=useRef(open);
   const [touchpad]=useState(()=>new TouchpadController(touchpadSensitivityMultiplier[touchpadSensitivity]));
   const lastPoint=useRef<NormalizedPoint|undefined>(undefined);
   const live=useRef({enabled,drag,touchMode,onAction,onRelease});live.current={enabled,drag,touchMode,onAction,onRelease};
@@ -33,7 +34,15 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
     }
   },[enabled,touchpad]);
   useEffect(()=>{gesture.current.cancel();touchpad.cancel();live.current.onRelease();setModifiers([]);},[resetKey,touchpad]);
-  useEffect(()=>{if(!open){setKeyboard(false);setText("");setMessage("");setModifiers([]);}},[open]);
+  useEffect(()=>{
+    const wasOpen=previousOpen.current;
+    previousOpen.current=open;
+    if(!open){
+      gesture.current.cancel();touchpad.cancel();
+      if(wasOpen)live.current.onRelease();
+      setKeyboard(false);setText("");setMessage("");setModifiers([]);
+    }
+  },[open,touchpad]);
   useEffect(()=>{
     const video=videoRef.current;if(!video)return;
     const remember=(actions:MobileAction[])=>{for(const action of actions){const{x,y}=action.payload??{};if(typeof x==="number"&&typeof y==="number"){lastPoint.current={x,y};setHasPoint(true);}}};
