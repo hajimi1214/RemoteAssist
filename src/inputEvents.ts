@@ -78,6 +78,7 @@ export class InputEventGate {
   private pendingNativeEvents = 0;
   private overflowRevocationStarted = false;
   private disconnected = false;
+  private suspended = false;
   private pendingPointerEvent?: RemoteInputEvent;
   private pointerDrain?: Promise<void>;
 
@@ -90,6 +91,7 @@ export class InputEventGate {
   ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver;this.monotonicNow=monotonicNow; }
 
   async suspend(): Promise<void> {
+    this.suspended = true;
     this.pendingPointerEvent = undefined;
     this.pointerOrder.suspend();
     await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
@@ -98,6 +100,9 @@ export class InputEventGate {
   async accept(raw: unknown): Promise<void> {
     if (this.disconnected) throw new Error("input_not_authorized");
     const event = this.parse(raw);
+    if (this.suspended && !["release_all", "ping", "pong", "quality_mode", "disconnect"].includes(event.type)) {
+      throw new Error("input_suspended");
+    }
     if (event.type === "quality_mode") return;
     if (event.type === "ping") {
       await this.deliverInOrder("renew_input_lease", { sessionToken: event.sessionToken });
@@ -116,6 +121,7 @@ export class InputEventGate {
     if (event.type === "release_all") {
       this.pendingPointerEvent = undefined;
       await this.deliverInOrder("release_remote_inputs", { sessionToken: event.sessionToken }, true, true);
+      this.suspended = false;
       return;
     }
     if (event.type === "mouse_move") {

@@ -280,3 +280,14 @@ test("suspension blocks in-flight pointer motion until a sequenced resume releas
   assert.equal((commands[0].args?.event as {sequence:number}).sequence,1);
   assert.equal((commands[3].args?.event as {sequence:number}).sequence,4);
 });
+
+test("suspension blocks queued keyboard and wheel input until release-all resumes the gate",async()=>{
+  const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
+  await gate.suspend();
+  const base={sessionToken:"session-secret",ts:Date.now()};
+  await assert.rejects(gate.accept({...base,type:"key_down",payload:{key:"a",code:"KeyA"}}),/input_suspended/);
+  await assert.rejects(gate.accept({...base,type:"mouse_wheel",payload:{deltaX:0,deltaY:120}}),/input_suspended/);
+  await gate.accept({...base,type:"ping"});
+  await gate.accept({...base,type:"release_all",sequence:1});
+  await gate.accept({...base,type:"key_down",payload:{key:"a",code:"KeyA"}});
+});
