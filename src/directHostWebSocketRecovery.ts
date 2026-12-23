@@ -90,9 +90,16 @@ export function waitForDirectHostResume(
       if (message.sessionId !== sessionId) return;
       if (message.type === "ready" && message.resumed === true) {
         const peerConnected = message.peerConnected === true;
-        if (onResumed && !onResumed(peerConnected)) {
-          finish(new Error("direct_host_resume_stale"));
-          return;
+        if (onResumed) {
+          try {
+            if (!onResumed(peerConnected)) {
+              finish(new Error("direct_host_resume_stale"));
+              return;
+            }
+          } catch {
+            finish(new Error("direct_host_resume_stale"));
+            return;
+          }
         }
         finish();
         return;

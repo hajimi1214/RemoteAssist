@@ -82,6 +82,17 @@ test("resume authorization rejection is terminal and does not dial again", async
   assert.equal(attempts, 1);
 });
 
+test("a resumed callback exception fails closed instead of waiting for the attempt timeout", async () => {
+  const socket = new FakeSocket();
+  const waiting = waitForDirectHostResume(socket as unknown as WebSocket, "session", "host-token", 10_000, () => {
+    throw new Error("stale resume callback");
+  });
+  socket.open();
+  socket.message({ type: "ready", sessionId: "session", resumed: true, peerConnected: true });
+  await assert.rejects(waiting, { message: "direct_host_resume_stale" });
+  assert.equal(socket.onmessage, null);
+});
+
 test("resume authentication close is terminal while an HTTP upgrade failure remains retryable", async () => {
   const rejected = new FakeSocket();
   const waitingRejected = waitForDirectHostResume(rejected as unknown as WebSocket, "session", "host-token", 1000);
