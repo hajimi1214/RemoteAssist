@@ -21,6 +21,13 @@ test("texture layouts preserve odd BGRA dimensions and reset unused planes on fo
   assert.deepEqual(captureTextureLayout("nv12", 1280, 720), yuv);
 });
 
+test("NV12 layout rejects odd or non-positive dimensions before GPU allocation", () => {
+  assert.throws(() => captureTextureLayout("nv12", 1279, 720), /invalid_nv12_dimensions/);
+  assert.throws(() => captureTextureLayout("nv12", 1280, 719), /invalid_nv12_dimensions/);
+  assert.throws(() => captureTextureLayout("bgra8", 0, 720), /invalid_capture_dimensions/);
+  assert.throws(() => captureTextureLayout("bgra8", 1280.5, 720), /invalid_capture_dimensions/);
+});
+
 test("uses the BGRA texture format without shader swizzling when the extension is valid", () => {
   assert.deepEqual(captureUploadPlan(0x1908, { BGRA_EXT: 0x80e1 }), {
     format: 0x80e1,

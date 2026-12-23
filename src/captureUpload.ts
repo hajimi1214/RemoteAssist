@@ -12,6 +12,8 @@ export interface CaptureUploadPlan {
 }
 
 export function captureTextureLayout(format: CapturePixelFormat, width: number, height: number) {
+  if (![width, height].every(value => Number.isSafeInteger(value) && value > 0)) throw new Error("invalid_capture_dimensions");
+  if (format === "nv12" && (width % 2 !== 0 || height % 2 !== 0)) throw new Error("invalid_nv12_dimensions");
   return format === "nv12"
     ? { bgra: { width: 1, height: 1 }, luma: { width, height }, chroma: { width: width / 2, height: height / 2 } }
     : { bgra: { width, height }, luma: { width: 1, height: 1 }, chroma: { width: 1, height: 1 } };
