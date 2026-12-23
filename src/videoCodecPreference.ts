@@ -20,7 +20,15 @@ function normalizedMimeType(codec: VideoCodecCapability): string {
 function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {
   const fmtp = codec.sdpFmtpLine?.toLowerCase() ?? "";
   return (hasFmtpParameter(fmtp, "packetization-mode", "1") ? 0 : 2) +
-    (hasFmtpParameter(fmtp, "profile-level-id", "42e01f") ? 0 : 1);
+    (hasConstrainedBaselineProfile(fmtp) ? 0 : 1);
+}
+
+function hasConstrainedBaselineProfile(fmtp: string): boolean {
+  const value = fmtp.split(";").map(parameter => parameter.trim()).find(parameter => {
+    const separator = parameter.indexOf("=");
+    return separator >= 0 && parameter.slice(0, separator).trim() === "profile-level-id";
+  })?.split("=").slice(1).join("=").trim();
+  return typeof value === "string" && /^[0-9a-f]{6}$/.test(value) && value.startsWith("42e0");
 }
 
 function hasFmtpParameter(fmtp: string, name: string, expected: string): boolean {

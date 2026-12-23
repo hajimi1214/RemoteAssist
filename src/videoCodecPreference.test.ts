@@ -32,6 +32,11 @@ test("H.264 preference favors common hardware-friendly packetization and baselin
     "profile-level-id=42e01f",
   ]);
 });
+test("H.264 preference keeps constrained-baseline levels in the hardware-friendly tier",()=>{
+  const sender=[codec("video/H264")];
+  const receiver=[codec("video/H264","profile-level-id=4d0032;packetization-mode=1"),codec("video/H264","profile-level-id=42e00d;packetization-mode=1")];
+  assert.equal(h264PreferredVideoCodecs(sender,receiver)![0]?.sdpFmtpLine,receiver[1]?.sdpFmtpLine);
+});
 test("H.264 preference parses padded and mixed-case fmtp parameters",()=>{
   const sender=[codec("video/H264")];
   const receiver=[codec("video/H264"," PROFILE-LEVEL-ID = 42E01F ; PACKETIZATION-MODE = 1 "),codec("video/H264","profile-level-id=4d0032;packetization-mode=1")];
