@@ -54,6 +54,7 @@ export interface VideoTelemetry {
   remoteTargetFps?: number;
   remoteEncoderTargetKbps?: number;
   remoteEncoderTargetRatioPercent?: number;
+  remoteSendQueueMs?: number;
   qualityMode?: "auto" | "sharp" | "smooth" | "economy" | "game";
 }
 

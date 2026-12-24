@@ -716,7 +716,7 @@ test("host telemetry reports browser encoder target relative to the active bandw
     const pc = new FakePeerConnection({ iceServers: [] });
     pc.stats.set("transport", { id: "transport", type: "transport", selectedCandidatePairId: "pair" });
     pc.stats.set("pair", { id: "pair", type: "candidate-pair", availableOutgoingBitrate: 400_000 });
-    pc.stats.set("outbound", { id: "outbound", type: "outbound-rtp", kind: "video", timestamp: 1_000, bytesSent: 10_000, targetBitrate: 200_000 });
+    pc.stats.set("outbound", { id: "outbound", type: "outbound-rtp", kind: "video", timestamp: 1_000, bytesSent: 10_000, targetBitrate: 200_000, totalPacketSendDelay: 0, packetsSent: 10 });
     const telemetry: VideoTelemetry[] = [];
     let host: HostPeer | undefined;
     try {
@@ -724,14 +724,18 @@ test("host telemetry reports browser encoder target relative to the active bandw
       host = started.host;
       fireTimeouts(1_500);
       await settle();
+      pc.stats.set("outbound", { id: "outbound", type: "outbound-rtp", kind: "video", timestamp: 2_500, bytesSent: 20_000, targetBitrate: 200_000, totalPacketSendDelay: 0.01, packetsSent: 20 });
+      fireTimeouts(1_500);
+      await settle();
       assert.equal(telemetry.at(-1)?.targetBitrateKbps, 320);
-      assert.equal(telemetry.at(-1)?.targetFps, 60);
+      assert.equal(telemetry.at(-1)?.targetFps, 60,"host telemetry retains the requested frame-rate ceiling separately from the applied capture rate in the pong summary");
       assert.equal(telemetry.at(-1)?.encoderTargetKbps, 200);
       assert.equal(telemetry.at(-1)?.encoderTargetRatioPercent, 62.5);
+      assert.equal(telemetry.at(-1)?.sendQueueMs, 1);
       started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1})} as MessageEvent);
       await settle();
       const pong=started.input.sent.find(message=>message.type==="pong");
-      assert.deepEqual(pong?.senderEncoding,{targetFps:60,targetBitrateKbps:320,appliedBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5});
+      assert.deepEqual(pong?.senderEncoding,{targetFps:30,targetBitrateKbps:320,appliedBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5,sendQueueMs:1});
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
@@ -754,12 +758,12 @@ test("controller surfaces fresh host encoder targets from authenticated heartbea
       await controller.handleSignal(offer("session","host-encoding-summary"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
-      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:9_000,encoderTargetKbps:9_000,encoderTargetRatioPercent:100}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:9_000,encoderTargetKbps:9_000,encoderTargetRatioPercent:100,sendQueueMs:500}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"uncorrelated pong cannot update remote encoding telemetry");
-      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:320,appliedBitrateKbps:240,encoderTargetKbps:200,encoderTargetRatioPercent:83.3}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:320,appliedBitrateKbps:240,encoderTargetKbps:200,encoderTargetRatioPercent:83.3,sendQueueMs:60_000}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
       await settle();
@@ -768,13 +772,36 @@ test("controller surfaces fresh host encoder targets from authenticated heartbea
       assert.equal(telemetry.at(-1)?.remoteTargetFps,90);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,200);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,83.3);
+      assert.equal(telemetry.at(-1)?.remoteSendQueueMs,60_000,"the maximum accepted remote queue delay is inclusive");
       now=7_000;
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"stale host target telemetry expires locally");
       assert.equal(telemetry.at(-1)?.remoteAppliedBitrateKbps,undefined,"applied host cap expires with the authenticated sender summary");
       assert.equal(telemetry.at(-1)?.remoteTargetFps,undefined,"the remote frame-rate target expires with the same authenticated freshness window");
+      assert.equal(telemetry.at(-1)?.remoteSendQueueMs,undefined,"remote queue telemetry expires with the same authenticated freshness window");
     }finally{controller.close();if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");}
+  });
+});
+
+test("controller accepts legacy host encoder heartbeat without sender queue telemetry",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const telemetry:VideoTelemetry[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>{if(sample)telemetry.push(sample);}},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-encoding-summary-legacy"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60,targetBitrateKbps:320}})} as MessageEvent);
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,320,"legacy sender summaries remain usable");
+      assert.equal(telemetry.at(-1)?.remoteSendQueueMs,undefined,"older peers may omit queue telemetry");
+    }finally{controller.close();}
   });
 });
 
@@ -789,15 +816,16 @@ test("controller rejects out-of-range host encoder telemetry",async()=>{
       await controller.handleSignal(offer("session","host-encoding-summary-invalid"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
-      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:120,targetBitrateKbps:1_000_000,appliedBitrateKbps:1_000_000,encoderTargetKbps:-2,encoderTargetRatioPercent:10_000}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60,targetBitrateKbps:320,sendQueueMs:60_001,appliedBitrateKbps:1_000_000,encoderTargetKbps:-2,encoderTargetRatioPercent:10_000}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
       await settle();
-      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined);
+      assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,320,"valid summary fields survive independently invalid queue telemetry");
       assert.equal(telemetry.at(-1)?.remoteAppliedBitrateKbps,undefined,"out-of-range applied sender caps are ignored");
-      assert.equal(telemetry.at(-1)?.remoteTargetFps,undefined,"out-of-range sender frame-rate targets are ignored");
+      assert.equal(telemetry.at(-1)?.remoteTargetFps,60);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,undefined);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,undefined);
+      assert.equal(telemetry.at(-1)?.remoteSendQueueMs,undefined,"out-of-range remote queue values are ignored");
     }finally{controller.close();}
   });
 });

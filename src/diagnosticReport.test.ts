@@ -10,7 +10,7 @@ test("diagnostic export includes measured media, capture and presentation fields
     direction: "receive", route: "TURN Relay", relayProtocol: "udp", localProtocol: "udp", remoteProtocol: "udp",
     localCandidateType: "relay", remoteCandidateType: "srflx",
     codec: "H264", decoderImplementation: "D3D11VideoDecoder", decoderPowerEfficient: true, width: 1920, height: 1080, fps: 59.8,
-    bitrateKbps: 8000, appliedBitrateKbps: 7_500, encoderTargetKbps: 6500, encoderTargetRatioPercent: 86.7, remoteTargetFps: 90, remoteTargetBitrateKbps: 320, remoteAppliedBitrateKbps: 240, remoteEncoderTargetKbps: 200, remoteEncoderTargetRatioPercent: 83.3, remoteJitterMs: 37, rttMs: 24, connectToFirstPresentedFrameMs: 742, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
+    bitrateKbps: 8000, appliedBitrateKbps: 7_500, encoderTargetKbps: 6500, encoderTargetRatioPercent: 86.7, remoteTargetFps: 90, remoteTargetBitrateKbps: 320, remoteAppliedBitrateKbps: 240, remoteEncoderTargetKbps: 200, remoteEncoderTargetRatioPercent: 83.3, remoteJitterMs: 37, remoteSendQueueMs: 21, rttMs: 24, connectToFirstPresentedFrameMs: 742, packetLossPercent: 0.2, jitterMs: 4, decodeMs: 2.5,
     jitterBufferMs: 10, framesDropped: 1, freezes: 0, qualityMode: "sharp",
     captureTiming: { samples: 100, replyP50Ms: 4, replyP95Ms: 8, replyP99Ms: 9, replyMaxMs: 10,
       renderSubmitP50Ms: 1, renderSubmitP95Ms: 3, renderSubmitP99Ms: 4, renderSubmitMaxMs: 5,
@@ -32,6 +32,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.match(report, /ICE 候选类型（本机 \/ 远端）：relay \/ srflx/);
   assert.match(report, /RTT：24 ms/);
   assert.match(report, /对端报告视频抖动：37 ms/);
+  assert.match(report, /对端视频 RTP 平均发送排队：21 ms/);
   assert.match(report, /浏览器编码器目标估计：6500 kbps/);
   assert.ok(report.includes("浏览器编码器目标 / 活动上限：86.7 %"));
   assert.ok(report.includes("对端电脑发送目标上限：320 kbps"));
