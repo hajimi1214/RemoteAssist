@@ -1189,10 +1189,14 @@ test("signaling recovery is limited to an established peer and its original dead
     pc.emitState("connected");
     const input = pc.channels.find(channel => channel.label === "input")!;
     const before = input.sent.length;
+    const failureCount = failures.length;
+    input.bufferedAmount = 64 * 1024 + 1;
 
     assert.equal(controller.suspendSignaling(), true);
     assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 1,
-      "held remote input is released as soon as signaling recovery starts");
+      "held remote input is released even if the channel is above its ordinary input limit");
+    assert.equal(failures.length, failureCount, "the release reserve does not tear down the recovering session");
+    assert.equal(pc.closed, false);
     assert.equal(controller.sendInput({ type: "key_down", sessionToken: "controller-token", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), false);
     fireTimeouts(PEER_RECOVERY_WINDOW_MS);
     await settle();
@@ -1974,6 +1978,37 @@ test("controller releases and gates input after a presentation stall until the c
       assert.equal(keyDown(),false);
       assert.equal(controller.observePresentedVideoFrame(11,1),true,"fresh current-stream presentation confirms recovery");
       assert.equal(keyDown(),true,"input resumes only after the new frame is presented");
+    }finally{controller.close();}
+  });
+});
+
+test("a congested control channel preserves one bounded release_all barrier during a video stall",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-stall-release-backpressure"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.bufferedAmount=64*1024+1;
+      const before=input.sent.filter(message=>message.type==="release_all").length;
+
+      controller.reportVideoPresentationStall();
+      assert.equal(input.sent.filter(message=>message.type==="release_all").length,before+1,"the stall queues one ordered release beyond the ordinary congestion threshold");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"video stall still blocks ordinary input");
+      assert.equal(controller.sendInput({type:"release_all",sessionToken:"controller-token",ts:Date.now()}),true);
+      assert.equal(input.sent.filter(message=>message.type==="release_all").length,before+1,"repeated releases do not grow an already congested channel");
+      assert.equal(pc.closed,false,"release safety does not tear down the authorized session");
+      assert.deepEqual(failures,[]);
+
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+      assert.equal(controller.sendInput({type:"release_all",sessionToken:"controller-token",ts:Date.now()}),true);
+      assert.equal(input.sent.filter(message=>message.type==="release_all").length,before+2,"draining below the reserve threshold permits a later release");
     }finally{controller.close();}
   });
 });

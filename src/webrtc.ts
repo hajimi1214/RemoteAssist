@@ -967,6 +967,7 @@ export class ControllerPeer extends SessionPeer {
   private latestPresentationFps?:number;
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
+  private releaseReserveSentDuringBackpressure=false;
   private lastKeyFrameRequestAt?:number;
   private lastManualKeyFrameRequestAt?:number;
   private pendingKeyFrameRequest?:{expiresAt:number;timer?:number};
@@ -1476,6 +1477,7 @@ export class ControllerPeer extends SessionPeer {
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     const source=channel.label==="pointer"?"pointer":"input";
     channel.onbufferedamountlow=()=>{if(!this.closed){
+      if(source==="input"&&channel.bufferedAmount<=MAX_INPUT_BUFFER)this.releaseReserveSentDuringBackpressure=false;
       if(source==="input"){
         this.flushPendingPresentationStallHint();
         if(this.pendingPresentationStallHint)return;
@@ -1515,8 +1517,21 @@ export class ControllerPeer extends SessionPeer {
         this.applyPointerPacing();
         return false;
       }
+      if(event.type==="release_all")return this.sendReleaseAll(event);
       return this.sendReliable({...event,sequence:++this.inputSequence});
     }
+  }
+  private sendReleaseAll(event:RemoteInputEvent,allowSuspended=false):boolean{
+    const channel=this.inputChannel;
+    if(this.closed||(!allowSuspended&&!this.transportReady)||channel?.readyState!=="open")return false;
+    const congested=channel.bufferedAmount>MAX_INPUT_BUFFER;
+    if(congested&&this.releaseReserveSentDuringBackpressure)return true;
+    try{
+      channel.send(JSON.stringify({...event,sequence:++this.inputSequence}));
+      this.releaseReserveSentDuringBackpressure=congested;
+      if(congested)channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      return true;
+    }catch{this.fail("input_channel_failed");return false;}
   }
   override close(){
     this.clearPendingKeyFrameRequest();
@@ -1572,9 +1587,7 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onLatency?.(null);
     this.callbacks.onTelemetry?.(null);
     if(this.inputChannel?.readyState==="open"){
-      const release:RemoteInputEvent={type:"release_all",sessionToken:this.sessionToken,ts:Date.now(),sequence:++this.inputSequence};
-      if(this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER)throw new Error("input_congested");
-      this.inputChannel.send(JSON.stringify(release));
+      this.sendReleaseAll({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()},true);
     }
   }
   protected override onTransportConnected(){
