@@ -2007,8 +2007,9 @@ test("a congested control channel preserves one bounded release_all barrier duri
 
       input.bufferedAmount=0;
       input.onbufferedamountlow?.();
-      assert.equal(controller.sendInput({type:"release_all",sessionToken:"controller-token",ts:Date.now()}),true);
+      assert.equal(controller.sendInput({type:"release_all",sessionToken:"controller-token",ts:Date.now(),payload:{ignored:"x".repeat(100_000)}}),true);
       assert.equal(input.sent.filter(message=>message.type==="release_all").length,before+2,"draining below the reserve threshold permits a later release");
+      assert.equal(input.sent.at(-1)?.payload,undefined,"the release reserve strips irrelevant caller payloads to stay small");
     }finally{controller.close();}
   });
 });

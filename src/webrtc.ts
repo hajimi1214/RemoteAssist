@@ -1456,7 +1456,7 @@ export class ControllerPeer extends SessionPeer {
     if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
     if((event.type==="key_up"||event.type==="mouse_up")&&this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER){
       this.pointer.discard();this.relativePointer.discard();
-      return this.sendReleaseAll({type:"release_all",sessionToken:event.sessionToken,ts:Date.now()});
+      return this.sendReleaseAll();
     }
     if(event.type==="mouse_relative"){
       if(this.pointerChannel?.readyState!=="open"||!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
@@ -1521,17 +1521,17 @@ export class ControllerPeer extends SessionPeer {
         this.applyPointerPacing();
         return false;
       }
-      if(event.type==="release_all")return this.sendReleaseAll(event);
+      if(event.type==="release_all")return this.sendReleaseAll();
       return this.sendReliable({...event,sequence:++this.inputSequence});
     }
   }
-  private sendReleaseAll(event:RemoteInputEvent,allowSuspended=false):boolean{
+  private sendReleaseAll(allowSuspended=false):boolean{
     const channel=this.inputChannel;
     if(this.closed||(!allowSuspended&&!this.transportReady)||channel?.readyState!=="open")return false;
     const congested=channel.bufferedAmount>MAX_INPUT_BUFFER;
     if(congested&&this.releaseReserveSentDuringBackpressure)return true;
     try{
-      channel.send(JSON.stringify({...event,sequence:++this.inputSequence}));
+      channel.send(JSON.stringify({type:"release_all",sessionToken:this.sessionToken,ts:Date.now(),sequence:++this.inputSequence}));
       this.releaseReserveSentDuringBackpressure=congested;
       if(congested)channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
       return true;
@@ -1591,7 +1591,7 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onLatency?.(null);
     this.callbacks.onTelemetry?.(null);
     if(this.inputChannel?.readyState==="open"){
-      this.sendReleaseAll({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()},true);
+      this.sendReleaseAll(true);
     }
   }
   protected override onTransportConnected(){
