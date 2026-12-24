@@ -89,7 +89,6 @@ function reduceDamageDrawCalls(rects: DamageRect[], width: number, height: numbe
   const addCandidate = (first: number, second: number, initial = false) => {
     const firstRect = regions[first], secondRect = regions[second];
     if (!firstRect || !secondRect) return;
-    const bounds = damageBounds(firstRect, secondRect);
     const extraPixels = damageMergeExtraPixels(firstRect, secondRect);
     if (extraPixels <= extraPixelBudget) {
       const candidate = { first, second, extraPixels };
@@ -127,11 +126,13 @@ function damageBounds(first: DamageRect, second: DamageRect): DamageRect {
 }
 
 function damageMergeExtraPixels(first: DamageRect, second: DamageRect): number {
-  const bounds = damageBounds(first, second);
+  const left = Math.min(first.x, second.x), top = Math.min(first.y, second.y);
+  const width = Math.max(first.x + first.width, second.x + second.width) - left;
+  const height = Math.max(first.y + first.height, second.y + second.height) - top;
   const overlapWidth = Math.max(0, Math.min(first.x + first.width, second.x + second.width) - Math.max(first.x, second.x));
   const overlapHeight = Math.max(0, Math.min(first.y + first.height, second.y + second.height) - Math.max(first.y, second.y));
   const unionArea = first.width * first.height + second.width * second.height - overlapWidth * overlapHeight;
-  return Math.max(0, bounds.width * bounds.height - unionArea);
+  return Math.max(0, width * height - unionArea);
 }
 
 function mergeContainedDamageRects(rects: DamageRect[], extraPixelBudget: number): { rects: DamageRect[]; remainingExtraPixels: number } {
