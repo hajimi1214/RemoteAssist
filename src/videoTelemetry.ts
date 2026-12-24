@@ -190,8 +190,8 @@ export class VideoStatsSampler {
       next.set(report.id, current);
       const before = previous.get(report.id);
       const elapsed = before ? timestamp - before.timestamp : 0;
-      if(direction==="send"&&before&&elapsed>0&&current.sendDelay!=null&&before.sendDelay!=null&&current.sent!=null&&before.sent!=null){
-        if(current.sendDelay<before.sendDelay||current.sent<before.sent)invalidSendQueue=true;
+      if(direction==="send"&&before&&current.sendDelay!=null&&before.sendDelay!=null&&current.sent!=null&&before.sent!=null){
+        if(elapsed<=0||current.sendDelay<before.sendDelay||current.sent<before.sent)invalidSendQueue=true;
         else if(current.sent>before.sent){sendDelay+=current.sendDelay-before.sendDelay;sent+=current.sent-before.sent;}
       }
       if (before && elapsed > 0 && bytes >= before.bytes) {
