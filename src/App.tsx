@@ -1847,6 +1847,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         const activeSession=sessionRef.current;
         const stream=video?.srcObject;
         const timing=firstFrameTimingRef.current;
+        if(activeSession)setFrameReadySessionId(null);
         if(video&&stream&&activeSession&&timing.sessionId===activeSession.id&&timing.elapsedMs===undefined)
           watchFirstPresentedFrame(video,stream as MediaStream,activeSession.id);
       }
