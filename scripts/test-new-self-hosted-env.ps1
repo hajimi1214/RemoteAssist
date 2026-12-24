@@ -227,7 +227,12 @@ try {
     $outputSecurity = Get-Acl -LiteralPath $aclOutputPath
     $outputRules = @($outputSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     Assert-EnvFixture ($outputSecurity.AreAccessRulesProtected) "The generated Windows env ACL still inherits permissions from its parent directory."
-    Assert-EnvFixture (Test-PrivateEnvFileAcl -AreAccessRulesProtected $outputSecurity.AreAccessRulesProtected -OwnerSid $outputSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -CurrentUserSid $userSid.Value -AccessRules $outputRules) "The generated Windows env ACL does not grant only the current user the required read/write access."
+    $outputOwnerSid = $outputSecurity.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $foreignRuleCount = @($outputRules | Where-Object { $_.IdentityReference.Value -cne $userSid.Value }).Count
+    $inheritedRuleCount = @($outputRules | Where-Object IsInherited).Count
+    $denyRuleCount = @($outputRules | Where-Object { $_.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow }).Count
+    $aclSummary = "protected=$($outputSecurity.AreAccessRulesProtected); ownerMatchesCurrentUser=$($outputOwnerSid -ceq $userSid.Value); ruleCount=$($outputRules.Count); foreignSidRuleCount=$foreignRuleCount; inheritedRuleCount=$inheritedRuleCount; nonAllowRuleCount=$denyRuleCount"
+    Assert-EnvFixture (Test-PrivateEnvFileAcl -AreAccessRulesProtected $outputSecurity.AreAccessRulesProtected -OwnerSid $outputOwnerSid -CurrentUserSid $userSid.Value -AccessRules $outputRules) "The generated Windows env ACL does not grant only the current user the required read/write access ($aclSummary)."
     $aclGeneratedValues = Read-EnvValues $aclOutputPath
     foreach ($secretName in @("POSTGRES_PASSWORD", "MIGRATION_DB_PASSWORD", "SIGNALING_DB_PASSWORD", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "TURN_SECRET")) {
       $secretValue = Get-UniqueEnvValue $aclGeneratedValues $secretName
