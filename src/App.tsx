@@ -9,6 +9,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ComponentType } from "react";
 import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents.ts";
+import { RelativeMouseFrameQueue } from "./gameInput.ts";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, SignalMessage } from "./webrtc";
@@ -1058,6 +1059,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const recorder=useRef<ReturnType<typeof createSessionRecorder>|null>(null);
   const latestAuth=useRef(auth);latestAuth.current=auth;
   const [status, setStatus] = useState("Idle");
+  const statusRef=useRef(status);statusRef.current=status;
   const [statusEpoch, setStatusEpoch] = useState(0);
   const [frameReadySessionId, setFrameReadySessionId] = useState<string | null>(null);
   const [relay, setRelay] = useState<"P2P" | "TURN Relay" | "Unknown">("Unknown");
@@ -1145,6 +1147,19 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const peerRef = useRef<ControllerPeer | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
+  const gameRelativeFrameRef=useRef<RelativeMouseFrameQueue|null>(null);
+  if(!gameRelativeFrameRef.current)gameRelativeFrameRef.current=new RelativeMouseFrameQueue((dx,dy)=>{
+    const current=sessionRef.current;
+    if(!current||statusRef.current!=="connected"||!gameInputSupportedRef.current)return false;
+    return peerRef.current?.sendInput({type:"mouse_relative",sessionToken:current.controllerToken,ts:Date.now(),payload:{dx,dy}})??false;
+  });
+  useEffect(()=>{
+    const queue=gameRelativeFrameRef.current;
+    queue?.reset();
+    return()=>queue?.reset();
+  },[session?.id]);
+  useEffect(()=>{if(status!=="connected")gameRelativeFrameRef.current?.reset();},[status]);
+  useEffect(()=>{if(qualityMode!=="game"||!gameInputSupported)gameRelativeFrameRef.current?.reset();},[gameInputSupported,qualityMode]);
   const iceServerPreloadRef = useRef<{ abort(): void } | null>(null);
   const connectingRef = useRef(false);
   const readyTimer = useRef<number | undefined>(undefined);
@@ -1586,6 +1601,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (input) {
       ev.preventDefault();
       if (type === "mouse_down") { ev.currentTarget.focus(); ev.currentTarget.setPointerCapture(ev.pointerId); }
+      gameRelativeFrameRef.current?.flush();
       peerRef.current?.sendInput(input);
     } else if (type === "mouse_up") {
       releaseInputs();
@@ -1594,6 +1610,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }
 
   function releaseInputs() {
+    gameRelativeFrameRef.current?.flush();
     wheelDeltaAccumulatorRef.current?.reset();
     const current = sessionRef.current;
     if (current) peerRef.current?.sendInput({ type: "release_all", sessionToken: current.controllerToken, ts: Date.now() });
@@ -1601,17 +1618,22 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function sendMobile(action: MobileAction): boolean {
     const current=sessionRef.current;
-    if(!current || status!=="connected")return false;
+    if(!current || status!=="connected"){gameRelativeFrameRef.current?.reset();return false;}
+    gameRelativeFrameRef.current?.flush();
     return peerRef.current?.sendInput({...action,sessionToken:current.controllerToken,ts:Date.now()}) ?? false;
   }
   function sendGameMouse(action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>}):boolean {
     const current=sessionRef.current;
-    if(!current||status!=="connected"||!gameInputSupported)return false;
-    return peerRef.current?.sendInput({...action,sessionToken:current.controllerToken,ts:Date.now()})??false;
+    if(!current||status!=="connected"||!gameInputSupported){gameRelativeFrameRef.current?.reset();return false;}
+    if(action.type==="mouse_relative")return gameRelativeFrameRef.current?.push(Number(action.payload.dx),Number(action.payload.dy))??false;
+    const flushed=gameRelativeFrameRef.current?.flush()??true;
+    const sent=peerRef.current?.sendInput({...action,sessionToken:current.controllerToken,ts:Date.now()})??false;
+    return flushed&&sent;
   }
   function sendKey(type: "key_down" | "key_up", ev: React.KeyboardEvent<HTMLVideoElement>) {
     if (!sessionRef.current) return;
     ev.preventDefault();
+    gameRelativeFrameRef.current?.flush();
     peerRef.current?.sendInput(keyInput(type, sessionRef.current.controllerToken, ev));
   }
 
@@ -1619,6 +1641,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const current=sessionRef.current;
     if (!current) return;
     ev.preventDefault();
+    gameRelativeFrameRef.current?.flush();
     const input=wheelDeltaAccumulatorRef.current?.sample(current.controllerToken,ev);
     if(input)peerRef.current?.sendInput(input);
   }
@@ -1670,6 +1693,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (current && !inputAlreadyReleased) {
       try { releaseInputs(); } catch { /* Continue teardown if the peer can no longer send input. */ }
     }
+    gameRelativeFrameRef.current?.reset();
     const ws = wsRef.current;
     if (current && ws?.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify({ type: "disconnect", sessionId: current.id, sessionToken: current.controllerToken, ts: Date.now() })); } catch { /* The HTTP disconnect remains the fallback. */ }

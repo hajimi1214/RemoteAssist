@@ -48,6 +48,88 @@ export class RelativeMouseAccumulator {
   }
 }
 
+const MAX_PENDING_GAME_DELTA=MAX_GAME_DELTA*4;
+type RelativeFrameScheduler=(callback:()=>void)=>number;
+
+function scheduleRelativeFrame(callback:()=>void):number {
+  if(typeof globalThis.requestAnimationFrame==="function")return globalThis.requestAnimationFrame(callback);
+  queueMicrotask(callback);
+  return Number.NaN;
+}
+
+function cancelRelativeFrame(frameId:number):void {
+  if(Number.isSafeInteger(frameId)&&typeof globalThis.cancelAnimationFrame==="function")globalThis.cancelAnimationFrame(frameId);
+}
+
+export class RelativeMouseFrameQueue {
+  private pendingX=0;
+  private pendingY=0;
+  private frameId:number|undefined;
+  private generation=0;
+
+  constructor(
+    private readonly send:(dx:number,dy:number)=>boolean,
+    private readonly schedule:RelativeFrameScheduler=scheduleRelativeFrame,
+    private readonly cancel:(frameId:number)=>void=cancelRelativeFrame,
+  ){}
+
+  push(dx:number,dy:number):boolean {
+    if(!validGameDelta(dx)||!validGameDelta(dy))return false;
+    if(dx===0&&dy===0)return true;
+    if(this.frameId===undefined&&this.pendingX===0&&this.pendingY===0){
+      if(!this.emit(dx,dy))return false;
+      this.scheduleFrame();
+      return true;
+    }
+    const nextX=this.pendingX+dx,nextY=this.pendingY+dy;
+    if(Math.abs(nextX)>MAX_PENDING_GAME_DELTA||Math.abs(nextY)>MAX_PENDING_GAME_DELTA)return false;
+    this.pendingX=nextX;this.pendingY=nextY;
+    if(this.frameId===undefined)this.scheduleFrame();
+    return true;
+  }
+
+  flush():boolean {
+    this.cancelScheduledFrame();
+    while(this.pendingX!==0||this.pendingY!==0){
+      const dx=clampGameDelta(this.pendingX),dy=clampGameDelta(this.pendingY);
+      if(!this.emit(dx,dy)){this.pendingX=0;this.pendingY=0;return false;}
+      this.pendingX-=dx;this.pendingY-=dy;
+    }
+    return true;
+  }
+
+  reset():void {
+    this.cancelScheduledFrame();
+    this.pendingX=0;this.pendingY=0;
+  }
+
+  private scheduleFrame():void {
+    const generation=++this.generation;
+    this.frameId=this.schedule(()=>{
+      if(generation!==this.generation)return;
+      this.frameId=undefined;
+      const hadPending=this.pendingX!==0||this.pendingY!==0;
+      if(hadPending){
+        const dx=clampGameDelta(this.pendingX),dy=clampGameDelta(this.pendingY);
+        if(!this.emit(dx,dy)){this.pendingX=0;this.pendingY=0;return;}
+        this.pendingX-=dx;this.pendingY-=dy;
+        this.scheduleFrame();
+      }
+    });
+  }
+
+  private emit(dx:number,dy:number):boolean {
+    try{return this.send(dx,dy);}catch{return false;}
+  }
+
+  private cancelScheduledFrame():void {
+    this.generation++;
+    if(this.frameId===undefined)return;
+    try{this.cancel(this.frameId);}catch{}
+    this.frameId=undefined;
+  }
+}
+
 /** Games consume held state; repeated DOM downs must not crowd out real edges. */
 export function shouldForwardRemoteKey(type: "key_down" | "key_up", repeat: boolean, gamePointerLocked: boolean): boolean {
   return !(gamePointerLocked && type === "key_down" && repeat);
