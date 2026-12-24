@@ -1415,7 +1415,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             remoteStreamRevisionRef.current=revision;
             peerRef.current?.setPresentationStreamRevision(revision);
             setRemoteStreamRevision(revision);
-            watchFirstPresentedFrame(videoRef.current, stream, joined.id);
+            if(!document.hidden)watchFirstPresentedFrame(videoRef.current, stream, joined.id);
           }
         }),
         onConnectionStatus: status => forCurrentGeneration(() => {
@@ -1754,7 +1754,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       requestVideoFrameCallback?: (callback: (now: number, metadata: { presentedFrames: number }) => void) => number;
       cancelVideoFrameCallback?: (handle: number) => void;
     }) | null;
-    if (!video || !video.srcObject) return;
+    if (!video || !video.srcObject || !documentVisible) return;
     const presentation = new VideoPresentationWindow();
     const observedStreamRevision=remoteStreamRevisionRef.current;
     const observedStream=video.srcObject;
@@ -1828,7 +1828,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       presentationRef.current = undefined;
       presentationAtRef.current = 0;
     };
-  }, [session?.id, remoteStreamRevision]);
+  }, [documentVisible, session?.id, remoteStreamRevision]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1837,10 +1837,18 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       peerRef.current?.setPresentationVisible(visible);
       if(!visible){
         releaseInputs();
+        clearFirstFrameCallback();
         window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
         videoPlaybackRetryFrameTimerRef.current=undefined;
         updateVideoStallRecovery(null);
         cancelPendingPlaybackRetry();
+      }else{
+        const video=videoRef.current;
+        const activeSession=sessionRef.current;
+        const stream=video?.srcObject;
+        const timing=firstFrameTimingRef.current;
+        if(video&&stream&&activeSession&&timing.sessionId===activeSession.id&&timing.elapsedMs===undefined)
+          watchFirstPresentedFrame(video,stream as MediaStream,activeSession.id);
       }
     };
     window.addEventListener("blur", releaseInputs);
