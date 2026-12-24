@@ -6,7 +6,9 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   // Only use counters belonging to this side of the media path. This avoids
   // calling ordinary receive-side jitter a host send-queue problem, or vice versa.
   if(receive&&(sample.packetLossPercent??0)>=3)return{severity:"warning",title:"网络存在丢包",detail:"尝试有线网络或更稳定的 Wi‑Fi；画质会继续自动调整。"};
-  if(!receive&&(sample.remotePacketLossPercent??0)>=5)return{severity:"warning",title:"远端反馈存在丢包",detail:"对端报告视频包丢失，发送端正在结合丢包与可用带宽调整画质；网络可能在共享链路中拥塞。"};
+  if(!receive&&(sample.remotePacketLossPercent??0)>=5)return{severity:"warning",title:"远端反馈存在丢包",detail:"对端报告视频包丢失；持续丢包时发送端会结合反馈与可用带宽收紧码率，网络可能在共享链路中拥塞。"};
+  const remoteJitterMs=safe(sample.remoteJitterMs);
+  if(!receive&&remoteJitterMs!=null&&remoteJitterMs>=35)return{severity:"warning",title:"远端反馈视频抖动偏高",detail:`对端报告视频 RTP 抖动约 ${Math.round(remoteJitterMs)} ms；连续高抖动反馈时发送端会收紧码率。单次采样不代表链路故障。`};
   if(receive&&Number.isSafeInteger(sample.freezeDelta)&&sample.freezeDelta!>0){
     const target=typeof sample.jitterBufferTargetMs==="number"&&Number.isFinite(sample.jitterBufferTargetMs)&&sample.jitterBufferTargetMs>=0?sample.jitterBufferTargetMs:undefined;
     return{severity:"warning",title:"近期画面出现冻结",detail:target===undefined

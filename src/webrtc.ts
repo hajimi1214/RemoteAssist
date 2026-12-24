@@ -800,18 +800,24 @@ export class HostPeer extends SessionPeer {
     this.applyingProfile=drain();
     return this.applyingProfile;
   }
+  private limitSenderBitrate(requested:number,now:number):number{
+    if(!Number.isFinite(requested)||requested<=0)return requested;
+    const minimum=Math.min(MIN_VIDEO_SENDER_BITRATE,requested);
+    const bandwidthCeiling=this.bitrateCeiling.current??requested;
+    const jitterCeiling=this.remoteJitterBitrate.limit(requested,now);
+    const packetLossCeiling=this.remotePacketLossBitrate.limit(requested,now);
+    return Math.max(minimum,Math.min(requested,bandwidthCeiling,jitterCeiling,packetLossCeiling));
+  }
   private async updateVideoProfile():Promise<boolean>{
     if(this.closed||!this.videoSender||!this.videoTrack)return false;
     const quality=this.effectiveVideoQuality();
     const settings=this.videoTrack.getSettings();
     const now=performance.now();
     this.clearStaleOutgoingBandwidth(now);
-    const bandwidthCeiling=this.bitrateCeiling.current;
     const key=[quality,this.preference,this.qualityMode,settings.width,settings.height].join(":");
     try{
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
-      if(bandwidthCeiling!=null)encoding.maxBitrate=Math.max(MIN_VIDEO_SENDER_BITRATE,Math.min(encoding.maxBitrate,bandwidthCeiling));
-      encoding.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,encoding.maxBitrate),Math.min(this.remoteJitterBitrate.limit(encoding.maxBitrate,now),this.remotePacketLossBitrate.limit(encoding.maxBitrate,now)));
+      encoding.maxBitrate=this.limitSenderBitrate(encoding.maxBitrate,now);
       encoding.maxFramerate=this.remotePresentationRate.limit(encoding.maxFramerate,now);
       encoding.maxFramerate=this.encoderFramePacing.limit(encoding.maxFramerate,now);
       const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
@@ -882,9 +888,8 @@ export class HostPeer extends SessionPeer {
         this.remotePacketLossBitrate.observe(telemetry.remotePacketLossPercent,observedAt);
         const targetSettings=this.videoTrack?.getSettings();
         const preTarget=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-        preTarget.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,preTarget.maxBitrate),Math.min(this.remoteJitterBitrate.limit(preTarget.maxBitrate,observedAt),this.remotePacketLossBitrate.limit(preTarget.maxBitrate,observedAt)));
+        preTarget.maxBitrate=this.limitSenderBitrate(preTarget.maxBitrate,observedAt);
         preTarget.maxFramerate=this.remotePresentationRate.limit(preTarget.maxFramerate,observedAt);
-        if(this.bitrateCeiling.current!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.bitrateCeiling.current);
         const preProfileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(preProfileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.appliedMaxBitrate);
         const targetRatio=telemetry.encoderTargetKbps!=null&&preTarget.maxBitrate>0
@@ -892,11 +897,10 @@ export class HostPeer extends SessionPeer {
           : undefined;
         this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
         const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-        target.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,target.maxBitrate),Math.min(this.remoteJitterBitrate.limit(target.maxBitrate,observedAt),this.remotePacketLossBitrate.limit(target.maxBitrate,observedAt)));
+        target.maxBitrate=this.limitSenderBitrate(target.maxBitrate,observedAt);
         target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,observedAt);
         this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent},observedAt);
         target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,observedAt);
-        if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
         const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
         telemetry.qualityMode=this.qualityMode;

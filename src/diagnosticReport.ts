@@ -18,7 +18,12 @@ export function createDiagnosticReport(
   const safeServiceVersion = serviceVersion && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(serviceVersion)
     ? serviceVersion
     : "未知";
-  const healthAdvice = sample.direction === "receive" ? connectionHealth(sample) : undefined;
+  const remoteLoss = sample.remotePacketLossPercent;
+  const remoteJitter = sample.remoteJitterMs;
+  const hasSenderNetworkPressure = sample.direction === "send" &&
+    ((typeof remoteLoss === "number" && Number.isFinite(remoteLoss) && remoteLoss >= 5) ||
+      (typeof remoteJitter === "number" && Number.isFinite(remoteJitter) && remoteJitter >= 35));
+  const healthAdvice = sample.direction === "receive" || hasSenderNetworkPressure ? connectionHealth(sample) : undefined;
   const protocol = [sample.localProtocol, sample.remoteProtocol].filter(Boolean).join("/") || "未知";
   const route = sample.route === "TURN Relay"
     ? `中继 ${sample.relayProtocol?.toUpperCase() ?? "传输未知"} · 媒体 ${protocol}`

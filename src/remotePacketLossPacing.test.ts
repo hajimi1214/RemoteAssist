@@ -12,6 +12,18 @@ test("two ordinary-loss samples apply the 75 percent bitrate cap", () => {
   assert.equal(policy.limit(REQUESTED_BITRATE, 1_000), 6_000_000);
 });
 
+test("alternating pressure samples apply the moderate cap without severe escalation", () => {
+  const policy = new RemotePacketLossBitratePolicy();
+  assert.equal(policy.observe(5, 0), false);
+  assert.equal(policy.observe(12, 1_000), true);
+  assert.equal(policy.limit(REQUESTED_BITRATE, 1_000), 6_000_000);
+  assert.equal(policy.observe(5, 2_000), false);
+  assert.equal(policy.observe(12, 3_000), false);
+  assert.equal(policy.limit(REQUESTED_BITRATE, 3_000), 6_000_000);
+  assert.equal(policy.observe(12, 4_000), true);
+  assert.equal(policy.limit(REQUESTED_BITRATE, 4_000), 4_000_000);
+});
+
 test("two severe-loss samples apply the 50 percent cap and ordinary loss cannot lower it", () => {
   const policy = new RemotePacketLossBitratePolicy();
   assert.equal(policy.observe(12, 0), false);

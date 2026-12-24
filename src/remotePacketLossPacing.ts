@@ -8,12 +8,13 @@ const RECOVERY_SAMPLES_REQUIRED = 4;
 const RECOVERY_DURATION_MS = 4_000;
 
 type PressureLevel = 0 | 1 | 2;
-type CandidateState = "pressure" | "severe-pressure" | "recovery";
+type CandidateState = "pressure" | "recovery";
 type Candidate = { state: CandidateState; startedAtMs: number; samples: number };
 
 export class RemotePacketLossBitratePolicy {
   private level: PressureLevel = 0;
   private candidate?: Candidate;
+  private consecutiveSevereSamples = 0;
   private lastObservedAtMs?: number;
   private lastValidAtMs?: number;
 
@@ -23,7 +24,10 @@ export class RemotePacketLossBitratePolicy {
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0) return false;
-      if (gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+      if (gapMs > MAX_SAMPLE_GAP_MS) {
+        this.candidate = undefined;
+        this.consecutiveSevereSamples = 0;
+      }
     }
     this.expireStalePressure(observedAtMs);
     this.lastObservedAtMs = observedAtMs;
@@ -31,26 +35,33 @@ export class RemotePacketLossBitratePolicy {
     if (typeof lossPercent !== "number" || !Number.isFinite(lossPercent) ||
       lossPercent < 0 || lossPercent > MAX_PACKET_LOSS_PERCENT) {
       this.candidate = undefined;
+      this.consecutiveSevereSamples = 0;
       return this.level !== previousLevel;
     }
     this.lastValidAtMs = observedAtMs;
 
-    const state: CandidateState | undefined = lossPercent >= SEVERE_LOSS_PERCENT
-      ? "severe-pressure"
-      : lossPercent >= PRESSURE_LOSS_PERCENT
-        ? "pressure"
-        : this.level > 0 && lossPercent <= RECOVERY_LOSS_PERCENT
-          ? "recovery"
-          : undefined;
+    const state: CandidateState | undefined = lossPercent >= PRESSURE_LOSS_PERCENT
+      ? "pressure"
+      : this.level > 0 && lossPercent <= RECOVERY_LOSS_PERCENT
+        ? "recovery"
+        : undefined;
     if (!state) {
       this.candidate = undefined;
+      this.consecutiveSevereSamples = 0;
       return this.level !== previousLevel;
     }
+    this.consecutiveSevereSamples = state === "pressure" && lossPercent >= SEVERE_LOSS_PERCENT
+      ? this.consecutiveSevereSamples + 1
+      : 0;
     if (this.candidate?.state === state) this.candidate.samples += 1;
     else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
 
-    if ((state === "pressure" || state === "severe-pressure") && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
-      this.level = state === "severe-pressure" ? 2 : Math.max(1, this.level) as PressureLevel;
+    if (state === "pressure" && this.consecutiveSevereSamples >= PRESSURE_SAMPLES_REQUIRED) {
+      this.level = 2;
+      this.candidate = undefined;
+      this.consecutiveSevereSamples = 0;
+    } else if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
+      this.level = Math.max(1, this.level) as PressureLevel;
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
@@ -70,6 +81,7 @@ export class RemotePacketLossBitratePolicy {
   reset(): void {
     this.level = 0;
     this.candidate = undefined;
+    this.consecutiveSevereSamples = 0;
     this.lastObservedAtMs = undefined;
     this.lastValidAtMs = undefined;
   }
@@ -79,6 +91,7 @@ export class RemotePacketLossBitratePolicy {
       nowMs < this.lastValidAtMs || nowMs - this.lastValidAtMs <= MAX_SAMPLE_GAP_MS) return;
     this.level = 0;
     this.candidate = undefined;
+    this.consecutiveSevereSamples = 0;
     this.lastValidAtMs = undefined;
   }
 }

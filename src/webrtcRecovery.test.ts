@@ -1023,13 +1023,17 @@ test("host lowers sender bitrate after sustained remote packet loss",async()=>{
     let now=1_000,timestamp=1_000;
     Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
     const pc=new FakePeerConnection({iceServers:[]});
+    pc.stats.set("transport",{id:"transport",type:"transport",selectedCandidatePairId:"pair-loss"});
+    const pair={id:"pair-loss",type:"candidate-pair",availableOutgoingBitrate:8_000_000};
+    pc.stats.set(pair.id,pair);
     const outbound={id:"outbound-loss",type:"outbound-rtp",kind:"video",timestamp,bytesSent:1_000,framesEncoded:30};
     const remoteInbound={id:"remote-loss",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:100,packetsLost:0,jitter:0};
     pc.stats.set(outbound.id,outbound);pc.stats.set(remoteInbound.id,remoteInbound);
     const telemetry:VideoTelemetry[]=[];
     let host:HostPeer|undefined;
-    const sample=async(lost:number)=>{
+    const sample=async(lost:number,bandwidth?:number)=>{
       now+=1_500;timestamp+=1_500;outbound.timestamp=timestamp;outbound.bytesSent+=10_000;outbound.framesEncoded+=30;
+      if(bandwidth!=null)pair.availableOutgoingBitrate=bandwidth;
       remoteInbound.timestamp=timestamp;remoteInbound.packetsReceived+=100-lost;remoteInbound.packetsLost+=lost;
       fireTimeouts(1_500);await settle();
     };
@@ -1040,9 +1044,12 @@ test("host lowers sender bitrate after sustained remote packet loss",async()=>{
       await sample(0);
       await sample(5);
       assert.equal(telemetry.at(-1)?.remotePacketLossPercent,5);
-      await sample(5);
+      await sample(5,2_000_000);
       const ordinaryLossBitrate=pc.appliedVideoBitrates.at(-1)!;
       assert.ok(ordinaryLossBitrate<8_000_000,"sustained ordinary loss lowers the active auto-quality bitrate");
+      await sample(5,2_000_000);
+      const stableAppliedBitrate=pc.appliedVideoBitrates.at(-1)!;
+      assert.equal(telemetry.at(-1)?.targetBitrateKbps,Math.round(stableAppliedBitrate/1000),"after the automatic quality tier settles, telemetry and the applied sender cap use identical bandwidth/loss limits");
       await sample(12);
       await sample(12);
       assert.ok(pc.appliedVideoBitrates.at(-1)!<ordinaryLossBitrate,"sustained severe loss applies a stronger bitrate ceiling");

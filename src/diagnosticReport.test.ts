@@ -63,6 +63,15 @@ test("diagnostic export labels missing or unsafe service versions as unknown", (
   assert.equal(unsafe.includes("token=secret"), false);
 });
 
+test("diagnostic export surfaces sender jitter pressure without claiming a one-sample bitrate change",()=>{
+  const warning=createDiagnosticReport({direction:"send",route:"P2P",remoteJitterMs:50},"0.16.0-alpha");
+  assert.match(warning,/连接健康级别：warning/);
+  assert.match(warning,/远端反馈视频抖动偏高/);
+  assert.match(warning,/连续高抖动反馈时发送端会收紧码率/);
+  const belowThreshold=createDiagnosticReport({direction:"send",route:"P2P",remoteJitterMs:34},"0.16.0-alpha");
+  assert.doesNotMatch(belowThreshold,/连接健康提示：/);
+});
+
 test("diagnostic export labels the RGBA shader fallback upload path", () => {
   const report = createDiagnosticReport({
     direction: "send",
