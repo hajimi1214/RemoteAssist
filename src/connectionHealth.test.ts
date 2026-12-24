@@ -20,6 +20,24 @@ test("health hints use only pressure counters for the local media direction",()=
   assert.equal(connectionHealth({direction:"receive",route:"P2P",decodeMs:80}).title,"接收端解码压力较高");
   assert.equal(connectionHealth({direction:"send",route:"P2P",fps:0,bitrateKbps:0,encodeMs:0}).title,"当前画面更新较少");
 });
+test("controller health surfaces peer RTP send queue above the existing threshold",()=>{
+  const controllerSample={direction:"receive" as const,route:"P2P" as const,fps:30,bitrateKbps:800};
+  for(const remoteSendQueueMs of [0,35,50])assert.equal(connectionHealth({...controllerSample,remoteSendQueueMs}).severity,"normal");
+  const warning=connectionHealth({...controllerSample,remoteSendQueueMs:65});
+  assert.equal(warning.severity,"warning");
+  assert.equal(warning.title,"电脑端 RTP 发送排队较高");
+  assert.match(warning.detail,/视频 RTP 平均发送排队约 65 ms/);
+  assert.match(warning.detail,/发送侧媒体包/);
+  assert.doesNotMatch(warning.detail,/RTT|鼠标|端到端/);
+});
+test("missing, invalid and sender-side remote queue samples do not create controller advice",()=>{
+  const controllerSample={direction:"receive" as const,route:"P2P" as const,fps:30,bitrateKbps:800};
+  for(const remoteSendQueueMs of [undefined,Number.NaN,Number.POSITIVE_INFINITY,-1]){
+    assert.equal(connectionHealth({...controllerSample,remoteSendQueueMs}).severity,"normal");
+  }
+  const senderSample=connectionHealth({direction:"send",route:"P2P",fps:30,bitrateKbps:800,remoteSendQueueMs:65});
+  assert.notEqual(senderSample.title,"电脑端 RTP 发送排队较高");
+});
 test("recent receive freezes surface a recovery hint without mislabeling sender telemetry",()=>{
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1}).title,"近期画面出现冻结");
   assert.match(connectionHealth({direction:"receive",route:"P2P",freezeDelta:1}).detail,/可能未生效/);
