@@ -139,7 +139,7 @@ export class VideoStatsSampler {
     let fps = 0; let measuredFps = false;
     let lost = 0; let received = 0; let measuredLoss = false;
     let processingTime=0; let processedFrames=0; let bufferDelay=0; let bufferCount=0; let dropped=0; let measuredDropped=false;
-    let sendDelay=0;let sent=0;let invalidSendQueue=false;let encoderTarget=0;let measuredTarget=false;
+    let sendDelay=0;let sent=0;let sendQueueReportCount=0;let invalidSendQueue=false;let encoderTarget=0;let measuredTarget=false;
     let encodedFramesForDropRate=0;let droppedFramesForDropRate=0;let invalidDropRate=false;
     let videoReportCount=0;let dropRateReportCount=0;
     let receiveVideoReportCount=0;let freezeDeltaReports=0;let freezeDelta=0;let invalidFreezeDelta=false;
@@ -190,9 +190,14 @@ export class VideoStatsSampler {
       next.set(report.id, current);
       const before = previous.get(report.id);
       const elapsed = before ? timestamp - before.timestamp : 0;
-      if(direction==="send"&&before&&current.sendDelay!=null&&before.sendDelay!=null&&current.sent!=null&&before.sent!=null){
-        if(elapsed<=0||current.sendDelay<before.sendDelay||current.sent<before.sent)invalidSendQueue=true;
-        else if(current.sent>before.sent){sendDelay+=current.sendDelay-before.sendDelay;sent+=current.sent-before.sent;}
+      if(direction==="send"){
+        if(!before||elapsed<=0||current.sendDelay==null||before.sendDelay==null||current.sent==null||before.sent==null||
+          current.sendDelay<before.sendDelay||current.sent<before.sent||(current.sent===before.sent&&current.sendDelay!==before.sendDelay)){
+          invalidSendQueue=true;
+        }else{
+          sendQueueReportCount++;
+          if(current.sent>before.sent){sendDelay+=current.sendDelay-before.sendDelay;sent+=current.sent-before.sent;}
+        }
       }
       if (before && elapsed > 0 && bytes >= before.bytes) {
         if(direction==="receive") {
@@ -304,7 +309,7 @@ export class VideoStatsSampler {
     if(processedFrames>0)result[direction === "send" ? "encodeMs" : "decodeMs"]=Math.round(processingTime*10000/processedFrames)/10;
     if(bufferCount>0)result.jitterBufferMs=Math.round(bufferDelay*10000/bufferCount)/10;
     if(measuredDropped)result.framesDropped=dropped;
-    if(sent>0&&!invalidSendQueue)result.sendQueueMs=Math.round(sendDelay*10000/sent)/10;
+    if(sent>0&&!invalidSendQueue&&sendQueueReportCount===videoReportCount)result.sendQueueMs=Math.round(sendDelay*10000/sent)/10;
     if(measuredTarget)result.encoderTargetKbps=Math.round(encoderTarget/1000);
     if(direction==="receive"&&!invalidFreezeDelta&&receiveVideoReportCount>0&&freezeDeltaReports===receiveVideoReportCount)result.freezeDelta=freezeDelta;
     const dropRateAttempts=encodedFramesForDropRate+droppedFramesForDropRate;

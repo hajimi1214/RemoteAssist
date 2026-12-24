@@ -209,6 +209,18 @@ test("a stale timestamp on one sender stream invalidates the aggregate queue sam
   assert.equal(sampler.sample(make(4000,160,14,160,16),"send").sendQueueMs,100);
 });
 
+test("a partial sender queue report cannot become a multi-stream average",()=>{
+  const make=(timestamp:number,highPackets:number,highDelay:number|undefined,lowPackets:number,lowDelay:number)=>new Map([
+    ["high",{id:"high",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp*20,packetsSent:highPackets,totalPacketSendDelay:highDelay}],
+    ["low",{id:"low",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp*10,packetsSent:lowPackets,totalPacketSendDelay:lowDelay}],
+  ]) as unknown as RTCStatsReport;
+  const sampler=new VideoStatsSampler();
+  sampler.sample(make(1000,100,10,100,10),"send");
+  assert.equal(sampler.sample(make(2000,120,undefined,120,12),"send").sendQueueMs,undefined,"one valid stream cannot stand in for a missing active stream");
+  assert.equal(sampler.sample(make(3000,140,12,140,14),"send").sendQueueMs,undefined,"the missing stream first needs a clean counter baseline");
+  assert.equal(sampler.sample(make(4000,160,14,160,16),"send").sendQueueMs,100);
+});
+
 test("simulcast frame rates are not added together and encoder target remains distinct from traffic",()=>{
   const make=(timestamp:number,frames:number)=>new Map(["high","low"].map(id=>[id,{id,type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp*10,framesEncoded:frames,frameWidth:id==="high"?3840:960,frameHeight:id==="high"?2160:540,targetBitrate:id==="high"?20_000_000:1_000_000}])) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();sampler.sample(make(1000,60),"send");
