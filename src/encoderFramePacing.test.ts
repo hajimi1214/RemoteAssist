@@ -15,6 +15,44 @@ test("dropped-frame pressure can cap pacing when encode duration is unavailable"
   assert.equal(policy.observe({ targetFps: 90, droppedFramePercent: 20 }, 1_500), 72);
 });
 
+test("sender queue pressure at 30 ms for 60 FPS requires two windows", () => {
+  const policy = new EncoderFramePacingPolicy();
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 30 }, 0), undefined);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 30 }, 1_500), 48);
+});
+
+test("sender queue pressure starts at the frame-budget boundary", () => {
+  const policy = new EncoderFramePacingPolicy();
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 24.99 }, 0), undefined);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25 }, 1_500), undefined);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25 }, 3_000), 48);
+});
+
+test("severe sender queue pressure lowers pacing only after two windows", () => {
+  const policy = new EncoderFramePacingPolicy();
+  const severeQueueMs = (1_000 / 60) * 8;
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: severeQueueMs }, 0), undefined);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: severeQueueMs }, 1_500), 30);
+});
+
+test("invalid sender queue samples cannot create pressure", () => {
+  for (const sendQueueMs of [-1, 60_001, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const policy = new EncoderFramePacingPolicy();
+    assert.equal(policy.observe({ targetFps: 60, sendQueueMs }, 0), undefined);
+    assert.equal(policy.observe({ targetFps: 60, sendQueueMs }, 1_500), undefined);
+  }
+});
+
+test("missing sender queue samples do not block gradual recovery", () => {
+  const policy = new EncoderFramePacingPolicy();
+  policy.observe({ targetFps: 60, sendQueueMs: 30 }, 0);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 30 }, 1_500), 48);
+  for (const time of [3_500, 5_500, 7_500, 9_500, 11_500]) {
+    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, time), 48);
+  }
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500), 58);
+});
+
 test("severe encoder pressure lowers the cap further and moderate pressure cannot release it",()=>{
   const policy=new EncoderFramePacingPolicy();
   assert.equal(policy.observe({targetFps:60,encodeMs:20},0),undefined);

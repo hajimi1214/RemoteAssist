@@ -903,7 +903,7 @@ export class HostPeer extends SessionPeer {
         const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
         target.maxBitrate=this.limitSenderBitrate(target.maxBitrate,observedAt);
         target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,observedAt);
-        this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent},observedAt);
+        this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent,sendQueueMs:telemetry.sendQueueMs},observedAt);
         target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,observedAt);
         const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);

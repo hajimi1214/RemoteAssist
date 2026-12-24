@@ -2,6 +2,7 @@ type EncoderFramePacingSample = {
   targetFps: number;
   encodeMs?: number;
   droppedFramePercent?: number;
+  sendQueueMs?: number;
 };
 
 type CandidateState = "pressure" | "recovery";
@@ -14,6 +15,12 @@ const RECOVERY_DURATION_MS = 10_000;
 const ENCODE_PRESSURE_RATIO = 1.15;
 const SEVERE_ENCODE_PRESSURE_RATIO = 2;
 const ENCODE_RECOVERY_RATIO = 0.65;
+const SEND_QUEUE_PRESSURE_RATIO = 1.5;
+const SEVERE_SEND_QUEUE_PRESSURE_RATIO = 8;
+const MAX_SEND_QUEUE_PRESSURE_MS = 50;
+const MAX_SEVERE_SEND_QUEUE_PRESSURE_MS = 250;
+const MAX_SEND_QUEUE_SAMPLE_MS = 60_000;
+const SEND_QUEUE_RECOVERY_RATIO = 0.65;
 const DROPPED_FRAME_PRESSURE_PERCENT = 15;
 const SEVERE_DROPPED_FRAME_PRESSURE_PERCENT = 30;
 const DROPPED_FRAME_RECOVERY_PERCENT = 2;
@@ -48,12 +55,17 @@ export class EncoderFramePacingPolicy {
     this.lastValidAtMs = observedAtMs;
 
     const frameBudgetMs = 1_000 / sample.targetFps;
+    const sendQueuePressureThresholdMs = Math.min(MAX_SEND_QUEUE_PRESSURE_MS, frameBudgetMs * SEND_QUEUE_PRESSURE_RATIO);
+    const severeSendQueuePressureThresholdMs = Math.min(MAX_SEVERE_SEND_QUEUE_PRESSURE_MS, frameBudgetMs * SEVERE_SEND_QUEUE_PRESSURE_RATIO);
     const pressured = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * ENCODE_PRESSURE_RATIO) ||
-      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT);
+      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT) ||
+      (sample.sendQueueMs !== undefined && sample.sendQueueMs >= sendQueuePressureThresholdMs);
     const severePressure = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * SEVERE_ENCODE_PRESSURE_RATIO) ||
-      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= SEVERE_DROPPED_FRAME_PRESSURE_PERCENT);
+      (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= SEVERE_DROPPED_FRAME_PRESSURE_PERCENT) ||
+      (sample.sendQueueMs !== undefined && sample.sendQueueMs >= severeSendQueuePressureThresholdMs);
     const recovered = (sample.encodeMs === undefined || sample.encodeMs <= frameBudgetMs * ENCODE_RECOVERY_RATIO) &&
-      (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT);
+      (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT) &&
+      (sample.sendQueueMs === undefined || sample.sendQueueMs <= frameBudgetMs * SEND_QUEUE_RECOVERY_RATIO);
     if (this.ceiling !== undefined && pressured) {
       this.severeCeiling ||= severePressure;
       this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.min(this.ceiling, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8))));
@@ -113,7 +125,9 @@ function validSample(sample: EncoderFramePacingSample | undefined): sample is En
   if (!sample || !Number.isFinite(sample.targetFps) || sample.targetFps < 1 || sample.targetFps > MAX_CAPTURE_FPS) return false;
   const hasEncode = sample.encodeMs !== undefined;
   const hasDrop = sample.droppedFramePercent !== undefined;
-  if (!hasEncode && !hasDrop) return false;
+  const hasSendQueue = sample.sendQueueMs !== undefined;
+  if (!hasEncode && !hasDrop && !hasSendQueue) return false;
   if (hasEncode && (!Number.isFinite(sample.encodeMs) || sample.encodeMs! < 0 || sample.encodeMs! > MAX_ENCODE_MS)) return false;
-  return !hasDrop || (Number.isFinite(sample.droppedFramePercent) && sample.droppedFramePercent! >= 0 && sample.droppedFramePercent! <= 100);
+  if (hasDrop && (!Number.isFinite(sample.droppedFramePercent) || sample.droppedFramePercent! < 0 || sample.droppedFramePercent! > 100)) return false;
+  return !hasSendQueue || (Number.isFinite(sample.sendQueueMs) && sample.sendQueueMs! >= 0 && sample.sendQueueMs! <= MAX_SEND_QUEUE_SAMPLE_MS);
 }

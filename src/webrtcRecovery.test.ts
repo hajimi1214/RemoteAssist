@@ -1046,6 +1046,37 @@ test("host lowers sender bitrate after sustained remote-inbound video jitter",as
   });
 });
 
+test("host lowers native capture frame rate after sustained RTP send queue pressure",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000,timestamp=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const outbound={id:"outbound-queue-frame",type:"outbound-rtp",kind:"video",timestamp,bytesSent:1_000,framesEncoded:30,packetsSent:100,totalPacketSendDelay:1};
+    pc.stats.set(outbound.id,outbound);
+    let host:HostPeer|undefined;
+    const sample=async()=>{
+      now+=1_500;timestamp+=1_500;outbound.timestamp=timestamp;outbound.bytesSent+=10_000;outbound.framesEncoded+=30;outbound.packetsSent+=20;outbound.totalPacketSendDelay+=.6;
+      fireTimeouts(1_500);await settle();
+    };
+    try{
+      host=(await startedHost(pc,new FakeSocket())).host;
+      await settle();
+      assert.equal(pc.appliedVideoFramerates.at(-1),60);
+      await sample();
+      await sample();
+      assert.equal(pc.appliedVideoFramerates.at(-1),60,"one fresh queue interval does not alter the capture rate");
+      await sample();
+      assert.equal(pc.appliedVideoFramerates.at(-1),48,"sustained 30 ms packet queueing caps capture to 80 percent");
+    }finally{
+      host?.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("host lowers sender bitrate after sustained remote packet loss",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
