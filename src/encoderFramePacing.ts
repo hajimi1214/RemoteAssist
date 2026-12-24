@@ -6,7 +6,7 @@ type EncoderFramePacingSample = {
 };
 
 type CandidateState = "pressure" | "recovery";
-type Candidate = { state: CandidateState; startedAtMs: number; samples: number; severe?: boolean };
+type Candidate = { state: CandidateState; startedAtMs: number; samples: number; severe?: boolean; queuePressure?: boolean };
 
 const MAX_SAMPLE_GAP_MS = 5_000;
 const PRESSURE_SAMPLES_REQUIRED = 2;
@@ -31,6 +31,7 @@ const MAX_ENCODE_MS = 1_000;
 export class EncoderFramePacingPolicy {
   private ceiling?: number;
   private severeCeiling = false;
+  private queueRecoveryRequired = false;
   private candidate?: Candidate;
   private lastObservedAtMs?: number;
   private lastValidAtMs?: number;
@@ -57,16 +58,21 @@ export class EncoderFramePacingPolicy {
     const frameBudgetMs = 1_000 / sample.targetFps;
     const sendQueuePressureThresholdMs = Math.min(MAX_SEND_QUEUE_PRESSURE_MS, frameBudgetMs * SEND_QUEUE_PRESSURE_RATIO);
     const severeSendQueuePressureThresholdMs = Math.min(MAX_SEVERE_SEND_QUEUE_PRESSURE_MS, frameBudgetMs * SEVERE_SEND_QUEUE_PRESSURE_RATIO);
+    const sendQueuePressure = sample.sendQueueMs !== undefined && sample.sendQueueMs > sendQueuePressureThresholdMs;
     const pressured = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * ENCODE_PRESSURE_RATIO) ||
       (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= DROPPED_FRAME_PRESSURE_PERCENT) ||
-      (sample.sendQueueMs !== undefined && sample.sendQueueMs >= sendQueuePressureThresholdMs);
+      sendQueuePressure;
     const severePressure = (sample.encodeMs !== undefined && sample.encodeMs >= frameBudgetMs * SEVERE_ENCODE_PRESSURE_RATIO) ||
       (sample.droppedFramePercent !== undefined && sample.droppedFramePercent >= SEVERE_DROPPED_FRAME_PRESSURE_PERCENT) ||
       (sample.sendQueueMs !== undefined && sample.sendQueueMs >= severeSendQueuePressureThresholdMs);
+    const queueRecovered = sample.sendQueueMs === undefined
+      ? !this.queueRecoveryRequired
+      : sample.sendQueueMs <= frameBudgetMs * SEND_QUEUE_RECOVERY_RATIO;
     const recovered = (sample.encodeMs === undefined || sample.encodeMs <= frameBudgetMs * ENCODE_RECOVERY_RATIO) &&
       (sample.droppedFramePercent === undefined || sample.droppedFramePercent <= DROPPED_FRAME_RECOVERY_PERCENT) &&
-      (sample.sendQueueMs === undefined || sample.sendQueueMs <= frameBudgetMs * SEND_QUEUE_RECOVERY_RATIO);
+      queueRecovered;
     if (this.ceiling !== undefined && pressured) {
+      this.queueRecoveryRequired ||= sendQueuePressure;
       this.severeCeiling ||= severePressure;
       this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.min(this.ceiling, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8))));
       this.candidate = undefined;
@@ -80,18 +86,20 @@ export class EncoderFramePacingPolicy {
       return this.ceiling;
     }
     if (this.candidate?.state === state) this.candidate.samples += 1;
-    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1, ...(state === "pressure" && severePressure ? { severe: true } : {}) };
+    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1, ...(state === "pressure" && severePressure ? { severe: true } : {}), ...(state === "pressure" && sendQueuePressure ? { queuePressure: true } : {}) };
     if (state === "pressure" && severePressure) this.candidate.severe = true;
+    if (state === "pressure" && sendQueuePressure) this.candidate.queuePressure = true;
 
     if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
       this.severeCeiling = this.candidate.severe === true;
+      this.queueRecoveryRequired = this.candidate.queuePressure === true;
       this.ceiling = Math.max(MIN_CAPTURE_FPS, Math.round(sample.targetFps * (this.severeCeiling ? 0.5 : 0.8)));
       this.candidate = undefined;
     } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
       observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
       const recoveryCeiling = Math.min(sample.targetFps, Math.round((this.ceiling ?? sample.targetFps) * 1.2));
       this.ceiling = recoveryCeiling >= sample.targetFps ? undefined : recoveryCeiling;
-      if (this.ceiling === undefined) this.severeCeiling = false;
+      if (this.ceiling === undefined) { this.severeCeiling = false; this.queueRecoveryRequired = false; }
       this.candidate = undefined;
     }
     return this.ceiling;
@@ -106,6 +114,7 @@ export class EncoderFramePacingPolicy {
   reset(): void {
     this.ceiling = undefined;
     this.severeCeiling = false;
+    this.queueRecoveryRequired = false;
     this.candidate = undefined;
     this.lastObservedAtMs = undefined;
     this.lastValidAtMs = undefined;
@@ -116,6 +125,7 @@ export class EncoderFramePacingPolicy {
       nowMs - this.lastValidAtMs <= MAX_SAMPLE_GAP_MS) return;
     this.ceiling = undefined;
     this.severeCeiling = false;
+    this.queueRecoveryRequired = false;
     this.candidate = undefined;
     this.lastValidAtMs = undefined;
   }

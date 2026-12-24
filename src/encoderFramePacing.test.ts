@@ -25,7 +25,9 @@ test("sender queue pressure starts at the frame-budget boundary", () => {
   const policy = new EncoderFramePacingPolicy();
   assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 24.99 }, 0), undefined);
   assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25 }, 1_500), undefined);
-  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25 }, 3_000), 48);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25 }, 3_000), undefined, "the exact threshold matches the bitrate policy's strict boundary");
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25.01 }, 4_500), undefined);
+  assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 25.01 }, 6_000), 48);
 });
 
 test("severe sender queue pressure lowers pacing only after two windows", () => {
@@ -43,14 +45,17 @@ test("invalid sender queue samples cannot create pressure", () => {
   }
 });
 
-test("missing sender queue samples do not block gradual recovery", () => {
+test("queue-driven pacing needs fresh low queue evidence before gradual recovery", () => {
   const policy = new EncoderFramePacingPolicy();
   policy.observe({ targetFps: 60, sendQueueMs: 30 }, 0);
   assert.equal(policy.observe({ targetFps: 60, sendQueueMs: 30 }, 1_500), 48);
-  for (const time of [3_500, 5_500, 7_500, 9_500, 11_500]) {
-    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, time), 48);
+  for (const time of [3_500, 5_500, 7_500, 9_500, 11_500, 13_500]) {
+    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, time), 48, "healthy encoder telemetry cannot stand in for unavailable queue evidence");
   }
-  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1 }, 13_500), 58);
+  for (const time of [15_500, 17_500, 19_500, 21_500, 23_500]) {
+    assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1, sendQueueMs: 0 }, time), 48);
+  }
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 9, droppedFramePercent: 1, sendQueueMs: 0 }, 25_500), 58);
 });
 
 test("severe encoder pressure lowers the cap further and moderate pressure cannot release it",()=>{
