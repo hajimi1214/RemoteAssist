@@ -1725,7 +1725,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     ws?.close();
     if (videoRef.current) videoRef.current.srcObject = null;
     setLatency(null);
-    setTelemetry(null);setTextSupported(false);setQualityControl(false);setQualityNotice("");
+    setTelemetry(null);setTextSupported(false);setQualityControl(false);setConfirmedQualityMode("auto");setQualityNotice("");
     gameInputSupportedRef.current=false;setGameInputSupported(false);
     setInputNotice("");
     setRelay("Unknown");
