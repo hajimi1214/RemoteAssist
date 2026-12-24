@@ -968,6 +968,7 @@ export class ControllerPeer extends SessionPeer {
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
   private lastKeyFrameRequestAt?:number;
+  private lastManualKeyFrameRequestAt?:number;
   private pendingKeyFrameRequest?:{expiresAt:number;timer?:number};
   private pendingPresentationProbe=false;
   private pendingPresentationStallHint=false;
@@ -1012,7 +1013,7 @@ export class ControllerPeer extends SessionPeer {
 
   requestVideoRecoveryKeyFrame():boolean {
     if(this.closed)return false;
-    return this.requestKeyFrameForReceiveStall();
+    return this.requestKeyFrameForReceiveStall(true);
   }
 
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
@@ -1550,6 +1551,7 @@ export class ControllerPeer extends SessionPeer {
     this.pingTimer=undefined;
     this.heartbeat=undefined;
     this.lastKeyFrameRequestAt=undefined;
+    this.lastManualKeyFrameRequestAt=undefined;
     this.latestCaptureTiming=undefined;
     this.latestRemoteSenderEncoding=undefined;
     this.latestRemoteSenderEncodingAt=0;
@@ -1631,12 +1633,14 @@ export class ControllerPeer extends SessionPeer {
     if(!this.pendingPresentationProbe)return;
     this.sendPresentationProbe(performance.now());
   }
-  private requestKeyFrameForReceiveStall():boolean {
+  private requestKeyFrameForReceiveStall(manualRecovery=false):boolean {
     const now=performance.now();
     const heartbeat=this.heartbeat;
     const channel=this.inputChannel;
     if(!this.presentationVisible||!this.transportReady||!heartbeat||channel?.readyState!=="open"||
-      (this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return false;
+      (manualRecovery
+        ? this.lastManualKeyFrameRequestAt!=null&&now-this.lastManualKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS
+        : this.lastKeyFrameRequestAt!=null&&now-this.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return false;
     if(this.pendingKeyFrameRequest){
       if(now<this.pendingKeyFrameRequest.expiresAt)return false;
       this.clearPendingKeyFrameRequest();
@@ -1648,10 +1652,13 @@ export class ControllerPeer extends SessionPeer {
       pending.timer=window.setTimeout(()=>{
         if(this.pendingKeyFrameRequest===pending)this.clearPendingKeyFrameRequest();
       },KEYFRAME_REQUEST_PENDING_TIMEOUT_MS);
+      if(manualRecovery)this.lastManualKeyFrameRequestAt=now;
       if(channel.bufferedAmount<=MAX_INPUT_BUFFER)this.flushPendingKeyFrameRequest();
       return true;
     }
-    return this.sendKeyFrameRequest(heartbeat,now);
+    const sent=this.sendKeyFrameRequest(heartbeat,now);
+    if(sent&&manualRecovery)this.lastManualKeyFrameRequestAt=now;
+    return sent;
   }
   private sendKeyFrameRequest(heartbeat:HeartbeatTracker,now:number):boolean {
     const targetFps=this.latestRemoteSenderEncoding?.targetFps;

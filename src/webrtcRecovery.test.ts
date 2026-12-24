@@ -2158,7 +2158,7 @@ test("hiding presentation cancels a queued keyframe recovery request",async()=>{
   });
 });
 
-test("controller keyframe recovery requests respect the immediate cooldown",async()=>{
+test("automatic keyframe requests respect cooldown while manual recovery can retry",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
@@ -2167,10 +2167,16 @@ test("controller keyframe recovery requests respect the immediate cooldown",asyn
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.sent.length=0;
+      const requestAutomatic=(controller as unknown as {requestKeyFrameForReceiveStall:()=>boolean}).requestKeyFrameForReceiveStall.bind(controller);
 
-      assert.equal(controller.requestVideoRecoveryKeyFrame(),true);
-      assert.equal(controller.requestVideoRecoveryKeyFrame(),false);
+      assert.equal(requestAutomatic(),true);
+      assert.equal(requestAutomatic(),false,"automatic receiver requests remain cooldown-limited");
       assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,1);
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),true,"an explicit user retry may bypass the automatic cooldown");
+      assert.equal(controller.requestVideoRecoveryKeyFrame(),false);
+      const requests=input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true);
+      assert.equal(requests.length,2);
+      assert.equal(requests.at(-1)?.sessionToken,"controller-token");
     }finally{controller.close();}
   });
 });
