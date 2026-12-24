@@ -1953,6 +1953,31 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
   });
 });
 
+test("controller releases and gates input after a presentation stall until the current stream advances",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-presentation-stall-gate"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      controller.observePresentedVideoFrame(10,1);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const keyDown=()=>controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}});
+      assert.equal(keyDown(),true,"presented current-stream video enables input");
+      controller.reportVideoPresentationStall();
+      assert.equal(input.sent.at(-1)?.type,"release_all","a visible presentation stall releases held input immediately");
+      assert.equal(keyDown(),false,"input remains gated while the view is frozen");
+      assert.equal(controller.observePresentedVideoFrame(10,1),false,"the old frame count cannot reopen a stalled view");
+      assert.equal(keyDown(),false);
+      assert.equal(controller.observePresentedVideoFrame(11,1),true,"fresh current-stream presentation confirms recovery");
+      assert.equal(keyDown(),true,"input resumes only after the new frame is presented");
+    }finally{controller.close();}
+  });
+});
+
 test("temporary control-channel backpressure does not close an authorized session",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

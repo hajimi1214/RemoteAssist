@@ -1214,7 +1214,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if(!video||!activeSessionId||!frameReady||!documentVisible)return;
     const watcher=watchPostFirstFrameVideoStall(video,state=>{
       if(document.hidden||sessionRef.current?.id!==activeSessionId)return;
-      if(state==="recoverable")updateVideoStallRecovery("frozen");
+      if(state==="recoverable"){
+        peerRef.current?.reportVideoPresentationStall();
+        updateVideoStallRecovery("frozen");
+      }
       else if(state==="clear")markVideoRecoverySucceeded(activeSessionId);
     });
     videoStallWatcherRef.current=watcher;

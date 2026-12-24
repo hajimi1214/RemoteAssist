@@ -1016,6 +1016,12 @@ export class ControllerPeer extends SessionPeer {
     return this.requestKeyFrameForReceiveStall(true);
   }
 
+  reportVideoPresentationStall():void {
+    const track=this.remoteVideoTrack;
+    if(this.closed||!track||track.readyState!=="live"||track.muted)return;
+    this.setRemoteVideoAvailability(track,false);
+  }
+
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
     if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return false;
     if(this.presentedStreamRevision!==streamRevision)return false;
