@@ -79,6 +79,21 @@ test("sustained severe network pressure escalates from moderate to high receive 
   }
 });
 
+test("alternating ordinary and severe network pressure still degrades buffering while severe escalation remains sustained",()=>{
+  const policy=new ReceiveBufferPolicy();
+  policy.observe({jitterMs:20},0);
+  policy.observe({jitterMs:50},2_000);
+  assert.equal(policy.target(false),15);
+  policy.observe({jitterMs:25},4_000);
+  assert.equal(policy.target(false),30,"all pressure samples contribute to the moderate receive-buffer tier");
+  policy.observe({jitterMs:50},6_000);
+  assert.equal(policy.target(false),30,"a single severe sample after moderate pressure does not escalate");
+  policy.observe({jitterMs:50},8_000);
+  assert.equal(policy.target(false),30,"two severe reports are still insufficient for escalation");
+  policy.observe({jitterMs:50},10_000);
+  assert.equal(policy.target(false),50,"three consecutive severe reports spanning four seconds escalate the buffer");
+});
+
 test("severe pressure escalates an existing moderate receive buffer only after a fresh sustained window",()=>{
   const policy=new ReceiveBufferPolicy();
   for(const time of [0,2_000,4_000])policy.observe({packetLossPercent:3},time);

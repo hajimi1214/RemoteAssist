@@ -28,6 +28,7 @@ const INTERACTIVE_JITTER_BUFFER_MS = 5;
 
 type PolicySignal = "pressure" | "severe-pressure" | "healthy" | "neutral";
 type Candidate = {state: "degrade" | "severe-degrade" | "escalate" | "recover"; startedAtMs: number; samples: number};
+type BufferCandidate = {startedAtMs: number; samples: number};
 
 function isPressureSample(sample?: ReceiveNetworkSample): boolean {
   const packetLossPercent = sample?.packetLossPercent;
@@ -69,20 +70,22 @@ function classifySample(sample?: ReceiveNetworkSample): PolicySignal {
 
 export class ReceiveBufferPolicy {
   private level: 0 | 1 | 2 = 0;
-  private candidate?: Candidate;
+  private degradeCandidate?: BufferCandidate;
+  private severeCandidate?: BufferCandidate;
+  private recoveryCandidate?: BufferCandidate;
   private lastObservedAtMs?: number;
   private lastValidEvidenceAtMs?: number;
 
   observe(sample?: ReceiveNetworkSample, observedAtMs = performance.now()): void {
     if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
-      this.candidate = undefined;
+      this.resetCandidates();
       return;
     }
     this.expireStaleLevel(observedAtMs);
 
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.resetCandidates();
     }
     this.lastObservedAtMs = observedAtMs;
 
@@ -90,7 +93,7 @@ export class ReceiveBufferPolicy {
     if (typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta > 0) {
       this.lastValidEvidenceAtMs = observedAtMs;
       this.level = Math.min(2, this.level + Math.min(2, freezeDelta)) as 0 | 1 | 2;
-      this.candidate = undefined;
+      this.resetCandidates();
       return;
     }
 
@@ -103,33 +106,43 @@ export class ReceiveBufferPolicy {
     );
     if (hasValidEvidence) this.lastValidEvidenceAtMs = observedAtMs;
     if (signal === "neutral") {
-      this.candidate = undefined;
+      this.resetCandidates();
       return;
     }
 
-    const state: Candidate["state"] | undefined = this.level === 0
-      ? signal === "pressure" ? "degrade" : signal === "severe-pressure" ? "severe-degrade" : undefined
-      : signal === "healthy" ? "recover"
-        : this.level === 1 && signal === "severe-pressure" ? "escalate" : undefined;
-    if (!state) {
-      this.candidate = undefined;
+    if (signal === "pressure" || signal === "severe-pressure") {
+      this.recoveryCandidate = undefined;
+      if (this.level === 0) {
+        this.degradeCandidate = nextCandidate(this.degradeCandidate, observedAtMs);
+        if (candidateComplete(this.degradeCandidate, observedAtMs, DEGRADED_MIN_SAMPLES, DEGRADED_MIN_DURATION_MS)) {
+          this.level = 1;
+          this.degradeCandidate = undefined;
+        }
+      } else {
+        this.degradeCandidate = undefined;
+      }
+      if (signal === "severe-pressure") {
+        if (this.level < 2) this.severeCandidate = nextCandidate(this.severeCandidate, observedAtMs);
+      } else {
+        this.severeCandidate = undefined;
+      }
+      if (this.level < 2 && candidateComplete(this.severeCandidate, observedAtMs, DEGRADED_MIN_SAMPLES, DEGRADED_MIN_DURATION_MS)) {
+        this.level = 2;
+        this.resetCandidates();
+      }
       return;
     }
 
-    if (this.candidate?.state === state) {
-      this.candidate.samples += 1;
-    } else {
-      this.candidate = {state, startedAtMs: observedAtMs, samples: 1};
+    this.degradeCandidate = undefined;
+    this.severeCandidate = undefined;
+    if (this.level === 0) {
+      this.recoveryCandidate = undefined;
+      return;
     }
-
-    const isRecovery = state === "recover";
-    const minSamples = isRecovery ? HEALTHY_MIN_SAMPLES : DEGRADED_MIN_SAMPLES;
-    const minDurationMs = isRecovery ? HEALTHY_MIN_DURATION_MS : DEGRADED_MIN_DURATION_MS;
-    if (this.candidate.samples >= minSamples && observedAtMs - this.candidate.startedAtMs >= minDurationMs) {
-      this.level = state === "degrade" ? 1
-        : state === "severe-degrade" || state === "escalate" ? 2
-          : Math.max(0, this.level - 1) as 0 | 1 | 2;
-      this.candidate = undefined;
+    this.recoveryCandidate = nextCandidate(this.recoveryCandidate, observedAtMs);
+    if (candidateComplete(this.recoveryCandidate, observedAtMs, HEALTHY_MIN_SAMPLES, HEALTHY_MIN_DURATION_MS)) {
+      this.level = Math.max(0, this.level - 1) as 0 | 1 | 2;
+      this.recoveryCandidate = undefined;
     }
   }
 
@@ -142,7 +155,7 @@ export class ReceiveBufferPolicy {
 
   reset(): void {
     this.level = 0;
-    this.candidate = undefined;
+    this.resetCandidates();
     this.lastObservedAtMs = undefined;
     this.lastValidEvidenceAtMs = undefined;
   }
@@ -151,9 +164,23 @@ export class ReceiveBufferPolicy {
     if (this.level === 0 || this.lastValidEvidenceAtMs === undefined || observedAtMs < this.lastValidEvidenceAtMs ||
       observedAtMs - this.lastValidEvidenceAtMs <= MAX_SAMPLE_GAP_MS) return;
     this.level = 0;
-    this.candidate = undefined;
+    this.resetCandidates();
     this.lastValidEvidenceAtMs = undefined;
   }
+
+  private resetCandidates(): void {
+    this.degradeCandidate = undefined;
+    this.severeCandidate = undefined;
+    this.recoveryCandidate = undefined;
+  }
+}
+
+function nextCandidate(candidate: BufferCandidate | undefined, observedAtMs: number): BufferCandidate {
+  return candidate ? {startedAtMs: candidate.startedAtMs, samples: candidate.samples + 1} : {startedAtMs: observedAtMs, samples: 1};
+}
+
+function candidateComplete(candidate: BufferCandidate | undefined, observedAtMs: number, minSamples: number, minDurationMs: number): boolean {
+  return candidate != null && candidate.samples >= minSamples && observedAtMs - candidate.startedAtMs >= minDurationMs;
 }
 
 export class ReceiveQualityPolicy {
