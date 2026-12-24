@@ -206,6 +206,14 @@ test("automatic receiver quality reacts when presentation falls behind a high au
   assert.equal(policy.observe(pressured,2_000),"economy");
 });
 
+test("a stream arriving without decoded frames immediately requests economy exactly once",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({streamArrivedWithoutDecode:true},0),"economy");
+  assert.equal(policy.observe({streamArrivedWithoutDecode:true},1),undefined);
+  assert.equal(new ReceiveQualityPolicy().observe({streamArrivedWithoutDecode:false},0),undefined);
+  assert.equal(new ReceiveQualityPolicy().observe({},0),undefined);
+});
+
 test("missing or invalid sender targets keep the original presentation thresholds",()=>{
   for(const presentationTargetFps of [undefined,0,4.9,-1,Number.NaN,Number.POSITIVE_INFINITY,121]){
     const policy=new ReceiveQualityPolicy();

@@ -2327,10 +2327,14 @@ test("controller requests a keyframe when packets arrive without decode progress
       fireTimeouts(2_000);await settle();
       assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),true,
         "incoming video traffic without decoded-frame progress requests a synchronization frame");
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy").length,1,
+        "a receiver-scoped packet stream with no decode progress lowers automatic quality in the first pressured stats window");
       nowMs=8_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
       fireTimeouts(2_000);await settle();
       assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),true,
         "sustained decode stall also asks auto quality to reduce sender load");
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy").length,1,
+        "subsequent stalled windows do not repeat the automatic downgrade");
       controller.setPresentationVisible(false);
       input.sent.length=0;
       nowMs=10_000;videoStats.timestamp=nowMs;videoStats.bytesReceived+=10_000;videoStats.packetsReceived+=20;
@@ -2341,6 +2345,41 @@ test("controller requests a keyframe when packets arrive without decode progress
         "a hidden receiver does not request keyframes for its intentionally reduced frame rate");
       assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,
         "hidden-view packet sampling does not trigger another automatic downgrade");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("controller does not treat unscoped peer statistics as a receiver decode stall",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const videoStats={id:"unscoped-video",type:"inbound-rtp",kind:"video",timestamp:0,bytesReceived:0,framesDecoded:1,packetsReceived:0,packetsLost:0,jitter:0};
+    pc.stats.set("unscoped-video",videoStats);
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-unscoped-stats"));
+      const track={kind:"video",readyState:"live",muted:false};
+      const receiver={getStats:async()=>{throw new Error("synthetic receiver stats unavailable");}};
+      pc.ontrack?.({track,receiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:999,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      nowMs=2_000;videoStats.timestamp=nowMs;videoStats.bytesReceived=10_000;videoStats.packetsReceived=20;
+      fireTimeouts(2_000);await settle();
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,
+        "a full peer stats fallback does not claim receiver-scoped decode starvation");
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy"),false,
+        "unscoped counters cannot force an automatic sender downgrade");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");

@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number; jitterBufferMs?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean; streamArrivedWithoutDecode?: boolean};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -185,6 +185,7 @@ export class ReceiveQualityPolicy {
     const presentationIntervalP99Ms = sample?.presentationIntervalP99Ms;
     const presentationIntervalMaxMs = sample?.presentationIntervalMaxMs;
     const decoderInefficient = sample?.decoderPowerEfficient === false;
+    const streamArrivedWithoutDecode = sample?.streamArrivedWithoutDecode === true;
     const validFreeze = typeof freezeDelta === "number" && Number.isSafeInteger(freezeDelta) && freezeDelta >= 0 && freezeDelta <= MAX_RECEIVE_FREEZE_DELTA;
     const validLoss = typeof packetLossPercent === "number" && Number.isFinite(packetLossPercent) && packetLossPercent >= 0 && packetLossPercent <= 100;
     const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0 && decodeMs <= MAX_RECEIVE_DECODE_MS;
@@ -214,7 +215,7 @@ export class ReceiveQualityPolicy {
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
       (validPresentationFps && presentationFps < presentationFpsPressureThreshold) || (validPresentationInterval && presentationIntervalP95Ms >= presentationP95PressureThresholdMs) ||
       (validPresentationP99 && presentationIntervalP99Ms >= presentationP99PressureThresholdMs) || (validPresentationMax && presentationIntervalMaxMs >= presentationMaxPressureThresholdMs) || decoderInefficient;
-    const severePressure = (validFreeze && freezeDelta >= SEVERE_RECEIVE_FREEZE_DELTA) ||
+    const severePressure = streamArrivedWithoutDecode || (validFreeze && freezeDelta >= SEVERE_RECEIVE_FREEZE_DELTA) ||
       (validLoss && packetLossPercent >= SEVERE_RECEIVE_PACKET_LOSS_PERCENT) ||
       (validDecode && decodeMs >= SEVERE_RECEIVE_DECODE_MS) ||
       (validDropped && droppedFramePercent >= SEVERE_RECEIVE_DROPPED_FRAME_PERCENT) ||
@@ -231,7 +232,7 @@ export class ReceiveQualityPolicy {
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&
       (!validJitterBuffer || jitterBufferMs < HEALTHY_JITTER_BUFFER_MS) &&
       presentationHealthy;
-    const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || validDecoderEfficiency;
+    const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || validDecoderEfficiency || streamArrivedWithoutDecode;
     if (!hasValidEvidence) {
       this.candidate = undefined;
       return expiredReduction ? "auto" : undefined;

@@ -1705,7 +1705,8 @@ export class ControllerPeer extends SessionPeer {
         if(!receiverScopedStats)this.statsSampler.reset();
         const telemetry=this.statsSampler.sample(stats,"receive");
         telemetry.captureTiming=this.latestCaptureTiming;
-        const streamArrivedWithoutDecode=telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;
+        const streamArrivedWithoutDecode=receiverScopedStats&&!!track&&track===this.remoteVideoTrack&&
+          telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;
         if(receiverScopedStats&&track&&track===this.remoteVideoTrack){
           if((telemetry.freezeDelta!=null&&telemetry.freezeDelta>0)||streamArrivedWithoutDecode){
             this.setRemoteVideoAvailability(track,false);
@@ -1725,6 +1726,7 @@ export class ControllerPeer extends SessionPeer {
             ...telemetry,
             presentationFps:this.presentationVisible&&streamArrivedWithoutDecode?0:undefined,
             presentationTargetFps:telemetry.remoteTargetFps,
+            streamArrivedWithoutDecode,
           });
           if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
             this.appliedAutomaticReceiveQuality=automaticMode;
