@@ -53,14 +53,18 @@ test("steady capture retries are short and bounded",()=>{
   assert.equal(STEADY_CAPTURE_RETRY_DELAY_MS,STARTUP_CAPTURE_RETRY_EVENT_WAIT_MS);
 });
 
-test("capture polling preserves the frame interval after fast replies but waits after slow replies", () => {
+test("capture polling throttles fast replies to the requested frame interval", () => {
   assert.equal(captureFrameIntervalMs(60), 1000 / 60);
   assert.equal(nextCapturePollAt(1_000, 1_005, 60), 1_000 + 1000 / 60);
-  assert.equal(nextCapturePollAt(1_000, 1_500, 60), 1_500 + 1000 / 60);
-  assert.equal(nextCapturePollAt(Number.NaN, 2_000, 0), 2_000 + 1000 / DEFAULT_CAPTURE_FPS);
+  assert.equal(nextCapturePollAt(Number.NaN, 2_000, 0), 2_000);
+  assert.equal(nextCapturePollAt(Number.NaN, 5, 0), 1000 / DEFAULT_CAPTURE_FPS);
 });
 
-test("empty steady-state replies add a bounded IPC backoff without delaying real frames", () => {
+test("slow capture replies allow the next poll as soon as processing completes", () => {
+  assert.equal(nextCapturePollAt(1_000, 1_500, 60), 1_500);
+});
+
+test("empty steady-state replies retain their bounded IPC backoff", () => {
   assert.equal(STEADY_CAPTURE_EMPTY_RESPONSE_DELAY_MS, 100);
   assert.equal(nextCapturePollAtAfterEmpty(1_000, 1_005, 60, false), 1_000 + 1000 / 60);
   assert.equal(nextCapturePollAtAfterEmpty(1_000, 1_005, 60, true), 1_105);

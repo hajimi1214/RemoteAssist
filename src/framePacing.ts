@@ -31,7 +31,7 @@ export function nextCapturePollAt(lastPullAt: number, completedAt: number, fps: 
   const completed = Number.isFinite(completedAt) && completedAt >= 0 ? completedAt : last;
   const interval = captureFrameIntervalMs(fps);
   const scheduledNext = last + interval;
-  return completed > scheduledNext ? completed + interval : scheduledNext;
+  return Math.max(scheduledNext, completed);
 }
 
 export function nextCapturePollAtAfterEmpty(lastPullAt: number, completedAt: number, fps: number, emptyResponse: boolean): number {
