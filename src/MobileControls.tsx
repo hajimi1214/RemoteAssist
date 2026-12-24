@@ -74,6 +74,14 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
   },[videoRef,touchpad]);
   function releaseGestures(){gesture.current.cancel();touchpad.cancel();onRelease();}
   function changeMode(mode:TouchMode){releaseGestures();setDrag(false);setTouchMode(mode);setMessage("");}
+  function centerCursor(){
+    if(!enabled)return;
+    releaseGestures();
+    const action=touchpad.centerPointer();
+    if(!action)return;
+    lastPoint.current={x:0.5,y:0.5};setHasPoint(true);
+    if(!onAction(action)){gesture.current.cancel();touchpad.cancel();onRelease();}
+  }
   function changeTouchpadSensitivity(sensitivity:TouchpadSensitivity){touchpad.setSensitivity(touchpadSensitivityMultiplier[sensitivity]);setTouchpadSensitivity(sensitivity);writePreference("remoteassist.touchpadSensitivity",sensitivity);}
   function changeTouchpadMotionMode(mode:TouchpadMotionMode){touchpad.setAccelerationEnabled(mode==="accelerated");setTouchpadMotionMode(mode);writePreference("remoteassist.touchpadAcceleration",mode);}
   function key(key:string,code:string,explicit?:RemoteModifier[]){
@@ -93,6 +101,7 @@ export function MobileControls({ videoRef, enabled, available, textSupported, on
     {touchMode==="touchpad"&&<fieldset className="touch-mode-options touch-sensitivity-options"><legend>触控板移动</legend>{([{value:"accelerated",label:"加速",detail:"快滑移动更远"},{value:"linear",label:"线性",detail:"按手指距离移动"}]as const).map(option=><label key={option.value} className={touchpadMotionMode===option.value?"selected":""}><input type="radio" name={id+"-touchpad-motion"} checked={touchpadMotionMode===option.value} onChange={()=>changeTouchpadMotionMode(option.value)}/><span><strong>{option.label}</strong><small>{option.detail}</small></span></label>)}</fieldset>}
     <div className="touch-control-actions">
       <button disabled={!enabled} aria-pressed={drag} className={drag?"touch-selected":""} onClick={()=>{releaseGestures();setDrag(!drag);}}>{drag?"拖拽：开启":"拖拽：关闭"}</button>
+      {touchMode==="touchpad"&&<button disabled={!enabled} onClick={centerCursor}>居中光标</button>}
       <button disabled={!enabled||!hasPoint} onClick={()=>click(0)}>左键</button><button disabled={!enabled||!hasPoint} onClick={()=>click(2)}>右键</button>
       <button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:-120}})}>向上滚动</button><button disabled={!enabled} onClick={()=>onAction({type:"mouse_wheel",payload:{deltaX:0,deltaY:120}})}>向下滚动</button>
       <button disabled={!enabled} aria-expanded={keyboard} aria-controls={`${id}-keyboard`} onClick={()=>{releaseGestures();setModifiers([]);setKeyboard(!keyboard);if(!keyboard)requestAnimationFrame(()=>textRef.current?.focus());}}>键盘 / 文字</button>

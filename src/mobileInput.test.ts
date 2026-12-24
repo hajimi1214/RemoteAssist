@@ -126,6 +126,15 @@ test("touchpad repositions relatively without jumping to a new finger contact",(
   assert.deepEqual(t.down(p(1,80,80,200),false)[0].payload,{x:.6000000000000001,y:.8,button:0});
   assert.deepEqual(t.up(p(1,80,80,300)).map(action=>action.type),["mouse_down","mouse_up"]);
 });
+test("touchpad recenters only through an explicit bounded mouse movement",()=>{
+  const touchpad=new TouchpadController(1,false);
+  touchpad.setPointer({x:.9,y:.1});
+  assert.deepEqual(touchpad.centerPointer(),{type:"mouse_move",payload:{x:.5,y:.5,button:0}});
+  assert.deepEqual(touchpad.position(),{x:.5,y:.5});
+  touchpad.down(p(1,20,20,0),false);
+  assert.deepEqual(touchpad.move(p(1,30,40,100),{width:100,height:100})[0]?.payload,{x:.6,y:.7,button:0},
+    "subsequent relative motion starts from the centered cursor");
+});
 test("touchpad drag applies the final pointer-up movement before releasing the button",()=>{
   const touchpad=new TouchpadController();touchpad.setPointer({x:.5,y:.5});
   touchpad.down(p(1,10,10,0),true);

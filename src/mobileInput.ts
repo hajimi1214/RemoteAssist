@@ -119,6 +119,10 @@ export class TouchpadController {
   setPointer(point: NormalizedPoint): void {
     if(Number.isFinite(point.x)&&Number.isFinite(point.y))this.pointer={x:Math.max(0,Math.min(1,point.x)),y:Math.max(0,Math.min(1,point.y))};
   }
+  centerPointer():MobileAction {
+    this.pointer={x:0.5,y:0.5};
+    return {type:"mouse_move",payload:{x:0.5,y:0.5,button:0}};
+  }
   position(): NormalizedPoint | undefined { return this.pointer ? {...this.pointer} : undefined; }
   down(point:TouchPoint,drag:boolean):MobileAction[] {
     this.points.set(point.id,point);
