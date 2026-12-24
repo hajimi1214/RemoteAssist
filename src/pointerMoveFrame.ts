@@ -25,6 +25,16 @@ export class LatestFrame<T> {
 
   push(value: T): void {
     if (this.closed) return;
+    if (this.frameId === undefined && this.pending === undefined) {
+      this.send(value);
+      const generation = ++this.generation;
+      this.frameId = this.schedule(() => {
+        if (this.closed || generation !== this.generation) return;
+        this.frameId = undefined;
+        this.deliver();
+      });
+      return;
+    }
     this.pending = { value };
     if (this.frameId !== undefined) return;
 
