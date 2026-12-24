@@ -16,7 +16,7 @@ const IPC_FAILURE_PRESSURE_PERCENT = 5;
 const IPC_FAILURE_RECOVERY_PERCENT = 2;
 const MIN_PRESSURED_FPS = 15;
 
-type CandidateState = "pressure" | "severe-pressure" | "recovery";
+type Candidate = { startedAtMs: number; samples: number };
 
 function validEvidence(sample: CaptureFramePacingEvidence | undefined): sample is CaptureFramePacingEvidence {
   return !!sample && Number.isSafeInteger(sample.samples) && sample.samples >= MIN_EVIDENCE_SAMPLES &&
@@ -32,11 +32,13 @@ export class CaptureFramePacingPolicy {
   private lastObservedAtMs?: number;
   private lastValidEvidenceAtMs?: number;
   private lastRevision?: number;
-  private candidate?: { state: CandidateState; startedAtMs: number; samples: number };
+  private pressureCandidate?: Candidate;
+  private severeCandidate?: Candidate;
+  private recoveryCandidate?: Candidate;
 
   observe(sample: CaptureFramePacingEvidence | undefined, requestedFps: number, observedAtMs: number, sampleRevision: number): number {
     if (!Number.isFinite(requestedFps) || requestedFps <= 0 || !Number.isFinite(observedAtMs) || observedAtMs < 0) {
-      this.candidate = undefined;
+      this.resetCandidates();
       return this.limit(requestedFps, observedAtMs);
     }
     this.expireStalePressure(observedAtMs);
@@ -45,15 +47,15 @@ export class CaptureFramePacingPolicy {
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
       if (gapMs <= 0) {
-        this.candidate = undefined;
+        this.resetCandidates();
         return this.limit(requestedFps, observedAtMs);
       }
-      if (gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
+      if (gapMs > MAX_EVIDENCE_GAP_MS) this.resetCandidates();
     }
     this.lastRevision = sampleRevision;
     this.lastObservedAtMs = observedAtMs;
     if (!validEvidence(sample)) {
-      this.candidate = undefined;
+      this.resetCandidates();
       return this.limit(requestedFps, observedAtMs);
     }
     this.lastValidEvidenceAtMs = observedAtMs;
@@ -72,30 +74,39 @@ export class CaptureFramePacingPolicy {
       (sample.failedRequestPercent !== undefined && sample.failedRequestPercent >= IPC_FAILURE_PRESSURE_PERCENT * SEVERE_PRESSURE_MULTIPLIER);
     const recovery = sample.p95Ms <= recoveryThresholdMs && replyHealthy && failuresHealthy;
     const pressure = sample.p95Ms >= pressureThresholdMs || replyPressure || failuresPressured;
-    const state: CandidateState | undefined = this.pressureLevel === 2
-      ? recovery ? "recovery" : undefined
-      : severePressure ? "severe-pressure"
-        : this.pressureLevel === 1 ? recovery ? "recovery" : undefined
-          : pressure ? "pressure" : undefined;
-    if (!state) {
-      this.candidate = undefined;
-      return this.limit(requestedFps, observedAtMs);
-    }
-    if (this.candidate?.state === state) this.candidate.samples += 1;
-    else this.candidate = { state, startedAtMs: observedAtMs, samples: 1 };
-    if (state === "pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
-      this.pressureLevel = 1;
-      this.candidate = undefined;
-    } else if (state === "severe-pressure" && this.candidate.samples >= PRESSURE_SAMPLES_REQUIRED) {
-      this.pressureLevel = 2;
-      this.candidate = undefined;
-    } else if (state === "recovery" && this.candidate.samples >= RECOVERY_SAMPLES_REQUIRED &&
-      observedAtMs - this.candidate.startedAtMs >= RECOVERY_DURATION_MS) {
-      this.pressureLevel = this.pressureLevel === 2 ? 1 : 0;
-      this.frameRateCeiling = this.pressureLevel === 0
-        ? undefined
-        : Math.max(MIN_PRESSURED_FPS, Math.round(requestedFps / 2));
-      this.candidate = undefined;
+    if (pressure && this.pressureLevel < 2) {
+      this.recoveryCandidate = undefined;
+      if (this.pressureLevel === 0) {
+        this.pressureCandidate = nextCandidate(this.pressureCandidate, observedAtMs);
+        if (candidateComplete(this.pressureCandidate, observedAtMs, PRESSURE_SAMPLES_REQUIRED)) {
+          this.pressureLevel = 1;
+          this.pressureCandidate = undefined;
+        }
+      } else {
+        this.pressureCandidate = undefined;
+      }
+      if (severePressure) {
+        this.severeCandidate = nextCandidate(this.severeCandidate, observedAtMs);
+      } else {
+        this.severeCandidate = undefined;
+      }
+      if (this.pressureLevel < 2 && candidateComplete(this.severeCandidate, observedAtMs, PRESSURE_SAMPLES_REQUIRED)) {
+        this.pressureLevel = 2;
+        this.resetCandidates();
+      }
+    } else if (this.pressureLevel > 0 && recovery) {
+      this.pressureCandidate = undefined;
+      this.severeCandidate = undefined;
+      this.recoveryCandidate = nextCandidate(this.recoveryCandidate, observedAtMs);
+      if (candidateComplete(this.recoveryCandidate, observedAtMs, RECOVERY_SAMPLES_REQUIRED, RECOVERY_DURATION_MS)) {
+        this.pressureLevel = this.pressureLevel === 2 ? 1 : 0;
+        this.frameRateCeiling = this.pressureLevel === 0
+          ? undefined
+          : Math.max(MIN_PRESSURED_FPS, Math.round(requestedFps / 2));
+        this.recoveryCandidate = undefined;
+      }
+    } else {
+      this.resetCandidates();
     }
     return this.limit(requestedFps, observedAtMs);
   }
@@ -117,7 +128,7 @@ export class CaptureFramePacingPolicy {
     this.lastObservedAtMs = undefined;
     this.lastValidEvidenceAtMs = undefined;
     this.lastRevision = undefined;
-    this.candidate = undefined;
+    this.resetCandidates();
   }
 
   private expireStalePressure(observedAtMs: number): void {
@@ -125,7 +136,21 @@ export class CaptureFramePacingPolicy {
       observedAtMs < this.lastValidEvidenceAtMs || observedAtMs - this.lastValidEvidenceAtMs <= MAX_EVIDENCE_GAP_MS) return;
     this.pressureLevel = 0;
     this.frameRateCeiling = undefined;
-    this.candidate = undefined;
+    this.resetCandidates();
     this.lastValidEvidenceAtMs = undefined;
   }
+
+  private resetCandidates(): void {
+    this.pressureCandidate = undefined;
+    this.severeCandidate = undefined;
+    this.recoveryCandidate = undefined;
+  }
+}
+
+function nextCandidate(candidate: Candidate | undefined, startedAtMs: number): Candidate {
+  return candidate ? { startedAtMs: candidate.startedAtMs, samples: candidate.samples + 1 } : { startedAtMs, samples: 1 };
+}
+
+function candidateComplete(candidate: Candidate | undefined, observedAtMs: number, minSamples: number, minDurationMs = 0): boolean {
+  return candidate != null && candidate.samples >= minSamples && observedAtMs - candidate.startedAtMs >= minDurationMs;
 }

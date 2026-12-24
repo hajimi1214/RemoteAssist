@@ -10,6 +10,15 @@ test("sustained high render pressure halves a fast requested capture rate", () =
   assert.equal(policy.observe(sample(9), 90, 500, 2), 45);
 });
 
+test("alternating ordinary and severe render pressure still reduces pacing and needs repeated severe evidence",()=>{
+  const policy=new CaptureFramePacingPolicy();
+  assert.equal(policy.observe(sample(9),90,0,1),90);
+  assert.equal(policy.observe(sample(24),90,500,2),45,"ordinary and severe windows both count toward moderate pressure");
+  assert.equal(policy.observe(sample(9),90,1_000,3),45,"ordinary pressure cannot escalate the severe tier");
+  assert.equal(policy.observe(sample(24),90,1_500,4),45,"one severe window after ordinary pressure does not escalate");
+  assert.equal(policy.observe(sample(24),90,2_000,5),22.5,"consecutive severe windows tighten the capture ceiling");
+});
+
 test("severe pressure recovers one capture tier at a time after separate healthy windows", () => {
   const policy = new CaptureFramePacingPolicy();
   assert.equal(policy.observe(sample(24), 90, 0, 1), 90);
