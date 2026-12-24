@@ -976,6 +976,45 @@ test("host lowers sender frame rate after repeated remote-inbound packet loss re
   });
 });
 
+test("host lowers sender bitrate after sustained remote-inbound video jitter",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:globalThis.clearTimeout});
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let now=1_000,timestamp=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>now});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const outbound={id:"outbound-video",type:"outbound-rtp",kind:"video",timestamp,bytesSent:1_000,framesEncoded:30};
+    const remoteInbound={id:"remote-video",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:100,packetsLost:0,jitter:0};
+    pc.stats.set(outbound.id,outbound);pc.stats.set(remoteInbound.id,remoteInbound);
+    const telemetry:VideoTelemetry[]=[];
+    let host:HostPeer|undefined;
+    const sample=async(jitter:number)=>{
+      now+=1_500;timestamp+=1_500;outbound.timestamp=timestamp;outbound.bytesSent+=10_000;outbound.framesEncoded+=30;
+      remoteInbound.timestamp=timestamp;remoteInbound.packetsReceived+=100;remoteInbound.jitter=jitter;
+      fireTimeouts(1_500);await settle();
+    };
+    try{
+      host=(await startedHost(pc,new FakeSocket(),[],value=>telemetry.push(value))).host;
+      await settle();
+      assert.equal(pc.appliedVideoBitrates.at(-1),8_000_000);
+      await sample(0);
+      await sample(.05);
+      assert.equal(telemetry.at(-1)?.remoteJitterMs,50);
+      assert.equal(pc.appliedVideoBitrates.at(-1),8_000_000,"one pressured jitter window does not lower the configured ceiling");
+      await sample(.05);
+      assert.equal(pc.appliedVideoBitrates.at(-1),6_000_000,"sustained jitter applies the moderate bitrate ceiling");
+      await sample(.12);
+      assert.equal(pc.appliedVideoBitrates.at(-1),6_000_000,"one severe jitter window does not escalate the ceiling");
+      await sample(.12);
+      assert.equal(pc.appliedVideoBitrates.at(-1),4_000_000,"sustained severe jitter applies the stronger bitrate ceiling");
+    }finally{
+      host?.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("host echoes authenticated automatic quality origin separately from manual preference",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

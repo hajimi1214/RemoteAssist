@@ -26,6 +26,7 @@ export interface VideoTelemetry {
   bitrateKbps?: number;
   packetLossPercent?: number;
   remotePacketLossPercent?: number;
+  remoteJitterMs?: number;
   jitterMs?: number;
   rttMs?: number;
   qualityLimitation?: string;
@@ -150,6 +151,7 @@ export class VideoStatsSampler {
     let videoReportCount=0;let dropRateReportCount=0;
     let receiveVideoReportCount=0;let freezeDeltaReports=0;let freezeDelta=0;let invalidFreezeDelta=false;
     let remoteInboundReportCount=0;let validRemoteInboundReports=0;let intervalRemoteReceived=0;let intervalRemoteLost=0;let invalidRemoteInbound=false;
+    let remoteJitterMs:number|undefined;
     let encoderEfficiencyObservation: boolean | undefined;
     let decoderEfficiencyObservation: boolean | undefined;
     let encoderEfficiencyConflict = false;
@@ -163,6 +165,8 @@ export class VideoStatsSampler {
     stats.forEach((report) => {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
+        const remoteJitter=numeric(report.jitter);
+        if(remoteJitter!==undefined&&remoteJitter<=10)remoteJitterMs=Math.max(remoteJitterMs??0,remoteJitter*1000);
         const timestamp=numeric(report.timestamp),packetsReceived=numeric(report.packetsReceived),packetsLost=report.packetsLost;
         if(timestamp==null||packetsReceived==null||!Number.isSafeInteger(packetsLost)){invalidRemoteInbound=true;return;}
         const current={timestamp,packetsReceived,packetsLost};
@@ -267,6 +271,7 @@ export class VideoStatsSampler {
       if(codecObservation!==undefined&&!codecConflict)result.codec=codecObservation;
       if(encoderImplementationObservation!==undefined&&!encoderImplementationConflict)result.encoderImplementation=encoderImplementationObservation;
       if(encoderEfficiencyObservation!==undefined&&!encoderEfficiencyConflict)result.encoderPowerEfficient=encoderEfficiencyObservation;
+      if(remoteJitterMs!==undefined)result.remoteJitterMs=Math.round(remoteJitterMs*10)/10;
       const previous=this.previousEncoderObservation;
       const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
       const hasObservation=codec!==undefined||implementation!==undefined||powerEfficient!==undefined;

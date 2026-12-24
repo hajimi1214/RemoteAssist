@@ -23,6 +23,7 @@ import { capVideoQuality, EncoderEfficiencyPolicy } from "./encoderEfficiency.ts
 import { EncoderFramePacingPolicy } from "./encoderFramePacing.ts";
 import { rampVideoBitrateIncrease } from "./adaptiveBitrateRamp.ts";
 import { REMOTE_PRESENTATION_RATE_MAX_AGE_MS, RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
+import { RemoteJitterBitratePolicy } from "./remoteJitterPacing.ts";
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -487,6 +488,7 @@ export class HostPeer extends SessionPeer {
   private readonly encoderEfficiency = new EncoderEfficiencyPolicy();
   private readonly encoderFramePacing = new EncoderFramePacingPolicy();
   private readonly remotePresentationRate = new RemotePresentationRatePolicy();
+  private readonly remoteJitterBitrate = new RemoteJitterBitratePolicy();
   private presentationRecoveryPendingAt?:number;
   private latestSenderEncoding?: SenderEncodingSummary & { observedAt: number };
   private inputGate?:InputEventGate;
@@ -654,6 +656,7 @@ export class HostPeer extends SessionPeer {
     this.policy=new AdaptiveVideoPolicy(this.policy.current);
     this.encoderEfficiency.reset();
     this.encoderFramePacing.reset();
+    this.remoteJitterBitrate.reset();
     this.bitrateCeiling.reset();
     this.appliedProfile="";
     this.forceKeyFrameOnNextProfile=true;
@@ -805,6 +808,7 @@ export class HostPeer extends SessionPeer {
     try{
       const encoding=sessionEncoding(this.qualityMode,quality,settings,this.preference);
       if(bandwidthCeiling!=null)encoding.maxBitrate=Math.max(MIN_VIDEO_SENDER_BITRATE,Math.min(encoding.maxBitrate,bandwidthCeiling));
+      encoding.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,encoding.maxBitrate),this.remoteJitterBitrate.limit(encoding.maxBitrate,now));
       encoding.maxFramerate=this.remotePresentationRate.limit(encoding.maxFramerate,now);
       encoding.maxFramerate=this.encoderFramePacing.limit(encoding.maxFramerate,now);
       const elapsedSinceLastBitrateUpdate=this.lastAppliedProfileBitrateAt==null?undefined:now-this.lastAppliedProfileBitrateAt;
@@ -870,9 +874,12 @@ export class HostPeer extends SessionPeer {
           this.clearStaleOutgoingBandwidth();
         }
         const telemetry=this.statsSampler.sample(stats,"send",network,route);
+        const observedAt=performance.now();
+        this.remoteJitterBitrate.observe(telemetry.remoteJitterMs,observedAt);
         const targetSettings=this.videoTrack?.getSettings();
         const preTarget=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-        preTarget.maxFramerate=this.remotePresentationRate.limit(preTarget.maxFramerate,performance.now());
+        preTarget.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,preTarget.maxBitrate),this.remoteJitterBitrate.limit(preTarget.maxBitrate,observedAt));
+        preTarget.maxFramerate=this.remotePresentationRate.limit(preTarget.maxFramerate,observedAt);
         if(this.bitrateCeiling.current!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.bitrateCeiling.current);
         const preProfileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(preProfileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)preTarget.maxBitrate=Math.min(preTarget.maxBitrate,this.appliedMaxBitrate);
@@ -881,9 +888,10 @@ export class HostPeer extends SessionPeer {
           : undefined;
         this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
         const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-        target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,performance.now());
-        this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent},performance.now());
-        target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,performance.now());
+        target.maxBitrate=Math.max(Math.min(MIN_VIDEO_SENDER_BITRATE,target.maxBitrate),this.remoteJitterBitrate.limit(target.maxBitrate,observedAt));
+        target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,observedAt);
+        this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent},observedAt);
+        target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,observedAt);
         if(this.bitrateCeiling.current!=null)target.maxBitrate=Math.min(target.maxBitrate,this.bitrateCeiling.current);
         const profileKey=[this.effectiveVideoQuality(),this.preference,this.qualityMode,targetSettings?.width,targetSettings?.height].join(":");
         if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
@@ -918,7 +926,8 @@ export class HostPeer extends SessionPeer {
       }catch{
         if(!this.closed&&generation===this.qualityGeneration&&this.transportReady){
           this.bitrateCeiling.observe(undefined);
-          if(this.clearStaleOutgoingBandwidth())await this.applyVideoProfile();
+          const jitterPressureExpired=this.remoteJitterBitrate.observe(undefined,performance.now());
+          if(this.clearStaleOutgoingBandwidth()||jitterPressureExpired)await this.applyVideoProfile();
           if(!this.closed&&generation===this.qualityGeneration&&this.transportReady)this.callbacks.onQuality?.("Browser managed");
         }
       }finally{

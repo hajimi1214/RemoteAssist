@@ -108,6 +108,23 @@ test("derives sender-side remote packet loss from matching RTCP counter deltas",
   assert.equal(sampler.sample(make(4000,2,0),"send").remotePacketLossPercent,undefined,"counter reset cannot produce an artificial loss rate");
 });
 
+test("reports the maximum valid remote inbound video jitter in milliseconds",()=>{
+  const stats=new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:1_000,bytesSent:1_000}],
+    ["remote-low",{id:"remote-low",type:"remote-inbound-rtp",kind:"video",timestamp:1_000,packetsReceived:100,packetsLost:0,jitter:.035}],
+    ["remote-high",{id:"remote-high",type:"remote-inbound-rtp",kind:"video",timestamp:1_000,packetsReceived:100,packetsLost:0,jitter:.12}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(stats,"send").remoteJitterMs,120);
+});
+
+test("invalid and non-video remote jitter cannot become sender pressure evidence",()=>{
+  const stats=new Map([
+    ["invalid",{id:"invalid",type:"remote-inbound-rtp",kind:"video",timestamp:1_000,packetsReceived:100,packetsLost:0,jitter:11}],
+    ["audio",{id:"audio",type:"remote-inbound-rtp",kind:"audio",timestamp:1_000,packetsReceived:100,packetsLost:0,jitter:9}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(stats,"send").remoteJitterMs,undefined);
+});
+
 test("stale remote RTCP timestamps do not clear the sender RTP telemetry baseline",()=>{
   const sampler=new VideoStatsSampler();
   const make=(outboundTimestamp:number,remoteTimestamp:number,bytes:number,frames:number,received:number,lost:number)=>new Map([
