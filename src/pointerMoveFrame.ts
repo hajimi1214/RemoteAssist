@@ -27,22 +27,22 @@ export class LatestFrame<T> {
     if (this.closed) return;
     if (this.frameId === undefined && this.pending === undefined) {
       this.send(value);
-      const generation = ++this.generation;
-      this.frameId = this.schedule(() => {
-        if (this.closed || generation !== this.generation) return;
-        this.frameId = undefined;
-        this.deliver();
-      });
+      this.scheduleFrame();
       return;
     }
     this.pending = { value };
     if (this.frameId !== undefined) return;
+    this.scheduleFrame();
+  }
 
+  private scheduleFrame(): void {
     const generation = ++this.generation;
     this.frameId = this.schedule(() => {
       if (this.closed || generation !== this.generation) return;
       this.frameId = undefined;
+      const hadPending = this.pending !== undefined;
       this.deliver();
+      if (hadPending && !this.closed && this.frameId === undefined) this.scheduleFrame();
     });
   }
 

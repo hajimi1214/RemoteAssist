@@ -71,6 +71,7 @@ test("the browser default coalesces pointer bursts to one animation frame", () =
     callbacks.delete(frameId);
     callback(0);
     assert.deepEqual(sent, [1, 3]);
+    assert.equal(callbacks.size, 1, "continuous movement keeps one frame window open");
 
     queue.push(4);
     queue.push(5);
@@ -78,7 +79,9 @@ test("the browser default coalesces pointer bursts to one animation frame", () =
     queue.discard();
     assert.deepEqual(cancelled, [staleFrameId]);
     assert.equal(callbacks.has(staleFrameId), false);
-    assert.deepEqual(sent, [1, 3, 4]);
+    assert.deepEqual(sent, [1, 3]);
+    queue.push(6);
+    assert.deepEqual(sent, [1, 3, 6], "the first move after an idle frame is sent immediately");
     queue.close();
   } finally {
     globalThis.requestAnimationFrame = originalRequest;
