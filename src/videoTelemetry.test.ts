@@ -185,6 +185,18 @@ test("sender queue delay stays unavailable for idle, missing, and reset packet c
   assert.equal(sampler.sample(make(6000,20,1.1),"send").sendQueueMs,10);
 });
 
+test("sender queue delay is unavailable when any active stream counter resets",()=>{
+  const make=(timestamp:number,highPackets:number,highDelay:number,lowPackets:number,lowDelay:number,highBytes=timestamp*20,lowBytes=timestamp*10)=>new Map([
+    ["high",{id:"high",type:"outbound-rtp",kind:"video",timestamp,bytesSent:highBytes,packetsSent:highPackets,totalPacketSendDelay:highDelay}],
+    ["low",{id:"low",type:"outbound-rtp",kind:"video",timestamp,bytesSent:lowBytes,packetsSent:lowPackets,totalPacketSendDelay:lowDelay}],
+  ]) as unknown as RTCStatsReport;
+  const sampler=new VideoStatsSampler();
+  sampler.sample(make(1000,100,10,100,10),"send");
+  assert.equal(sampler.sample(make(2000,120,11,120,12),"send").sendQueueMs,75);
+  assert.equal(sampler.sample(make(3000,10,1,140,14,100,30_000),"send").sendQueueMs,undefined,"a valid second stream must not mask a reset sender counter");
+  assert.equal(sampler.sample(make(4000,20,1.5,160,16,5_000,40_000),"send").sendQueueMs,83.3);
+});
+
 test("simulcast frame rates are not added together and encoder target remains distinct from traffic",()=>{
   const make=(timestamp:number,frames:number)=>new Map(["high","low"].map(id=>[id,{id,type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp*10,framesEncoded:frames,frameWidth:id==="high"?3840:960,frameHeight:id==="high"?2160:540,targetBitrate:id==="high"?20_000_000:1_000_000}])) as unknown as RTCStatsReport;
   const sampler=new VideoStatsSampler();sampler.sample(make(1000,60),"send");
