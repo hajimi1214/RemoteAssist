@@ -1982,6 +1982,33 @@ test("controller releases and gates input after a presentation stall until the c
   });
 });
 
+test("foreground return keeps remote input gated until the current video stream presents a new frame",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-visibility-input-gate"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(10,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const keyDown=()=>controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}});
+      assert.equal(keyDown(),true,"visible current-stream presentation enables control");
+
+      const beforeHide=input.sent.length;
+      controller.setPresentationVisible(false);
+      assert.ok(input.sent.slice(beforeHide).some(message=>message.type==="release_all"),"backgrounding releases held remote input before its keepalive");
+      assert.equal(keyDown(),false,"background visibility gates all ordinary remote input");
+      controller.setPresentationVisible(true);
+      assert.equal(controller.observePresentedVideoFrame(10,1),false,"the pre-background frame cannot reopen control");
+      assert.equal(keyDown(),false,"foreground return waits for current-stream visual progress");
+      assert.equal(controller.observePresentedVideoFrame(11,1),true,"a new current-stream presented frame restores availability");
+      assert.equal(keyDown(),true,"control resumes only after the fresh visible frame");
+    }finally{controller.close();}
+  });
+});
+
 test("a congested control channel preserves one bounded release_all barrier during a video stall",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
