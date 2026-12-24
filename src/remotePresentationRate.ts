@@ -77,7 +77,12 @@ export class RemotePresentationRatePolicy {
     this.lastRequestedFps = requestedFps;
     if (!this.presentationVisible) return Math.min(requestedFps, this.presentationCeiling ?? MIN_ADAPTIVE_CAPTURE_FPS);
     if (!Number.isFinite(nowMs) || nowMs < 0 || this.presentationCeiling === undefined || this.observedAtMs === undefined ||
-      nowMs < this.observedAtMs || nowMs - this.observedAtMs > REMOTE_PRESENTATION_RATE_MAX_AGE_MS) return requestedFps;
+      nowMs < this.observedAtMs) return requestedFps;
+    if(nowMs-this.observedAtMs>REMOTE_PRESENTATION_RATE_MAX_AGE_MS){
+      this.presentationCeiling=Math.min(requestedFps,FOREGROUND_PROBE_CAPTURE_FPS);
+      this.observedAtMs=nowMs;
+      this.clearRecoveryCandidate();
+    }
     return Math.min(requestedFps, this.presentationCeiling);
   }
 

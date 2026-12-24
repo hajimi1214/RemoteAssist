@@ -62,7 +62,13 @@ test("receiver feedback expires and invalid samples cannot change the cap", () =
     assert.equal(policy.observe(sample, 2_000), false);
   }
   assert.equal(policy.limit(90, 6_000), 32);
-  assert.equal(policy.limit(90, 6_001), 90);
+  assert.equal(policy.limit(90, 6_001), 30, "expired feedback enters a bounded presentation probe");
+  assert.equal(policy.observe(60, 6_002), true);
+  assert.equal(policy.limit(90, 6_003), 30, "the first fresh sample keeps the bounded probe");
+  assert.equal(policy.observe(60, 7_000), true);
+  assert.equal(policy.limit(90, 7_001), 30, "the second fresh sample keeps recovery hysteretic");
+  assert.equal(policy.observe(60, 8_000), true);
+  assert.equal(policy.limit(90, 8_001), 62, "the third fresh sample restores receiver-paced capture");
 });
 
 test("future timestamps and reset state cannot keep a stale capture cap", () => {
