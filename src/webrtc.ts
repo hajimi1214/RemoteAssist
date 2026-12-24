@@ -1454,6 +1454,10 @@ export class ControllerPeer extends SessionPeer {
       this.applyPointerPacing();
     }
     if(event.type==="mouse_move"||event.type==="mouse_relative")this.applyPointerPacing();
+    if((event.type==="key_up"||event.type==="mouse_up")&&this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER){
+      this.pointer.discard();this.relativePointer.discard();
+      return this.sendReleaseAll({type:"release_all",sessionToken:event.sessionToken,ts:Date.now()});
+    }
     if(event.type==="mouse_relative"){
       if(this.pointerChannel?.readyState!=="open"||!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
       this.pointer.discard();this.relativePointer.push(event);return true;

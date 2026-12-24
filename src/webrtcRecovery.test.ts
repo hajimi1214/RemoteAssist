@@ -2013,6 +2013,32 @@ test("a congested control channel preserves one bounded release_all barrier duri
   });
 });
 
+test("congested key and mouse release edges collapse into the reserved release barrier",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-release-edge-backpressure"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.bufferedAmount=64*1024+1;
+      const previousSequence=input.sent.at(-1)?.sequence??0;
+
+      assert.equal(controller.sendInput({type:"key_up",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
+      assert.equal(input.sent.at(-1)?.type,"release_all","a key release is upgraded to a reliable release barrier under congestion");
+      assert.ok((input.sent.at(-1)?.sequence??0)>previousSequence,"the release barrier stays after earlier ordered input");
+      assert.equal(controller.sendInput({type:"mouse_up",sessionToken:"controller-token",ts:Date.now(),payload:{button:"left"}}),true);
+      assert.equal(input.sent.filter(message=>message.type==="release_all").length,1,"release edges share the same bounded queued barrier");
+      assert.equal(pc.closed,false);
+      assert.deepEqual(failures,[]);
+    }finally{controller.close();}
+  });
+});
+
 test("temporary control-channel backpressure does not close an authorized session",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
