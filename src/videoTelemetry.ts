@@ -110,19 +110,13 @@ export class VideoStatsSampler {
     const next = this.next[direction];
     let latestRtpTimestamp: number | undefined;
     let rtpTimestampMovedBackwards = false;
-    let remoteInboundTimestampMovedBackwards = false;
     stats.forEach(report => {
       if (report.type !== (direction === "send" ? "outbound-rtp" : "inbound-rtp") &&
         !(direction === "send" && report.type === "remote-inbound-rtp")) return;
       if ((report.kind ?? report.mediaType) !== "video") return;
       const timestamp = numeric(report.timestamp);
-      const before = report.type === "remote-inbound-rtp"
-        ? this.previousRemoteInbound.get(report.id)
-        : previous.get(report.id);
-      if (timestamp !== undefined && before && timestamp <= before.timestamp) {
-        if (report.type === "remote-inbound-rtp") remoteInboundTimestampMovedBackwards = true;
-        else rtpTimestampMovedBackwards = true;
-      }
+      const before = previous.get(report.id);
+      if (report.type !== "remote-inbound-rtp" && timestamp !== undefined && before && timestamp <= before.timestamp) rtpTimestampMovedBackwards = true;
       if (report.type !== "remote-inbound-rtp" && timestamp !== undefined &&
         (latestRtpTimestamp === undefined || timestamp > latestRtpTimestamp)) latestRtpTimestamp = timestamp;
     });
@@ -132,10 +126,6 @@ export class VideoStatsSampler {
       const statsGapExceeded = previousTimestamp !== undefined && latestRtpTimestamp - previousTimestamp > MAX_STATS_INTERVAL_MS;
       if (rtpTimestampMovedBackwards || timelineMovedBackwards || statsGapExceeded) this.clearBaseline(direction);
       this.lastSampleTimestamp.set(direction, latestRtpTimestamp);
-    }
-    if (remoteInboundTimestampMovedBackwards && direction === "send") {
-      this.previousRemoteInbound.clear();
-      this.nextRemoteInbound.clear();
     }
     result.rttMs = numeric(network.rttMs);
     if(direction==="send")result.qualityLimitation=network.qualityLimitationReason;
@@ -165,14 +155,15 @@ export class VideoStatsSampler {
     stats.forEach((report) => {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
-        const remoteJitter=numeric(report.jitter);
-        if(remoteJitter!==undefined&&remoteJitter<=10)remoteJitterMs=Math.max(remoteJitterMs??0,remoteJitter*1000);
         const timestamp=numeric(report.timestamp),packetsReceived=numeric(report.packetsReceived),packetsLost=report.packetsLost;
         if(timestamp==null||packetsReceived==null||!Number.isSafeInteger(packetsLost)){invalidRemoteInbound=true;return;}
         const current={timestamp,packetsReceived,packetsLost};
-        nextRemoteInbound.set(report.id,current);
         const before=this.previousRemoteInbound.get(report.id);
-        if(!before||timestamp<=before.timestamp||packetsReceived<before.packetsReceived||packetsLost<before.packetsLost){invalidRemoteInbound=true;return;}
+        if(before&&timestamp<=before.timestamp){nextRemoteInbound.set(report.id,before);invalidRemoteInbound=true;return;}
+        nextRemoteInbound.set(report.id,current);
+        const remoteJitter=numeric(report.jitter);
+        if(remoteJitter!==undefined&&remoteJitter<=10)remoteJitterMs=Math.max(remoteJitterMs??0,remoteJitter*1000);
+        if(!before||packetsReceived<before.packetsReceived||packetsLost<before.packetsLost){invalidRemoteInbound=true;return;}
         intervalRemoteReceived+=packetsReceived-before.packetsReceived;
         intervalRemoteLost+=packetsLost-before.packetsLost;
         validRemoteInboundReports++;

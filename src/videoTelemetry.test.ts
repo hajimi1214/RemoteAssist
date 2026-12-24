@@ -125,6 +125,17 @@ test("invalid and non-video remote jitter cannot become sender pressure evidence
   assert.equal(new VideoStatsSampler().sample(stats,"send").remoteJitterMs,undefined);
 });
 
+test("stale remote RTCP timestamps cannot refresh sender jitter evidence",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,jitter:number)=>new Map([
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:100,packetsLost:0,jitter}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1_000,.01),"send").remoteJitterMs,10);
+  assert.equal(sampler.sample(make(1_000,.12),"send").remoteJitterMs,undefined,"a repeated RTCP timestamp is not new jitter evidence");
+  assert.equal(sampler.sample(make(900,.12),"send").remoteJitterMs,undefined,"a backwards RTCP timestamp is not new jitter evidence");
+  assert.equal(sampler.sample(make(2_000,.05),"send").remoteJitterMs,50,"a later RTCP report resumes jitter evidence");
+});
+
 test("stale remote RTCP timestamps do not clear the sender RTP telemetry baseline",()=>{
   const sampler=new VideoStatsSampler();
   const make=(outboundTimestamp:number,remoteTimestamp:number,bytes:number,frames:number,received:number,lost:number)=>new Map([
