@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendTrend, connectionHealth, trendSegments } from "./connectionHealth.ts";
+import { appendTrend, connectionHealth, shouldOfferQueueEconomyAction, trendSegments } from "./connectionHealth.ts";
 test("static desktop is not mislabeled as a dead or unhealthy connection",()=>{
   assert.equal(connectionHealth({direction:"receive",route:"P2P",fps:0,bitrateKbps:0}).severity,"normal");
   assert.equal(connectionHealth({direction:"receive",route:"Unknown"}).severity,"pending");
@@ -29,6 +29,18 @@ test("controller health surfaces peer RTP send queue above the existing threshol
   assert.match(warning.detail,/视频 RTP 平均发送排队约 65 ms/);
   assert.match(warning.detail,/发送侧媒体包/);
   assert.doesNotMatch(warning.detail,/RTT|鼠标|端到端/);
+});
+test("queue economy action requires a connected quality-capable controller above threshold",()=>{
+  const sample={direction:"receive" as const,route:"P2P" as const,remoteSendQueueMs:65};
+  assert.equal(shouldOfferQueueEconomyAction(sample,true,true,"auto"),true);
+  assert.equal(shouldOfferQueueEconomyAction({...sample,remoteSendQueueMs:50},true,true,"auto"),false);
+  for(const remoteSendQueueMs of [undefined,-1,Number.NaN,Number.POSITIVE_INFINITY])
+    assert.equal(shouldOfferQueueEconomyAction({...sample,remoteSendQueueMs},true,true,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction(sample,false,true,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction(sample,true,false,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction(sample,true,true,"economy"),false);
+  assert.equal(shouldOfferQueueEconomyAction({...sample,direction:"send"},true,true,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction(null,true,true,"auto"),false);
 });
 test("missing, invalid and sender-side remote queue samples do not create controller advice",()=>{
   const controllerSample={direction:"receive" as const,route:"P2P" as const,fps:30,bitrateKbps:800};
