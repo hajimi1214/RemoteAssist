@@ -53,6 +53,7 @@ export function createDiagnosticReport(
     `浏览器编码器目标估计：${number(sample.encoderTargetKbps, "kbps", 0)}`,
     `浏览器编码器目标 / 活动上限：${number(sample.encoderTargetRatioPercent, "%")}`,
     `对端电脑发送目标上限：${number(sample.remoteTargetBitrateKbps, "kbps", 0)}`,
+    `对端电脑已应用发送上限：${number(sample.remoteAppliedBitrateKbps, "kbps", 0)}`,
     `对端电脑配置帧率目标：${number(sample.remoteTargetFps, "fps", 0)}`,
     `对端电脑编码器目标：${number(sample.remoteEncoderTargetKbps, "kbps", 0)}`,
     `对端电脑编码器目标 / 活动上限：${number(sample.remoteEncoderTargetRatioPercent, "%")}`,
@@ -70,6 +71,7 @@ export function createDiagnosticReport(
     `间隔丢弃帧：${number(sample.framesDropped, "帧", 0)}`,
     `累计冻结次数：${number(sample.freezes, "次", 0)}`,
     `编码目标上限：${number(sample.targetFps, "fps", 0)} / ${number(sample.targetBitrateKbps, "kbps", 0)}`,
+    `浏览器已应用发送上限：${number(sample.appliedBitrateKbps, "kbps", 0)}`,
     ...(healthAdvice ? [`连接健康级别：${healthAdvice.severity}`, `连接健康提示：${healthAdvice.title} · ${healthAdvice.detail}`] : []),
   ];
   if (sample.captureTiming) {

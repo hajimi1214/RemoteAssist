@@ -83,6 +83,7 @@ function parseMessage(data: unknown): Record<string, unknown> | undefined {
 interface SenderEncodingSummary {
   targetFps?: number;
   targetBitrateKbps?: number;
+  appliedBitrateKbps?: number;
   encoderTargetKbps?: number;
   encoderTargetRatioPercent?: number;
 }
@@ -94,6 +95,7 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
   const summary:SenderEncodingSummary={
     targetFps:bounded(sample.targetFps,MAX_CAPTURE_FPS),
     targetBitrateKbps:bounded(sample.targetBitrateKbps,100_000),
+    appliedBitrateKbps:bounded(sample.appliedBitrateKbps,100_000),
     encoderTargetKbps:bounded(sample.encoderTargetKbps,100_000),
     encoderTargetRatioPercent:bounded(sample.encoderTargetRatioPercent,1_000),
   };
@@ -601,7 +603,7 @@ export class HostPeer extends SessionPeer {
               ? this.latestSenderEncoding
               : undefined;
             this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
-              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
+              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent}}:{})});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -905,18 +907,6 @@ export class HostPeer extends SessionPeer {
         if(profileKey===this.appliedProfile&&this.appliedMaxBitrate!=null)target.maxBitrate=Math.min(target.maxBitrate,this.appliedMaxBitrate);
         telemetry.qualityMode=this.qualityMode;
         telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
-        if(telemetry.encoderTargetKbps!=null&&target.maxBitrate>0){
-          const ratioPercent=telemetry.encoderTargetKbps*1000/target.maxBitrate*100;
-          if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
-        }
-        this.latestSenderEncoding={
-          observedAt:performance.now(),
-          targetFps:this.appliedProfile?telemetry.targetFps:undefined,
-          targetBitrateKbps:telemetry.targetBitrateKbps,
-          encoderTargetKbps:telemetry.encoderTargetKbps,
-          encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
-        };
-        this.callbacks.onTelemetry?.(telemetry);
         const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
         this.policy.observe({
           ...network,
@@ -931,6 +921,21 @@ export class HostPeer extends SessionPeer {
           captureGpuP95Ms:captureTiming?.gpuImageTiming?.p95Ms,
         });
         await this.applyVideoProfile();
+        telemetry.appliedBitrateKbps=this.appliedProfile&&this.appliedMaxBitrate!=null?Math.round(this.appliedMaxBitrate/1000):undefined;
+        const activeBitrateKbps=telemetry.appliedBitrateKbps??telemetry.targetBitrateKbps;
+        if(telemetry.encoderTargetKbps!=null&&activeBitrateKbps!=null&&activeBitrateKbps>0){
+          const ratioPercent=telemetry.encoderTargetKbps/activeBitrateKbps*100;
+          if(Number.isFinite(ratioPercent)&&ratioPercent>=0)telemetry.encoderTargetRatioPercent=Math.round(ratioPercent*10)/10;
+        }
+        this.latestSenderEncoding={
+          observedAt:performance.now(),
+          targetFps:this.appliedProfile?this.appliedMaxFramerate:undefined,
+          targetBitrateKbps:telemetry.targetBitrateKbps,
+          appliedBitrateKbps:telemetry.appliedBitrateKbps,
+          encoderTargetKbps:telemetry.encoderTargetKbps,
+          encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
+        };
+        this.callbacks.onTelemetry?.(telemetry);
       }catch{
         if(!this.closed&&generation===this.qualityGeneration&&this.transportReady){
           this.bitrateCeiling.observe(undefined);
@@ -1767,6 +1772,7 @@ export class ControllerPeer extends SessionPeer {
         if(this.latestRemoteSenderEncoding&&performance.now()-this.latestRemoteSenderEncodingAt<=5_000){
           telemetry.remoteTargetFps=this.latestRemoteSenderEncoding.targetFps;
           telemetry.remoteTargetBitrateKbps=this.latestRemoteSenderEncoding.targetBitrateKbps;
+          telemetry.remoteAppliedBitrateKbps=this.latestRemoteSenderEncoding.appliedBitrateKbps;
           telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
           telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
         }

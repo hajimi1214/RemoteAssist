@@ -19,6 +19,18 @@ test("severe remote jitter lowers the bitrate cap further after separate reports
   assert.equal(policy.limit(8_000_000,4_500),4_000_000);
 });
 
+test("alternating ordinary and severe jitter activates the ordinary cap but not severe escalation",()=>{
+  const policy=new RemoteJitterBitratePolicy();
+  assert.equal(policy.observe(35,0),false);
+  assert.equal(policy.observe(120,1_500),true);
+  assert.equal(policy.limit(8_000_000,1_500),6_000_000);
+  assert.equal(policy.observe(35,3_000),false);
+  assert.equal(policy.observe(120,4_500),false,"one severe sample after moderate pressure does not escalate");
+  assert.equal(policy.limit(8_000_000,4_500),6_000_000);
+  assert.equal(policy.observe(120,6_000),true,"consecutive severe reports raise the cap to the severe tier");
+  assert.equal(policy.limit(8_000_000,6_000),4_000_000);
+});
+
 test("moderate jitter cannot recover a severe bitrate cap; healthy windows recover one tier at a time",()=>{
   const policy=new RemoteJitterBitratePolicy();
   policy.observe(120,0);

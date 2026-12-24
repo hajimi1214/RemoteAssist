@@ -731,7 +731,7 @@ test("host telemetry reports browser encoder target relative to the active bandw
       started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1})} as MessageEvent);
       await settle();
       const pong=started.input.sent.find(message=>message.type==="pong");
-      assert.deepEqual(pong?.senderEncoding,{targetFps:60,targetBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5});
+      assert.deepEqual(pong?.senderEncoding,{targetFps:60,targetBitrateKbps:320,appliedBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5});
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
@@ -759,18 +759,20 @@ test("controller surfaces fresh host encoder targets from authenticated heartbea
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"uncorrelated pong cannot update remote encoding telemetry");
-      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:320,encoderTargetKbps:200,encoderTargetRatioPercent:62.5}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:90,targetBitrateKbps:320,appliedBitrateKbps:240,encoderTargetKbps:200,encoderTargetRatioPercent:83.3}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,320);
+      assert.equal(telemetry.at(-1)?.remoteAppliedBitrateKbps,240);
       assert.equal(telemetry.at(-1)?.remoteTargetFps,90);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,200);
-      assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,62.5);
+      assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,83.3);
       now=7_000;
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined,"stale host target telemetry expires locally");
+      assert.equal(telemetry.at(-1)?.remoteAppliedBitrateKbps,undefined,"applied host cap expires with the authenticated sender summary");
       assert.equal(telemetry.at(-1)?.remoteTargetFps,undefined,"the remote frame-rate target expires with the same authenticated freshness window");
     }finally{controller.close();if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");}
   });
@@ -787,11 +789,12 @@ test("controller rejects out-of-range host encoder telemetry",async()=>{
       await controller.handleSignal(offer("session","host-encoding-summary-invalid"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
-      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:120,targetBitrateKbps:1_000_000,encoderTargetKbps:-2,encoderTargetRatioPercent:10_000}})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:120,targetBitrateKbps:1_000_000,appliedBitrateKbps:1_000_000,encoderTargetKbps:-2,encoderTargetRatioPercent:10_000}})} as MessageEvent);
       await settle();
       fireTimeouts(2_000);
       await settle();
       assert.equal(telemetry.at(-1)?.remoteTargetBitrateKbps,undefined);
+      assert.equal(telemetry.at(-1)?.remoteAppliedBitrateKbps,undefined,"out-of-range applied sender caps are ignored");
       assert.equal(telemetry.at(-1)?.remoteTargetFps,undefined,"out-of-range sender frame-rate targets are ignored");
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetKbps,undefined);
       assert.equal(telemetry.at(-1)?.remoteEncoderTargetRatioPercent,undefined);
@@ -1050,6 +1053,7 @@ test("host lowers sender bitrate after sustained remote packet loss",async()=>{
       await sample(5,2_000_000);
       const stableAppliedBitrate=pc.appliedVideoBitrates.at(-1)!;
       assert.equal(telemetry.at(-1)?.targetBitrateKbps,Math.round(stableAppliedBitrate/1000),"after the automatic quality tier settles, telemetry and the applied sender cap use identical bandwidth/loss limits");
+      assert.equal(telemetry.at(-1)?.appliedBitrateKbps,Math.round(stableAppliedBitrate/1000),"applied sender telemetry reports the cap actually written to RTCRtpSender");
       await sample(12);
       await sample(12);
       assert.ok(pc.appliedVideoBitrates.at(-1)!<ordinaryLossBitrate,"sustained severe loss applies a stronger bitrate ceiling");

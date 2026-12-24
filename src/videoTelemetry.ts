@@ -24,6 +24,7 @@ export interface VideoTelemetry {
   height?: number;
   fps?: number;
   bitrateKbps?: number;
+  appliedBitrateKbps?: number;
   packetLossPercent?: number;
   remotePacketLossPercent?: number;
   remoteJitterMs?: number;
@@ -49,6 +50,7 @@ export interface VideoTelemetry {
   /** Browser encoder target as a percentage of the active configured ceiling. */
   encoderTargetRatioPercent?: number;
   remoteTargetBitrateKbps?: number;
+  remoteAppliedBitrateKbps?: number;
   remoteTargetFps?: number;
   remoteEncoderTargetKbps?: number;
   remoteEncoderTargetRatioPercent?: number;
