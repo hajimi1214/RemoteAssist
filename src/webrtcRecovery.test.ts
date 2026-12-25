@@ -1161,6 +1161,8 @@ test("controller ignores delayed quality acknowledgements superseded by a newer 
       observed.length=0;
 
       assert.equal(controller.setQualityMode("economy"),true);
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:2,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityModeAutomatic:false,qualityProfileApplied:true})} as MessageEvent);
+      assert.deepEqual(observed,[],"a delayed heartbeat snapshot cannot overwrite the latest manual preference");
       input.onmessage?.({data:JSON.stringify({type:"quality_mode_status",sessionId:"session",mode:"economy",applied:true,automatic:true})} as MessageEvent);
       assert.deepEqual(observed,[],"an automatic economy acknowledgement cannot confirm a manual economy request");
 

@@ -1014,6 +1014,12 @@ export class ControllerPeer extends SessionPeer {
     if(!this.qualitySupported)return false;
     return this.sendQualityMode(mode);
   }
+  private qualityModeMatchesDesired(mode:QualityMode,automatic:boolean):boolean {
+    const desired=this.desiredQuality;
+    if(desired===undefined)return true;
+    const normalizedDesired=desired==="game"&&!this.gameSupported?"auto":desired;
+    return automatic?normalizedDesired==="auto":mode===normalizedDesired;
+  }
   setPresentationVisible(visible:boolean):void {
     if(this.closed||this.presentationVisible===visible)return;
     this.presentationVisible=visible;
@@ -1376,9 +1382,8 @@ export class ControllerPeer extends SessionPeer {
           if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
-            const desiredMode=this.desiredQuality==="game"&&!this.gameSupported?"auto":this.desiredQuality;
             const automatic=parsed.automatic===true;
-            if(desiredMode!==undefined&&(automatic?desiredMode!=="auto":parsed.mode!==desiredMode))return;
+            if(!this.qualityModeMatchesDesired(parsed.mode,automatic))return;
             this.confirmedGameVideo=parsed.mode==="game"&&parsed.applied===true;
             this.updateReceiveBuffer(this.confirmedGameVideo);
             this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:automatic&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
@@ -1408,9 +1413,12 @@ export class ControllerPeer extends SessionPeer {
           const mode=isQualityMode(parsed.qualityMode)?parsed.qualityMode:"auto";
           const negotiatedMode=compatibleQualityMode(mode,this.gameSupported);
           const first=supported&&!this.qualitySupported;this.qualitySupported=supported;
-          this.confirmedGameVideo=negotiatedMode==="game"&&parsed.qualityProfileApplied===true;
-          this.updateReceiveBuffer(this.confirmedGameVideo);
-          this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true,automatic:parsed.qualityModeAutomatic===true&&(negotiatedMode==="auto"||negotiatedMode==="economy")});
+          const automatic=parsed.qualityModeAutomatic===true&&(negotiatedMode==="auto"||negotiatedMode==="economy");
+          if(this.qualityModeMatchesDesired(negotiatedMode,automatic)){
+            this.confirmedGameVideo=negotiatedMode==="game"&&parsed.qualityProfileApplied===true;
+            this.updateReceiveBuffer(this.confirmedGameVideo);
+            this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true,automatic});
+          }
           if(first)this.setQualityMode(this.desiredQuality??this.options.qualityMode??"auto");
           this.callbacks.onTextSupport?.(parsed.textInputVersion===1);
         };
