@@ -41,6 +41,7 @@ class FakePeerConnection {
   readonly codecPreferenceCalls: RTCRtpCodec[][] = [];
   readonly negotiationSteps: string[] = [];
   readonly remoteDescriptions: Description[] = [];
+  readonly iceCandidates: RTCIceCandidateInit[] = [];
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly appliedVideoBitrates: number[] = [];
   readonly appliedVideoFramerates: number[] = [];
@@ -124,7 +125,7 @@ class FakePeerConnection {
       }
     }
   }
-  async addIceCandidate() { return undefined; }
+  async addIceCandidate(candidate: RTCIceCandidateInit) { this.iceCandidates.push(candidate); }
   async getStats() { if (this.failStats) throw new Error("synthetic stats failure"); return this.stats as unknown as RTCStatsReport; }
   close() { this.closed = true; this.connectionState = "closed"; }
   emitState(state: RTCPeerConnectionState) {
@@ -246,6 +247,21 @@ function hostStream(): MediaStream {
 function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["handleSignal"]>[0] {
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
+
+test("duplicate remote ICE candidates are added to the peer connection only once",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-duplicate-candidate"));
+      const candidate:RTCIceCandidateInit={candidate:"candidate:1 1 udp 1 192.0.2.1 5000 typ host ufrag host-duplicate-candidate",sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-duplicate-candidate"};
+      const signal={type:"ice" as const,sessionId:"session",ts:Date.now(),payload:candidate};
+      await controller.handleSignal(signal);
+      await controller.handleSignal({...signal,payload:{...candidate}});
+      assert.equal(pc.iceCandidates.length,1);
+    }finally{controller.close();}
+  });
+});
 
 async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false) {
   const token = "host-session-token";

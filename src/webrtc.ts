@@ -108,6 +108,8 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
 
 class RemoteIceQueue {
   private pending: RTCIceCandidateInit[] = [];
+  private pendingKeys = new Set<string>();
+  private acceptedKeys = new Set<string>();
   private remoteUfrags = new Set<string>();
   private remoteDescriptionSet = false;
   private requireUfrag = false;
@@ -125,16 +127,26 @@ class RemoteIceQueue {
     return !ufrag || this.remoteUfrags.size === 0 || this.remoteUfrags.has(ufrag);
   }
 
+  private candidateKey(candidate: RTCIceCandidateInit): string {
+    return JSON.stringify([candidate.candidate ?? "", candidate.sdpMid ?? null, candidate.sdpMLineIndex ?? null, candidate.usernameFragment ?? null]);
+  }
+
   async accept(pc: RTCPeerConnection | undefined, candidate: RTCIceCandidateInit) {
     if (!this.matchesCurrentDescription(candidate)) return;
+    const key=this.candidateKey(candidate);
+    if(this.pendingKeys.has(key)||this.acceptedKeys.has(key))return;
     if (!pc || !this.remoteDescriptionSet) {
       if (this.pending.length >= 128) throw new Error("too_many_ice_candidates");
       this.pending.push(candidate);
-    } else await pc.addIceCandidate(candidate);
+      this.pendingKeys.add(key);
+    } else {
+      await pc.addIceCandidate(candidate);
+      this.acceptedKeys.add(key);
+    }
   }
 
   beginRemoteDescription(restart = false) {
-    if(restart)this.pending = [];
+    if(restart){this.pending = [];this.pendingKeys.clear();this.acceptedKeys.clear();}
     this.remoteUfrags.clear();
     this.remoteDescriptionSet = false;
     this.requireUfrag = restart;
@@ -143,14 +155,24 @@ class RemoteIceQueue {
   setRemoteDescription(sdp?: string | null) {
     this.remoteUfrags = localIceUfrags(sdp);
     this.remoteDescriptionSet = true;
-    this.pending = this.pending.filter(candidate => this.matchesCurrentDescription(candidate));
+    const retained: RTCIceCandidateInit[]=[];
+    const retainedKeys=new Set<string>();
+    for(const candidate of this.pending){
+      if(this.matchesCurrentDescription(candidate)){retained.push(candidate);retainedKeys.add(this.candidateKey(candidate));}
+    }
+    this.pending=retained;
+    this.pendingKeys=retainedKeys;
   }
 
   async flush(pc: RTCPeerConnection) {
     const candidates=this.pending;this.pending=[];
-    for (const candidate of candidates) if (this.matchesCurrentDescription(candidate)) await pc.addIceCandidate(candidate);
+    this.pendingKeys.clear();
+    for (const candidate of candidates) if (this.matchesCurrentDescription(candidate)){
+      await pc.addIceCandidate(candidate);
+      this.acceptedKeys.add(this.candidateKey(candidate));
+    }
   }
-  clear() { this.pending=[];this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
+  clear() { this.pending=[];this.pendingKeys.clear();this.acceptedKeys.clear();this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
 }
 
 function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {
