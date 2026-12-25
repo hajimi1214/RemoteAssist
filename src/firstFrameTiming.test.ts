@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFrameFallbackObserved, markFirstFramePresented } from "./firstFrameTiming.ts";
 
 test("records only a valid presented frame for the bound session", () => {
   let timing = beginFirstFrameTiming(100);
@@ -21,6 +21,22 @@ test("allows an immediately presented frame to measure zero milliseconds", () =>
   let timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
   timing = markFirstFramePresented(timing, { sessionId: "session-a", now: 100, presentedFrames: 1, width: 1280, height: 720 });
   assert.equal(timing.elapsedMs, 0);
+});
+
+test("fallback observation latches frame readiness without claiming precise latency", () => {
+  let timing = bindFirstFrameTiming(beginFirstFrameTiming(100), "session-a");
+  const sample = { sessionId: "session-a", presentedFrames: 1, width: 1280, height: 720 };
+  const wrongSession = markFirstFrameFallbackObserved(timing, { ...sample, sessionId: "stale-session" });
+  assert.equal(wrongSession, timing);
+  assert.equal(markFirstFrameFallbackObserved(timing, { ...sample, presentedFrames: 0 }), timing);
+  assert.equal(markFirstFrameFallbackObserved(timing, { ...sample, width: 0 }), timing);
+
+  timing = markFirstFrameFallbackObserved(timing, sample);
+  assert.equal(timing.fallbackObserved, true);
+  assert.equal(timing.elapsedMs, undefined);
+  assert.equal(markFirstFrameFallbackObserved(timing, sample), timing);
+  assert.equal(markFirstFramePresented(timing, { sessionId: "session-a", now: 900, presentedFrames: 1, width: 1280, height: 720 }), timing,
+    "a later callback cannot turn sampled fallback observation into first-frame latency");
 });
 
 test("rejects invalid and backwards timestamps without latching a value", () => {

@@ -33,7 +33,7 @@ import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
 import { useSessionJournal } from "./useSessionJournal";
 import { createSessionRecorder } from "./sessionJournal";
-import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
+import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFrameFallbackObserved, markFirstFramePresented } from "./firstFrameTiming.ts";
 import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, cancelPendingVideoPlaybackRetry, canDismissVideoStallRecovery, canRecoverFromPresentedVideoFrame, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall, watchRemoteVideoTrackLifecycle, type VideoStallFailureKind, type VideoStallRecoveryWatcher, type RemoteVideoTrackLifecycleWatcher } from "./videoStallRecovery.ts";
 import type { FirstFrameTiming } from "./firstFrameTiming.ts";
 import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
@@ -1138,8 +1138,14 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [qualityMode,setQualityMode]=useState<QualityMode>(readQualityPreference);
   const qualityModeRef=useRef(qualityMode);qualityModeRef.current=qualityMode;
   const [confirmedQualityMode,setConfirmedQualityMode]=useState<QualityMode>("auto");
+  const [manualQualityRequestPending,setManualQualityRequestPending]=useState<QualityMode|null>(null);
+  const [manualQualityRequestRetryMode,setManualQualityRequestRetryMode]=useState<QualityMode|null>(null);
+  const manualQualityRequestRef=useRef<{id:number;mode:QualityMode}|null>(null);
+  const manualQualityRequestIdentityRef=useRef(0);
+  const manualQualityRequestTimerRef=useRef<number|undefined>(undefined);
   const [economyRequestPending,setEconomyRequestPending]=useState(false);
   const economyRequestTimerRef=useRef<number|undefined>(undefined);
+  const economyRequestIdentityRef=useRef<object|null>(null);
   const [qualityControl,setQualityControl]=useState(false);
   const [gameInputSupported,setGameInputSupported]=useState(false);
   const gameInputSupportedRef=useRef(false);
@@ -1153,6 +1159,70 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const peerRef = useRef<ControllerPeer | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
+  function clearManualQualityRequest(expected?:{id:number;mode:QualityMode}){
+    if(expected&&manualQualityRequestRef.current!==expected)return false;
+    manualQualityRequestIdentityRef.current++;
+    manualQualityRequestRef.current=null;
+    window.clearTimeout(manualQualityRequestTimerRef.current);
+    manualQualityRequestTimerRef.current=undefined;
+    setManualQualityRequestPending(null);
+    setManualQualityRequestRetryMode(null);
+    return true;
+  }
+  function clearEconomyRequest(expected?:object){
+    if(expected&&economyRequestIdentityRef.current!==expected)return false;
+    economyRequestIdentityRef.current=null;
+    window.clearTimeout(economyRequestTimerRef.current);
+    economyRequestTimerRef.current=undefined;
+    setEconomyRequestPending(false);
+    return true;
+  }
+  function handleQualityModeChange(mode:QualityMode){
+    if(mode==="game"&&!gameInputSupportedRef.current)return;
+    clearManualQualityRequest();
+    if(mode==="economy")clearEconomyRequest();
+    qualityModeRef.current=mode;
+    setQualityMode(mode);
+    writePreference("remoteassist.qualityMode",mode);
+    if(!peerRef.current?.setQualityMode(mode)){
+      setQualityNotice("画质未调整，连接可能已断开。");
+      return;
+    }
+    const request={id:++manualQualityRequestIdentityRef.current,mode};
+    manualQualityRequestRef.current=request;
+    setManualQualityRequestPending(mode);
+    setQualityNotice(`正在等待电脑端确认“${qualityModeStatusLabel(mode)}”画质…`);
+    manualQualityRequestTimerRef.current=window.setTimeout(()=>{
+      if(manualQualityRequestRef.current!==request||manualQualityRequestIdentityRef.current!==request.id)return;
+      manualQualityRequestRef.current=null;
+      manualQualityRequestTimerRef.current=undefined;
+      setManualQualityRequestPending(null);
+      setManualQualityRequestRetryMode(mode);
+      if(qualityModeRef.current===mode)setQualityNotice(`电脑端暂未确认“${qualityModeStatusLabel(mode)}”画质；请确认对端在线后重试。`);
+    },QUALITY_REQUEST_ACK_TIMEOUT_MS);
+  }
+  function requestQueueEconomy(){
+    if(!peerRef.current?.setQualityMode("economy")){
+      setQualityNotice("省带宽请求未排入发送队列；连接可能已断开。");
+      return;
+    }
+    clearManualQualityRequest();
+    clearEconomyRequest();
+    qualityModeRef.current="economy";
+    setQualityMode("economy");
+    writePreference("remoteassist.qualityMode","economy");
+    setEconomyRequestPending(true);
+    setQualityNotice("省带宽请求已发送或排队，等待电脑端确认。");
+    const request={};
+    economyRequestIdentityRef.current=request;
+    economyRequestTimerRef.current=window.setTimeout(()=>{
+      if(economyRequestIdentityRef.current!==request)return;
+      economyRequestIdentityRef.current=null;
+      economyRequestTimerRef.current=undefined;
+      setEconomyRequestPending(false);
+      if(qualityModeRef.current==="economy"&&!manualQualityRequestRef.current)setQualityNotice("暂未收到电脑端省带宽确认；可再次尝试或在画质选项中调整。");
+    },QUALITY_REQUEST_ACK_TIMEOUT_MS);
+  }
   const gameRelativeFrameRef=useRef<RelativeMouseFrameQueue|null>(null);
   if(!gameRelativeFrameRef.current)gameRelativeFrameRef.current=new RelativeMouseFrameQueue((dx,dy)=>{
     const current=sessionRef.current;
@@ -1261,7 +1331,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     clearFirstFrameCallback();
     const video = videoElement as PresentedFrameVideo;
     const timing = firstFrameTimingRef.current;
-    if (!Number.isFinite(timing.startedAt) || timing.elapsedMs != null) return;
+    if (!Number.isFinite(timing.startedAt) || timing.elapsedMs != null || timing.fallbackObserved) return;
     const watcher = { video, stream, sessionId, handle: undefined as number | undefined, stop: undefined as (() => void) | undefined };
     firstFrameCallbackRef.current = watcher;
     let callbackSilenceWatch: ReturnType<typeof watchVideoFrameCallbackSilence> | undefined;
@@ -1276,12 +1346,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           clearFirstFrameCallback();
           return;
         }
-        const next = markFirstFramePresented(firstFrameTimingRef.current, {
-          sessionId, now: performance.now(), presentedFrames: displayedFrames, width: video.videoWidth, height: video.videoHeight,
+        const next = markFirstFrameFallbackObserved(firstFrameTimingRef.current, {
+          sessionId, presentedFrames: displayedFrames, width: video.videoWidth, height: video.videoHeight,
         });
         if (next !== firstFrameTimingRef.current) {
           firstFrameTimingRef.current = next;
-          setTelemetry(previous => previous ? { ...previous, connectToFirstPresentedFrameMs: next.elapsedMs } : previous);
           clearFirstFrameCallback();
         }
       });
@@ -1385,10 +1454,13 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           setQualityControl(sample.supported);
           if(sample.supported){
             setConfirmedQualityMode(sample.mode);
-            if(sample.mode==="economy"&&economyRequestTimerRef.current!==undefined){
-              window.clearTimeout(economyRequestTimerRef.current);
-              economyRequestTimerRef.current=undefined;
-              setEconomyRequestPending(false);
+            const manualRequest=manualQualityRequestRef.current;
+            if(sample.automatic===false&&manualRequest?.mode===sample.mode&&qualityModeRef.current===sample.mode){
+              clearManualQualityRequest(manualRequest);
+            }
+            if(sample.mode==="economy"&&sample.automatic!==true&&qualityModeRef.current==="economy"){
+              const economyRequest=economyRequestIdentityRef.current;
+              if(economyRequest)clearEconomyRequest(economyRequest);
             }
           }
           if (sample.supported) {
@@ -1396,7 +1468,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
               ? compatibleQualityMode(sample.mode, gameInputSupportedRef.current)
               : sample.mode;
             const displayedMode=qualityModeStatusLabel(compatibleMode,sample.automatic);
-            setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}`);
+            const manualRequest=manualQualityRequestRef.current;
+            const waitingForManual=manualRequest&&qualityModeRef.current===manualRequest.mode?` · 仍在等待手动“${qualityModeStatusLabel(manualRequest.mode)}”确认`:"";
+            setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}${waitingForManual}`);
           }
         }),
         onInputStatus: sample => forCurrentGeneration(() => inputNoticeLifetimeRef.current?.report(sample.reason)),
@@ -1704,6 +1778,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     window.clearTimeout(videoPlaybackRetryFrameTimerRef.current);
     videoPlaybackRetryFrameTimerRef.current=undefined;
     generationRef.current++;
+    clearManualQualityRequest();
+    clearEconomyRequest();
     connectingRef.current = false;
     setConnectionDiagnosticsAvailable(shouldOfferConnectionDiagnostics(transportFailureReason ?? ""));
     const current = sessionRef.current;
@@ -1737,8 +1813,6 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (videoRef.current) videoRef.current.srcObject = null;
     setLatency(null);
     setTelemetry(null);setTextSupported(false);setQualityControl(false);setConfirmedQualityMode("auto");setQualityNotice("");
-    if(economyRequestTimerRef.current!==undefined)window.clearTimeout(economyRequestTimerRef.current);
-    economyRequestTimerRef.current=undefined;setEconomyRequestPending(false);
     gameInputSupportedRef.current=false;setGameInputSupported(false);
     setInputNotice("");
     setRelay("Unknown");
@@ -1864,7 +1938,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         const stream=video?.srcObject;
         const timing=firstFrameTimingRef.current;
         if(activeSession)setFrameReadySessionId(null);
-        if(video&&stream&&activeSession&&timing.sessionId===activeSession.id&&timing.elapsedMs===undefined)
+        if(video&&stream&&activeSession&&timing.sessionId===activeSession.id&&timing.elapsedMs===undefined&&!timing.fallbackObserved)
           watchFirstPresentedFrame(video,stream as MediaStream,activeSession.id);
       }
     };
@@ -1878,7 +1952,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack(controlFailureNotice);}}>{joinCode?(busy?"取消连接并返回":"返回远程协助"):"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
-      {qualityNotice&&<p className="field-hint" role="status">{qualityNotice}</p>}
+      {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&!busy&&(joinCode
         ? <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
@@ -1890,11 +1964,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         ? "仍在等待对方电脑响应。请让对方保持远程协助页面打开；如果返回后再次连接，请让对方生成新操控码。"
         : "仍在等待这台电脑就绪。请确认目标电脑在线、RemoteAssist 客户端正在运行且已登录；可返回设备列表后手动重试。"}</p>}
       {showFirstFrameWaitNotice&&!videoStallRecovery&&<div className="notice-banner" role="status" aria-live="polite"><span>{videoPlaybackRetryPending?"正在按你的请求恢复播放；等待远程首个新画面。":<>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</>}</span><button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待首帧…":"手动重试播放"}</button>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>结束连接并打开诊断</button>}</div>}
-        <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?mode=>{if(mode==="game"&&!gameInputSupported)return;qualityModeRef.current=mode;setQualityMode(mode);writePreference("remoteassist.qualityMode",mode);setQualityNotice(peerRef.current?.setQualityMode(mode)?"正在调整电脑端画质…":"画质未调整，连接可能已断开。");}:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?`${session.id}:${remoteStreamRevision}`:undefined} onRetryPlayback={()=>{peerRef.current?.requestVideoRecoveryKeyFrame();}} onFrameReady={frameSessionKey=>{const currentSessionId=sessionRef.current?.id;if(currentSessionId&&frameSessionKey===`${currentSessionId}:${remoteStreamRevisionRef.current}`&&peerRef.current?.observeFirstFramePresented())setFrameReadySessionId(currentSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
+        <RemoteScreen qualityMode={qualityMode} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?handleQualityModeChange:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?`${session.id}:${remoteStreamRevision}`:undefined} onRetryPlayback={()=>{peerRef.current?.requestVideoRecoveryKeyFrame();}} onFrameReady={frameSessionKey=>{const currentSessionId=sessionRef.current?.id;if(currentSessionId&&frameSessionKey===`${currentSessionId}:${remoteStreamRevisionRef.current}`&&peerRef.current?.observeFirstFramePresented())setFrameReadySessionId(currentSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
         {videoStallRecovery&&session&&<div className="notice-banner video-stall-recovery-notice" role="status" aria-live="polite"><span>{videoStallRecovery==="recovered"?"远程画面已恢复。":videoStallRecovery==="track-ended"?"远程视频轨道已结束，播放重试无法恢复它。请断开并手动重新连接。":videoStallRecovery==="track-resuming"?"远程视频轨道已恢复，正在等待实际显示的新画面。":videoStallRecovery==="playback-failed"?"浏览器未能恢复远程视频播放。":videoPlaybackRetryPending?"正在按你的请求恢复视频播放；等待首个新画面。":videoStallRecovery==="retry-timeout"?"手动重试播放后仍未收到新画面；你可以再次重试，或断开后返回设备。":"检测到视频暂时未前进。你可以手动重试播放；若仍未恢复，可断开后再手动连接。"}</span>{canDismissVideoStallRecovery(videoStallRecovery)?<button type="button" className="secondary-action" onClick={()=>updateVideoStallRecovery(null)}>关闭提示</button>:<>{videoStallRecovery!=="track-ended"&&<button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待新画面…":"手动重试播放"}</button>}<button type="button" className="secondary-action" onClick={()=>{releaseInputs();disconnect("Stopped by controller",generationRef.current,true);onBack(controlFailureNotice);}}>断开并返回设备</button></>}</div>}
        <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div>{(telemetry?.remoteTargetFps!=null||telemetry?.fps!=null||telemetry?.presentation)&&<div><dt>视频帧率（目标 / 解码 / 呈现）</dt><dd>{telemetry?.remoteTargetFps!=null?`${telemetry.remoteTargetFps} / `:"— / "}{telemetry?.fps!=null?`${telemetry.fps} / `:"— / "}{telemetry?.presentation?`${telemetry.presentation.fps} FPS`:"—"}</dd></div>}{(telemetry?.remoteTargetBitrateKbps!=null||telemetry?.remoteAppliedBitrateKbps!=null)&&<div><dt>电脑端码率上限（目标 / 已应用）</dt><dd>{telemetry?.remoteTargetBitrateKbps!=null?`${telemetry.remoteTargetBitrateKbps} kbps`:"—"} / {telemetry?.remoteAppliedBitrateKbps!=null?`${telemetry.remoteAppliedBitrateKbps} kbps`:"—"}</dd></div>}{telemetry?.remoteSendQueueMs!=null&&<div><dt>电脑端 RTP 平均发送排队</dt><dd>{typeof telemetry.remoteSendQueueMs==="number"&&Number.isFinite(telemetry.remoteSendQueueMs)&&telemetry.remoteSendQueueMs>=0?`${Math.round(telemetry.remoteSendQueueMs)} ms`:"—"}</dd></div>}{(telemetry?.jitterBufferMs!=null||telemetry?.jitterBufferTargetMs!=null)&&<div><dt>接收缓冲（平均实测停留 / 应用请求目标）</dt><dd>{typeof telemetry.jitterBufferMs==="number"&&Number.isFinite(telemetry.jitterBufferMs)&&telemetry.jitterBufferMs>=0?`${Math.round(telemetry.jitterBufferMs)} ms`:"—"} / {typeof telemetry.jitterBufferTargetMs==="number"&&Number.isFinite(telemetry.jitterBufferTargetMs)&&telemetry.jitterBufferTargetMs>=0?`${Math.round(telemetry.jitterBufferTargetMs)} ms`:"—"}</dd></div>}{telemetry?.captureTiming&&<div><dt>电脑端取帧 / 绘制 P95</dt><dd>{typeof telemetry.captureTiming.replyP95Ms==="number"&&Number.isFinite(telemetry.captureTiming.replyP95Ms)&&telemetry.captureTiming.replyP95Ms>=0?`${telemetry.captureTiming.replyP95Ms} ms`:"—"} / {typeof telemetry.captureTiming.renderSubmitP95Ms==="number"&&Number.isFinite(telemetry.captureTiming.renderSubmitP95Ms)&&telemetry.captureTiming.renderSubmitP95Ms>=0?`${telemetry.captureTiming.renderSubmitP95Ms} ms`:"—"}</dd></div>}{telemetry?.presentation&&<div><dt>WebView 呈现 P95 帧间隔</dt><dd>{telemetry.presentation.intervalP95Ms} ms</dd></div>}</dl>
       {telemetry?.encoderObservationChanges != null && telemetry.encoderObservationChanges > 0 && <p className="field-hint">本会话观察到浏览器编码器统计变化 {telemetry.encoderObservationChanges} 次；此计数不代表硬件编码。</p>}
-      {shouldOfferQueueEconomyAction(telemetry,status==="connected",qualityControl,confirmedQualityMode)&&<button type="button" className="secondary-action" disabled={economyRequestPending} onClick={()=>{if(peerRef.current?.setQualityMode("economy")){qualityModeRef.current="economy";setQualityMode("economy");writePreference("remoteassist.qualityMode","economy");setEconomyRequestPending(true);setQualityNotice("省带宽请求已发送或排队，等待电脑端确认。");economyRequestTimerRef.current=window.setTimeout(()=>{economyRequestTimerRef.current=undefined;setEconomyRequestPending(false);setQualityNotice("暂未收到电脑端省带宽确认；可再次尝试或在画质选项中调整。");},QUALITY_REQUEST_ACK_TIMEOUT_MS);}else setQualityNotice("省带宽请求未排入发送队列；连接可能已断开。");}}>{economyRequestPending?"等待电脑端确认省带宽…":"RTP 排队较高：手动切换到省带宽"}</button>}
+      {shouldOfferQueueEconomyAction(telemetry,status==="connected",qualityControl,confirmedQualityMode)&&<button type="button" className="secondary-action" disabled={economyRequestPending||manualQualityRequestPending==="economy"} onClick={requestQueueEconomy}>{economyRequestPending?"等待电脑端确认省带宽…":"RTP 排队较高：手动切换到省带宽"}</button>}
       <ConnectionDiagnostics sample={telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={serviceVersion} />
     </section>
   );
