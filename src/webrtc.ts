@@ -26,6 +26,8 @@ import { REMOTE_PRESENTATION_RATE_MAX_AGE_MS, RemotePresentationRatePolicy } fro
 import { RemoteJitterBitratePolicy } from "./remoteJitterPacing.ts";
 import { RemotePacketLossBitratePolicy } from "./remotePacketLossPacing.ts";
 
+const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
+
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
     (message.payload as Record<string, unknown> | undefined)?.relative === true);
@@ -987,6 +989,7 @@ export class ControllerPeer extends SessionPeer {
   private readonly receiveBufferPolicy=new ReceiveBufferPolicy();
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
+  private pendingAutomaticReceiveQuality?:{mode:"auto"|"economy";requestedAt:number};
   private latestCaptureTiming?: CaptureTimingSummary;
   private latestRemoteSenderEncoding?: SenderEncodingSummary;
   private latestRemoteSenderEncodingAt=0;
@@ -1010,9 +1013,27 @@ export class ControllerPeer extends SessionPeer {
     if(!isQualityMode(mode))return false;
     this.desiredQuality=mode;
     this.receiveQualityPolicy.reset();
+    this.pendingAutomaticReceiveQuality=undefined;
     this.appliedAutomaticReceiveQuality=mode==="auto"?"auto":undefined;
     if(!this.qualitySupported)return false;
     return this.sendQualityMode(mode);
+  }
+  private observeAutomaticQualityRequest(mode:"auto"|"economy"|undefined,now:number):void {
+    if(this.closed||!this.presentationVisible||this.desiredQuality!=="auto"||!this.qualitySupported)return;
+    const pending=this.pendingAutomaticReceiveQuality;
+    const retryDue=!!pending&&now>=pending.requestedAt&&now-pending.requestedAt>=AUTOMATIC_QUALITY_ACK_TIMEOUT_MS;
+    const target=mode??(retryDue?pending?.mode:undefined);
+    if(!target)return;
+    if(!retryDue&&target===this.appliedAutomaticReceiveQuality&&(!pending||pending.mode===target))return;
+    if(!this.sendQualityMode(target,true))return;
+    this.appliedAutomaticReceiveQuality=target;
+    this.pendingAutomaticReceiveQuality={mode:target,requestedAt:now};
+  }
+  private confirmAutomaticQuality(mode:QualityMode,automatic:boolean):void {
+    const pending=this.pendingAutomaticReceiveQuality;
+    if(!automatic||!pending||pending.mode!==mode)return;
+    this.pendingAutomaticReceiveQuality=undefined;
+    this.appliedAutomaticReceiveQuality=pending.mode;
   }
   private qualityModeMatchesDesired(mode:QualityMode,automatic:boolean):boolean {
     const desired=this.desiredQuality;
@@ -1041,8 +1062,11 @@ export class ControllerPeer extends SessionPeer {
       if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
       this.telemetryTimer=undefined;
     }
-    if(visible&&this.desiredQuality==="auto"&&this.qualitySupported&&this.appliedAutomaticReceiveQuality==="economy"&&
-      this.sendQualityMode("auto",true))this.appliedAutomaticReceiveQuality="auto";
+    if(visible&&this.desiredQuality==="auto"&&this.qualitySupported&&
+      (this.appliedAutomaticReceiveQuality==="economy"||this.pendingAutomaticReceiveQuality?.mode==="economy")){
+      this.pendingAutomaticReceiveQuality=undefined;
+      this.observeAutomaticQualityRequest("auto",performance.now());
+    }
     this.sendPresentationProbe(performance.now());
     if(visible)this.startTelemetry();
   }
@@ -1146,12 +1170,12 @@ export class ControllerPeer extends SessionPeer {
       ?this.latestRemoteSenderEncoding.targetFps
       :undefined;
     const automaticMode=this.receiveQualityPolicy.observe({presentationFps:summary.fps,presentationTargetFps:targetFps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
-    if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true))
-      this.appliedAutomaticReceiveQuality=automaticMode;
+    this.observeAutomaticQualityRequest(automaticMode,now);
   }
 
   private sendQualityMode(mode:QualityMode,automatic=false):boolean {
     const requestedMode=mode==="game"&&!this.gameSupported?"auto":mode;
+    if(!automatic)this.pendingAutomaticReceiveQuality=undefined;
     if(this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:requestedMode,automatic}})){
       this.pendingQualityModeRequest=undefined;
       return true;
@@ -1173,6 +1197,10 @@ export class ControllerPeer extends SessionPeer {
     if(!this.transportReady||channel?.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER)return;
     if(this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:pending.mode,automatic:pending.automatic}})){
       this.pendingQualityModeRequest=undefined;
+      if(pending.automatic&&(pending.mode==="auto"||pending.mode==="economy")){
+        this.appliedAutomaticReceiveQuality=pending.mode;
+        this.pendingAutomaticReceiveQuality={mode:pending.mode,requestedAt:performance.now()};
+      }
       channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     } else if(channel.bufferedAmount<=MAX_INPUT_BUFFER){
       this.pendingQualityModeRequest=undefined;
@@ -1311,10 +1339,11 @@ export class ControllerPeer extends SessionPeer {
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
     const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
+    this.pendingAutomaticReceiveQuality=undefined;
     this.appliedAutomaticReceiveQuality=undefined;
     this.updateReceiveBuffer(this.confirmedGameVideo);
-    if(restoreAutomaticQuality&&this.desiredQuality==="auto"&&this.qualitySupported&&this.sendQualityMode("auto",true))
-      this.appliedAutomaticReceiveQuality="auto";
+    if(restoreAutomaticQuality&&this.desiredQuality==="auto"&&this.qualitySupported)
+      this.observeAutomaticQualityRequest("auto",performance.now());
   }
 
   protected async processSignal(msg:SignalMessage){
@@ -1384,6 +1413,7 @@ export class ControllerPeer extends SessionPeer {
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
             const automatic=parsed.automatic===true;
             if(!this.qualityModeMatchesDesired(parsed.mode,automatic))return;
+            this.confirmAutomaticQuality(parsed.mode,automatic);
             this.confirmedGameVideo=parsed.mode==="game"&&parsed.applied===true;
             this.updateReceiveBuffer(this.confirmedGameVideo);
             this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:automatic&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
@@ -1415,6 +1445,7 @@ export class ControllerPeer extends SessionPeer {
           const first=supported&&!this.qualitySupported;this.qualitySupported=supported;
           const automatic=parsed.qualityModeAutomatic===true&&(negotiatedMode==="auto"||negotiatedMode==="economy");
           if(this.qualityModeMatchesDesired(negotiatedMode,automatic)){
+            this.confirmAutomaticQuality(negotiatedMode,automatic);
             this.confirmedGameVideo=negotiatedMode==="game"&&parsed.qualityProfileApplied===true;
             this.updateReceiveBuffer(this.confirmedGameVideo);
             this.callbacks.onQualityControl?.({supported,mode:negotiatedMode,applied:parsed.qualityProfileApplied===true,automatic});
@@ -1582,6 +1613,7 @@ export class ControllerPeer extends SessionPeer {
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
     this.pendingQualityModeRequest=undefined;
+    this.pendingAutomaticReceiveQuality=undefined;
     this.clearInteractiveInputHint();
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
@@ -1597,6 +1629,7 @@ export class ControllerPeer extends SessionPeer {
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
+    this.pendingAutomaticReceiveQuality=undefined;
     this.clearInteractiveInputHint();
     this.remoteVideoUnavailable=true;
     this.remoteVideoAwaitingFreshFrame=true;
@@ -1650,8 +1683,13 @@ export class ControllerPeer extends SessionPeer {
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
     if(this.desiredQuality&&this.qualitySupported){
       const restoreAutomaticQuality=this.desiredQuality==="auto"&&this.appliedAutomaticReceiveQuality==="economy";
-      const applied=this.sendQualityMode(this.desiredQuality,restoreAutomaticQuality);
-      this.appliedAutomaticReceiveQuality=this.desiredQuality==="auto"&&applied?"auto":undefined;
+      if(restoreAutomaticQuality){
+        this.appliedAutomaticReceiveQuality=undefined;
+        this.observeAutomaticQualityRequest("auto",performance.now());
+      }else{
+        const applied=this.sendQualityMode(this.desiredQuality);
+        this.appliedAutomaticReceiveQuality=this.desiredQuality==="auto"&&applied?"auto":undefined;
+      }
     }
     this.flushPendingQualityModeRequest();
     this.startLatencyProbe();
@@ -1800,9 +1838,7 @@ export class ControllerPeer extends SessionPeer {
             presentationTargetFps:telemetry.remoteTargetFps,
             streamArrivedWithoutDecode,
           });
-          if(automaticMode&&automaticMode!==this.appliedAutomaticReceiveQuality&&this.sendQualityMode(automaticMode,true)){
-            this.appliedAutomaticReceiveQuality=automaticMode;
-          }
+          this.observeAutomaticQualityRequest(automaticMode,performance.now());
         }
         this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
       }catch{/* Statistics are best effort and cannot grant or resume input. */}

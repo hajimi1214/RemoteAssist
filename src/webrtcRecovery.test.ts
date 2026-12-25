@@ -3020,6 +3020,61 @@ test("automatic receive quality recovers from packet loss when freeze counters a
   });
 });
 
+test("controller retries an unconfirmed automatic quality mode and stops after its authenticated acknowledgement",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=1_000;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-auto-quality-retry"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+
+      const pressured={fps:10,intervalP95Ms:120};
+      controller.observePresentation(pressured);
+      nowMs=3_000;
+      controller.observePresentation(pressured);
+      assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy").length,1);
+
+      nowMs=9_000;
+      controller.observePresentation(pressured);
+      const economyRequests=input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy");
+      assert.equal(economyRequests.length,2,"an unacknowledged automatic change is retried after the bounded confirmation window");
+      assert.equal((economyRequests.at(-1)?.payload as {automatic?:boolean}).automatic,true);
+
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:2,qualityControlVersion:1,gameInputVersion:0,qualityMode:"economy",qualityModeAutomatic:true,qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      input.sent.length=0;
+      nowMs=15_000;
+      controller.observePresentation(pressured);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"),false,"matching authenticated automatic status stops retries");
+
+      input.sent.length=0;
+      assert.equal(controller.setQualityMode("auto"),true);
+      input.sent.length=0;
+      nowMs=17_000;
+      controller.observePresentation(pressured);
+      nowMs=19_000;
+      controller.observePresentation(pressured);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {mode?:string;automatic?:boolean}).mode==="economy"&&(message.payload as {automatic?:boolean}).automatic===true),true);
+      input.sent.length=0;
+      assert.equal(controller.setQualityMode("sharp"),true);
+      input.sent.length=0;
+      nowMs=25_000;
+      controller.observePresentation(pressured);
+      assert.equal(input.sent.some(message=>message.type==="quality_mode"&&(message.payload as {automatic?:boolean}).automatic===true),false,"a newer manual mode cancels an unconfirmed automatic retry");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller sends automatic economy when WebView presentation stays pressured",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
