@@ -264,6 +264,21 @@ test("changing pointer pacing recalculates a pending timer without early sends",
   queue.close();
 });
 
+test("invalid pointer clocks discard queued motion instead of scheduling an invalid retry",()=>{
+  let now=Number.NaN;
+  let scheduled=0;
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{sent.push(value);return true;},20,()=>now,()=>{scheduled++;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{});
+  queue.push(1);
+  assert.deepEqual(sent,[]);
+  assert.equal(scheduled,0);
+  now=Number.POSITIVE_INFINITY;
+  queue.push(2);
+  assert.deepEqual(sent,[]);
+  assert.equal(scheduled,0);
+  queue.close();
+});
+
 test("a stale pointer timer cannot bypass a newer pacing interval",()=>{
   let now=0;
   const callbacks:(()=>void)[]=[];
