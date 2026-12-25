@@ -12,6 +12,12 @@ test("touchpad pointer coalescing keeps the final position and falls back safely
   assert.deepEqual(pointerMovementSamples({clientX:8,clientY:9,getCoalescedEvents:()=>{throw new Error("unsupported");}}),[{clientX:8,clientY:9}]);
   assert.deepEqual(pointerMovementSamples({clientX:Number.NaN,clientY:9,getCoalescedEvents:()=>[]}),[]);
 });
+test("invalid touch samples cancel the gesture instead of emitting non-finite input",()=>{
+  const touch=new TouchController();
+  assert.deepEqual(touch.down({id:1,x:Number.NaN,y:.2,clientX:20,clientY:20,at:0},false),[{type:"release_all"}]);
+  const touchpad=new TouchpadController();
+  assert.deepEqual(touchpad.down({id:1,x:.2,y:.2,clientX:20,clientY:20,at:Number.POSITIVE_INFINITY},false),[{type:"release_all"}]);
+});
 test("touchpad integrates coalesced finger samples into one final remote position",()=>{
   const touchpad=new TouchpadController(1.25);touchpad.setPointer({x:.5,y:.5});touchpad.down(p(1,20,20),false);
   const event={clientX:30,clientY:40,getCoalescedEvents:()=>[{clientX:24,clientY:30},{clientX:28,clientY:36}]};

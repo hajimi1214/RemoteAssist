@@ -16,6 +16,10 @@ export type TouchMode = "direct" | "touchpad";
 export type TouchpadSensitivity = "low" | "standard" | "high";
 export type TouchpadMotionMode = "accelerated" | "linear";
 export const touchpadSensitivityMultiplier: Record<TouchpadSensitivity, number> = { low: 0.75, standard: 1.25, high: 2 };
+function validTouchPoint(point: TouchPoint): boolean {
+  return Number.isSafeInteger(point.id) && Number.isFinite(point.x) && Number.isFinite(point.y) &&
+    Number.isFinite(point.clientX) && Number.isFinite(point.clientY) && Number.isFinite(point.at);
+}
 export function normalizeTouchpadMotionMode(value: string | null | undefined): TouchpadMotionMode {
   return value === "linear" ? "linear" : "accelerated";
 }
@@ -64,6 +68,7 @@ export class TouchController {
   private moved = false;
   private scrollY = 0;
   down(point: TouchPoint, drag: boolean): MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     this.points.set(point.id, point);
     if (this.points.size > 1) {
       this.multiple = true; this.dragging = false;
@@ -74,6 +79,7 @@ export class TouchController {
     return [{ type: drag ? "mouse_down" : "mouse_move", payload: { x: point.x, y: point.y, button: 0 } }];
   }
   move(point: TouchPoint): MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     if (!this.points.has(point.id)) return [];
     this.points.set(point.id, point);
     if (this.multiple) {
@@ -85,6 +91,7 @@ export class TouchController {
     return [{ type: "mouse_move", payload: { x: point.x, y: point.y, button: 0 } }];
   }
   up(point: TouchPoint): MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     if (!this.points.has(point.id)) return [];
     this.points.delete(point.id);
     const payload = { x: point.x, y: point.y, button: 0 };
@@ -125,6 +132,7 @@ export class TouchpadController {
   }
   position(): NormalizedPoint | undefined { return this.pointer ? {...this.pointer} : undefined; }
   down(point:TouchPoint,drag:boolean):MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     this.points.set(point.id,point);
     if(this.points.size>1){const centroid=this.centroid();this.multiple=true;this.dragging=false;this.lastPointerMotionAt=undefined;this.scrollX=centroid.x;this.scrollY=centroid.y;this.scrollPendingX=0;this.scrollPendingY=0;this.lastScrollAt=undefined;return[{type:"release_all"}];}
     // The first deliberate contact establishes a real mapped location; later
@@ -134,6 +142,7 @@ export class TouchpadController {
     return[{type:drag?"mouse_down":"mouse_move",payload:{...this.pointer!,button:0}}];
   }
   move(point:TouchPoint,bounds:{width:number;height:number}):MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     return this.moveMany([point],bounds);
   }
   moveMany(points:readonly TouchPoint[],bounds:{width:number;height:number}):MobileAction[] {
@@ -176,6 +185,7 @@ export class TouchpadController {
     return pointerChanged&&this.pointer?[{type:"mouse_move",payload:{...this.pointer,button:0}}]:[];
   }
   up(point:TouchPoint,bounds?:{width:number;height:number}):MobileAction[] {
+    if(!validTouchPoint(point))return this.cancel();
     if(!this.points.has(point.id))return[];
     const previous=this.points.get(point.id)!;
     const finalMove:MobileAction[]=[];
