@@ -259,6 +259,8 @@ test("duplicate remote ICE candidates are added to the peer connection only once
       await controller.handleSignal(signal);
       await controller.handleSignal({...signal,payload:{...candidate}});
       assert.equal(pc.iceCandidates.length,1);
+      await controller.handleSignal({...signal,payload:{...candidate,usernameFragment:undefined}});
+      assert.equal(pc.iceCandidates.length,1,"the candidate string ufrag normalizes an omitted usernameFragment");
     }finally{controller.close();}
   });
 });

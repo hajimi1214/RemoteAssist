@@ -128,7 +128,7 @@ class RemoteIceQueue {
   }
 
   private candidateKey(candidate: RTCIceCandidateInit): string {
-    return JSON.stringify([candidate.candidate ?? "", candidate.sdpMid ?? null, candidate.sdpMLineIndex ?? null, candidate.usernameFragment ?? null]);
+    return JSON.stringify([candidate.candidate ?? "", candidate.sdpMid ?? null, candidate.sdpMLineIndex ?? null, candidateUfrag(candidate) ?? null]);
   }
 
   async accept(pc: RTCPeerConnection | undefined, candidate: RTCIceCandidateInit) {
