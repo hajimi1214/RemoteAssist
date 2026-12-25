@@ -280,6 +280,23 @@ test("malformed remote ICE payloads are ignored without failing the session",asy
   });
 });
 
+test("remote ICE deduplication history remains bounded",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-bounded-candidates"));
+      for(let index=0;index<300;index++){
+        const candidate:RTCIceCandidateInit={candidate:`candidate:1 1 udp 1 192.0.2.${index%255} ${5000+index} typ host ufrag host-bounded-candidates`,sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-bounded-candidates"};
+        await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate});
+      }
+      assert.equal(pc.iceCandidates.length,300);
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:{candidate:"candidate:1 1 udp 1 192.0.2.0 5000 typ host ufrag host-bounded-candidates",sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-bounded-candidates"}});
+      assert.equal(pc.iceCandidates.length,301,"evicted history may accept a later replay without unbounded memory growth");
+    }finally{controller.close();}
+  });
+});
+
 async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {

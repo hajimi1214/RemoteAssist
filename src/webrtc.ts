@@ -107,9 +107,11 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
 }
 
 class RemoteIceQueue {
+  private static readonly MAX_ACCEPTED_KEYS=256;
   private pending: RTCIceCandidateInit[] = [];
   private pendingKeys = new Set<string>();
   private acceptedKeys = new Set<string>();
+  private acceptedKeyOrder: string[] = [];
   private remoteUfrags = new Set<string>();
   private remoteDescriptionSet = false;
   private requireUfrag = false;
@@ -131,6 +133,16 @@ class RemoteIceQueue {
     return JSON.stringify([candidate.candidate ?? "", candidate.sdpMid ?? null, candidate.sdpMLineIndex ?? null, candidateUfrag(candidate) ?? null]);
   }
 
+  private rememberAcceptedKey(key:string):void {
+    if(this.acceptedKeys.has(key))return;
+    this.acceptedKeys.add(key);
+    this.acceptedKeyOrder.push(key);
+    while(this.acceptedKeyOrder.length>RemoteIceQueue.MAX_ACCEPTED_KEYS){
+      const expired=this.acceptedKeyOrder.shift();
+      if(expired!==undefined)this.acceptedKeys.delete(expired);
+    }
+  }
+
   async accept(pc: RTCPeerConnection | undefined, candidate: RTCIceCandidateInit) {
     if (!this.matchesCurrentDescription(candidate)) return;
     const key=this.candidateKey(candidate);
@@ -141,7 +153,7 @@ class RemoteIceQueue {
       this.pendingKeys.add(key);
     } else {
       await pc.addIceCandidate(candidate);
-      this.acceptedKeys.add(key);
+      this.rememberAcceptedKey(key);
     }
   }
 
@@ -169,10 +181,10 @@ class RemoteIceQueue {
     this.pendingKeys.clear();
     for (const candidate of candidates) if (this.matchesCurrentDescription(candidate)){
       await pc.addIceCandidate(candidate);
-      this.acceptedKeys.add(this.candidateKey(candidate));
+      this.rememberAcceptedKey(this.candidateKey(candidate));
     }
   }
-  clear() { this.pending=[];this.pendingKeys.clear();this.acceptedKeys.clear();this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
+  clear() { this.pending=[];this.pendingKeys.clear();this.acceptedKeys.clear();this.acceptedKeyOrder=[];this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
 }
 
 function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {
