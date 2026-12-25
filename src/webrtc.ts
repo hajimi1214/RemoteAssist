@@ -180,6 +180,17 @@ function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {
   return candidate.candidate?.match(/(?:^|\s)ufrag\s+([^\s]+)/)?.[1];
 }
 
+function validIceCandidate(value: unknown): value is RTCIceCandidateInit {
+  if(!value||typeof value!=="object"||Array.isArray(value))return false;
+  const candidate=value as Record<string,unknown>;
+  const sdpMLineIndex=candidate.sdpMLineIndex;
+  if(candidate.candidate!==undefined&&typeof candidate.candidate!=="string")return false;
+  if(candidate.sdpMid!==undefined&&candidate.sdpMid!==null&&typeof candidate.sdpMid!=="string")return false;
+  if(sdpMLineIndex!==undefined&&sdpMLineIndex!==null&&(typeof sdpMLineIndex!=="number"||!Number.isSafeInteger(sdpMLineIndex)||sdpMLineIndex<0))return false;
+  if(candidate.usernameFragment!==undefined&&candidate.usernameFragment!==null&&typeof candidate.usernameFragment!=="string")return false;
+  return candidate.candidate!==undefined||candidate.sdpMid!==undefined||candidate.sdpMLineIndex!==undefined||candidate.usernameFragment!==undefined;
+}
+
 function localIceUfrags(sdp?: string | null): Set<string> {
   const ufrags = new Set<string>();
   if (!sdp) return ufrags;
@@ -672,8 +683,8 @@ export class HostPeer extends SessionPeer {
         attempt.answerApplied=true;
         if(this.connectedDuringRecovery&&this.pc.connectionState==="connected")this.markTransportConnected();
       }
-    }else if(msg.type==="ice"&&msg.payload){
-      await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
+    }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
+      await this.remoteIce.accept(this.pc,msg.payload);
     }
   }
   protected override async onTransportSuspended(){
@@ -1511,8 +1522,8 @@ export class ControllerPeer extends SessionPeer {
       await this.pc.setLocalDescription(answer);
       if(this.closed)return;
       this.sendSignal("answer",answer);
-    }else if(msg.type==="ice"&&msg.payload){
-      await this.remoteIce.accept(this.pc,msg.payload as RTCIceCandidateInit);
+    }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
+      await this.remoteIce.accept(this.pc,msg.payload);
     }
   }
   private async answerRestartOffer(msg:SignalMessage){

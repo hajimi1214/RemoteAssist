@@ -263,6 +263,21 @@ test("duplicate remote ICE candidates are added to the peer connection only once
   });
 });
 
+test("malformed remote ICE payloads are ignored without failing the session",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-invalid-candidate"));
+      for(const payload of [null,{candidate:42},{sdpMLineIndex:-1},{sdpMid:7},{}])
+        await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload});
+      assert.equal(pc.iceCandidates.length,0);
+      assert.deepEqual(failures,[]);
+    }finally{controller.close();}
+  });
+});
+
 async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
