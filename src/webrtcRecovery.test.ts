@@ -3021,10 +3021,12 @@ test("automatic receive quality recovers from packet loss when freeze counters a
 });
 
 test("controller retries an unconfirmed automatic quality mode and stops after its authenticated acknowledgement",async()=>{
-  await withBrowserGlobals(async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
     let nowMs=1_000;
     Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
     const pc=new FakePeerConnection({iceServers:[]});
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
@@ -3041,8 +3043,9 @@ test("controller retries an unconfirmed automatic quality mode and stops after i
       controller.observePresentation(pressured);
       assert.equal(input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy").length,1);
 
-      nowMs=9_000;
-      controller.observePresentation(pressured);
+      nowMs=8_000;
+      fireTimeouts(5_000);
+      await settle();
       const economyRequests=input.sent.filter(message=>message.type==="quality_mode"&&(message.payload as {mode?:string}).mode==="economy");
       assert.equal(economyRequests.length,2,"an unacknowledged automatic change is retried after the bounded confirmation window");
       assert.equal((economyRequests.at(-1)?.payload as {automatic?:boolean}).automatic,true);

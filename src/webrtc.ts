@@ -990,6 +990,7 @@ export class ControllerPeer extends SessionPeer {
   private readonly receiveQualityPolicy=new ReceiveQualityPolicy();
   private appliedAutomaticReceiveQuality?:"auto"|"economy";
   private pendingAutomaticReceiveQuality?:{mode:"auto"|"economy";requestedAt:number};
+  private automaticQualityRetryTimer?:number;
   private latestCaptureTiming?: CaptureTimingSummary;
   private latestRemoteSenderEncoding?: SenderEncodingSummary;
   private latestRemoteSenderEncodingAt=0;
@@ -1013,6 +1014,7 @@ export class ControllerPeer extends SessionPeer {
     if(!isQualityMode(mode))return false;
     this.desiredQuality=mode;
     this.receiveQualityPolicy.reset();
+    this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.appliedAutomaticReceiveQuality=mode==="auto"?"auto":undefined;
     if(!this.qualitySupported)return false;
@@ -1028,10 +1030,26 @@ export class ControllerPeer extends SessionPeer {
     if(!this.sendQualityMode(target,true))return;
     this.appliedAutomaticReceiveQuality=target;
     this.pendingAutomaticReceiveQuality={mode:target,requestedAt:now};
+    this.scheduleAutomaticQualityRetry(target,now);
+  }
+  private scheduleAutomaticQualityRetry(mode:"auto"|"economy",requestedAt:number):void {
+    this.clearAutomaticQualityRetry();
+    const delay=Math.max(0,AUTOMATIC_QUALITY_ACK_TIMEOUT_MS-(performance.now()-requestedAt));
+    this.automaticQualityRetryTimer=window.setTimeout(()=>{
+      this.automaticQualityRetryTimer=undefined;
+      const pending=this.pendingAutomaticReceiveQuality;
+      if(!pending||pending.mode!==mode||this.desiredQuality!=="auto"||!this.presentationVisible||!this.qualitySupported)return;
+      this.observeAutomaticQualityRequest(undefined,performance.now());
+    },delay);
+  }
+  private clearAutomaticQualityRetry():void {
+    if(this.automaticQualityRetryTimer!=null)window.clearTimeout(this.automaticQualityRetryTimer);
+    this.automaticQualityRetryTimer=undefined;
   }
   private confirmAutomaticQuality(mode:QualityMode,automatic:boolean):void {
     const pending=this.pendingAutomaticReceiveQuality;
     if(!automatic||!pending||pending.mode!==mode)return;
+    this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.appliedAutomaticReceiveQuality=pending.mode;
   }
@@ -1049,6 +1067,7 @@ export class ControllerPeer extends SessionPeer {
     this.lastPresentationFeedbackAt=0;
     this.statsSampler.reset();
     if(!visible){
+      this.clearAutomaticQualityRetry();
       this.clearInteractiveInputHint();
       if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
     }
@@ -1176,6 +1195,7 @@ export class ControllerPeer extends SessionPeer {
   private sendQualityMode(mode:QualityMode,automatic=false):boolean {
     const requestedMode=mode==="game"&&!this.gameSupported?"auto":mode;
     if(!automatic)this.pendingAutomaticReceiveQuality=undefined;
+    if(!automatic)this.clearAutomaticQualityRetry();
     if(this.sendControl({type:"quality_mode",sessionToken:this.sessionToken,ts:Date.now(),payload:{mode:requestedMode,automatic}})){
       this.pendingQualityModeRequest=undefined;
       return true;
@@ -1200,6 +1220,7 @@ export class ControllerPeer extends SessionPeer {
       if(pending.automatic&&(pending.mode==="auto"||pending.mode==="economy")){
         this.appliedAutomaticReceiveQuality=pending.mode;
         this.pendingAutomaticReceiveQuality={mode:pending.mode,requestedAt:performance.now()};
+        this.scheduleAutomaticQualityRetry(pending.mode,this.pendingAutomaticReceiveQuality.requestedAt);
       }
       channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     } else if(channel.bufferedAmount<=MAX_INPUT_BUFFER){
@@ -1339,6 +1360,7 @@ export class ControllerPeer extends SessionPeer {
   private resetReceiveMediaPolicies(){
     this.receiveBufferPolicy.reset();
     const restoreAutomaticQuality=this.receiveQualityPolicy.reset();
+    this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.appliedAutomaticReceiveQuality=undefined;
     this.updateReceiveBuffer(this.confirmedGameVideo);
@@ -1613,6 +1635,7 @@ export class ControllerPeer extends SessionPeer {
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
     this.pendingQualityModeRequest=undefined;
+    this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.clearInteractiveInputHint();
     this.remoteVideoStream=undefined;
@@ -1629,6 +1652,7 @@ export class ControllerPeer extends SessionPeer {
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
+    this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.clearInteractiveInputHint();
     this.remoteVideoUnavailable=true;
