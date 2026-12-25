@@ -219,6 +219,7 @@ test("native IPC backlog fails closed and releases all held inputs instead of dr
   assert.equal(calls.filter(call=>call.command==="clear_input_authorization").length,1);
   finishFirst?.();
   await Promise.all([first,...queued]);
+  await assert.rejects(gate.accept(down),/input_not_authorized/);
 });
 
 test("relative mouse controls remain schema-bounded and authorization-gated",async()=>{

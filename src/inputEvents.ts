@@ -162,6 +162,10 @@ export class InputEventGate {
       // and revoke the lease instead of dropping a key/button release.
       if (this.overflowRevocationStarted) return Promise.reject(new Error("input_delivery_backlogged"));
       this.overflowRevocationStarted = true;
+      this.disconnected = true;
+      this.suspended = true;
+      this.pendingPointerEvent = undefined;
+      this.pointerOrder.suspend();
       return this.deliver("clear_input_authorization").then(() => {
         throw new Error("input_delivery_backlogged");
       });
