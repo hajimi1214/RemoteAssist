@@ -1376,9 +1376,12 @@ export class ControllerPeer extends SessionPeer {
           if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
+            const desiredMode=this.desiredQuality==="game"&&!this.gameSupported?"auto":this.desiredQuality;
+            const automatic=parsed.automatic===true;
+            if(desiredMode!==undefined&&(automatic?desiredMode!=="auto":parsed.mode!==desiredMode))return;
             this.confirmedGameVideo=parsed.mode==="game"&&parsed.applied===true;
             this.updateReceiveBuffer(this.confirmedGameVideo);
-            this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:parsed.automatic===true&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
+            this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:automatic&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
             if(parsed.reason==="limited"){this.pointerRateLimitBackoff.noteLimited(performance.now());this.applyPointerPacing();}

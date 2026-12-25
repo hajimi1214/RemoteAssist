@@ -1145,6 +1145,34 @@ test("host echoes authenticated automatic quality origin separately from manual 
   });
 });
 
+test("controller ignores delayed quality acknowledgements superseded by a newer manual choice",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const observed:Array<{mode:string;automatic:boolean}>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+      onQualityControl:sample=>observed.push({mode:sample.mode,automatic:sample.automatic}),
+    },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-quality-ack-order"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true})} as MessageEvent);
+      await settle();
+      observed.length=0;
+
+      assert.equal(controller.setQualityMode("economy"),true);
+      input.onmessage?.({data:JSON.stringify({type:"quality_mode_status",sessionId:"session",mode:"economy",applied:true,automatic:true})} as MessageEvent);
+      assert.deepEqual(observed,[],"an automatic economy acknowledgement cannot confirm a manual economy request");
+
+      assert.equal(controller.setQualityMode("sharp"),true);
+      input.onmessage?.({data:JSON.stringify({type:"quality_mode_status",sessionId:"session",mode:"economy",applied:true,automatic:false})} as MessageEvent);
+      assert.deepEqual(observed,[],"a delayed acknowledgement for the superseded manual mode is ignored");
+      input.onmessage?.({data:JSON.stringify({type:"quality_mode_status",sessionId:"session",mode:"sharp",applied:true,automatic:false})} as MessageEvent);
+      assert.deepEqual(observed,[{mode:"sharp",automatic:false}]);
+    }finally{controller.close();}
+  });
+});
+
 test("host wires fresh native GPU timing into sender frame-rate adaptation",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:globalThis.setTimeout});
