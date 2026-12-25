@@ -1,5 +1,6 @@
 export const VIDEO_STALL_RECOVERY_DELAY_MS = 1_500;
 export const VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS = 5_000;
+export const VIDEO_PLAYBACK_RETRY_COOLDOWN_MS = 1_000;
 
 export type VideoStallRecoveryState = "clear" | "pending" | "recoverable" | "resuming";
 export type VideoStallRecoveryEvent = "waiting" | "stalled" | "playing" | "timeupdate";
@@ -54,6 +55,7 @@ export function restartVideoPlayback(video: Pick<HTMLMediaElement, "pause" | "pl
 export class VideoPlaybackRetryGate {
   private generation = 0;
   private activeAttempt: number | undefined;
+  private lastCompletedAt = -Infinity;
 
   get pending(): boolean {
     return this.activeAttempt !== undefined;
@@ -63,16 +65,18 @@ export class VideoPlaybackRetryGate {
     return this.activeAttempt === attempt;
   }
 
-  begin(): number | undefined {
+  begin(now = performance.now()): number | undefined {
     if (this.pending) return undefined;
+    if(!Number.isFinite(now)||now<0||now-this.lastCompletedAt<VIDEO_PLAYBACK_RETRY_COOLDOWN_MS)return undefined;
     const attempt = ++this.generation;
     this.activeAttempt = attempt;
     return attempt;
   }
 
-  complete(attempt: number): boolean {
+  complete(attempt: number, now = performance.now()): boolean {
     if (this.activeAttempt !== attempt) return false;
     this.activeAttempt = undefined;
+    this.lastCompletedAt=Number.isFinite(now)&&now>=0?now:Infinity;
     return true;
   }
 

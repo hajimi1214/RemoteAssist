@@ -64,6 +64,15 @@ test("video playback retry gate rejects duplicate begin while pending", () => {
   assert.equal(gate.complete(attempt), false);
 });
 
+test("video playback retry gate cools down completed attempts",()=>{
+  const gate=new VideoPlaybackRetryGate();
+  const first=gate.begin(1_000);
+  assert.ok(first);
+  assert.equal(gate.complete(first,1_000),true);
+  assert.equal(gate.begin(1_999),undefined);
+  assert.ok(gate.begin(2_000));
+});
+
 test("manual playback recovery restarts the media element before awaiting new frames", async () => {
   const calls: string[] = [];
   await restartVideoPlayback({
