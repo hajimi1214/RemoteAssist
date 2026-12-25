@@ -122,6 +122,7 @@ export class InputEventGate {
       this.pendingPointerEvent = undefined;
       await this.deliverInOrder("release_remote_inputs", { sessionToken: event.sessionToken }, true, true);
       this.suspended = false;
+      this.pointerOrder.resume();
       return;
     }
     if (event.type === "mouse_move") {

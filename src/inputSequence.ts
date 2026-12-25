@@ -8,6 +8,10 @@ export class PointerOrder {
     this.suspended = true;
   }
 
+  resume(): void {
+    this.suspended = false;
+  }
+
   canAccept(type: string, sequence: unknown): boolean {
     const barrier=type==="release_all"||type==="disconnect";
     if (this.suspended && type === "mouse_down") return false;
