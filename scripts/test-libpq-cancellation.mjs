@@ -25,7 +25,7 @@ if (result.status !== 0 || !packagePassed || runs.length === 0 || passes.length 
   const testOutput = events.filter(event => event.Action === "output").map(event => typeof event.Output === "string" ? event.Output : "").join("");
   const safeOutput = testOutput.split(/\r?\n/).map(line => {
     const upper = line.toUpperCase();
-    return ["PASSWORD=", "SECRET=", "TOKEN=", "DATABASE_URL=", "POSTGRES://", "POSTGRESQL://"].some(marker => upper.includes(marker))
+    return ["PASSWORD=", "SECRET=", "TOKEN=", "API_KEY=", "PRIVATE KEY", "DATABASE_URL=", "POSTGRES://", "POSTGRESQL://"].some(marker => upper.includes(marker))
       ? "<redacted-sensitive-test-output>"
       : line;
   }).join("\n").slice(-4_000);
