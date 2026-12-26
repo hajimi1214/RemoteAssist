@@ -18,7 +18,7 @@ function normalizedMimeType(codec: VideoCodecCapability): string {
 }
 
 function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {
-  const fmtp = codec.sdpFmtpLine?.toLowerCase() ?? "";
+  const fmtp = typeof codec.sdpFmtpLine === "string" ? codec.sdpFmtpLine.toLowerCase() : "";
   return (hasFmtpParameter(fmtp, "packetization-mode", "1") ? 0 : 2) +
     (hasConstrainedBaselineProfile(fmtp) ? 0 : 1);
 }

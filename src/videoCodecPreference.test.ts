@@ -67,3 +67,9 @@ test("malformed runtime codec MIME values are ignored without throwing", () => {
   assert.equal(h264PreferredVideoCodecs([codec("video/H264")], [malformed]), undefined);
   assert.equal(applyH264VideoCodecPreference({ setCodecPreferences() {} }, [codec("video/H264")], [malformed]), false);
 });
+
+test("malformed runtime fmtp values do not abort codec ordering", () => {
+  const malformed = { mimeType: "video/H264", clockRate: 90_000, sdpFmtpLine: 42 } as unknown as { mimeType: string; clockRate: number; sdpFmtpLine: string };
+  const preferred = h264PreferredVideoCodecs([codec("video/H264")], [malformed, codec("video/VP8")]);
+  assert.equal(preferred?.[0], malformed);
+});
