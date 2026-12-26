@@ -160,7 +160,12 @@ export function watchVideoFrameCallbackSilence(
     if (timerPending) scheduler.clearTimeout(timer);
     const generation = ++timerGeneration;
     timerPending = true;
-    timer = scheduler.setTimeout(() => checkSilence(generation), delayMs);
+    try {
+      timer = scheduler.setTimeout(() => checkSilence(generation), delayMs);
+    } catch {
+      timer = undefined;
+      timerPending = false;
+    }
   };
 
   schedule();
