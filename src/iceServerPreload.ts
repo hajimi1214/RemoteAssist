@@ -29,7 +29,7 @@ function validIceServerList(value: unknown): value is IceConfiguration["iceServe
     const record = server as Record<string, unknown>;
     const urls = record.urls;
     return Array.isArray(urls) && urls.length > 0 &&
-      urls.every((url: unknown) => typeof url === "string" && url.length > 0 && url === url.trim()) &&
+      urls.every((url: unknown) => typeof url === "string" && url.length > 0 && url === url.trim() && /^(?:stuns?|turns?):/i.test(url)) &&
       (record.username === undefined || typeof record.username === "string") &&
       (record.credential === undefined || typeof record.credential === "string");
   });

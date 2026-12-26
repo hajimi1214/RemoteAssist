@@ -94,6 +94,7 @@ test("rejects malformed ICE server lists without throwing while checking credent
     [{ urls: [] }],
     [{ urls: [" " ] }],
     [{ urls: [" stun:relay.example.test"] }],
+    [{ urls: ["https://relay.example.test"] }],
     [{ urls: ["stun:relay.example.test"], username: 7 }],
   ];
   for (const iceServers of malformedLists) {
