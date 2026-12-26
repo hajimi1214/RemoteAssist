@@ -118,6 +118,20 @@ test("rejects fractional remote inbound packet counters",()=>{
   assert.equal(sampler.sample(make(2500,190.5),"send").remotePacketLossPercent,undefined);
 });
 
+test("rejects remote inbound reports without a stable stats id",()=>{
+  const sampler=new VideoStatsSampler();
+  const first=new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:1000,bytesSent:1000,framesEncoded:10}],
+    ["remote",{type:"remote-inbound-rtp",kind:"video",timestamp:1000,packetsReceived:100,packetsLost:0}],
+  ]) as unknown as RTCStatsReport;
+  const second=new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:2500,bytesSent:3000,framesEncoded:30}],
+    ["remote",{type:"remote-inbound-rtp",kind:"video",timestamp:2500,packetsReceived:190,packetsLost:10}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(first,"send").remotePacketLossPercent,undefined);
+  assert.equal(sampler.sample(second,"send").remotePacketLossPercent,undefined);
+});
+
 test("reports the maximum valid remote inbound video jitter in milliseconds",()=>{
   const stats=new Map([
     ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:1_000,bytesSent:1_000}],
