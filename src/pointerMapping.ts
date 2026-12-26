@@ -10,6 +10,7 @@ export function mapVideoPoint(
   const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
   const width = videoWidth * scale;
   const height = videoHeight * scale;
+  if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
   const x = (clientX - rect.left - (rect.width - width) / 2) / width;
   const y = (clientY - rect.top - (rect.height - height) / 2) / height;
   if (x < 0 || x > 1 || y < 0 || y > 1) return null;

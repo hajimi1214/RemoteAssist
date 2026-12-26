@@ -21,3 +21,7 @@ test("rejects unavailable video dimensions and non-finite pointer values", () =>
   assert.equal(mapVideoPoint(rect, 0, 0, 100, 100), null);
   assert.equal(mapVideoPoint(rect, 1920, 1080, NaN, 100), null);
 });
+
+test("rejects dimensions whose displayed scale overflows", () => {
+  assert.equal(mapVideoPoint({ left: 0, top: 0, width: Number.MAX_VALUE, height: Number.MAX_VALUE }, Number.MIN_VALUE, Number.MIN_VALUE, 0, 0), null);
+});
