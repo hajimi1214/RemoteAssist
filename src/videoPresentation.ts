@@ -199,7 +199,7 @@ export class VideoPresentationWindow {
   private lastSummaryAt = -Infinity;
 
   add(at: number, presentedFrames: number): VideoPresentationSummary | undefined {
-    if (!Number.isFinite(at) || !Number.isSafeInteger(presentedFrames) || presentedFrames < 0) return undefined;
+    if (!Number.isFinite(at) || at < 0 || !Number.isSafeInteger(presentedFrames) || presentedFrames < 0) return undefined;
     const previousIndex = (this.nextSample + PRESENTATION_WINDOW_SAMPLES - 1) % PRESENTATION_WINDOW_SAMPLES;
     if (this.sampleCount > 0) {
       const previousTime = this.sampleTimes[previousIndex];

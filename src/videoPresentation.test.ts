@@ -44,6 +44,12 @@ test("a valid but silent frame callback reaches the bounded playback fallback an
   assert.equal(fallbacks.length, 2);
 });
 
+test("presentation windows reject negative callback timestamps", () => {
+  const window = new VideoPresentationWindow();
+  assert.equal(window.add(-1, 1), undefined);
+  assert.equal(window.add(0, 1), undefined);
+});
+
 test("a failing silence fallback callback keeps the monitor retryable", () => {
   let now = 0;
   let nextHandle = 0;
