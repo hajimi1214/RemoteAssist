@@ -231,7 +231,8 @@ export function connectionSample(stats: RTCStatsReport): ConnectionSample {
   const pair = selectedCandidatePair(stats) as Record<string, unknown> | undefined;
   const sample: ConnectionSample = {};
   if (typeof pair?.currentRoundTripTime === "number" && Number.isFinite(pair.currentRoundTripTime) && pair.currentRoundTripTime >= 0) {
-    sample.rttMs = pair.currentRoundTripTime * 1000;
+    const rttMs = pair.currentRoundTripTime * 1000;
+    if (Number.isFinite(rttMs)) sample.rttMs = rttMs;
   }
   if (typeof pair?.availableOutgoingBitrate === "number" && Number.isFinite(pair.availableOutgoingBitrate) && pair.availableOutgoingBitrate >= 0) {
     sample.availableOutgoingBitrate = pair.availableOutgoingBitrate;

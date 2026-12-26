@@ -313,6 +313,14 @@ test("connection samples ignore non-finite or negative network measurements", ()
   assert.deepEqual(connectionSample(stats), {});
 });
 
+test("connection samples ignore RTT conversion overflow", () => {
+  const stats = new Map([
+    ["transport", { type: "transport", selectedCandidatePairId: "pair" }],
+    ["pair", { type: "candidate-pair", currentRoundTripTime: Number.MAX_VALUE }],
+  ]) as unknown as RTCStatsReport;
+  assert.deepEqual(connectionSample(stats), {});
+});
+
 test("reports direct P2P only when both selected candidate types are recognized as non-relay", () => {
   for (const [localType, remoteType] of [["host", "srflx"], ["prflx", "host"], ["srflx", "prflx"]]) {
     const stats = new Map([
