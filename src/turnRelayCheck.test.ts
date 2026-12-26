@@ -161,6 +161,14 @@ function turnServers(): IceServer[] {
   ];
 }
 
+test("normalizes whitespace around runtime TURN URL strings", async () => {
+  const factory = factoryFor("relay");
+  const result = await testTurnRelay([{ urls: ["  stun:ignored.example.test  ", " turn:relay.example.test:3478?transport=udp "] }], { createPeerConnection: factory.createPeerConnection });
+  assert.equal(result.status, "passed");
+  assert.deepEqual(factory.peers[0]?.configuration.iceServers, [{ urls: ["turn:relay.example.test:3478?transport=udp"] }]);
+  assertResourcesClosed(factory.peers);
+});
+
 function factoryFor(pairMode: PairMode = "relay", failureMode: FailureMode = "none") {
   const peers: FakePeerConnection[] = [];
   const createPeerConnection = (configuration: RTCConfiguration) => {
