@@ -36,10 +36,10 @@ function turnOnlyServers(servers: IceServer[]): IceServer[] {
       : typeof (server as unknown as {urls?: unknown}).urls === "string"
         ? [(server as unknown as {urls: string}).urls]
         : [];
-    const urls = rawUrls
+    const urls = [...new Set(rawUrls
       .filter((url): url is string => typeof url === "string")
       .map(url => url.trim())
-      .filter(url => /^(?:turns?):/i.test(url));
+      .filter(url => /^(?:turns?):/i.test(url)))];
     return urls.length ? [{ ...server, urls }] : [];
   });
 }

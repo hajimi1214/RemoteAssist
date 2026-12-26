@@ -169,6 +169,14 @@ test("normalizes whitespace around runtime TURN URL strings", async () => {
   assertResourcesClosed(factory.peers);
 });
 
+test("deduplicates repeated TURN URLs before allocation", async () => {
+  const factory = factoryFor("relay");
+  const result = await testTurnRelay([{ urls: ["turn:relay.example.test:3478", "turn:relay.example.test:3478", "turns:relay.example.test:5349"] }], { createPeerConnection: factory.createPeerConnection });
+  assert.equal(result.status, "passed");
+  assert.deepEqual(factory.peers[0]?.configuration.iceServers, [{ urls: ["turn:relay.example.test:3478", "turns:relay.example.test:5349"] }]);
+  assertResourcesClosed(factory.peers);
+});
+
 function factoryFor(pairMode: PairMode = "relay", failureMode: FailureMode = "none") {
   const peers: FakePeerConnection[] = [];
   const createPeerConnection = (configuration: RTCConfiguration) => {
