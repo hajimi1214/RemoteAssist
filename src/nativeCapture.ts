@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseCaptureFrame, shouldResyncCaptureFrame } from "./captureFrame";
 import type { CaptureBaseline } from "./captureFrame";
 import { CaptureResyncBudget } from "./captureResync";
-import { captureDamage, damageScissor, visibleCaptureCursor } from "./captureDamage";
+import { captureDamage, visibleCaptureCursor } from "./captureDamage";
 import type { CaptureCursor } from "./captureDamage";
 import { CaptureDrawBudgetPolicy, captureDrawPressureEvidence } from "./captureDrawBudget";
 import { CaptureFramePacingPolicy } from "./captureFramePacing";
@@ -191,7 +191,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         else {
           gl.enable(gl.SCISSOR_TEST);
           for (const rect of damage!) {
-            gl.scissor(...damageScissor(rect, height));
+            gl.scissor(rect.x, height - rect.y - rect.height, rect.width, rect.height);
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
           }
           gl.disable(gl.SCISSOR_TEST);
