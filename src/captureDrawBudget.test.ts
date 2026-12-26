@@ -57,6 +57,17 @@ test("capture pressure evidence carries bounded IPC failure rate without render 
   assert.equal(evidence?.failedRequestPercent, 10);
 });
 
+test("invalid capture request counters cannot create pressure evidence", () => {
+  assert.equal(captureDrawPressureEvidence({
+    samples: 0,
+    capture: { windowMs: 500, requests: Number.NaN, pixelFrames: 0, fullFrames: 0, deltaFrames: 0, cursorPackets: 0, emptyResponses: 0, failedRequests: 1, deltaRectangles: 0 },
+  }), undefined);
+  assert.equal(captureDrawPressureEvidence({
+    samples: 0,
+    capture: { windowMs: 500, requests: 20, pixelFrames: 0, fullFrames: 0, deltaFrames: 0, cursorPackets: 0, emptyResponses: 0, failedRequests: -1, deltaRectangles: 0 },
+  }), undefined);
+});
+
 test("CPU-only evidence below the minimum sample count is rejected", () => {
   assert.equal(captureDrawPressureEvidence({ samples: 19, renderSubmitP50Ms: 9, renderSubmitP95Ms: 12 }), undefined);
 });

@@ -28,8 +28,8 @@ export function captureDrawPressureEvidence(summary: CaptureTimingSummary | unde
     ? summary.replyP95Ms
     : undefined;
   const capture = summary.capture;
-  const failedRequestPercent = capture && capture.requests >= minimumPressureEvidenceSamples &&
-    capture.failedRequests <= capture.requests
+  const failedRequestPercent = capture && Number.isSafeInteger(capture.requests) && capture.requests >= minimumPressureEvidenceSamples &&
+    Number.isSafeInteger(capture.failedRequests) && capture.failedRequests >= 0 && capture.failedRequests <= capture.requests
     ? capture.failedRequests * 100 / capture.requests
     : undefined;
   const withRuntimePressure = (evidence: GpuImageTimingSummary): CaptureFramePacingEvidence => ({
