@@ -159,7 +159,7 @@ export class VideoStatsSampler {
       if(direction==="send"&&report.type==="remote-inbound-rtp"&&(report.kind??report.mediaType)==="video") {
         remoteInboundReportCount++;
         const timestamp=numeric(report.timestamp),packetsReceived=counter(report.packetsReceived),packetsLost=report.packetsLost;
-        if(typeof report.id!=="string"||report.id.length===0||timestamp==null||packetsReceived==null||!Number.isSafeInteger(packetsLost)){invalidRemoteInbound=true;return;}
+        if(typeof report.id!=="string"||report.id.length===0||timestamp==null||packetsReceived==null||!Number.isSafeInteger(packetsLost)||packetsLost<0){invalidRemoteInbound=true;return;}
         const current={timestamp,packetsReceived,packetsLost};
         const before=this.previousRemoteInbound.get(report.id);
         if(before&&timestamp<=before.timestamp){nextRemoteInbound.set(report.id,before);invalidRemoteInbound=true;return;}

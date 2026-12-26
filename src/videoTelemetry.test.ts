@@ -132,6 +132,16 @@ test("rejects remote inbound reports without a stable stats id",()=>{
   assert.equal(sampler.sample(second,"send").remotePacketLossPercent,undefined);
 });
 
+test("rejects negative remote inbound loss counters",()=>{
+  const sampler=new VideoStatsSampler();
+  const make=(timestamp:number,lost:number)=>new Map([
+    ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded:timestamp}],
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:100,packetsLost:lost}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(sampler.sample(make(1000,0),"send").remotePacketLossPercent,undefined);
+  assert.equal(sampler.sample(make(2500,-1),"send").remotePacketLossPercent,undefined);
+});
+
 test("reports the maximum valid remote inbound video jitter in milliseconds",()=>{
   const stats=new Map([
     ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp:1_000,bytesSent:1_000}],
@@ -188,14 +198,14 @@ test("remote RTCP clock movement cannot reset the local sender RTP timeline",()=
   assert.equal(sample.fps,20,"a remote timestamp rollback does not clear local FPS");
 });
 
-test("accepts a signed remote RTCP loss baseline when its interval delta is valid",()=>{
+test("rejects a negative remote RTCP loss baseline",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,received:number,lost:number)=>new Map([
     ["outbound",{id:"outbound",type:"outbound-rtp",kind:"video",timestamp,bytesSent:timestamp,framesEncoded:timestamp}],
     ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp,packetsReceived:received,packetsLost:lost}],
   ]) as unknown as RTCStatsReport;
   assert.equal(sampler.sample(make(1000,100,-10),"send").remotePacketLossPercent,undefined);
-  assert.equal(sampler.sample(make(2500,190,0),"send").remotePacketLossPercent,10,"negative cumulative baseline is valid when the interval deltas are nonnegative");
+  assert.equal(sampler.sample(make(2500,190,0),"send").remotePacketLossPercent,undefined,"negative cumulative loss is not a valid counter baseline");
 });
 
 test("sender queue delay stays unavailable for idle, missing, and reset packet counters",()=>{
