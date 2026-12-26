@@ -148,7 +148,10 @@ class RemoteIceQueue {
     const key=this.candidateKey(candidate);
     if(this.pendingKeys.has(key)||this.acceptedKeys.has(key))return;
     if (!pc || !this.remoteDescriptionSet) {
-      if (this.pending.length >= 128) throw new Error("too_many_ice_candidates");
+      if (this.pending.length >= 128) {
+        const expired = this.pending.shift();
+        if (expired !== undefined) this.pendingKeys.delete(this.candidateKey(expired));
+      }
       this.pending.push(candidate);
       this.pendingKeys.add(key);
     } else {
