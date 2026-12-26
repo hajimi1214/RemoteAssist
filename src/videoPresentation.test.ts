@@ -50,6 +50,15 @@ test("presentation windows reject negative callback timestamps", () => {
   assert.equal(window.add(0, 1), undefined);
 });
 
+test("presentation observer failures do not escape the frame callback", () => {
+  let frameCallback: ((now: number, metadata: { presentedFrames: number }) => void) | undefined;
+  const handle = requestVideoPresentationCallback({
+    requestVideoFrameCallback(callback) { frameCallback = callback; return 1; },
+  }, () => { throw new Error("observer failed"); });
+  assert.equal(handle, 1);
+  assert.doesNotThrow(() => frameCallback?.(1, { presentedFrames: 1 }));
+});
+
 test("a failing silence fallback callback keeps the monitor retryable", () => {
   let now = 0;
   let nextHandle = 0;

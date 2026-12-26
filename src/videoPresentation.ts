@@ -26,7 +26,9 @@ export function requestVideoPresentationCallback(
 ): number | undefined {
   if (typeof video.requestVideoFrameCallback !== "function") return undefined;
   try {
-    const handle = video.requestVideoFrameCallback(callback);
+    const handle = video.requestVideoFrameCallback((now, metadata) => {
+      try { callback(now, metadata); } catch {}
+    });
     return Number.isSafeInteger(handle) && handle >= 0 ? handle : undefined;
   } catch {
     return undefined;
