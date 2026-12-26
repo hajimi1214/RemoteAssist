@@ -305,6 +305,14 @@ test("uses selected transport pair and detects relay on the local side", () => {
   assert.equal(connectionRoute(new Map() as unknown as RTCStatsReport), "Unknown");
 });
 
+test("connection samples ignore non-finite or negative network measurements", () => {
+  const stats = new Map([
+    ["transport", { type: "transport", selectedCandidatePairId: "pair" }],
+    ["pair", { type: "candidate-pair", currentRoundTripTime: Number.NaN, availableOutgoingBitrate: -1 }],
+  ]) as unknown as RTCStatsReport;
+  assert.deepEqual(connectionSample(stats), {});
+});
+
 test("reports direct P2P only when both selected candidate types are recognized as non-relay", () => {
   for (const [localType, remoteType] of [["host", "srflx"], ["prflx", "host"], ["srflx", "prflx"]]) {
     const stats = new Map([

@@ -80,13 +80,13 @@ export class AdaptiveVideoPolicy {
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
     const targetFramerate = finiteNonnegative(sample.targetFramerate);
-    const frameBudgetMs = targetFramerate != null && targetFramerate > 0 ? 1000 / targetFramerate : 62.5;
-    const frameBudgetPressureThresholdMs = Math.min(50, frameBudgetMs * 0.8);
+    const frameBudgetMs = targetFramerate != null && targetFramerate > 0 ? 1000 / targetFramerate : undefined;
+    const frameBudgetPressureThresholdMs = frameBudgetMs != null ? Math.min(50, frameBudgetMs * 0.8) : 50;
     const captureReplyPressureThreshold = Math.min(captureReplyPressureThresholdMs, frameBudgetPressureThresholdMs);
     const renderSubmitPressureThreshold = Math.min(renderSubmitPressureThresholdMs, frameBudgetPressureThresholdMs);
-    const sendQueuePressureThreshold = Math.min(50, frameBudgetMs * 1.5);
-    const sendQueueEconomyThreshold = Math.min(120, frameBudgetMs * 4);
-    const sendQueueSevereThreshold = Math.min(250, frameBudgetMs * 8);
+    const sendQueuePressureThreshold = frameBudgetMs != null ? Math.min(50, frameBudgetMs * 1.5) : 50;
+    const sendQueueEconomyThreshold = frameBudgetMs != null ? Math.min(120, frameBudgetMs * 4) : 120;
+    const sendQueueSevereThreshold = frameBudgetMs != null ? Math.min(250, frameBudgetMs * 8) : 250;
     const observedDropPercent = finiteNonnegative(sample.droppedFramePercent);
     const droppedFramePercent = observedDropPercent != null && observedDropPercent <= 100 ? observedDropPercent : undefined;
     const encoderPressure = (encodeMs != null && encodeMs > frameBudgetPressureThresholdMs) || (droppedFramePercent != null && droppedFramePercent >= 10 && droppedFramePercent <= 100);
@@ -230,8 +230,12 @@ export function selectedCandidatePair(stats: RTCStatsReport): RTCStats | undefin
 export function connectionSample(stats: RTCStatsReport): ConnectionSample {
   const pair = selectedCandidatePair(stats) as Record<string, unknown> | undefined;
   const sample: ConnectionSample = {};
-  if (typeof pair?.currentRoundTripTime === "number") sample.rttMs = pair.currentRoundTripTime * 1000;
-  if (typeof pair?.availableOutgoingBitrate === "number") sample.availableOutgoingBitrate = pair.availableOutgoingBitrate;
+  if (typeof pair?.currentRoundTripTime === "number" && Number.isFinite(pair.currentRoundTripTime) && pair.currentRoundTripTime >= 0) {
+    sample.rttMs = pair.currentRoundTripTime * 1000;
+  }
+  if (typeof pair?.availableOutgoingBitrate === "number" && Number.isFinite(pair.availableOutgoingBitrate) && pair.availableOutgoingBitrate >= 0) {
+    sample.availableOutgoingBitrate = pair.availableOutgoingBitrate;
+  }
   const limitationRank: Record<NonNullable<ConnectionSample["qualityLimitationReason"]>, number> = {none:0,other:1,cpu:2,bandwidth:3};
   stats.forEach((report) => {
     if (report.type !== "outbound-rtp" || (report.kind ?? report.mediaType) !== "video") return;
