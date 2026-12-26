@@ -73,6 +73,14 @@ test("video playback retry gate cools down completed attempts",()=>{
   assert.ok(gate.begin(2_000));
 });
 
+test("an invalid completion timestamp does not permanently block playback recovery", () => {
+  const gate = new VideoPlaybackRetryGate();
+  const first = gate.begin(1_000);
+  assert.ok(first);
+  assert.equal(gate.complete(first, Number.NaN), true);
+  assert.ok(gate.begin(1_000));
+});
+
 test("manual playback recovery restarts the media element before awaiting new frames", async () => {
   const calls: string[] = [];
   await restartVideoPlayback({

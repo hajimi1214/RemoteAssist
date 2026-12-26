@@ -76,7 +76,7 @@ export class VideoPlaybackRetryGate {
   complete(attempt: number, now = performance.now()): boolean {
     if (this.activeAttempt !== attempt) return false;
     this.activeAttempt = undefined;
-    this.lastCompletedAt=Number.isFinite(now)&&now>=0?now:Infinity;
+    this.lastCompletedAt=Number.isFinite(now)&&now>=0?now:-Infinity;
     return true;
   }
 
