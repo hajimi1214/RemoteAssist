@@ -289,6 +289,26 @@ test("one rejected queued ICE candidate does not prevent later candidates from b
   });
 });
 
+test("one rejected live ICE candidate does not fail the signaling session",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const rejected="candidate:1 1 udp 1 192.0.2.1 5003 typ host ufrag host-live-candidate";
+    pc.rejectedIceCandidate=rejected;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-live-candidate"));
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:{candidate:rejected,sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-live-candidate"}});
+      assert.deepEqual(failures,[]);
+      assert.equal(pc.iceCandidates.length,0);
+      const valid="candidate:1 1 udp 1 192.0.2.1 5004 typ host ufrag host-live-candidate";
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:{candidate:valid,sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-live-candidate"}});
+      assert.deepEqual(pc.iceCandidates.map(item=>item.candidate),[valid]);
+      assert.deepEqual(failures,[]);
+    }finally{controller.close();}
+  });
+});
+
 test("malformed remote ICE payloads are ignored without failing the session",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

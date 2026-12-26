@@ -152,8 +152,12 @@ class RemoteIceQueue {
       this.pending.push(candidate);
       this.pendingKeys.add(key);
     } else {
-      await pc.addIceCandidate(candidate);
-      this.rememberAcceptedKey(key);
+      try{
+        await pc.addIceCandidate(candidate);
+        this.rememberAcceptedKey(key);
+      }catch{
+        return;
+      }
     }
   }
 
