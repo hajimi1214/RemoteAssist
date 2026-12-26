@@ -21,7 +21,8 @@ const failures = events.filter(event => event.Action === "fail" || event.Action 
 const packagePassed = events.some(event => event.Action === "pass" && !event.Test);
 if (result.status !== 0 || !packagePassed || runs.length === 0 || passes.length !== runs.length || failures.length) {
   const names = failures.filter(event => event.Test).map(event => event.Test).join(", ");
-  throw new Error(`Hermetic lib/pq cancellation tests did not pass without skips (exit ${result.status}; ${names || "see local Go test diagnostics"}).`);
+  const stderrTail = typeof result.stderr === "string" ? result.stderr.trim().slice(-4_000) : "";
+  throw new Error(`Hermetic lib/pq cancellation tests did not pass without skips (exit ${result.status}; ${names || "no failing test name was emitted"}).${stderrTail ? `\nGo stderr:\n${stderrTail}` : ""}`);
 }
 const names = passes.map(event => event.Test);
 const topLevel = names.filter(name => !name.includes("/")).length;
