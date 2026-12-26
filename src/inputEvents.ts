@@ -36,6 +36,7 @@ const maxClockSkewMs = 30_000;
 const maxWheelDelta = 120;
 const reliableInputRateReserve = 15;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
+export const MAX_INPUT_EVENTS_PER_SECOND = 1_000;
 export const POINTER_GEOMETRY_CACHE_MS = 16;
 
 type PointerGeometry = Pick<DOMRect, "left" | "top" | "width" | "height">;
@@ -90,7 +91,7 @@ export class InputEventGate {
     monotonicNow: () => number = () => performance.now()
   ) {
     this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;
-    this.maxPerSecond=Number.isSafeInteger(maxPerSecond)&&maxPerSecond>0?maxPerSecond:120;
+    this.maxPerSecond=Number.isSafeInteger(maxPerSecond)&&maxPerSecond>0?Math.min(maxPerSecond,MAX_INPUT_EVENTS_PER_SECOND):120;
     this.deliver=deliver;this.monotonicNow=monotonicNow;
   }
 

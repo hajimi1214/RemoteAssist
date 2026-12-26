@@ -274,6 +274,16 @@ test("an invalid input rate budget falls back to the bounded default", async () 
   await assert.rejects(gate.accept({ type: "key_down", sessionToken: "session-secret", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), /input_rate_limited/);
 });
 
+test("an excessive input rate budget is capped", async () => {
+  let delivered = 0;
+  const gate = new InputEventGate("session-secret", () => true, Number.MAX_SAFE_INTEGER, async () => { delivered++; }, () => 0);
+  for (let index = 0; index < 1_000; index++) {
+    await gate.accept({ type: "key_down", sessionToken: "session-secret", ts: Date.now(), payload: { key: "a", code: "KeyA" } });
+  }
+  assert.equal(delivered, 1_000);
+  await assert.rejects(gate.accept({ type: "key_down", sessionToken: "session-secret", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), /input_rate_limited/);
+});
+
 test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
   const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
   const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});
