@@ -15,8 +15,11 @@ export async function requestVideoPlayback(video: Pick<HTMLMediaElement, "play">
 export function requestVideoPlaybackWhenMetadata(video: HTMLVideoElement, onResult: (played: boolean) => void): () => void {
   let active = true;
   let requested = false;
+  let observedSource = video.srcObject;
   const requestPlayback = () => {
-    if (!active || requested || video.srcObject === null || video.readyState < 1) return;
+    if (!active || video.srcObject === null || video.readyState < 1) return;
+    if (video.srcObject !== observedSource) { observedSource = video.srcObject; requested = false; }
+    if (requested) return;
     requested = true;
     void requestVideoPlayback(video).then(played => {
       if (active) {

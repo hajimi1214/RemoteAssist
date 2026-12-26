@@ -28,6 +28,7 @@ function mockPlaybackVideo(play: () => Promise<void>, readyState = 0) {
   } as unknown as HTMLVideoElement;
   return {
     video,
+    swapSource: () => { video.srcObject = {} as MediaStream; },
     fireMetadata: () => {
       currentReadyState = 1;
       metadataListener?.(new Event("loadedmetadata"));
@@ -52,6 +53,17 @@ test("requests playback immediately when source metadata is already available", 
   const result = new Promise<boolean>(resolve => requestVideoPlaybackWhenMetadata(mock.video, resolve));
   assert.equal(await result, true);
   assert.equal(calls, 1);
+});
+
+test("retries playback once when the video source is replaced", async () => {
+  let calls = 0;
+  const mock = mockPlaybackVideo(async () => { calls += 1; });
+  const stop = requestVideoPlaybackWhenMetadata(mock.video, () => {});
+  mock.fireMetadata();
+  mock.swapSource();
+  mock.fireMetadata();
+  assert.equal(calls, 2);
+  stop();
 });
 
 test("reports an early metadata-triggered playback rejection immediately", async () => {
