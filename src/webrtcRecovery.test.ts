@@ -324,6 +324,22 @@ test("malformed remote ICE payloads are ignored without failing the session",asy
   });
 });
 
+test("pre-description ICE bursts stay bounded and keep the newest candidates",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      const candidate=(port:number):RTCIceCandidateInit=>({candidate:`candidate:1 1 udp 1 192.0.2.1 ${port} typ host ufrag host-burst`,sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-burst"});
+      for(let index=0;index<200;index++) await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate(5000+index)});
+      await controller.handleSignal(offer("session","host-burst"));
+      assert.equal(pc.iceCandidates.length,128);
+      assert.equal(pc.iceCandidates[0]?.candidate,candidate(5072).candidate);
+      assert.equal(pc.iceCandidates.at(-1)?.candidate,candidate(5199).candidate);
+      assert.equal(pc.answerCount,1);
+    }finally{controller.close();}
+  });
+});
+
 test("remote ICE deduplication history remains bounded",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
