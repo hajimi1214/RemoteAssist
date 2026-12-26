@@ -107,6 +107,7 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
 }
 
 class RemoteIceQueue {
+  private static readonly MAX_PENDING_CANDIDATES = 128;
   private static readonly MAX_ACCEPTED_KEYS=256;
   private pending: RTCIceCandidateInit[] = [];
   private pendingKeys = new Set<string>();
@@ -148,7 +149,7 @@ class RemoteIceQueue {
     const key=this.candidateKey(candidate);
     if(this.pendingKeys.has(key)||this.acceptedKeys.has(key))return;
     if (!pc || !this.remoteDescriptionSet) {
-      if (this.pending.length >= 128) {
+      if (this.pending.length >= RemoteIceQueue.MAX_PENDING_CANDIDATES) {
         const expired = this.pending.shift();
         if (expired !== undefined) this.pendingKeys.delete(this.candidateKey(expired));
       }
