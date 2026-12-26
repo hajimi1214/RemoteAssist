@@ -165,8 +165,10 @@ export class VideoStatsSampler {
         if(before&&timestamp<=before.timestamp){nextRemoteInbound.set(report.id,before);invalidRemoteInbound=true;return;}
         nextRemoteInbound.set(report.id,current);
         const remoteJitter=numeric(report.jitter);
-        if(remoteJitter!==undefined&&remoteJitter<=10)remoteJitterMs=Math.max(remoteJitterMs??0,remoteJitter*1000);
-        if(!before||packetsReceived<before.packetsReceived||packetsLost<before.packetsLost){invalidRemoteInbound=true;return;}
+        const monotonic=before===undefined||packetsReceived>=before.packetsReceived&&packetsLost>=before.packetsLost;
+        if(monotonic&&remoteJitter!==undefined&&remoteJitter<=10)remoteJitterMs=Math.max(remoteJitterMs??0,remoteJitter*1000);
+        if(!before)return;
+        if(!monotonic){invalidRemoteInbound=true;return;}
         intervalRemoteReceived+=packetsReceived-before.packetsReceived;
         intervalRemoteLost+=packetsLost-before.packetsLost;
         validRemoteInboundReports++;

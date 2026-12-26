@@ -159,6 +159,13 @@ test("invalid and non-video remote jitter cannot become sender pressure evidence
   assert.equal(new VideoStatsSampler().sample(stats,"send").remoteJitterMs,undefined);
 });
 
+test("invalid remote counters cannot contribute jitter evidence",()=>{
+  const stats=new Map([
+    ["remote",{id:"remote",type:"remote-inbound-rtp",kind:"video",timestamp:1_000,packetsReceived:100.5,packetsLost:0,jitter:.12}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(stats,"send").remoteJitterMs,undefined);
+});
+
 test("stale remote RTCP timestamps cannot refresh sender jitter evidence",()=>{
   const sampler=new VideoStatsSampler();
   const make=(timestamp:number,jitter:number)=>new Map([
