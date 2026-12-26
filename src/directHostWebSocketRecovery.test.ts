@@ -139,6 +139,16 @@ test("invalid resume timeout fails closed immediately", async () => {
   assert.equal(socket.onmessage, null);
 });
 
+test("invalid retry timing inputs are normalized before an attempt", async () => {
+  let timeoutMs = -1;
+  const result = await retrySignalingResume(Date.now() + 1_000, async value => {
+    timeoutMs = value;
+    return "resumed";
+  }, Number.NaN, Number.NaN);
+  assert.equal(result, "resumed");
+  assert.equal(timeoutMs, 1);
+});
+
 test("a resume result that arrives after the deadline is rejected", async () => {
   await assert.rejects(retrySignalingResume(Date.now() + 10, async () => {
     await new Promise(resolve => setTimeout(resolve, 20));

@@ -15,18 +15,20 @@ export async function retrySignalingResume<T>(
   retryDelayMs = 100,
   maxAttemptMs = 1_000,
 ): Promise<T> {
+  const effectiveMaxAttemptMs = Number.isFinite(maxAttemptMs) && maxAttemptMs > 0 ? maxAttemptMs : 1;
+  const effectiveRetryDelayMs = Number.isFinite(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : 0;
   for (;;) {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error("direct_host_resume_timeout");
     try {
-      const result = await attempt(Math.min(remaining, maxAttemptMs));
+      const result = await attempt(Math.min(remaining, effectiveMaxAttemptMs));
       if (deadlineAt - Date.now() <= 0) throw new Error("direct_host_resume_timeout");
       return result;
     } catch (error) {
       if (!(error instanceof RetryableSignalingResumeError)) throw error;
       const nextRemaining = deadlineAt - Date.now();
       if (nextRemaining <= 0) throw new Error("direct_host_resume_timeout");
-      await new Promise(resolve => setTimeout(resolve, Math.min(retryDelayMs, nextRemaining)));
+      await new Promise(resolve => setTimeout(resolve, Math.min(effectiveRetryDelayMs, nextRemaining)));
     }
   }
 }
