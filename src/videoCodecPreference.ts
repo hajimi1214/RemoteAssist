@@ -14,7 +14,7 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
 }
 
 function normalizedMimeType(codec: VideoCodecCapability): string {
-  return codec.mimeType.trim().toLowerCase();
+  return typeof codec.mimeType === "string" ? codec.mimeType.trim().toLowerCase() : "";
 }
 
 function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {

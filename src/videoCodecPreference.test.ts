@@ -61,3 +61,9 @@ test("codec preference errors leave browser negotiation available", () => {
   }, [codec("video/H264")], [codec("video/VP8")]);
   assert.equal(applied, false);
 });
+
+test("malformed runtime codec MIME values are ignored without throwing", () => {
+  const malformed = { mimeType: null, clockRate: 90_000 } as unknown as { mimeType: string; clockRate: number };
+  assert.equal(h264PreferredVideoCodecs([codec("video/H264")], [malformed]), undefined);
+  assert.equal(applyH264VideoCodecPreference({ setCodecPreferences() {} }, [codec("video/H264")], [malformed]), false);
+});
