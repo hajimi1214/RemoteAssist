@@ -114,6 +114,13 @@ test("a stale initial playback rejection cannot replace a successful manual retr
   assert.deepEqual(results, []);
 });
 
+test("a first-frame observer failure does not escape the media callback", () => {
+  const mock = mockVideo();
+  mock.video.videoWidth = 1280;
+  mock.video.videoHeight = 720;
+  assert.doesNotThrow(() => watchForFirstVideoFrame(mock.video, () => { throw new Error("observer failed"); }));
+});
+
 function fakeClock() {
   let now = 0;
   let nextId = 0;
