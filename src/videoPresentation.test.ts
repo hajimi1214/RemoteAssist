@@ -147,6 +147,72 @@ test("playback fallback samples playback progress events while usable video is p
   assert.deepEqual(samples, [8, 9], "a queued event cannot report progress after cleanup");
 });
 
+test("playback fallback uses safe legacy decoded-frame counts when the standard API is missing", () => {
+  const listeners = new Map<string, EventListener>();
+  const decodedFrames = -1;
+  const video: VideoPlaybackProgressVideo = {
+    webkitDecodedFrameCount: decodedFrames, readyState: 2, videoWidth: 1280, videoHeight: 720, paused: false, ended: false, seeking: false,
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { if (listeners.get(type) === callback) listeners.delete(type); },
+  };
+  const samples: number[] = [];
+  const stop = watchVideoPlaybackProgress(video, frames => samples.push(frames));
+  const timeupdate = listeners.get("timeupdate")!;
+  assert.deepEqual(samples, [], "negative legacy counters are ignored");
+  video.webkitDecodedFrameCount = 4.5;
+  timeupdate({} as Event);
+  assert.deepEqual(samples, [], "fractional legacy counters are ignored");
+  video.webkitDecodedFrameCount = Number.MAX_SAFE_INTEGER + 1;
+  timeupdate({} as Event);
+  assert.deepEqual(samples, [], "unsafe legacy counters are ignored");
+  video.webkitDecodedFrameCount = 4;
+  timeupdate({} as Event);
+  timeupdate({} as Event);
+  assert.deepEqual(samples, [4], "only a safe changed legacy counter is reported");
+  video.webkitDecodedFrameCount = 5;
+  timeupdate({} as Event);
+  assert.deepEqual(samples, [4, 5]);
+  stop();
+});
+
+test("playback fallback uses legacy decoded-frame progress when the standard API throws", () => {
+  const listeners = new Map<string, EventListener>();
+  const video: VideoPlaybackProgressVideo = {
+    getVideoPlaybackQuality() { throw new Error("unsupported"); },
+    webkitDecodedFrameCount: 7, readyState: 2, videoWidth: 1280, videoHeight: 720, paused: false, ended: false, seeking: false,
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { if (listeners.get(type) === callback) listeners.delete(type); },
+  };
+  const samples: number[] = [];
+  const stop = watchVideoPlaybackProgress(video, frames => samples.push(frames));
+  assert.deepEqual(samples, [7]);
+  video.webkitDecodedFrameCount = 8;
+  listeners.get("timeupdate")?.({} as Event);
+  assert.deepEqual(samples, [7, 8]);
+  stop();
+});
+
+test("playback fallback prefers valid standard counters over the legacy counter", () => {
+  const listeners = new Map<string, EventListener>();
+  let quality = { totalVideoFrames: 12, droppedVideoFrames: 3 };
+  const video: VideoPlaybackProgressVideo = {
+    getVideoPlaybackQuality: () => quality, webkitDecodedFrameCount: 40,
+    readyState: 2, videoWidth: 1280, videoHeight: 720, paused: false, ended: false, seeking: false,
+    addEventListener(type, callback) { listeners.set(type, callback); },
+    removeEventListener(type, callback) { if (listeners.get(type) === callback) listeners.delete(type); },
+  };
+  const samples: number[] = [];
+  const stop = watchVideoPlaybackProgress(video, frames => samples.push(frames));
+  assert.deepEqual(samples, [9]);
+  video.webkitDecodedFrameCount = 41;
+  listeners.get("timeupdate")?.({} as Event);
+  assert.deepEqual(samples, [9], "legacy changes cannot double-count valid standard observations");
+  quality = { totalVideoFrames: 13, droppedVideoFrames: 3 };
+  listeners.get("timeupdate")?.({} as Event);
+  assert.deepEqual(samples, [9, 10]);
+  stop();
+});
+
 test("a playback observer failure does not escape the media event callback", () => {
   const listeners = new Map<string, EventListener>();
   let quality = { totalVideoFrames: 3, droppedVideoFrames: 0 };

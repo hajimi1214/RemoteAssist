@@ -44,6 +44,7 @@ export function cancelVideoPresentationCallback(video: VideoPresentationCallback
 
 export interface VideoPlaybackProgressVideo {
   getVideoPlaybackQuality?: () => { totalVideoFrames: number; droppedVideoFrames: number };
+  webkitDecodedFrameCount?: number;
   readyState: number;
   videoWidth: number;
   videoHeight: number;
@@ -75,18 +76,25 @@ export function watchVideoPlaybackProgress(
   let lastDisplayedFrames = -1;
   const sample = () => {
     if (stopped || video.paused || video.ended || video.seeking || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    let displayedFrames: number | undefined;
     try {
       const quality = video.getVideoPlaybackQuality?.();
-      if (!quality) return;
-      const { totalVideoFrames, droppedVideoFrames } = quality;
-      if (!Number.isSafeInteger(totalVideoFrames) || !Number.isSafeInteger(droppedVideoFrames) || droppedVideoFrames < 0 || totalVideoFrames < droppedVideoFrames) return;
-      const displayedFrames = totalVideoFrames - droppedVideoFrames;
-      if (displayedFrames === lastDisplayedFrames) return;
-      lastDisplayedFrames = displayedFrames;
-      try { onSample(displayedFrames); } catch { return; }
-    } catch {
-      return;
+      if (quality) {
+        const { totalVideoFrames, droppedVideoFrames } = quality;
+        if (Number.isSafeInteger(totalVideoFrames) && Number.isSafeInteger(droppedVideoFrames) && droppedVideoFrames >= 0 && totalVideoFrames >= droppedVideoFrames) {
+          displayedFrames = totalVideoFrames - droppedVideoFrames;
+        }
+      }
+    } catch { }
+    if (displayedFrames === undefined) {
+      try {
+        const legacyDecodedFrames = video.webkitDecodedFrameCount;
+        if (typeof legacyDecodedFrames === "number" && Number.isSafeInteger(legacyDecodedFrames) && legacyDecodedFrames >= 0) displayedFrames = legacyDecodedFrames;
+      } catch { return; }
     }
+    if (displayedFrames === undefined || displayedFrames === lastDisplayedFrames) return;
+    lastDisplayedFrames = displayedFrames;
+    try { onSample(displayedFrames); } catch { return; }
   };
   const progressEvents = ["timeupdate", "loadeddata", "canplay", "playing"] as const;
   for (const eventType of progressEvents) video.addEventListener(eventType, sample);
