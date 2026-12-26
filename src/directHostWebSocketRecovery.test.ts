@@ -130,6 +130,15 @@ test("resume deadline prevents another attempt after a transient attempt overrun
   assert.equal(attempts, 1);
 });
 
+test("invalid resume timeout fails closed immediately", async () => {
+  const socket = new FakeSocket();
+  await assert.rejects(
+    waitForDirectHostResume(socket as unknown as WebSocket, "session", "host-token", Number.NaN),
+    { message: "direct_host_resume_attempt_timeout" },
+  );
+  assert.equal(socket.onmessage, null);
+});
+
 test("a resume result that arrives after the deadline is rejected", async () => {
   await assert.rejects(retrySignalingResume(Date.now() + 10, async () => {
     await new Promise(resolve => setTimeout(resolve, 20));

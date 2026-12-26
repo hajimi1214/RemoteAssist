@@ -42,11 +42,12 @@ export function waitForDirectHostResume(
     let settled = false;
     let opened = (socket as WebSocket).readyState === WebSocket.OPEN;
     let resumeSent = false;
+    const effectiveTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
     const timer = setTimeout(() => finish(
       opened
         ? new Error("direct_host_resume_attempt_timeout")
         : new RetryableSignalingResumeError("direct_host_resume_attempt_timeout"),
-    ), Math.max(0, timeoutMs));
+    ), effectiveTimeoutMs);
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
