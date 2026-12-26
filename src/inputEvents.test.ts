@@ -257,6 +257,13 @@ test("wheel bursts cannot consume the reserved reliable key and click budget",as
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:1}}),/input_rate_limited/);
 });
 
+test("an invalid monotonic clock sample keeps input rate limiting fail-closed", async () => {
+  const gate = new InputEventGate("session-secret", () => true, 1, async () => {}, () => Number.NaN);
+  const event = { type: "mouse_wheel" as const, sessionToken: "session-secret", ts: Date.now(), payload: { deltaX: 0, deltaY: 1 } };
+  await gate.accept(event);
+  await assert.rejects(gate.accept(event), /input_rate_limited/);
+});
+
 test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
   const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
   const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});

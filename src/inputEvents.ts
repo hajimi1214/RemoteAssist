@@ -211,7 +211,8 @@ export class InputEventGate {
   }
 
   private checkRate(priority:boolean): void {
-    const now = this.monotonicNow();
+    const sampledNow = this.monotonicNow();
+    const now = Number.isFinite(sampledNow) && sampledNow >= 0 ? sampledNow : performance.now();
     const expire=(events:number[])=>{
       let write=0;
       for(const seen of events)if(now-seen<1000)events[write++]=seen;
