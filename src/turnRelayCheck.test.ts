@@ -201,6 +201,13 @@ test("does not create a peer when the authenticated ICE configuration has no TUR
   assertDoesNotExposeSecrets(result);
 });
 
+test("invalid relay timeout uses the default instead of an immediate timer", async () => {
+  const factory = factoryFor("relay");
+  const result = await testTurnRelay(turnServers(), { timeoutMs: Number.NaN, createPeerConnection: factory.createPeerConnection });
+  assert.equal(result.status, "passed");
+  assertResourcesClosed(factory.peers);
+});
+
 test("uses only TURN servers with relay-only peers and completes a fixed probe round trip", async () => {
   const factory = factoryFor("relay");
   const result = await testTurnRelay(turnServers(), { createPeerConnection: factory.createPeerConnection });

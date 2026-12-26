@@ -196,7 +196,10 @@ export async function testTurnRelay(
   if (!options.createPeerConnection && typeof RTCPeerConnection === "undefined") return { status: "unsupported" };
   if (options.signal?.aborted) return { status: "cancelled" };
 
-  const timeoutMs = Math.min(MAX_TURN_RELAY_CHECK_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? TURN_RELAY_CHECK_TIMEOUT_MS));
+  const requestedTimeoutMs = options.timeoutMs ?? TURN_RELAY_CHECK_TIMEOUT_MS;
+  const timeoutMs = Number.isFinite(requestedTimeoutMs)
+    ? Math.min(MAX_TURN_RELAY_CHECK_TIMEOUT_MS, Math.max(1, requestedTimeoutMs))
+    : TURN_RELAY_CHECK_TIMEOUT_MS;
   const controller = new AbortController();
   const peers: RTCPeerConnection[] = [];
   const channels: RTCDataChannel[] = [];
