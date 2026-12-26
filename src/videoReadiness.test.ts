@@ -114,6 +114,25 @@ test("a stale initial playback rejection cannot replace a successful manual retr
   assert.deepEqual(results, []);
 });
 
+test("a pending playback result from an old source is ignored after replacement", async () => {
+  const resolvers: (() => void)[] = [];
+  let calls = 0;
+  const mock = mockPlaybackVideo(() => {
+    calls++;
+    return new Promise<void>(resolve => { resolvers.push(resolve); });
+  });
+  const results: boolean[] = [];
+  const stop = requestVideoPlaybackWhenMetadata(mock.video, played => results.push(played));
+  mock.fireMetadata();
+  mock.swapSource();
+  mock.fireMetadata();
+  assert.equal(calls, 2);
+  resolvers[0]!();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(results, []);
+  stop();
+});
+
 test("a first-frame observer failure does not escape the media callback", () => {
   const mock = mockVideo();
   mock.video.videoWidth = 1280;

@@ -16,13 +16,15 @@ export function requestVideoPlaybackWhenMetadata(video: HTMLVideoElement, onResu
   let active = true;
   let requested = false;
   let observedSource = video.srcObject;
+  let sourceGeneration = 0;
   const requestPlayback = () => {
     if (!active || video.srcObject === null || video.readyState < 1) return;
-    if (video.srcObject !== observedSource) { observedSource = video.srcObject; requested = false; }
+    if (video.srcObject !== observedSource) { observedSource = video.srcObject; requested = false; sourceGeneration++; }
     if (requested) return;
     requested = true;
+    const requestGeneration = sourceGeneration;
     void requestVideoPlayback(video).then(played => {
-      if (active) {
+      if (active && requestGeneration === sourceGeneration && video.srcObject === observedSource) {
         try { onResult(played); } catch {}
       }
     });
