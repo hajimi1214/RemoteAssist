@@ -83,6 +83,10 @@ test("reuses a TURN preload only while credentials cover the negotiation timeout
     configuration: { iceServers: [{ urls: ["turn:relay.example.test"] }], credentialLifetimeSeconds: 59.5 },
     requestStartedAt: 1_000,
   }, 35_500, 25_000), false);
+  assert.equal(canReusePreloadedIceConfiguration({
+    configuration: { iceServers: [{ urls: ["turn:relay.example.test"] }], credentialLifetimeSeconds: Number.MAX_VALUE },
+    requestStartedAt: 1_000,
+  }, 2_000, 25_000), false);
 });
 
 test("rejects malformed ICE server lists without throwing while checking credential freshness", () => {

@@ -48,10 +48,12 @@ function remainingLifetimeIsSufficient(
   const lifetimeSeconds = preload.configuration.credentialLifetimeSeconds;
   if (lifetimeSeconds === undefined) return false;
   const ageMs = now - preload.requestStartedAt;
+  const lifetimeMs = lifetimeSeconds * 1000;
   return Number.isFinite(lifetimeSeconds) && lifetimeSeconds > 0 &&
+    Number.isFinite(lifetimeMs) &&
     Number.isFinite(ageMs) && ageMs >= 0 &&
     Number.isFinite(negotiationWindowMs) && negotiationWindowMs >= 0 &&
-    ageMs + negotiationWindowMs < lifetimeSeconds * 1000;
+    ageMs + negotiationWindowMs < lifetimeMs;
 }
 
 export function canReusePreloadedIceConfiguration(
