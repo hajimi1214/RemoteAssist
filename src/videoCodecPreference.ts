@@ -6,19 +6,20 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
 ): ReceiverCodec[] | undefined {
   if (!senderCodecs?.some(codec => normalizedMimeType(codec) === "video/h264")) return;
   if (!receiverCodecs) return;
-  const h264 = receiverCodecs
+  const validReceiverCodecs = receiverCodecs.filter(codec => normalizedMimeType(codec) !== "");
+  const h264 = validReceiverCodecs
     .filter(codec => normalizedMimeType(codec) === "video/h264")
     .sort((left, right) => h264HardwarePreferenceScore(left) - h264HardwarePreferenceScore(right));
   if (h264.length === 0) return;
-  return [...h264, ...receiverCodecs.filter(codec => normalizedMimeType(codec) !== "video/h264")];
+  return [...h264, ...validReceiverCodecs.filter(codec => normalizedMimeType(codec) !== "video/h264")];
 }
 
-function normalizedMimeType(codec: VideoCodecCapability): string {
-  return typeof codec.mimeType === "string" ? codec.mimeType.trim().toLowerCase() : "";
+function normalizedMimeType(codec: VideoCodecCapability | null | undefined): string {
+  return typeof codec?.mimeType === "string" ? codec.mimeType.trim().toLowerCase() : "";
 }
 
-function h264HardwarePreferenceScore(codec: VideoCodecCapability): number {
-  const fmtp = typeof codec.sdpFmtpLine === "string" ? codec.sdpFmtpLine.toLowerCase() : "";
+function h264HardwarePreferenceScore(codec: VideoCodecCapability | null | undefined): number {
+  const fmtp = typeof codec?.sdpFmtpLine === "string" ? codec.sdpFmtpLine.toLowerCase() : "";
   return (hasFmtpParameter(fmtp, "packetization-mode", "1") ? 0 : 2) +
     (hasConstrainedBaselineProfile(fmtp) ? 0 : 1);
 }
