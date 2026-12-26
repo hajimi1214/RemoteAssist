@@ -88,7 +88,11 @@ export class InputEventGate {
     maxPerSecond = 120,
     deliver: (command: string, args?: Record<string, unknown>) => Promise<unknown> = invoke,
     monotonicNow: () => number = () => performance.now()
-  ) { this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;this.maxPerSecond=maxPerSecond;this.deliver=deliver;this.monotonicNow=monotonicNow; }
+  ) {
+    this.expectedSessionToken=expectedSessionToken;this.isAuthorized=isAuthorized;
+    this.maxPerSecond=Number.isSafeInteger(maxPerSecond)&&maxPerSecond>0?maxPerSecond:120;
+    this.deliver=deliver;this.monotonicNow=monotonicNow;
+  }
 
   async suspend(): Promise<void> {
     this.suspended = true;

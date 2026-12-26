@@ -264,6 +264,16 @@ test("an invalid monotonic clock sample keeps input rate limiting fail-closed", 
   await assert.rejects(gate.accept(event), /input_rate_limited/);
 });
 
+test("an invalid input rate budget falls back to the bounded default", async () => {
+  let delivered = 0;
+  const gate = new InputEventGate("session-secret", () => true, Number.NaN, async () => { delivered++; }, () => 0);
+  for (let index = 0; index < 120; index++) {
+    await gate.accept({ type: "key_down", sessionToken: "session-secret", ts: Date.now(), payload: { key: "a", code: "KeyA" } });
+  }
+  assert.equal(delivered, 120);
+  await assert.rejects(gate.accept({ type: "key_down", sessionToken: "session-secret", ts: Date.now(), payload: { key: "a", code: "KeyA" } }), /input_rate_limited/);
+});
+
 test("suspension blocks in-flight pointer motion until a sequenced resume release barrier",async()=>{
   const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
   const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});
