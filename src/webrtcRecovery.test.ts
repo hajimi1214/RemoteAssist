@@ -42,6 +42,8 @@ class FakePeerConnection {
   readonly negotiationSteps: string[] = [];
   readonly remoteDescriptions: Description[] = [];
   readonly iceCandidates: RTCIceCandidateInit[] = [];
+  readonly attemptedIceCandidates: RTCIceCandidateInit[] = [];
+  rejectedIceCandidate: string | undefined;
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly appliedVideoBitrates: number[] = [];
   readonly appliedVideoFramerates: number[] = [];
@@ -125,7 +127,11 @@ class FakePeerConnection {
       }
     }
   }
-  async addIceCandidate(candidate: RTCIceCandidateInit) { this.iceCandidates.push(candidate); }
+  async addIceCandidate(candidate: RTCIceCandidateInit) {
+    this.attemptedIceCandidates.push(candidate);
+    if(candidate.candidate===this.rejectedIceCandidate)throw new Error("synthetic ICE candidate rejection");
+    this.iceCandidates.push(candidate);
+  }
   async getStats() { if (this.failStats) throw new Error("synthetic stats failure"); return this.stats as unknown as RTCStatsReport; }
   close() { this.closed = true; this.connectionState = "closed"; }
   emitState(state: RTCPeerConnectionState) {
@@ -261,6 +267,24 @@ test("duplicate remote ICE candidates are added to the peer connection only once
       assert.equal(pc.iceCandidates.length,1);
       await controller.handleSignal({...signal,payload:{...candidate,usernameFragment:undefined}});
       assert.equal(pc.iceCandidates.length,1,"the candidate string ufrag normalizes an omitted usernameFragment");
+    }finally{controller.close();}
+  });
+});
+
+test("one rejected queued ICE candidate does not prevent later candidates from being applied",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const rejected="candidate:1 1 udp 1 192.0.2.1 5001 typ host ufrag host-queued-candidates";
+    pc.rejectedIceCandidate=rejected;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      const candidate=(port:number):RTCIceCandidateInit=>({candidate:`candidate:1 1 udp 1 192.0.2.1 ${port} typ host ufrag host-queued-candidates`,sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-queued-candidates"});
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate(5001)});
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate(5002)});
+      await controller.handleSignal(offer("session","host-queued-candidates"));
+      assert.deepEqual(pc.attemptedIceCandidates.map(item=>item.candidate),[rejected,candidate(5002).candidate]);
+      assert.deepEqual(pc.iceCandidates.map(item=>item.candidate),[candidate(5002).candidate]);
+      assert.equal(pc.answerCount,1,"the offer still completes after one invalid candidate");
     }finally{controller.close();}
   });
 });

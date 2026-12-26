@@ -180,8 +180,12 @@ class RemoteIceQueue {
     const candidates=this.pending;this.pending=[];
     this.pendingKeys.clear();
     for (const candidate of candidates) if (this.matchesCurrentDescription(candidate)){
-      await pc.addIceCandidate(candidate);
-      this.rememberAcceptedKey(this.candidateKey(candidate));
+      try{
+        await pc.addIceCandidate(candidate);
+        this.rememberAcceptedKey(this.candidateKey(candidate));
+      }catch{
+        continue;
+      }
     }
   }
   clear() { this.pending=[];this.pendingKeys.clear();this.acceptedKeys.clear();this.acceptedKeyOrder=[];this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
