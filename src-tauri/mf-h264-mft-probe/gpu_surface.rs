@@ -31,7 +31,11 @@ fn texture(
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        BindFlags: if format == DXGI_FORMAT_NV12 {
+            D3D11_BIND_RENDER_TARGET.0 as u32 | D3D11_BIND_VIDEO_ENCODER.0 as u32
+        } else {
+            D3D11_BIND_RENDER_TARGET.0 as u32
+        },
         MiscFlags: misc_flags,
         ..Default::default()
     };

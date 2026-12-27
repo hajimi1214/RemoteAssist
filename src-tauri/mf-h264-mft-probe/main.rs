@@ -283,6 +283,47 @@ fn observe_encoded_sample(sample: &IMFSample, scanner: &mut AnnexBStartCodeScann
     Ok(current_length)
 }
 
+#[derive(Default)]
+struct MftEventDiagnostics {
+    need_input: u64,
+    have_output: u64,
+    drain_complete: u64,
+    last_event: Option<(u32, &'static str)>,
+}
+
+impl MftEventDiagnostics {
+    fn observe(&mut self, event_type: u32) {
+        let name = if event_type == METransformNeedInput.0 as u32 {
+            self.need_input = self.need_input.saturating_add(1);
+            "NeedInput"
+        } else if event_type == METransformHaveOutput.0 as u32 {
+            self.have_output = self.have_output.saturating_add(1);
+            "HaveOutput"
+        } else if event_type == METransformDrainComplete.0 as u32 {
+            self.drain_complete = self.drain_complete.saturating_add(1);
+            "DrainComplete"
+        } else {
+            "Unknown"
+        };
+        self.last_event = Some((event_type, name));
+    }
+
+    fn summary(&self) -> String {
+        let last_event = self.last_event.map_or_else(
+            || "none".to_owned(),
+            |(event_type, name)| format!("{name} (0x{event_type:08x})"),
+        );
+        format!(
+            "NeedInput={}, HaveOutput={}, DrainComplete={}, last event={last_event}",
+            self.need_input, self.have_output, self.drain_complete
+        )
+    }
+
+    fn timeout_error(&self, reason: &'static str) -> windows::core::Error {
+        windows::core::Error::new(E_FAIL, format!("{reason}: {}", self.summary()))
+    }
+}
+
 fn encode_synthetic_sample(
     transform: &IMFTransform,
     sample: &IMFSample,
@@ -313,12 +354,15 @@ fn encode_synthetic_sample(
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut total_output_bytes = 0u32;
     let mut annex_b_scanner = AnnexBStartCodeScanner::default();
+    let mut diagnostics = MftEventDiagnostics::default();
+    let mut drain_started = false;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let event = received
             .recv_timeout(remaining)
-            .map_err(|_| windows::core::Error::new(E_FAIL, "MFT encode output timed out"))??;
+            .map_err(|_| diagnostics.timeout_error("MFT encode output timed out"))??;
         let event_type = unsafe { event.GetType()? };
+        diagnostics.observe(event_type);
         if event_type == METransformNeedInput.0 as u32 {
             let stream_id = unsafe { event.GetUINT32(&MF_EVENT_MFT_INPUT_STREAM_ID)? };
             if stream_id != 0 {
@@ -331,17 +375,18 @@ fn encode_synthetic_sample(
                 unsafe {
                     *input_calls += 1;
                     transform.ProcessInput(0, sample, 0)?;
+                }
+            } else if !drain_started {
+                unsafe {
                     transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
                     transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
                 }
+                drain_started = true;
             }
         } else if event_type == METransformHaveOutput.0 as u32 {
             loop {
                 if Instant::now() >= deadline {
-                    return Err(windows::core::Error::new(
-                        E_FAIL,
-                        "MFT synthetic output drain timed out",
-                    ));
+                    return Err(diagnostics.timeout_error("MFT synthetic output drain timed out"));
                 }
                 let mut buffers = [MFT_OUTPUT_DATA_BUFFER::default()];
                 buffers[0].dwStreamID = 0;
@@ -431,10 +476,30 @@ fn encode_synthetic_sample(
         }
         unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     }
-    Err(windows::core::Error::new(
-        E_FAIL,
-        "MFT did not complete synthetic encoding",
-    ))
+    Err(diagnostics.timeout_error("MFT did not complete synthetic encoding"))
+}
+
+#[cfg(test)]
+mod mft_event_diagnostics_tests {
+    use super::MftEventDiagnostics;
+    use windows::Win32::Media::MediaFoundation::{
+        METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    };
+
+    #[test]
+    fn summary_counts_known_events_and_keeps_only_the_last_event() {
+        let mut diagnostics = MftEventDiagnostics::default();
+        diagnostics.observe(METransformNeedInput.0 as u32);
+        diagnostics.observe(METransformNeedInput.0 as u32);
+        diagnostics.observe(METransformHaveOutput.0 as u32);
+        diagnostics.observe(METransformDrainComplete.0 as u32);
+        diagnostics.observe(0x1234_5678);
+
+        assert_eq!(
+            diagnostics.summary(),
+            "NeedInput=2, HaveOutput=1, DrainComplete=1, last event=Unknown (0x12345678)"
+        );
+    }
 }
 
 struct MediaFoundationSession;
@@ -701,6 +766,31 @@ fn video_type(subtype: GUID, bitrate: Option<u32>) -> Result<IMFMediaType> {
         }
     }
     Ok(media_type)
+}
+
+fn preferred_nv12_input_type(
+    transform: &IMFTransform,
+    fallback: &IMFMediaType,
+) -> (IMFMediaType, Option<u32>) {
+    let expected_size = (u64::from(WIDTH) << 32) | u64::from(HEIGHT);
+    let expected_rate = (FRAME_RATE << 32) | 1;
+    for type_index in 0..32 {
+        let input_type = match unsafe { transform.GetInputAvailableType(0, type_index) } {
+            Ok(input_type) => input_type,
+            Err(_) => break,
+        };
+        let subtype = unsafe { input_type.GetGUID(&MF_MT_SUBTYPE) }.ok();
+        let frame_size = unsafe { input_type.GetUINT64(&MF_MT_FRAME_SIZE) }.ok();
+        let frame_rate = unsafe { input_type.GetUINT64(&MF_MT_FRAME_RATE) }.ok();
+        let is_nv12 = subtype == Some(MFVideoFormat_NV12);
+        println!(
+            "input_type_candidate index={type_index} nv12={is_nv12} frame_size={frame_size:?} frame_rate={frame_rate:?}"
+        );
+        if is_nv12 && frame_size == Some(expected_size) && frame_rate == Some(expected_rate) {
+            return (input_type, Some(type_index));
+        }
+    }
+    (fallback.clone(), None)
 }
 
 fn verify_negotiated_output_type(transform: &IMFTransform) -> Result<()> {
@@ -994,12 +1084,14 @@ fn main() -> Result<()> {
             adapter_binding = "nvidia_d3d11_device_manager_bound";
             d3d_manager_bound += 1;
         }
-        let negotiation = unsafe {
-            transform
-                .SetOutputType(0, &output_type, 0)
-                .and_then(|_| transform.SetInputType(0, &input_type, 0))
-        }
-        .and_then(|_| verify_negotiated_output_type(transform));
+        let negotiation = unsafe { transform.SetOutputType(0, &output_type, 0) }
+            .and_then(|_| {
+                let (selected_input_type, selected_index) =
+                    preferred_nv12_input_type(transform, &input_type);
+                println!("candidate_index={index} input_type_selection={selected_index:?}");
+                unsafe { transform.SetInputType(0, &selected_input_type, 0) }
+            })
+            .and_then(|_| verify_negotiated_output_type(transform));
         match negotiation {
             Ok(()) => {
                 negotiated += 1;
