@@ -444,6 +444,7 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:(requestId as number)+1,text:"manual proposal"}})} as MessageEvent);
       await until(()=>received.length===2);
       assert.deepEqual(received[1],{text:"manual proposal",requestId:(requestId as number)+1},"a new identical proposal keeps a distinct request identity");
+      assert.equal(host.respondToClipboardText(requestId as number,"declined"),false,"a replaced proposal cannot resolve the newer one");
       assert.equal(host.respondToClipboardText((requestId as number)+1,"declined"),true);
       assert.ok(hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===(requestId as number)+1&&message.decision==="declined"),"the host can explicitly decline without copying");
       hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:99,text:"invalid"+String.fromCharCode(0)+"text"}})} as MessageEvent);

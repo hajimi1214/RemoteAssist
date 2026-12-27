@@ -1,6 +1,7 @@
 export const MAX_CLIPBOARD_TRANSFER_BYTES = 4_096;
 export const MAX_CLIPBOARD_TRANSFER_REQUEST_ID = 2_147_483_647;
 export const MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES = MAX_CLIPBOARD_TRANSFER_BYTES * 6 + 512;
+export const CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface ClipboardTextProposal {
   requestId: number;

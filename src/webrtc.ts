@@ -1,5 +1,5 @@
 import { InputEventGate } from "./inputEvents.ts";
-import { MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
+import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS, MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision } from "./clipboardTransfer.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
@@ -73,7 +73,6 @@ export interface PeerOptions {
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_CLIPBOARD_PENDING_REQUESTS = 16;
-const CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS = 15_000;
 const MAX_INPUT_BUFFER = 64 * 1024;
 const MIN_VIDEO_SENDER_BITRATE = 320_000;
 const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
@@ -1547,7 +1546,7 @@ export class ControllerPeer extends SessionPeer {
             const requestedAt=this.pendingClipboardTextRequests.get(requestId);
             if(requestedAt===undefined)return;
             const now=performance.now();
-            if(!Number.isFinite(now)||now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS)return;
+            if(!Number.isFinite(now)||now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS)return;
             const decision=parsed.decision as ClipboardTextDecision|undefined;
             if(decision==="copied"||decision==="declined"||decision==="superseded"||decision===undefined&&!parsed.delivered)
               this.pendingClipboardTextRequests.delete(requestId);
@@ -1696,7 +1695,7 @@ export class ControllerPeer extends SessionPeer {
     if(!Number.isFinite(now)||now<0||this.lastClipboardTextSentAt!==undefined&&
         (now<this.lastClipboardTextSentAt||now-this.lastClipboardTextSentAt<1_000))return;
     for(const [requestId,requestedAt] of this.pendingClipboardTextRequests){
-      if(now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS)this.pendingClipboardTextRequests.delete(requestId);
+      if(now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS)this.pendingClipboardTextRequests.delete(requestId);
     }
     if(this.pendingClipboardTextRequests.size>=MAX_CLIPBOARD_PENDING_REQUESTS||this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER)return;
     let requestId=this.nextClipboardTextRequestId;

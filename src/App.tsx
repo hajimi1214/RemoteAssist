@@ -14,6 +14,7 @@ import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from ".
 import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, PeerCallbacks, SignalMessage } from "./webrtc";
 import { ManualClipboardText } from "./ManualClipboardText";
+import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
@@ -29,6 +30,9 @@ import type { VideoTelemetry } from "./videoTelemetry";
 import { shouldOfferQueueEconomyAction } from "./connectionHealth.ts";
 
 const QUALITY_REQUEST_ACK_TIMEOUT_MS=5_000;
+const CLIPBOARD_REQUEST_WAITING_STATUS="文本已发送，等待对端处理。";
+const CLIPBOARD_REQUEST_DELIVERED_WAITING_STATUS="文本已送到被控电脑，等待对方选择复制或拒绝。";
+const CLIPBOARD_REQUEST_TIMEOUT_STATUS="对方暂未确认复制或拒绝；请确认连接后再次点击“发送文本”重试。不会自动重发。";
 import { cancelVideoPresentationCallback, isCurrentVideoPresentation, requestVideoPresentationCallback, VideoPresentationWindow, watchVideoFrameCallbackSilence, watchVideoPlaybackProgress } from "./videoPresentation";
 import type { VideoPresentationSummary } from "./videoPresentation";
 import { usePreferences } from "./preferences";
@@ -1160,6 +1164,15 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const clipboardTextSupportedRef=useRef(false);
   const [clipboardResult,setClipboardResult]=useState("");
   const latestClipboardRequestIdRef=useRef<number|null>(null);
+  const clipboardRequestTimerRef=useRef<number|undefined>(undefined);
+  function clearClipboardRequestTimer(){
+    window.clearTimeout(clipboardRequestTimerRef.current);
+    clipboardRequestTimerRef.current=undefined;
+  }
+  useEffect(()=>()=>{
+    window.clearTimeout(clipboardRequestTimerRef.current);
+    clipboardRequestTimerRef.current=undefined;
+  },[]);
   const [session, setSession] = useState<{ id: string; controllerToken: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const presentationRef = useRef<VideoPresentationSummary | undefined>(undefined);
@@ -1420,6 +1433,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     clipboardTextSupportedRef.current=false;
     setClipboardTextSupported(false);
     setClipboardResult("");
+    clearClipboardRequestTimer();
     latestClipboardRequestIdRef.current=null;
     setFrameReadySessionId(null);
     updateVideoStallRecovery(null);
@@ -1522,6 +1536,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onConnectionStatus: status => forCurrentGeneration(() => {
           if (status === "connected") resumeAttempted = false;
           if (status !== "connected") {
+            clearClipboardRequestTimer();
             clipboardTextSupportedRef.current=false;
             setClipboardTextSupported(false);
             setClipboardResult("");
@@ -1566,10 +1581,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onClipboardTextSupport: supported => forCurrentGeneration(() => {
           clipboardTextSupportedRef.current=supported;
           setClipboardTextSupported(supported);
-          if(!supported){setClipboardResult("");latestClipboardRequestIdRef.current=null;}
+          if(!supported){clearClipboardRequestTimer();setClipboardResult("");latestClipboardRequestIdRef.current=null;}
         }),
         onClipboardTextStatus: result => forCurrentGeneration(() => {
           if(latestClipboardRequestIdRef.current!==result.requestId)return;
+          if(result.decision==="copied"||result.decision==="declined"||result.decision==="superseded")clearClipboardRequestTimer();
           setClipboardResult(result.decision==="copied"
             ? "对方已确认复制到本机剪贴板。"
             : result.decision==="declined"
@@ -1579,7 +1595,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
                 : result.decision==="superseded"
                   ? "该提案已被对方收到的新文本替代。"
                   : result.delivered
-                    ? "文本已送到被控电脑，等待对方选择复制或拒绝。"
+                    ? CLIPBOARD_REQUEST_DELIVERED_WAITING_STATUS
                     : "被控电脑未能接收文本；请确认连接后手动重试。");
         }),
       };
@@ -1756,9 +1772,19 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const current=sessionRef.current;
     const peer=peerRef.current;
     if(!current||statusRef.current!=="connected"||!clipboardTextSupportedRef.current)return undefined;
+    clearClipboardRequestTimer();
     const requestId=peer?.sendClipboardText(text);
     latestClipboardRequestIdRef.current=requestId??null;
-    setClipboardResult(requestId===undefined?"文本未能发送，请确认对端支持后重试。":"文本已发送，等待对端处理。");
+    setClipboardResult(requestId===undefined?"文本未能发送，请确认对端支持后重试。":CLIPBOARD_REQUEST_WAITING_STATUS);
+    if(requestId!==undefined){
+      clipboardRequestTimerRef.current=window.setTimeout(()=>{
+        if(latestClipboardRequestIdRef.current!==requestId)return;
+        clipboardRequestTimerRef.current=undefined;
+        setClipboardResult(currentResult=>currentResult===CLIPBOARD_REQUEST_WAITING_STATUS||currentResult===CLIPBOARD_REQUEST_DELIVERED_WAITING_STATUS
+          ?CLIPBOARD_REQUEST_TIMEOUT_STATUS
+          :currentResult);
+      },CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
+    }
     return requestId;
   }
   function sendGameMouse(action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>}):boolean {
@@ -1849,6 +1875,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     videoStallWatcherRef.current?.stop();
     videoStallWatcherRef.current=null;
     recorder.current?.finish(reason);recorder.current=null;
+    clearClipboardRequestTimer();
     latestClipboardRequestIdRef.current=null;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
     clearFirstFrameCallback();
