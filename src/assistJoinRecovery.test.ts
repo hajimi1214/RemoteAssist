@@ -37,6 +37,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
   const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
   class WheelDeltaAccumulator { reset() {} sample() { return undefined; } }
+  class RelativeMouseFrameQueue { constructor(send) { this.send = send; } push(dx, dy) { return this.send(dx, dy); } flush() { return true; } reset() {} }
+  const shouldOfferQueueEconomyAction = () => false;
   const watchVideoPlaybackProgress = (_video, _onProgress) => () => {};
   const watchVideoFrameCallbackSilence = () => ({ stop() {}, noteCallback() {} });
   const requestVideoPresentationCallback = () => undefined;

@@ -93,8 +93,15 @@ const prefix = `import { useState, useRef, useEffect } from "react";
     reset() {}
     sample() { return undefined; }
   }
+  class RelativeMouseFrameQueue {
+    constructor(send) { this.send = send; }
+    push(dx, dy) { return this.send(dx, dy); }
+    flush() { return true; }
+    reset() {}
+  }
   const watchVideoPlaybackProgress = (_video, _onProgress) => () => {};
   const watchVideoFrameCallbackSilence = () => ({ stop() {}, noteCallback() {} });
+  const shouldOfferQueueEconomyAction = () => false;
   const requestVideoPresentationCallback = () => undefined;
   const cancelVideoPresentationCallback = () => {};
   const isCurrentVideoPresentation = () => true;
