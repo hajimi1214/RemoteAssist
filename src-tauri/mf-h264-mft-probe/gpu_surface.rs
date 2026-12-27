@@ -13,6 +13,8 @@ use windows::Win32::Media::MediaFoundation::{
     IMFDXGIBuffer, IMFSample, MFCreateDXGISurfaceBuffer, MFCreateSample,
 };
 
+pub const SYNTHETIC_BURST_FRAME_COUNT: usize = 60;
+
 fn texture(
     device: &ID3D11Device,
     width: u32,
@@ -536,12 +538,12 @@ pub fn run(
     Ok(sample)
 }
 
-pub fn make_encoder_local_sample(
+fn make_encoder_local_texture(
     device: &ID3D11Device,
     shared_sample: &IMFSample,
     width: u32,
     height: u32,
-) -> Result<IMFSample> {
+) -> Result<ID3D11Texture2D> {
     let shared_buffer = unsafe { shared_sample.GetBufferByIndex(0)? };
     let dxgi_buffer: IMFDXGIBuffer = shared_buffer.cast()?;
     let mut raw_texture = std::ptr::null_mut();
@@ -580,10 +582,35 @@ pub fn make_encoder_local_sample(
     unsafe { context.CopyResource(&local_texture, &shared_texture) };
     wait_for_gpu(&context, &query)?;
     shared_guard.release()?;
+    Ok(local_texture)
+}
 
+fn make_sample_for_encoder_texture(local_texture: &ID3D11Texture2D) -> Result<IMFSample> {
     let local_buffer =
-        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &local_texture, 0, false)? };
+        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, local_texture, 0, false)? };
     let local_sample = unsafe { MFCreateSample()? };
     unsafe { local_sample.AddBuffer(&local_buffer)? };
     Ok(local_sample)
+}
+
+pub fn make_encoder_local_sample(
+    device: &ID3D11Device,
+    shared_sample: &IMFSample,
+    width: u32,
+    height: u32,
+) -> Result<IMFSample> {
+    let local_texture = make_encoder_local_texture(device, shared_sample, width, height)?;
+    make_sample_for_encoder_texture(&local_texture)
+}
+
+pub fn make_encoder_local_burst_samples(
+    device: &ID3D11Device,
+    shared_sample: &IMFSample,
+    width: u32,
+    height: u32,
+) -> Result<Vec<IMFSample>> {
+    let local_texture = make_encoder_local_texture(device, shared_sample, width, height)?;
+    (0..SYNTHETIC_BURST_FRAME_COUNT)
+        .map(|_| make_sample_for_encoder_texture(&local_texture))
+        .collect()
 }

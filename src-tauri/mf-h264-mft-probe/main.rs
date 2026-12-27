@@ -25,6 +25,8 @@ mod gpu_surface;
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const FRAME_RATE: u64 = 60;
+const HUNDRED_NANOSECONDS_PER_SECOND: i64 = 10_000_000;
+const SYNTHETIC_ENCODE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[implement(IMFAsyncCallback)]
 struct MftEventCallback {
@@ -324,15 +326,100 @@ impl MftEventDiagnostics {
     }
 }
 
-fn encode_synthetic_sample(
+#[derive(Debug, PartialEq, Eq)]
+enum SyntheticInputAction {
+    Submit(usize),
+    Drain,
+    Ignore,
+}
+
+struct SyntheticInputProgress {
+    sample_count: usize,
+    next_sample_index: usize,
+    drain_started: bool,
+}
+
+impl SyntheticInputProgress {
+    fn new(sample_count: usize) -> Result<Self> {
+        if sample_count != 1 && sample_count != gpu_surface::SYNTHETIC_BURST_FRAME_COUNT {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                "Synthetic MFT input must contain either 1 or 60 samples",
+            ));
+        }
+        Ok(Self {
+            sample_count,
+            next_sample_index: 0,
+            drain_started: false,
+        })
+    }
+
+    fn on_event(&mut self, event_type: u32) -> SyntheticInputAction {
+        if event_type != METransformNeedInput.0 as u32 || self.drain_started {
+            return SyntheticInputAction::Ignore;
+        }
+        if self.next_sample_index < self.sample_count {
+            let frame_index = self.next_sample_index;
+            self.next_sample_index += 1;
+            SyntheticInputAction::Submit(frame_index)
+        } else {
+            self.drain_started = true;
+            SyntheticInputAction::Drain
+        }
+    }
+}
+
+#[derive(Default)]
+struct SyntheticEncodeStats {
+    output_samples: usize,
+    output_bytes: u32,
+    elapsed: Duration,
+}
+
+impl SyntheticEncodeStats {
+    fn observe_output(&mut self, output_bytes: u32) -> Result<()> {
+        self.output_samples = self
+            .output_samples
+            .checked_add(1)
+            .ok_or_else(|| windows::core::Error::new(E_FAIL, "MFT output sample count overflow"))?;
+        self.output_bytes = self
+            .output_bytes
+            .checked_add(output_bytes)
+            .ok_or_else(|| windows::core::Error::new(E_FAIL, "MFT output byte count overflow"))?;
+        Ok(())
+    }
+
+    fn output_fps(&self) -> f64 {
+        if self.elapsed.is_zero() {
+            0.0
+        } else {
+            self.output_samples as f64 / self.elapsed.as_secs_f64()
+        }
+    }
+}
+
+fn synthetic_sample_time(frame_index: usize) -> Result<i64> {
+    let frame_index = i64::try_from(frame_index).map_err(|_| {
+        windows::core::Error::new(
+            E_FAIL,
+            "Synthetic frame index does not fit an MFT timestamp",
+        )
+    })?;
+    frame_index
+        .checked_mul(HUNDRED_NANOSECONDS_PER_SECOND)
+        .map(|time| time / FRAME_RATE as i64)
+        .ok_or_else(|| windows::core::Error::new(E_FAIL, "Synthetic frame timestamp overflow"))
+}
+
+fn encode_synthetic_samples(
     transform: &IMFTransform,
-    sample: &IMFSample,
+    samples: &[IMFSample],
     input_calls: &mut usize,
     output_calls: &mut usize,
-) -> Result<u32> {
+) -> Result<SyntheticEncodeStats> {
+    let mut input_progress = SyntheticInputProgress::new(samples.len())?;
+    let started = Instant::now();
     unsafe {
-        sample.SetSampleTime(0)?;
-        sample.SetSampleDuration(10_000_000 / FRAME_RATE as i64)?;
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     }
@@ -351,11 +438,10 @@ fn encode_synthetic_sample(
         generator: callback_generator,
     };
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut total_output_bytes = 0u32;
+    let deadline = started + SYNTHETIC_ENCODE_TIMEOUT;
+    let mut stats = SyntheticEncodeStats::default();
     let mut annex_b_scanner = AnnexBStartCodeScanner::default();
     let mut diagnostics = MftEventDiagnostics::default();
-    let mut drain_started = false;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let event = received
@@ -371,17 +457,23 @@ fn encode_synthetic_sample(
                     "MFT requested an unsupported synthetic input stream",
                 ));
             }
-            if *input_calls == 0 {
-                unsafe {
+            match input_progress.on_event(event_type) {
+                SyntheticInputAction::Submit(frame_index) => {
+                    let sample = &samples[frame_index];
+                    let sample_time = synthetic_sample_time(frame_index)?;
+                    let sample_duration = synthetic_sample_time(frame_index + 1)? - sample_time;
+                    unsafe {
+                        sample.SetSampleTime(sample_time)?;
+                        sample.SetSampleDuration(sample_duration)?;
+                        transform.ProcessInput(0, sample, 0)?;
+                    }
                     *input_calls += 1;
-                    transform.ProcessInput(0, sample, 0)?;
                 }
-            } else if !drain_started {
-                unsafe {
+                SyntheticInputAction::Drain => unsafe {
                     transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
                     transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
-                }
-                drain_started = true;
+                },
+                SyntheticInputAction::Ignore => {}
             }
         } else if event_type == METransformHaveOutput.0 as u32 {
             loop {
@@ -448,21 +540,23 @@ fn encode_synthetic_sample(
                 if let Some(output_sample) = output_sample {
                     let output_bytes =
                         observe_encoded_sample(&output_sample, &mut annex_b_scanner)?;
-                    total_output_bytes =
-                        total_output_bytes
-                            .checked_add(output_bytes)
-                            .ok_or_else(|| {
-                                windows::core::Error::new(E_FAIL, "MFT output byte count overflow")
-                            })?;
+                    stats.observe_output(output_bytes)?;
                 }
                 if output_status != MFT_OUTPUT_DATA_BUFFER_INCOMPLETE.0 as u32 {
                     break;
                 }
             }
         } else if event_type == METransformDrainComplete.0 as u32 {
-            return if total_output_bytes > 0 && annex_b_scanner.found {
-                Ok(total_output_bytes)
-            } else if total_output_bytes > 0 {
+            if !input_progress.drain_started {
+                return Err(windows::core::Error::new(
+                    E_FAIL,
+                    "MFT completed drain before all synthetic input was submitted and drain requested",
+                ));
+            }
+            return if stats.output_bytes > 0 && annex_b_scanner.found {
+                stats.elapsed = started.elapsed();
+                Ok(stats)
+            } else if stats.output_bytes > 0 {
                 Err(windows::core::Error::new(
                     E_FAIL,
                     "MFT H.264 output did not contain an Annex B VCL NAL",
@@ -481,7 +575,11 @@ fn encode_synthetic_sample(
 
 #[cfg(test)]
 mod mft_event_diagnostics_tests {
-    use super::MftEventDiagnostics;
+    use super::{
+        synthetic_sample_time, MftEventDiagnostics, SyntheticEncodeStats, SyntheticInputAction,
+        SyntheticInputProgress, HUNDRED_NANOSECONDS_PER_SECOND, SYNTHETIC_ENCODE_TIMEOUT,
+    };
+    use std::time::Duration;
     use windows::Win32::Media::MediaFoundation::{
         METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
     };
@@ -499,6 +597,132 @@ mod mft_event_diagnostics_tests {
             diagnostics.summary(),
             "NeedInput=2, HaveOutput=1, DrainComplete=1, last event=Unknown (0x12345678)"
         );
+    }
+
+    #[test]
+    fn synthetic_burst_timestamps_are_distinct_at_configured_frame_rate() {
+        let timestamps = (0..super::gpu_surface::SYNTHETIC_BURST_FRAME_COUNT)
+            .map(|frame_index| synthetic_sample_time(frame_index).expect("valid frame index"))
+            .collect::<Vec<_>>();
+
+        assert_eq!(timestamps.len(), 60);
+        assert_eq!(timestamps[0], 0);
+        assert_eq!(timestamps[1] - timestamps[0], 166_666);
+        assert!(timestamps
+            .windows(2)
+            .all(|pair| (166_666..=166_667).contains(&(pair[1] - pair[0]))));
+        assert_eq!(
+            synthetic_sample_time(60).unwrap(),
+            HUNDRED_NANOSECONDS_PER_SECOND
+        );
+        assert!(synthetic_sample_time(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn burst_submits_sixty_inputs_then_drains_on_the_next_need_input_only() {
+        let mut progress = SyntheticInputProgress::new(60).unwrap();
+        for frame_index in 0..60 {
+            assert_eq!(
+                progress.on_event(METransformHaveOutput.0 as u32),
+                SyntheticInputAction::Ignore
+            );
+            assert_eq!(
+                progress.on_event(METransformNeedInput.0 as u32),
+                SyntheticInputAction::Submit(frame_index)
+            );
+            assert!(!progress.drain_started);
+        }
+        assert_eq!(
+            progress.on_event(METransformHaveOutput.0 as u32),
+            SyntheticInputAction::Ignore
+        );
+        assert!(!progress.drain_started);
+        assert_eq!(
+            progress.on_event(METransformNeedInput.0 as u32),
+            SyntheticInputAction::Drain
+        );
+        assert!(progress.drain_started);
+        assert_eq!(
+            progress.on_event(METransformNeedInput.0 as u32),
+            SyntheticInputAction::Ignore
+        );
+        assert_eq!(progress.next_sample_index, 60);
+    }
+
+    #[test]
+    fn single_frame_mode_keeps_one_input_followed_by_an_explicit_drain() {
+        let mut progress = SyntheticInputProgress::new(1).unwrap();
+        assert_eq!(
+            progress.on_event(METransformNeedInput.0 as u32),
+            SyntheticInputAction::Submit(0)
+        );
+        assert!(!progress.drain_started);
+        assert_eq!(
+            progress.on_event(METransformNeedInput.0 as u32),
+            SyntheticInputAction::Drain
+        );
+        assert_eq!(progress.next_sample_index, 1);
+        assert_eq!(synthetic_sample_time(0).unwrap(), 0);
+        assert_eq!(synthetic_sample_time(1).unwrap(), 166_666);
+    }
+
+    #[test]
+    fn input_count_is_fixed_to_one_or_sixty_and_timeout_stays_five_seconds() {
+        for sample_count in [0, 2, 59, 61, usize::MAX] {
+            assert!(SyntheticInputProgress::new(sample_count).is_err());
+        }
+        assert_eq!(SYNTHETIC_ENCODE_TIMEOUT, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_stats_count_returned_samples_and_report_wall_clock_rate() {
+        let mut stats = SyntheticEncodeStats::default();
+        stats.observe_output(0).unwrap();
+        assert_eq!(stats.output_samples, 1);
+        assert_eq!(stats.output_fps(), 0.0);
+        stats.observe_output(100).unwrap();
+        stats.observe_output(200).unwrap();
+        stats.elapsed = Duration::from_millis(500);
+        assert_eq!(stats.output_samples, 3);
+        assert_eq!(stats.output_bytes, 300);
+        assert_eq!(stats.output_fps(), 6.0);
+        stats.output_bytes = u32::MAX;
+        assert!(stats.observe_output(1).is_err());
+        stats.output_samples = usize::MAX;
+        assert!(stats.observe_output(0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mft_callback_lifetime_tests {
+    use super::{MftCallbackLifetime, MftEventCallback};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn callback_lifetime_disables_late_error_delivery() {
+        let accepting = Arc::new(AtomicBool::new(true));
+        let generator = Arc::new(Mutex::new(None));
+        let (events, received) = mpsc::channel();
+        let callback = MftEventCallback {
+            generator: generator.clone(),
+            events,
+            accepting: accepting.clone(),
+        };
+        let lifetime = MftCallbackLifetime {
+            accepting: accepting.clone(),
+            generator,
+        };
+        callback.report_error(windows::core::Error::new(E_FAIL, "test error"));
+        assert!(received.try_recv().unwrap().is_err());
+        drop(lifetime);
+        assert!(!accepting.load(Ordering::Acquire));
+        callback.report_error(windows::core::Error::new(E_FAIL, "late test error"));
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
     }
 }
 
@@ -902,22 +1126,26 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String, D3
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (surface_preflight, encode_synthetic) = match arguments.as_slice() {
-        [] => (false, false),
-        [argument] if argument == "--surface-preflight" => (true, false),
-        [argument] if argument == "--encode-synthetic" => (false, true),
+    let (surface_preflight, synthetic_frame_count) = match arguments.as_slice() {
+        [] => (false, 0),
+        [argument] if argument == "--surface-preflight" => (true, 0),
+        [argument] if argument == "--encode-synthetic" => (false, 1),
+        [argument] if argument == "--encode-synthetic-burst" => {
+            (false, gpu_surface::SYNTHETIC_BURST_FRAME_COUNT)
+        }
         [argument] if argument == "--help" => {
-            println!("mf-h264-mft-probe [--surface-preflight | --encode-synthetic]");
-            println!("Default only enumerates MFTs; surface preflight does not encode; encode-synthetic submits one synthetic shared NV12 sample only to the NVIDIA H.264 MFT.");
+            println!("mf-h264-mft-probe [--surface-preflight | --encode-synthetic | --encode-synthetic-burst]");
+            println!("Default only enumerates MFTs; surface preflight does not encode; encode-synthetic submits one synthetic sample; encode-synthetic-burst submits 60 timestamped synthetic samples at 60 fps, all referencing one target-local NV12 texture.");
             return Ok(());
         }
         _ => {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_INVALIDARG,
-                "Expected no arguments, --surface-preflight, or --encode-synthetic",
+                "Expected no arguments, --surface-preflight, --encode-synthetic, or --encode-synthetic-burst",
             ));
         }
     };
+    let encode_synthetic = synthetic_frame_count > 0;
     let _session = MediaFoundationSession::start()?;
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
@@ -966,7 +1194,7 @@ fn main() -> Result<()> {
             None
         }
     };
-    let mut synthetic_sample = if surface_preflight || encode_synthetic {
+    let synthetic_sample = if surface_preflight || encode_synthetic {
         let Some((device, feature_level)) = nvidia_device.as_ref() else {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
@@ -977,7 +1205,7 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    if encode_synthetic {
+    let synthetic_samples = if encode_synthetic {
         let Some((device, _)) = nvidia_device.as_ref() else {
             return Err(windows::core::Error::new(
                 E_FAIL,
@@ -990,14 +1218,26 @@ fn main() -> Result<()> {
                 "Synthetic shared NV12 sample was not created",
             ));
         };
-        synthetic_sample = Some(gpu_surface::make_encoder_local_sample(
-            device,
-            shared_sample,
-            WIDTH,
-            HEIGHT,
-        )?);
-        println!("synthetic_encoder_input=target_local_nv12 gpu_copy=true shared_surface_lock_held_during_copy=true cpu_pixel_map=false");
-    }
+        let samples = if synthetic_frame_count == 1 {
+            vec![gpu_surface::make_encoder_local_sample(
+                device,
+                shared_sample,
+                WIDTH,
+                HEIGHT,
+            )?]
+        } else {
+            gpu_surface::make_encoder_local_burst_samples(device, shared_sample, WIDTH, HEIGHT)?
+        };
+        if synthetic_frame_count == 1 {
+            println!("synthetic_encoder_input=target_local_nv12 gpu_copy=true shared_surface_lock_held_during_copy=true cpu_pixel_map=false");
+        } else {
+            println!("synthetic_encoder_input=target_local_nv12 input_samples={} configured_fps={} distinct_imf_samples=true shared_texture_reused=true texture_mutated_after_copy=false gpu_copy_count=1 shared_surface_lock_held_during_copy=true cpu_pixel_map=false", samples.len(), FRAME_RATE);
+        }
+        samples
+    } else {
+        Vec::new()
+    };
+    drop(synthetic_sample);
     println!("hardware_flag_h264_nv12_mft_candidates={count}");
     let mut activated = 0usize;
     let mut d3d_manager_bound = 0usize;
@@ -1005,6 +1245,7 @@ fn main() -> Result<()> {
     let mut process_input_calls = 0usize;
     let mut process_output_calls = 0usize;
     let mut synthetic_encoded_bytes = 0u32;
+    let mut synthetic_output_samples = 0usize;
     let mut synthetic_encode_error = None;
     let mut synthetic_encode_attempted = false;
     for index in 0..count as usize {
@@ -1147,27 +1388,21 @@ fn main() -> Result<()> {
                     && is_nvidia_candidate(&friendly_name, &vendor_id)
                 {
                     synthetic_encode_attempted = true;
-                    match synthetic_sample.as_ref() {
-                        Some(sample) => match encode_synthetic_sample(
-                            transform,
-                            sample,
-                            &mut process_input_calls,
-                            &mut process_output_calls,
-                        ) {
-                            Ok(output_bytes) => {
-                                synthetic_encoded_bytes = output_bytes;
-                                println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_calls={process_output_calls} encoded_bytes={output_bytes} synthetic_input=true desktop_frames_acquired=0");
-                            }
-                            Err(error) => {
-                                println!("synthetic_mft_encode=failed candidate_index={index} input_calls={process_input_calls} output_calls={process_output_calls} error={error:?}");
-                                synthetic_encode_error = Some(error);
-                            }
-                        },
-                        None => {
-                            synthetic_encode_error = Some(windows::core::Error::new(
-                                E_FAIL,
-                                "Synthetic encoder sample was not created",
-                            ));
+                    match encode_synthetic_samples(
+                        transform,
+                        &synthetic_samples,
+                        &mut process_input_calls,
+                        &mut process_output_calls,
+                    ) {
+                        Ok(stats) => {
+                            synthetic_encoded_bytes = stats.output_bytes;
+                            synthetic_output_samples = stats.output_samples;
+                            let output_fps = stats.output_fps();
+                            println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_samples={} output_calls={process_output_calls} encoded_bytes={} wall_elapsed_ms={:.3} synthetic_mft_output_fps={output_fps:.3} output_fps_metric=returned_output_samples_per_wall_second wall_clock_scope=stream_start_through_drain_complete configured_input_fps={FRAME_RATE} unpaced_synthetic_input=true synthetic_input=true desktop_frames_acquired=0 desktop_performance_claimed=false physical_hardware_engine_not_verified=true", stats.output_samples, stats.output_bytes, stats.elapsed.as_secs_f64() * 1000.0);
+                        }
+                        Err(error) => {
+                            println!("synthetic_mft_encode=failed candidate_index={index} input_calls={process_input_calls} output_calls={process_output_calls} error={error:?}");
+                            synthetic_encode_error = Some(error);
                         }
                     }
                 }
@@ -1177,7 +1412,7 @@ fn main() -> Result<()> {
             }
         }
     }
-    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} mft_process_input_calls={process_input_calls} mft_process_output_calls={process_output_calls} synthetic_encoded_bytes={synthetic_encoded_bytes}");
+    println!("activated_candidates={activated} d3d_manager_bound_candidates={d3d_manager_bound} type_negotiated_candidates={negotiated} mft_process_input_calls={process_input_calls} mft_process_output_calls={process_output_calls} synthetic_output_samples={synthetic_output_samples} synthetic_encoded_bytes={synthetic_encoded_bytes}");
     println!("physical_hardware_engine_not_verified=true");
     if let Some(error) = synthetic_encode_error {
         return Err(error);
