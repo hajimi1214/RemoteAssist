@@ -535,3 +535,55 @@ pub fn run(
     println!("surface_preflight=ok synthetic_conversions={} synthetic_nv12_color_samples={} cross_device_shared_nv12=true distinct_devices=true same_adapter=true extended_resource_sharing=true extended_nv12_shared_texture=true keyed_mutex_handoff=true read_only_shared_handle=true mf_sample_buffer_same_object=true mf_sample_same_texture=true mf_sample_target_device=true subresource=0 synthetic_cpu_pixel_maps={} desktop_frames_acquired=0 mf_samples_ready=1",color_cases.len(),color_cases.len(),color_cases.len());
     Ok(sample)
 }
+
+pub fn make_encoder_local_sample(
+    device: &ID3D11Device,
+    shared_sample: &IMFSample,
+    width: u32,
+    height: u32,
+) -> Result<IMFSample> {
+    let shared_buffer = unsafe { shared_sample.GetBufferByIndex(0)? };
+    let dxgi_buffer: IMFDXGIBuffer = shared_buffer.cast()?;
+    let mut raw_texture = std::ptr::null_mut();
+    unsafe { dxgi_buffer.GetResource(&ID3D11Texture2D::IID, &mut raw_texture)? };
+    let shared_texture = unsafe { ID3D11Texture2D::from_raw(raw_texture) };
+    let shared_mutex: IDXGIKeyedMutex = shared_texture.cast()?;
+    let mut shared_guard = KeyedMutexGuard::acquire(shared_mutex, 0, 0, true)?;
+
+    let description = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_VIDEO_ENCODER.0 as u32,
+        MiscFlags: 0,
+        ..Default::default()
+    };
+    let mut local_texture = None;
+    unsafe { device.CreateTexture2D(&description, None, Some(&mut local_texture))? };
+    let local_texture =
+        local_texture.ok_or_else(|| Error::new(E_FAIL, "Encoder input texture missing"))?;
+    let context = unsafe { device.GetImmediateContext()? };
+    let query_description = D3D11_QUERY_DESC {
+        Query: D3D11_QUERY_EVENT,
+        MiscFlags: 0,
+    };
+    let mut query = None;
+    unsafe { device.CreateQuery(&query_description, Some(&mut query))? };
+    let query = query.ok_or_else(|| Error::new(E_FAIL, "Encoder input copy query missing"))?;
+    unsafe { context.CopyResource(&local_texture, &shared_texture) };
+    wait_for_gpu(&context, &query)?;
+    shared_guard.release()?;
+
+    let local_buffer =
+        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &local_texture, 0, false)? };
+    let local_sample = unsafe { MFCreateSample()? };
+    unsafe { local_sample.AddBuffer(&local_buffer)? };
+    Ok(local_sample)
+}

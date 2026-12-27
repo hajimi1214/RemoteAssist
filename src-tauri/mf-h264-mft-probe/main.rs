@@ -966,7 +966,7 @@ fn main() -> Result<()> {
             None
         }
     };
-    let synthetic_sample = if surface_preflight || encode_synthetic {
+    let mut synthetic_sample = if surface_preflight || encode_synthetic {
         let Some((device, feature_level)) = nvidia_device.as_ref() else {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
@@ -977,6 +977,27 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    if encode_synthetic {
+        let Some((device, _)) = nvidia_device.as_ref() else {
+            return Err(windows::core::Error::new(
+                E_FAIL,
+                "Synthetic encode requires the probe NVIDIA D3D11 device",
+            ));
+        };
+        let Some(shared_sample) = synthetic_sample.as_ref() else {
+            return Err(windows::core::Error::new(
+                E_FAIL,
+                "Synthetic shared NV12 sample was not created",
+            ));
+        };
+        synthetic_sample = Some(gpu_surface::make_encoder_local_sample(
+            device,
+            shared_sample,
+            WIDTH,
+            HEIGHT,
+        )?);
+        println!("synthetic_encoder_input=target_local_nv12 gpu_copy=true shared_surface_lock_held_during_copy=true cpu_pixel_map=false");
+    }
     println!("hardware_flag_h264_nv12_mft_candidates={count}");
     let mut activated = 0usize;
     let mut d3d_manager_bound = 0usize;
