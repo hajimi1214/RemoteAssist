@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer, type PeerCallbacks } from "./webrtc";
+import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
@@ -34,6 +35,23 @@ const signalEndStates: Record<CodeAssistHostSignalEndReason, { reason: string; n
   rejected: { reason: "Rejected", notice: "本次远程协助请求已被拒绝，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。" },
   expired: { reason: "Session expired", notice: "本次操控码或远程协助授权已到期，屏幕共享和远程输入已停止。如需继续，请重新生成操控码。" },
 };
+
+type ClipboardTextSender = {
+  sendClipboardText: (text: string) => number | undefined;
+  cancelClipboardTextRequest: (requestId: number) => unknown;
+};
+
+const CLIPBOARD_REQUEST_WAITING_STATUS = "文本已发送，等待对方处理。";
+const CLIPBOARD_REQUEST_TIMEOUT_STATUS = "对方暂未确认复制或拒绝；请确认连接后再次点击“发送文本”重试。不会自动重发。";
+
+function clipboardStatusMessage(status: { delivered: boolean; decision?: ClipboardTextDecision }, recipient: string) {
+  if (status.decision === "copied") return `${recipient}已确认文本复制到其本机剪贴板。`;
+  if (status.decision === "declined") return `${recipient}拒绝了文本提案，未复制到剪贴板。`;
+  if (status.decision === "copy_failed") return `${recipient}复制失败；请对方检查剪贴板权限后重试。`;
+  if (status.decision === "superseded") return `该提案已被对方收到的新文本替代。`;
+  if (status.decision === "expired") return `${recipient}未在 15 秒内处理文本；提案已过期，请手动重新发送。`;
+  return status.delivered ? `文本已送达${recipient}，等待对方明确确认。` : `文本未能送达${recipient}；请确认连接后手动重试。`;
+}
 
 type CodeSession = { id: string; code: string; hostToken: string; expiresAt: string };
 type RunningAssist = {
@@ -84,6 +102,47 @@ export function useCodeAssistHost(
   const [error, setError] = useState("");
   const [waitingForReady, setWaitingForReady] = useState(false);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
+  const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
+  const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
+  const [clipboardResult, setClipboardResult] = useState("");
+  const clipboardTextSupportedRef = useRef(false);
+  const latestClipboardRequestIdRef = useRef<number | null>(null);
+  const latestClipboardProposalIdRef = useRef<number | null>(null);
+  const clipboardRequestTimerRef = useRef<number | undefined>(undefined);
+
+  function clearClipboardRequestTimer() {
+    window.clearTimeout(clipboardRequestTimerRef.current);
+    clipboardRequestTimerRef.current = undefined;
+  }
+
+  function resetClipboardSendState() {
+    clearClipboardRequestTimer();
+    clipboardTextSupportedRef.current = false;
+    latestClipboardRequestIdRef.current = null;
+    setClipboardTextSupported(false);
+    setClipboardResult("");
+  }
+
+  function sendClipboardText(text: string): number | undefined {
+    if (!clipboardTextSupportedRef.current) return undefined;
+    const peer = running.current?.peer as (HostPeer & ClipboardTextSender) | undefined;
+    if (!peer) return undefined;
+    const requestId = peer.sendClipboardText(text);
+    if (requestId === undefined) {
+      setClipboardResult("文本未能发送，请确认对端支持且连接正常后重试。");
+      return undefined;
+    }
+    clearClipboardRequestTimer();
+    latestClipboardRequestIdRef.current = requestId ?? null;
+    setClipboardResult(CLIPBOARD_REQUEST_WAITING_STATUS);
+    clipboardRequestTimerRef.current = window.setTimeout(() => {
+      if (latestClipboardRequestIdRef.current !== requestId) return;
+      clipboardRequestTimerRef.current = undefined;
+      peer.cancelClipboardTextRequest(requestId);
+      setClipboardResult(CLIPBOARD_REQUEST_TIMEOUT_STATUS);
+    }, CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
+    return requestId;
+  }
 
   function finishStoppedSession(current: RunningAssist, notice = "") {
     finishCurrentSession(running.current, current, () => {
@@ -94,6 +153,9 @@ export function useCodeAssistHost(
         setBusy(false);
         setWaitingForReady(false);
         setClipboardProposal(null);
+        setClipboardProposalNotice("");
+        latestClipboardProposalIdRef.current = null;
+        resetClipboardSendState();
         setError(switchRequested.current ? "" : notice);
       }
       onSharing(current.activityOwner, false);
@@ -118,7 +180,12 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
-    if (mounted.current) setClipboardProposal(null);
+    if (mounted.current) {
+      setClipboardProposal(null);
+      setClipboardProposalNotice("");
+      latestClipboardProposalIdRef.current = null;
+      resetClipboardSendState();
+    }
     current.iceServerPreload?.abort();
     current.iceServerPreload = undefined;
     if (mounted.current) setWaitingForReady(false);
@@ -343,8 +410,39 @@ export function useCodeAssistHost(
       const gate = new InputEventGate(accepted.controllerToken, () => !current.stopped && running.current === current);
       const callbacks: PeerCallbacks = {
         onCaptureFrameRate: capture.setFrameRate,
-        onClipboardText: (text, requestId) => { if (isLive(current)) setClipboardProposal({ text, requestId }); },
+        onClipboardText: (text, requestId) => {
+          if (!isLive(current)) return;
+          latestClipboardProposalIdRef.current = requestId;
+          setClipboardProposal({ text, requestId });
+          setClipboardProposalNotice("");
+        },
+        onClipboardTextSupport: supported => {
+          if (!isLive(current)) return;
+          clipboardTextSupportedRef.current = supported;
+          setClipboardTextSupported(supported);
+          if (!supported) {
+            clearClipboardRequestTimer();
+            latestClipboardRequestIdRef.current = null;
+            setClipboardResult("");
+          }
+        },
+        onClipboardTextStatus: status => {
+          if (!isLive(current)) return;
+          if (status.requester === "controller") {
+            if (status.decision === "expired" && latestClipboardProposalIdRef.current === status.requestId) {
+              latestClipboardProposalIdRef.current = null;
+              setClipboardProposal(null);
+              setClipboardProposalNotice("控制端发送的文本提案已超过 15 秒，已过期；请对方重新手动发送。");
+            }
+            return;
+          }
+          if (status.requester !== "host" || latestClipboardRequestIdRef.current !== status.requestId) return;
+          if (status.decision === "copied" || status.decision === "declined" || status.decision === "superseded" || status.decision === "expired") clearClipboardRequestTimer();
+          setClipboardResult(clipboardStatusMessage(status, "协助者"));
+        },
         onConnectionStatus: status => {
+          if (!isLive(current)) return;
+          if (status !== "connected") resetClipboardSendState();
           if (status === "recovering" && !current.stopped && running.current === current) {
             setControllerName("协助者连接暂时中断，正在恢复");
           }
@@ -384,6 +482,9 @@ export function useCodeAssistHost(
     )) return;
     starting.current = true;
     setClipboardProposal(null);
+    setClipboardProposalNotice("");
+    latestClipboardProposalIdRef.current = null;
+    resetClipboardSendState();
     setBusy(true);
     setError("");
     const work = (async () => {
@@ -458,15 +559,24 @@ export function useCodeAssistHost(
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; void stop("Closed").catch(() => undefined); };
+    return () => {
+      mounted.current = false;
+      clearClipboardRequestTimer();
+      clipboardTextSupportedRef.current = false;
+      latestClipboardRequestIdRef.current = null;
+      latestClipboardProposalIdRef.current = null;
+      void stop("Closed").catch(() => undefined);
+    };
   }, []);
   function clearClipboardProposal() {
+    latestClipboardProposalIdRef.current = null;
     setClipboardProposal(null);
+    setClipboardProposalNotice("");
   }
 
   function respondClipboardProposal(requestId: number, decision: ClipboardTextDecision) {
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clearClipboardProposal, respondClipboardProposal, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, start, stop, stopForServerSwitch };
 }

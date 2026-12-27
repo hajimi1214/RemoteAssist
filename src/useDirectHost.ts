@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
 import type { HostPeer, PeerCallbacks } from "./webrtc";
+import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
@@ -39,6 +40,23 @@ type RunningSession = {
   stopped: boolean;
 };
 
+type ClipboardTextSender = {
+  sendClipboardText: (text: string) => number | undefined;
+  cancelClipboardTextRequest: (requestId: number) => unknown;
+};
+
+const CLIPBOARD_REQUEST_WAITING_STATUS = "文本已发送，等待对方处理。";
+const CLIPBOARD_REQUEST_TIMEOUT_STATUS = "对方暂未确认复制或拒绝；请确认连接后再次点击“发送文本”重试。不会自动重发。";
+
+function clipboardStatusMessage(status: { delivered: boolean; decision?: ClipboardTextDecision }, recipient: string) {
+  if (status.decision === "copied") return `${recipient}已确认文本复制到其本机剪贴板。`;
+  if (status.decision === "declined") return `${recipient}拒绝了文本提案，未复制到剪贴板。`;
+  if (status.decision === "copy_failed") return `${recipient}复制失败；请对方检查剪贴板权限后重试。`;
+  if (status.decision === "superseded") return `该提案已被对方收到的新文本替代。`;
+  if (status.decision === "expired") return `${recipient}未在 15 秒内处理文本；提案已过期，请手动重新发送。`;
+  return status.delivered ? `文本已送达${recipient}，等待对方明确确认。` : `文本未能送达${recipient}；请确认连接后手动重试。`;
+}
+
 /** Account/device authorization happens independently inside the native accept command. */
 export function useDirectHost(auth: AuthResult | null, device: Device | null, signaling: SignalingClient, enabled = true) {
   const initialCleanupIds = directHostCleanupRetries.getSnapshot();
@@ -50,7 +68,14 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   });
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
+  const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
+  const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
+  const [clipboardResult, setClipboardResult] = useState("");
   const clipboardPeerRef = useRef<HostPeer | null>(null);
+  const clipboardTextSupportedRef = useRef(false);
+  const latestClipboardRequestIdRef = useRef<number | null>(null);
+  const latestClipboardProposalIdRef = useRef<number | null>(null);
+  const clipboardRequestTimerRef = useRef<number | undefined>(undefined);
   const latest = useRef(auth); latest.current = auth;
   const stopRef = useRef<() => Promise<void>>(async () => {});
   const activeRequestId = useRef<string | undefined>(initialCleanupIds[0]);
@@ -59,6 +84,41 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const nativeClearPendingRef = useRef(hasInitialCleanup);
   const pendingCleanupRef = useRef<Promise<void> | null>(null);
   const [paused, setPaused] = useState(hasInitialCleanup);
+
+  function clearClipboardRequestTimer() {
+    window.clearTimeout(clipboardRequestTimerRef.current);
+    clipboardRequestTimerRef.current = undefined;
+  }
+
+  function resetClipboardSendState() {
+    clearClipboardRequestTimer();
+    clipboardTextSupportedRef.current = false;
+    latestClipboardRequestIdRef.current = null;
+    setClipboardTextSupported(false);
+    setClipboardResult("");
+  }
+
+  function sendClipboardText(text: string): number | undefined {
+    if (!clipboardTextSupportedRef.current) return undefined;
+    const peer = clipboardPeerRef.current as (HostPeer & ClipboardTextSender) | null;
+    if (!peer) return undefined;
+    const requestId = peer.sendClipboardText(text);
+    if (requestId === undefined) {
+      setClipboardResult("文本未能发送，请确认对端支持且连接正常后重试。");
+      return undefined;
+    }
+    clearClipboardRequestTimer();
+    latestClipboardRequestIdRef.current = requestId ?? null;
+    setClipboardResult(CLIPBOARD_REQUEST_WAITING_STATUS);
+    clipboardRequestTimerRef.current = window.setTimeout(() => {
+      if (latestClipboardRequestIdRef.current !== requestId) return;
+      clipboardRequestTimerRef.current = undefined;
+      peer.cancelClipboardTextRequest(requestId);
+      setClipboardResult(CLIPBOARD_REQUEST_TIMEOUT_STATUS);
+    }, CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
+    return requestId;
+  }
+
   useEffect(() => {
     setState({
       active: false,
@@ -67,6 +127,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     });
     setTelemetry(null);
     setClipboardProposal(null);
+    setClipboardProposalNotice("");
+    latestClipboardProposalIdRef.current = null;
+    resetClipboardSendState();
     if (!nativeDesktop || !enabled || !auth || !device || paused) return;
     switchingRef.current = false;
     let disposed = false;
@@ -77,7 +140,12 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
     const stop = (session: RunningSession | undefined = current): Promise<void> => {
       if (session?.peer && clipboardPeerRef.current === session.peer) clipboardPeerRef.current = null;
-      if (session && live(session)) setClipboardProposal(null);
+      if (session && live(session)) {
+        setClipboardProposal(null);
+        setClipboardProposalNotice("");
+        latestClipboardProposalIdRef.current = null;
+        resetClipboardSendState();
+      }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
       return stopDirectHostSession(session, {
@@ -110,6 +178,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             current = undefined;
             setTelemetry(null);
             setClipboardProposal(null);
+            setClipboardProposalNotice("");
+            latestClipboardProposalIdRef.current = null;
+            resetClipboardSendState();
           }
         },
       });
@@ -275,9 +346,39 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         const callbacks: PeerCallbacks = {
           onCaptureFrameRate: source.setFrameRate,
           onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming } : null); },
-          onClipboardText: (text, requestId) => { if (live(session)) setClipboardProposal({ text, requestId }); },
+          onClipboardText: (text, requestId) => {
+            if (!live(session)) return;
+            latestClipboardProposalIdRef.current = requestId;
+            setClipboardProposal({ text, requestId });
+            setClipboardProposalNotice("");
+          },
+          onClipboardTextSupport: supported => {
+            if (!live(session)) return;
+            clipboardTextSupportedRef.current = supported;
+            setClipboardTextSupported(supported);
+            if (!supported) {
+              clearClipboardRequestTimer();
+              latestClipboardRequestIdRef.current = null;
+              setClipboardResult("");
+            }
+          },
+          onClipboardTextStatus: status => {
+            if (!live(session)) return;
+            if (status.requester === "controller") {
+              if (status.decision === "expired" && latestClipboardProposalIdRef.current === status.requestId) {
+                latestClipboardProposalIdRef.current = null;
+                setClipboardProposal(null);
+                setClipboardProposalNotice("控制端发送的文本提案已超过 15 秒，已过期；请对方重新手动发送。");
+              }
+              return;
+            }
+            if (status.requester !== "host" || latestClipboardRequestIdRef.current !== status.requestId) return;
+            if (status.decision === "copied" || status.decision === "declined" || status.decision === "superseded" || status.decision === "expired") clearClipboardRequestTimer();
+            setClipboardResult(clipboardStatusMessage(status, "控制端"));
+          },
           onConnectionStatus: status => {
             if (!live(session)) return;
+            if (status !== "connected") resetClipboardSendState();
             if (status === "connected") {
               session.recoveryDeadline = undefined;
               session.recoveryAttempted = false;
@@ -321,7 +422,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       }
     };
     void poll();
-    return () => { disposed = true; clearTimeout(timer); stopInBackground(); };
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      clearClipboardRequestTimer();
+      clipboardTextSupportedRef.current = false;
+      latestClipboardRequestIdRef.current = null;
+      latestClipboardProposalIdRef.current = null;
+      stopInBackground();
+    };
   }, [auth?.user.id, device?.id, paused, signaling, enabled]);
 
   async function stopForServerSwitch() {
@@ -400,7 +509,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   }
 
   function clearClipboardProposal() {
+    latestClipboardProposalIdRef.current = null;
     setClipboardProposal(null);
+    setClipboardProposalNotice("");
   }
 
   function respondClipboardProposal(requestId: number, decision: ClipboardTextDecision) {
@@ -411,6 +522,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     ...state,
     telemetry,
     clipboardProposal,
+    clipboardProposalNotice,
+    clipboardTextSupported,
+    clipboardResult,
+    sendClipboardText,
     clearClipboardProposal,
     respondClipboardProposal,
     paused,

@@ -382,23 +382,30 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
 
 test("controller sends an explicitly requested clipboard proposal and receives the scoped host acknowledgement",async()=>{
   await withBrowserGlobals(async()=>{
-    const sessionToken="clipboard-wire-session";
+    const hostToken="host-role-token";
+    const controllerToken="controller-role-token";
     const received:Array<{text:string;requestId:number}>=[];
+    const controllerReceived:Array<{text:string;requestId:number}>=[];
     const nativeCommands:string[]=[];
     const support:boolean[]=[];
-    const statuses:Array<{requestId:number;delivered:boolean;decision?:string}> = [];
+    const statuses:Array<{requestId:number;requester:string;delivered:boolean;decision?:string}> = [];
+    const hostSupport:boolean[]=[];
+    const hostStatuses:Array<{requestId:number;requester:string;delivered:boolean;decision?:string}> = [];
     const hostPc=new FakePeerConnection({iceServers:[]});
     const controllerPc=new FakePeerConnection({iceServers:[]});
     const hostSocket=new FakeSocket();
     const controllerSocket=new FakeSocket();
-    const host=new HostPeer("session",sessionToken,hostSocket as unknown as WebSocket,[],{
+    const host=new HostPeer("session",hostToken,hostSocket as unknown as WebSocket,[],{
       onClipboardText:(text,requestId)=>received.push({text,requestId}),
+      onClipboardTextSupport:value=>hostSupport.push(value),
+      onClipboardTextStatus:status=>hostStatuses.push(status),
     },{
-      inputSessionToken:sessionToken,
+      inputSessionToken:controllerToken,
       loadIceServers:async()=>[],
       createPeerConnection:configuration=>{Object.assign(hostPc.configuration,configuration);return hostPc as unknown as RTCPeerConnection;},
     });
-    const controller=new ControllerPeer("session",sessionToken,controllerSocket as unknown as WebSocket,[],{
+    const controller=new ControllerPeer("session",controllerToken,controllerSocket as unknown as WebSocket,[],{
+      onClipboardText:(text,requestId)=>controllerReceived.push({text,requestId}),
       onClipboardTextSupport:value=>support.push(value),
       onClipboardTextStatus:status=>statuses.push(status),
     },{
@@ -407,7 +414,7 @@ test("controller sends an explicitly requested clipboard proposal and receives t
 
     try{
       let gateNow=1_000;
-      const gate=new InputEventGate(sessionToken,()=>true,120,async command=>{nativeCommands.push(command);},()=>gateNow);
+      const gate=new InputEventGate(controllerToken,()=>true,120,async command=>{nativeCommands.push(command);},()=>gateNow);
       await host.start(hostStream(),gate);
       const hostOffer=hostSocket.sent.find(message=>message.type==="offer");
       assert.ok(hostOffer);
@@ -423,7 +430,8 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       hostPc.emitState("connected");
       controllerPc.emitState("connected");
       await until(()=>support.includes(true));
-      assert.ok(hostInput.sent.some(message=>message.type==="pong"&&message.clipboardTextVersion===1));
+      await until(()=>hostSupport.includes(true));
+      assert.ok(hostInput.sent.some(message=>message.type==="pong"&&message.clipboardTextVersion===2));
 
       controllerInput.bufferedAmount=65*1024;
       assert.equal(controller.sendClipboardText("manual proposal"),undefined,"congestion rejects a proposal without failing the session");
@@ -433,21 +441,30 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       await until(()=>statuses.length===1);
 
       assert.deepEqual(received,[{text:"manual proposal",requestId}]);
-      assert.deepEqual(statuses,[{requestId,delivered:true,decision:undefined}]);
+      assert.deepEqual(statuses,[{requestId,requester:"controller",delivered:true,decision:undefined}]);
       assert.deepEqual(nativeCommands,["renew_input_lease","renew_input_lease"],"clipboard text renews authorization without invoking SendInput");
       assert.ok(controllerInput.sent.some(message=>message.type==="clipboard_text"&&
         (message.payload as Record<string,unknown>).text==="manual proposal"));
       assert.equal(host.respondToClipboardText(requestId as number,"copied"),true);
       await until(()=>statuses.length===2);
-      assert.deepEqual(statuses[1],{requestId,delivered:true,decision:"copied"},"the controller learns the user's explicit copy decision");
+      assert.deepEqual(statuses[1],{requestId,requester:"controller",delivered:true,decision:"copied"},"the controller learns the user's explicit copy decision");
+      const reverseRequestId=host.sendClipboardText("manual reply");
+      assert.ok(Number.isSafeInteger(reverseRequestId),"host can send after authenticated controller capability negotiation");
+      await until(()=>controllerReceived.length===1&&hostStatuses.length===1);
+      assert.deepEqual(controllerReceived,[{text:"manual reply",requestId:reverseRequestId}]);
+      assert.deepEqual(hostStatuses[0],{requestId:reverseRequestId,requester:"host",delivered:true,decision:undefined});
+      assert.equal(controller.respondToClipboardText(reverseRequestId as number,"copied"),true);
+      await until(()=>hostStatuses.length===2);
+      assert.deepEqual(hostStatuses[1],{requestId:reverseRequestId,requester:"host",delivered:true,decision:"copied"},"host receives the controller's explicit clipboard decision");
       gateNow+=1_000;
-      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:(requestId as number)+1,text:"manual proposal"}})} as MessageEvent);
+      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken:controllerToken,ts:Date.now(),payload:{requestId:(requestId as number)+1,requester:"controller",text:"manual proposal"}})} as MessageEvent);
       await until(()=>received.length===2);
       assert.deepEqual(received[1],{text:"manual proposal",requestId:(requestId as number)+1},"a new identical proposal keeps a distinct request identity");
       assert.equal(host.respondToClipboardText(requestId as number,"declined"),false,"a replaced proposal cannot resolve the newer one");
-      assert.equal(host.respondToClipboardText((requestId as number)+1,"declined"),true);
-      assert.ok(hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===(requestId as number)+1&&message.decision==="declined"),"the host can explicitly decline without copying");
-      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:99,text:"invalid"+String.fromCharCode(0)+"text"}})} as MessageEvent);
+      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text_status",sessionToken:controllerToken,requestId:(requestId as number)+1,requester:"controller",delivered:false,decision:"expired"})} as MessageEvent);
+      assert.ok(hostStatuses.some(message=>message.requestId===(requestId as number)+1&&message.requester==="controller"&&message.decision==="expired"),"sender timeout reaches the host and expires its proposal");
+      assert.equal(host.respondToClipboardText((requestId as number)+1,"declined"),false,"an expired proposal cannot still write to the clipboard");
+      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken:controllerToken,ts:Date.now(),payload:{requestId:99,requester:"controller",text:"invalid"+String.fromCharCode(0)+"text"}})} as MessageEvent);
       await until(()=>hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===99));
       assert.equal(received.length,2,"invalid proposals are never delivered to the host callback");
       assert.equal(hostInput.sent.find(message=>message.type==="clipboard_text_status"&&message.requestId===99)?.delivered,false);

@@ -2,20 +2,27 @@ import { useEffect, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 
-type ControllerProps = {
-  mode: "controller";
+type ComposerProps = {
   supported: boolean;
+  recipientLabel: string;
+  fieldLabel: string;
   onSend: (text: string) => number | undefined;
   result: string;
 };
 
-type HostProps = {
-  mode: "host";
-  proposal: ClipboardTextProposal;
+type InboundProposalProps = {
+  proposal: ClipboardTextProposal | null;
+  senderLabel: string;
+  proposalNotice?: string;
   onDecision: (requestId: number, decision: ClipboardTextDecision) => boolean;
-  onCopied: () => void;
+  onCopied?: () => void;
   onDismiss: () => void;
 };
+
+type ReceivedClipboardProposalProps = Omit<InboundProposalProps, "proposal"> & { proposal: ClipboardTextProposal };
+
+type ControllerProps = ComposerProps & InboundProposalProps & { mode: "controller" };
+type HostProps = ComposerProps & InboundProposalProps & { mode: "host" };
 
 type ManualClipboardTextProps = ControllerProps | HostProps;
 
@@ -24,7 +31,7 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
   return <ControllerClipboardText {...props} />;
 }
 
-function ControllerClipboardText({ supported, onSend, result }: ControllerProps) {
+function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, result }: ComposerProps) {
   const [text, setText] = useState("");
   const [submittedText, setSubmittedText] = useState<string | null>(null);
   const byteLength = new TextEncoder().encode(text).byteLength;
@@ -44,19 +51,35 @@ function ControllerClipboardText({ supported, onSend, result }: ControllerProps)
   return <section className="field-hint manual-clipboard-text" aria-label="手动发送文本">
     <h3>手动发送文本</h3>
     <form noValidate onSubmit={preventFormSubmit}>
-      <label>发送给对方电脑的文本
+      <label>{fieldLabel}
         <textarea rows={4} value={text} onChange={event => { setText(event.target.value); setSubmittedText(null); }} />
       </label>
       <p className="field-hint">{byteLength} / {MAX_CLIPBOARD_TRANSFER_BYTES} UTF-8 字节。只有点击“发送文本”后才会发送；不会自动读取本机剪贴板。</p>
       {text.length > 0 && !valid && <p className="field-hint" role="alert">{byteLength > MAX_CLIPBOARD_TRANSFER_BYTES ? "文本超过 4096 UTF-8 字节，无法发送。" : "文本为空或包含不支持的字符，无法发送。"}</p>}
-      {!supported && <p className="field-hint" role="status">等待连接及对端文本传输支持；支持前无法发送。</p>}
+      {!supported && <p className="field-hint" role="status">等待连接及{recipientLabel}文本传输支持；支持前无法发送。</p>}
       <button type="submit" className="secondary-action" disabled={!supported || !valid} onClick={sendClicked}>发送文本</button>
     </form>
     {submittedText === text && result && <p className="field-hint" role="status" aria-live="polite">{result}</p>}
   </section>;
 }
 
-function HostClipboardText({ proposal, onDecision, onCopied, onDismiss }: HostProps) {
+function ControllerClipboardText({ proposal, senderLabel, proposalNotice, onDecision, onCopied, onDismiss, ...composer }: ControllerProps) {
+  return <>
+    <ClipboardTextComposer {...composer} />
+    {proposalNotice && <p className="field-hint" role="status" aria-live="polite">{proposalNotice}</p>}
+    {proposal && <ReceivedClipboardProposal proposal={proposal} senderLabel={senderLabel} onDecision={onDecision} onCopied={onCopied} onDismiss={onDismiss} />}
+  </>;
+}
+
+function HostClipboardText({ proposal, senderLabel, proposalNotice, onDecision, onCopied, onDismiss, ...composer }: HostProps) {
+  return <>
+    <ClipboardTextComposer {...composer} />
+    {proposalNotice && <p className="field-hint" role="status" aria-live="polite">{proposalNotice}</p>}
+    {proposal && <ReceivedClipboardProposal proposal={proposal} senderLabel={senderLabel} onDecision={onDecision} onCopied={onCopied} onDismiss={onDismiss} />}
+  </>;
+}
+
+function ReceivedClipboardProposal({ proposal, senderLabel, onDecision, onCopied, onDismiss }: ReceivedClipboardProposalProps) {
   const [copiedRequestId, setCopiedRequestId] = useState<number>();
   const [notifiedCopyRequestId, setNotifiedCopyRequestId] = useState<number>();
   const [copyError, setCopyError] = useState("");
@@ -80,7 +103,7 @@ function HostClipboardText({ proposal, onDecision, onCopied, onDismiss }: HostPr
       if (!navigator.clipboard?.writeText) throw new Error("clipboard_unavailable");
       await navigator.clipboard.writeText(proposal.text);
       setCopiedRequestId(proposal.requestId);
-      onCopied();
+      onCopied?.();
     } catch {
       onDecision(proposal.requestId, "copy_failed");
       setCopyError("复制失败，请检查剪贴板权限后重试。");
@@ -103,9 +126,9 @@ function HostClipboardText({ proposal, onDecision, onCopied, onDismiss }: HostPr
     else setCopyError("拒绝结果未送达，请检查连接后重试。");
   }
 
-  return <section className="field-hint manual-clipboard-text" aria-label="收到的远端文本">
-    <h3>收到远端文本</h3>
-    <p>对方已主动发送这段文本。只有点击下方按钮后，才会复制到这台电脑。</p>
+  return <section className="field-hint manual-clipboard-text" aria-label={`收到${senderLabel}发送的文本`}>
+    <h3>收到{senderLabel}发送的文本</h3>
+    <p>{senderLabel}已主动发送这段文本。只有点击“复制到这台电脑”后，才会写入本机剪贴板。</p>
     <label>文本内容（只读）<textarea rows={4} readOnly value={proposal.text} /></label>
     <div className="hero-actions">
       <button type="button" className="secondary-action" disabled={copySucceeded && copyNotified} onClick={() => void copyToThisComputer()}>{copySucceeded ? copyNotified ? "已复制" : "重试发送复制结果" : "复制到这台电脑"}</button>

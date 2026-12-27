@@ -15,6 +15,7 @@ import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, PeerCallbacks, SignalMessage } from "./webrtc";
 import { ManualClipboardText } from "./ManualClipboardText";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
+import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
 import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
@@ -1040,7 +1041,7 @@ export function App() {
         {view === "Settings" && <>{showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
-          {directHost.active && directHost.clipboardProposal !== null && <ManualClipboardText mode="host" proposal={directHost.clipboardProposal} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/>}
+          {directHost.active && <ManualClipboardText mode="host" supported={directHost.clipboardTextSupported} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/>}
           {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}
       </section>
@@ -1163,7 +1164,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [clipboardTextSupported,setClipboardTextSupported]=useState(false);
   const clipboardTextSupportedRef=useRef(false);
   const [clipboardResult,setClipboardResult]=useState("");
+  const [clipboardProposal,setClipboardProposal]=useState<ClipboardTextProposal|null>(null);
+  const [clipboardProposalNotice,setClipboardProposalNotice]=useState("");
   const latestClipboardRequestIdRef=useRef<number|null>(null);
+  const latestClipboardProposalIdRef=useRef<number|null>(null);
   const clipboardRequestTimerRef=useRef<number|undefined>(undefined);
   function clearClipboardRequestTimer(){
     window.clearTimeout(clipboardRequestTimerRef.current);
@@ -1435,6 +1439,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     setClipboardResult("");
     clearClipboardRequestTimer();
     latestClipboardRequestIdRef.current=null;
+    setClipboardProposal(null);
+    latestClipboardProposalIdRef.current=null;
+    setClipboardProposalNotice("");
     setFrameReadySessionId(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
@@ -1541,6 +1548,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             setClipboardTextSupported(false);
             setClipboardResult("");
             latestClipboardRequestIdRef.current=null;
+            setClipboardProposal(null);
+            latestClipboardProposalIdRef.current=null;
+            setClipboardProposalNotice("");
           }
           setStatusEpoch(epoch => epoch + 1);
           setStatus(status);
@@ -1584,19 +1594,34 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if(!supported){clearClipboardRequestTimer();setClipboardResult("");latestClipboardRequestIdRef.current=null;}
         }),
         onClipboardTextStatus: result => forCurrentGeneration(() => {
-          if(latestClipboardRequestIdRef.current!==result.requestId)return;
-          if(result.decision==="copied"||result.decision==="declined"||result.decision==="superseded")clearClipboardRequestTimer();
+          if(result.requester==="host") {
+            if(result.decision==="expired"&&latestClipboardProposalIdRef.current===result.requestId) {
+              latestClipboardProposalIdRef.current=null;
+              setClipboardProposal(null);
+              setClipboardProposalNotice("被控电脑发送的文本提案已超过 15 秒，已过期；请对方重新手动发送。");
+            }
+            return;
+          }
+          if(result.requester!=="controller"||latestClipboardRequestIdRef.current!==result.requestId)return;
+          if(result.decision==="copied"||result.decision==="declined"||result.decision==="superseded"||result.decision==="expired")clearClipboardRequestTimer();
           setClipboardResult(result.decision==="copied"
-            ? "对方已确认复制到本机剪贴板。"
+            ? "被控电脑已确认文本复制到其本机剪贴板。"
             : result.decision==="declined"
-              ? "对方拒绝了文本提案，未复制到剪贴板。"
+              ? "被控电脑拒绝了文本提案，未复制到剪贴板。"
               : result.decision==="copy_failed"
-                ? "对方复制失败；仍可在被控端重试。"
+                ? "被控电脑复制失败；请对方检查剪贴板权限后重试。"
                 : result.decision==="superseded"
-                  ? "该提案已被对方收到的新文本替代。"
+                  ? "该提案已被被控电脑收到的新文本替代。"
+                  : result.decision==="expired"
+                    ? "被控电脑在 15 秒内未处理文本；提案已过期，请手动重新发送。"
                   : result.delivered
                     ? CLIPBOARD_REQUEST_DELIVERED_WAITING_STATUS
                     : "被控电脑未能接收文本；请确认连接后手动重试。");
+        }),
+        onClipboardText: (text, requestId) => forCurrentGeneration(() => {
+          latestClipboardProposalIdRef.current=requestId;
+          setClipboardProposal({ text, requestId });
+          setClipboardProposalNotice("");
         }),
       };
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], callbacks,{qualityMode,loadIceServers:()=>{
@@ -1771,21 +1796,35 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   function sendClipboardText(text: string): number | undefined {
     const current=sessionRef.current;
     const peer=peerRef.current;
-    if(!current||statusRef.current!=="connected"||!clipboardTextSupportedRef.current)return undefined;
-    clearClipboardRequestTimer();
-    const requestId=peer?.sendClipboardText(text);
-    latestClipboardRequestIdRef.current=requestId??null;
-    setClipboardResult(requestId===undefined?"文本未能发送，请确认对端支持后重试。":CLIPBOARD_REQUEST_WAITING_STATUS);
-    if(requestId!==undefined){
-      clipboardRequestTimerRef.current=window.setTimeout(()=>{
-        if(latestClipboardRequestIdRef.current!==requestId)return;
-        clipboardRequestTimerRef.current=undefined;
-        setClipboardResult(currentResult=>currentResult===CLIPBOARD_REQUEST_WAITING_STATUS||currentResult===CLIPBOARD_REQUEST_DELIVERED_WAITING_STATUS
-          ?CLIPBOARD_REQUEST_TIMEOUT_STATUS
-          :currentResult);
-      },CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
+    if(!current||!peer||statusRef.current!=="connected"||!clipboardTextSupportedRef.current)return undefined;
+    const requestId=peer.sendClipboardText(text);
+    if(requestId===undefined){
+      setClipboardResult("文本未能发送，请确认对端支持且连接正常后重试。");
+      return undefined;
     }
+    clearClipboardRequestTimer();
+    latestClipboardRequestIdRef.current=requestId??null;
+    setClipboardResult(CLIPBOARD_REQUEST_WAITING_STATUS);
+    clipboardRequestTimerRef.current=window.setTimeout(()=>{
+      if(latestClipboardRequestIdRef.current!==requestId)return;
+      clipboardRequestTimerRef.current=undefined;
+      latestClipboardRequestIdRef.current=null;
+      peer.cancelClipboardTextRequest(requestId);
+      setClipboardResult(CLIPBOARD_REQUEST_TIMEOUT_STATUS);
+    },CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
     return requestId;
+  }
+  function respondClipboardProposal(requestId: number, decision: ClipboardTextDecision): boolean {
+    const peer = peerRef.current as (ControllerPeer & {
+      respondToClipboardText: (id: number, value: ClipboardTextDecision) => boolean;
+      cancelClipboardTextRequest?: (id: number) => unknown;
+    }) | null;
+    return peer?.respondToClipboardText(requestId, decision) ?? false;
+  }
+  function clearClipboardProposal() {
+    latestClipboardProposalIdRef.current=null;
+    setClipboardProposal(null);
+    setClipboardProposalNotice("");
   }
   function sendGameMouse(action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>}):boolean {
     const current=sessionRef.current;
@@ -1888,7 +1927,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     ws?.close();
     if (videoRef.current) videoRef.current.srcObject = null;
     setLatency(null);
-    setTelemetry(null);setTextSupported(false);clipboardTextSupportedRef.current=false;setClipboardTextSupported(false);setClipboardResult("");setQualityControl(false);setConfirmedQualityMode("auto");setQualityNotice("");
+    setTelemetry(null);setTextSupported(false);clipboardTextSupportedRef.current=false;setClipboardTextSupported(false);setClipboardResult("");setClipboardProposal(null);latestClipboardProposalIdRef.current=null;setClipboardProposalNotice("");setQualityControl(false);setConfirmedQualityMode("auto");setQualityNotice("");
     gameInputSupportedRef.current=false;setGameInputSupported(false);
     setInputNotice("");
     setRelay("Unknown");
@@ -2028,7 +2067,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack(controlFailureNotice);}}>{joinCode?(busy?"取消连接并返回":"返回远程协助"):"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
-      {session && status === "connected" && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} onSend={sendClipboardText} result={clipboardResult}/>}
+      {session && status === "connected" && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
       {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&!busy&&(joinCode
         ? <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
