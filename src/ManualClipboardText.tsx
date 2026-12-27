@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
-import type { ClipboardTextProposal } from "./clipboardTransfer";
+import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 
 type ControllerProps = {
   mode: "controller";
@@ -12,6 +12,7 @@ type ControllerProps = {
 type HostProps = {
   mode: "host";
   proposal: ClipboardTextProposal;
+  onDecision: (requestId: number, decision: ClipboardTextDecision) => boolean;
   onCopied: () => void;
   onDismiss: () => void;
 };
@@ -55,26 +56,51 @@ function ControllerClipboardText({ supported, onSend, result }: ControllerProps)
   </section>;
 }
 
-function HostClipboardText({ proposal, onCopied, onDismiss }: HostProps) {
+function HostClipboardText({ proposal, onDecision, onCopied, onDismiss }: HostProps) {
   const [copiedRequestId, setCopiedRequestId] = useState<number>();
+  const [notifiedCopyRequestId, setNotifiedCopyRequestId] = useState<number>();
   const [copyError, setCopyError] = useState("");
   const copySucceeded = copiedRequestId === proposal.requestId;
+  const copyNotified = notifiedCopyRequestId === proposal.requestId;
 
   useEffect(() => {
     setCopyError("");
     setCopiedRequestId(undefined);
+    setNotifiedCopyRequestId(undefined);
   }, [proposal.requestId]);
 
   async function copyToThisComputer() {
     setCopyError("");
+    if (copySucceeded) {
+      if (onDecision(proposal.requestId, "copied")) setNotifiedCopyRequestId(proposal.requestId);
+      else setCopyError("已复制，但结果通知未送达；请检查连接后重试。");
+      return;
+    }
     try {
       if (!navigator.clipboard?.writeText) throw new Error("clipboard_unavailable");
       await navigator.clipboard.writeText(proposal.text);
       setCopiedRequestId(proposal.requestId);
       onCopied();
     } catch {
+      onDecision(proposal.requestId, "copy_failed");
       setCopyError("复制失败，请检查剪贴板权限后重试。");
+      return;
     }
+    if (onDecision(proposal.requestId, "copied")) setNotifiedCopyRequestId(proposal.requestId);
+    else setCopyError("已复制，但结果通知未送达；请检查连接后重试。");
+  }
+
+  function declineProposal() {
+    if (copySucceeded) {
+      if (!copyNotified && !onDecision(proposal.requestId, "copied")) {
+        setCopyError("复制结果未送达，请检查连接后重试。");
+        return;
+      }
+      onDismiss();
+      return;
+    }
+    if (onDecision(proposal.requestId, "declined")) onDismiss();
+    else setCopyError("拒绝结果未送达，请检查连接后重试。");
   }
 
   return <section className="field-hint manual-clipboard-text" aria-label="收到的远端文本">
@@ -82,8 +108,8 @@ function HostClipboardText({ proposal, onCopied, onDismiss }: HostProps) {
     <p>对方已主动发送这段文本。只有点击下方按钮后，才会复制到这台电脑。</p>
     <label>文本内容（只读）<textarea rows={4} readOnly value={proposal.text} /></label>
     <div className="hero-actions">
-      <button type="button" className="secondary-action" onClick={() => void copyToThisComputer()}>复制到这台电脑</button>
-      <button type="button" className="secondary-action" disabled={!copySucceeded} onClick={onDismiss}>关闭提案</button>
+      <button type="button" className="secondary-action" disabled={copySucceeded && copyNotified} onClick={() => void copyToThisComputer()}>{copySucceeded ? copyNotified ? "已复制" : "重试发送复制结果" : "复制到这台电脑"}</button>
+      <button type="button" className="secondary-action" onClick={declineProposal}>{copySucceeded ? "关闭提案" : "拒绝并关闭"}</button>
     </div>
     {copySucceeded && <p className="field-hint" role="status" aria-live="polite">已复制到这台电脑。现在可以关闭提案。</p>}
     {copyError && <p className="field-hint" role="alert">{copyError}</p>}

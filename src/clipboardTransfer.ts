@@ -7,6 +7,8 @@ export interface ClipboardTextProposal {
   text: string;
 }
 
+export type ClipboardTextDecision = "copied" | "declined" | "copy_failed" | "superseded";
+
 const utf8 = new TextEncoder();
 const decodedUtf8 = new TextDecoder("utf-8", { fatal: true });
 

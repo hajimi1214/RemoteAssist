@@ -1036,7 +1036,7 @@ export function App() {
         {view === "Settings" && <>{showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
-          {directHost.active && directHost.clipboardProposal !== null && <ManualClipboardText mode="host" proposal={directHost.clipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/>}
+          {directHost.active && directHost.clipboardProposal !== null && <ManualClipboardText mode="host" proposal={directHost.clipboardProposal} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/>}
           {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}
       </section>
@@ -1159,6 +1159,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [clipboardTextSupported,setClipboardTextSupported]=useState(false);
   const clipboardTextSupportedRef=useRef(false);
   const [clipboardResult,setClipboardResult]=useState("");
+  const latestClipboardRequestIdRef=useRef<number|null>(null);
   const [session, setSession] = useState<{ id: string; controllerToken: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const presentationRef = useRef<VideoPresentationSummary | undefined>(undefined);
@@ -1419,6 +1420,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     clipboardTextSupportedRef.current=false;
     setClipboardTextSupported(false);
     setClipboardResult("");
+    latestClipboardRequestIdRef.current=null;
     setFrameReadySessionId(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
@@ -1523,6 +1525,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             clipboardTextSupportedRef.current=false;
             setClipboardTextSupported(false);
             setClipboardResult("");
+            latestClipboardRequestIdRef.current=null;
           }
           setStatusEpoch(epoch => epoch + 1);
           setStatus(status);
@@ -1563,11 +1566,22 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onClipboardTextSupport: supported => forCurrentGeneration(() => {
           clipboardTextSupportedRef.current=supported;
           setClipboardTextSupported(supported);
-          if(!supported)setClipboardResult("");
+          if(!supported){setClipboardResult("");latestClipboardRequestIdRef.current=null;}
         }),
-        onClipboardTextStatus: result => forCurrentGeneration(() => setClipboardResult(result.delivered
-          ? "文本已送到被控电脑，等待对方确认复制。"
-          : "被控电脑未能接收文本；请确认连接后手动重试。")),
+        onClipboardTextStatus: result => forCurrentGeneration(() => {
+          if(latestClipboardRequestIdRef.current!==result.requestId)return;
+          setClipboardResult(result.decision==="copied"
+            ? "对方已确认复制到本机剪贴板。"
+            : result.decision==="declined"
+              ? "对方拒绝了文本提案，未复制到剪贴板。"
+              : result.decision==="copy_failed"
+                ? "对方复制失败；仍可在被控端重试。"
+                : result.decision==="superseded"
+                  ? "该提案已被对方收到的新文本替代。"
+                  : result.delivered
+                    ? "文本已送到被控电脑，等待对方选择复制或拒绝。"
+                    : "被控电脑未能接收文本；请确认连接后手动重试。");
+        }),
       };
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], callbacks,{qualityMode,loadIceServers:()=>{
         const forceRefresh=!initialIceServerLoad;
@@ -1743,6 +1757,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     const peer=peerRef.current;
     if(!current||statusRef.current!=="connected"||!clipboardTextSupportedRef.current)return undefined;
     const requestId=peer?.sendClipboardText(text);
+    latestClipboardRequestIdRef.current=requestId??null;
     setClipboardResult(requestId===undefined?"文本未能发送，请确认对端支持后重试。":"文本已发送，等待对端处理。");
     return requestId;
   }
@@ -1834,6 +1849,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     videoStallWatcherRef.current?.stop();
     videoStallWatcherRef.current=null;
     recorder.current?.finish(reason);recorder.current=null;
+    latestClipboardRequestIdRef.current=null;
     window.clearTimeout(readyTimer.current); readyTimer.current=undefined;
     clearFirstFrameCallback();
     sessionRef.current = null;

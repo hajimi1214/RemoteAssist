@@ -386,7 +386,7 @@ test("controller sends an explicitly requested clipboard proposal and receives t
     const received:Array<{text:string;requestId:number}>=[];
     const nativeCommands:string[]=[];
     const support:boolean[]=[];
-    const statuses:Array<{requestId:number;delivered:boolean}> = [];
+    const statuses:Array<{requestId:number;delivered:boolean;decision?:string}> = [];
     const hostPc=new FakePeerConnection({iceServers:[]});
     const controllerPc=new FakePeerConnection({iceServers:[]});
     const hostSocket=new FakeSocket();
@@ -433,14 +433,19 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       await until(()=>statuses.length===1);
 
       assert.deepEqual(received,[{text:"manual proposal",requestId}]);
-      assert.deepEqual(statuses,[{requestId,delivered:true}]);
+      assert.deepEqual(statuses,[{requestId,delivered:true,decision:undefined}]);
       assert.deepEqual(nativeCommands,["renew_input_lease","renew_input_lease"],"clipboard text renews authorization without invoking SendInput");
       assert.ok(controllerInput.sent.some(message=>message.type==="clipboard_text"&&
         (message.payload as Record<string,unknown>).text==="manual proposal"));
+      assert.equal(host.respondToClipboardText(requestId as number,"copied"),true);
+      await until(()=>statuses.length===2);
+      assert.deepEqual(statuses[1],{requestId,delivered:true,decision:"copied"},"the controller learns the user's explicit copy decision");
       gateNow+=1_000;
       hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:(requestId as number)+1,text:"manual proposal"}})} as MessageEvent);
       await until(()=>received.length===2);
       assert.deepEqual(received[1],{text:"manual proposal",requestId:(requestId as number)+1},"a new identical proposal keeps a distinct request identity");
+      assert.equal(host.respondToClipboardText((requestId as number)+1,"declined"),true);
+      assert.ok(hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===(requestId as number)+1&&message.decision==="declined"),"the host can explicitly decline without copying");
       hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:99,text:"invalid"+String.fromCharCode(0)+"text"}})} as MessageEvent);
       await until(()=>hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===99));
       assert.equal(received.length,2,"invalid proposals are never delivered to the host callback");

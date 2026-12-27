@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer, type PeerCallbacks } from "./webrtc";
-import type { ClipboardTextProposal } from "./clipboardTransfer";
+import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -464,5 +464,9 @@ export function useCodeAssistHost(
     setClipboardProposal(null);
   }
 
-  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clearClipboardProposal, start, stop, stopForServerSwitch };
+  function respondClipboardProposal(requestId: number, decision: ClipboardTextDecision) {
+    return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
+  }
+
+  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clearClipboardProposal, respondClipboardProposal, start, stop, stopForServerSwitch };
 }

@@ -1,5 +1,6 @@
 import { InputEventGate } from "./inputEvents.ts";
 import { MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
+import type { ClipboardTextDecision } from "./clipboardTransfer.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
@@ -55,7 +56,7 @@ export interface PeerCallbacks {
   onTextSupport?: (supported: boolean) => void;
   onClipboardText?: (text: string, requestId: number) => void;
   onClipboardTextSupport?: (supported: boolean) => void;
-  onClipboardTextStatus?: (status: { requestId: number; delivered: boolean }) => void;
+  onClipboardTextStatus?: (status: { requestId: number; delivered: boolean; decision?: ClipboardTextDecision }) => void;
   onGameSupport?: (supported: boolean) => void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
@@ -526,6 +527,7 @@ abstract class SessionPeer {
 }
 
 export class HostPeer extends SessionPeer {
+  private pendingClipboardTextRequestId?: number;
   private restartAttempt?: {
     generation: number;
     localDescriptionApplied: boolean;
@@ -835,10 +837,14 @@ export class HostPeer extends SessionPeer {
     let deliveryAttempted=false;
     let delivered=false;
     try{
-      await gate.accept(msg,text=>{
+      await gate.accept(msg,(text,acceptedRequestId)=>{
         if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")throw new Error("clipboard_text_delivery_unavailable");
+        if(this.pendingClipboardTextRequestId!==undefined){
+          this.sendControl({type:"clipboard_text_status",sessionToken:msg.sessionToken,requestId:this.pendingClipboardTextRequestId,delivered:false,decision:"superseded"});
+        }
+        this.pendingClipboardTextRequestId=acceptedRequestId;
         deliveryAttempted=true;
-        onClipboardText(text,requestId as number);
+        onClipboardText(text,acceptedRequestId);
         delivered=true;
       });
     }catch(error){
@@ -847,11 +853,18 @@ export class HostPeer extends SessionPeer {
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return;
     this.sendControl({type:"clipboard_text_status",sessionToken:msg.sessionToken,requestId,delivered});
   }
+  respondToClipboardText(requestId:number,decision:ClipboardTextDecision):boolean{
+    if(this.pendingClipboardTextRequestId!==requestId)return false;
+    const sent=this.sendControl({type:"clipboard_text_status",sessionToken:this.sessionToken,requestId,delivered:decision==="copied",decision});
+    if(sent&&(decision==="copied"||decision==="declined"||decision==="superseded"))this.pendingClipboardTextRequestId=undefined;
+    return sent;
+  }
   private trackRemoteSessionToken(message:Record<string,unknown>){
     // The configured authorization token stays authoritative; inbound token text is never trusted.
     if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
   }
   override close(){
+    this.pendingClipboardTextRequestId=undefined;
     if(this.qualityTimer!=null)window.clearTimeout(this.qualityTimer);
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     super.close();
@@ -1528,14 +1541,17 @@ export class ControllerPeer extends SessionPeer {
           const parsed=parseMessage(message.data);
           if(parsed?.type==="clipboard_text_status"){
             if(parsed.sessionToken!==this.sessionToken||!Number.isSafeInteger(parsed.requestId)||
-                (parsed.requestId as number)<1||(parsed.requestId as number)>MAX_CLIPBOARD_TRANSFER_REQUEST_ID||typeof parsed.delivered!=="boolean")return;
+                (parsed.requestId as number)<1||(parsed.requestId as number)>MAX_CLIPBOARD_TRANSFER_REQUEST_ID||typeof parsed.delivered!=="boolean"||
+                parsed.decision!==undefined&&!(parsed.decision==="copied"||parsed.decision==="declined"||parsed.decision==="copy_failed"||parsed.decision==="superseded"))return;
             const requestId=parsed.requestId as number;
             const requestedAt=this.pendingClipboardTextRequests.get(requestId);
             if(requestedAt===undefined)return;
             const now=performance.now();
-            this.pendingClipboardTextRequests.delete(requestId);
             if(!Number.isFinite(now)||now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS)return;
-            this.callbacks.onClipboardTextStatus?.({requestId,delivered:parsed.delivered});
+            const decision=parsed.decision as ClipboardTextDecision|undefined;
+            if(decision==="copied"||decision==="declined"||decision==="superseded"||decision===undefined&&!parsed.delivered)
+              this.pendingClipboardTextRequests.delete(requestId);
+            this.callbacks.onClipboardTextStatus?.({requestId,delivered:parsed.delivered,decision});
             return;
           }
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){

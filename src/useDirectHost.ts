@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
 import type { HostPeer, PeerCallbacks } from "./webrtc";
-import type { ClipboardTextProposal } from "./clipboardTransfer";
+import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -50,6 +50,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   });
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
+  const clipboardPeerRef = useRef<HostPeer | null>(null);
   const latest = useRef(auth); latest.current = auth;
   const stopRef = useRef<() => Promise<void>>(async () => {});
   const activeRequestId = useRef<string | undefined>(initialCleanupIds[0]);
@@ -75,6 +76,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
     const stop = (session: RunningSession | undefined = current): Promise<void> => {
+      if (session?.peer && clipboardPeerRef.current === session.peer) clipboardPeerRef.current = null;
       if (session && live(session)) setClipboardProposal(null);
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
@@ -293,6 +295,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           return loadIceServersWithinNegotiationWindow(iceServerPreload, NEGOTIATION_TIMEOUT_MS, forceRefresh);
         } });
         session.peer = peer;
+        clipboardPeerRef.current = peer;
         peer.setPeerSignalingAvailable(session.peerSignalingAvailable === true);
         bindSocket(session, peer, socket);
         await peer.start(source.stream, gate);
@@ -400,11 +403,16 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setClipboardProposal(null);
   }
 
+  function respondClipboardProposal(requestId: number, decision: ClipboardTextDecision) {
+    return clipboardPeerRef.current?.respondToClipboardText(requestId, decision) ?? false;
+  }
+
   return {
     ...state,
     telemetry,
     clipboardProposal,
     clearClipboardProposal,
+    respondClipboardProposal,
     paused,
     pause: () => {
       switchingRef.current = true;
