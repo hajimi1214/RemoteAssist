@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::implement;
 use windows::core::{Interface, Result, GUID, PWSTR};
@@ -28,7 +28,7 @@ const FRAME_RATE: u64 = 60;
 
 #[implement(IMFAsyncCallback)]
 struct MftEventCallback {
-    generator: IMFMediaEventGenerator,
+    generator: Arc<Mutex<Option<IMFMediaEventGenerator>>>,
     events: mpsc::Sender<Result<IMFMediaEvent>>,
     accepting: Arc<AtomicBool>,
 }
@@ -41,7 +41,7 @@ impl MftEventCallback {
     }
 }
 
-impl IMFAsyncCallback_Impl for MftEventCallback {
+impl IMFAsyncCallback_Impl for MftEventCallback_Impl {
     fn GetParameters(&self, flags: *mut u32, queue: *mut u32) -> Result<()> {
         if flags.is_null() || queue.is_null() {
             return Err(windows::core::Error::new(
@@ -64,7 +64,15 @@ impl IMFAsyncCallback_Impl for MftEventCallback {
                 return Ok(());
             }
         };
-        let event = match unsafe { self.generator.EndGetEvent(async_result) } {
+        let generator = self
+            .generator
+            .lock()
+            .ok()
+            .and_then(|generator| generator.as_ref().cloned());
+        let Some(generator) = generator else {
+            return Ok(());
+        };
+        let event = match unsafe { generator.EndGetEvent(async_result) } {
             Ok(event) => event,
             Err(error) => {
                 self.report_error(error);
@@ -78,11 +86,17 @@ impl IMFAsyncCallback_Impl for MftEventCallback {
     }
 }
 
-struct MftCallbackLifetime(Arc<AtomicBool>);
+struct MftCallbackLifetime {
+    accepting: Arc<AtomicBool>,
+    generator: Arc<Mutex<Option<IMFMediaEventGenerator>>>,
+}
 
 impl Drop for MftCallbackLifetime {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.accepting.store(false, Ordering::Release);
+        if let Ok(mut generator) = self.generator.lock() {
+            generator.take();
+        }
     }
 }
 
@@ -100,7 +114,7 @@ impl Drop for LockedMediaBuffer<'_> {
 
 #[derive(Default)]
 struct AnnexBStartCodeScanner {
-    tail: [u8; 3],
+    tail: [u8; 4],
     tail_length: usize,
     found: bool,
 }
@@ -112,7 +126,7 @@ impl AnnexBStartCodeScanner {
         }
         let previous_tail = self.tail;
         let previous_tail_length = self.tail_length;
-        let mut boundary = [0u8; 7];
+        let mut boundary = [0u8; 8];
         let prefix_length = bytes.len().min(4);
         boundary[..previous_tail_length].copy_from_slice(&previous_tail[..previous_tail_length]);
         boundary[previous_tail_length..previous_tail_length + prefix_length]
@@ -168,11 +182,11 @@ mod annex_b_tests {
     #[test]
     fn scanner_accepts_three_and_four_byte_annex_b_prefixes() {
         let mut three_byte = AnnexBStartCodeScanner::default();
-        three_byte.observe(&[0, 0, 1, 0x65]);
+        three_byte.observe(&[0, 0, 1, 0x65, 0x88]);
         assert!(three_byte.found);
 
         let mut four_byte = AnnexBStartCodeScanner::default();
-        four_byte.observe(&[0, 0, 0, 1, 0x65]);
+        four_byte.observe(&[0, 0, 0, 1, 0x65, 0x88]);
         assert!(four_byte.found);
     }
 
@@ -183,12 +197,14 @@ mod annex_b_tests {
         scanner.observe(&[0]);
         scanner.observe(&[1]);
         scanner.observe(&[0x65]);
+        scanner.observe(&[0x88]);
         assert!(scanner.found);
 
         let mut four_byte = AnnexBStartCodeScanner::default();
         four_byte.observe(&[0, 0]);
         four_byte.observe(&[0, 1]);
         four_byte.observe(&[0x65]);
+        four_byte.observe(&[0x88]);
         assert!(four_byte.found);
     }
 
@@ -203,7 +219,7 @@ mod annex_b_tests {
     fn scanner_accepts_valid_idr_and_slice_nals() {
         for header in [0x65, 0x41] {
             let mut scanner = AnnexBStartCodeScanner::default();
-            scanner.observe(&[0, 0, 1, header]);
+            scanner.observe(&[0, 0, 1, header, 0x88]);
             assert!(scanner.found, "valid VCL NAL header {header:#04x}");
         }
     }
@@ -282,13 +298,17 @@ fn encode_synthetic_sample(
     let generator: IMFMediaEventGenerator = transform.cast()?;
     let (events, received) = mpsc::channel();
     let accepting = Arc::new(AtomicBool::new(true));
+    let callback_generator = Arc::new(Mutex::new(Some(generator.clone())));
     let callback: IMFAsyncCallback = MftEventCallback {
-        generator: generator.clone(),
+        generator: callback_generator.clone(),
         events,
         accepting: accepting.clone(),
     }
     .into();
-    let _callback_lifetime = MftCallbackLifetime(accepting);
+    let _callback_lifetime = MftCallbackLifetime {
+        accepting,
+        generator: callback_generator,
+    };
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut total_output_bytes = 0u32;
@@ -856,7 +876,7 @@ fn main() -> Result<()> {
             None
         }
     };
-    let mut synthetic_sample = if surface_preflight || encode_synthetic {
+    let synthetic_sample = if surface_preflight || encode_synthetic {
         let Some((device, feature_level)) = nvidia_device.as_ref() else {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_FAIL,
