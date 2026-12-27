@@ -4,6 +4,7 @@ import { PointerOrder } from "./inputSequence.ts";
 import { validRemoteText } from "./mobileInput.ts";
 import { isQualityMode } from "./qualityMode.ts";
 import { validGameDelta } from "./gameInput.ts";
+import { MAX_CLIPBOARD_TRANSFER_BYTES, MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 
 export type InputEventType =
   | "mouse_move"
@@ -14,6 +15,7 @@ export type InputEventType =
   | "key_down"
   | "key_up"
   | "text_input"
+  | "clipboard_text"
   | "quality_mode"
   | "release_all"
   | "ping"
@@ -62,13 +64,14 @@ function pointerGeometry(element: HTMLVideoElement, forceFresh: boolean): Pointe
 const utf8 = new TextEncoder();
 const validInputTypes = new Set<string>([
   "mouse_move", "mouse_relative", "mouse_down", "mouse_up", "mouse_wheel",
-  "key_down", "key_up", "text_input", "quality_mode", "release_all",
+  "key_down", "key_up", "text_input", "clipboard_text", "quality_mode", "release_all",
   "ping", "pong", "disconnect",
 ]);
 
 export class InputEventGate {
   private hits: number[] = [];
   private nonPriorityHits: number[] = [];
+  private lastClipboardTextAt?: number;
   private readonly pointerOrder = new PointerOrder();
   private readonly expectedSessionToken: string;
   private readonly isAuthorized: () => boolean;
@@ -102,7 +105,7 @@ export class InputEventGate {
     await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
   }
 
-  async accept(raw: unknown): Promise<void> {
+  async accept(raw: unknown, onClipboardText?: (text: string, requestId: number) => void): Promise<void> {
     if (this.disconnected) throw new Error("input_not_authorized");
     const event = this.parse(raw);
     if (this.suspended && !["release_all", "ping", "pong", "quality_mode", "disconnect"].includes(event.type)) {
@@ -114,6 +117,13 @@ export class InputEventGate {
       return;
     }
     if (event.type === "pong") {
+      return;
+    }
+    if (event.type === "clipboard_text") {
+      await this.deliverInOrder("renew_input_lease", { sessionToken: event.sessionToken }, true, false, () => {
+        if (this.disconnected || !this.isAuthorized()) throw new Error("input_not_authorized");
+        onClipboardText?.(event.payload!.text as string,event.payload!.requestId as number);
+      });
       return;
     }
     if (event.type === "disconnect") {
@@ -157,7 +167,7 @@ export class InputEventGate {
     }
   }
 
-  private deliverInOrder(command: string, args?: Record<string, unknown>, requiresLiveAuthorization = true, releaseBarrier = false): Promise<unknown> {
+  private deliverInOrder(command: string, args?: Record<string, unknown>, requiresLiveAuthorization = true, releaseBarrier = false, afterDelivery?: () => void): Promise<unknown> {
     const eventType = args?.event && typeof args.event === "object"
       ? (args.event as RemoteInputEvent).type
       : undefined;
@@ -181,7 +191,9 @@ export class InputEventGate {
     this.pendingNativeEvents++;
     const delivery = this.deliveryTail.catch(() => undefined).then(async () => {
       if (requiresLiveAuthorization && !this.isAuthorized()) throw new Error("input_not_authorized");
-      return this.deliver(command, args);
+      const result = await this.deliver(command, args);
+      afterDelivery?.();
+      return result;
     });
     this.deliveryTail = delivery.then(() => undefined, () => undefined);
     return delivery.finally(() => { this.pendingNativeEvents--; });
@@ -189,7 +201,9 @@ export class InputEventGate {
 
   private parse(raw: unknown): RemoteInputEvent {
     const encoded = JSON.stringify(raw);
-    if (!encoded || utf8.encode(encoded).byteLength > maxInputMessageBytes) {
+    const clipboardText = raw && typeof raw === "object" && (raw as Record<string, unknown>).type === "clipboard_text";
+    const maxMessageBytes = clipboardText ? MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES : maxInputMessageBytes;
+    if (!encoded || utf8.encode(encoded).byteLength > maxMessageBytes) {
       throw new Error("input_message_too_large");
     }
     if (!this.isAuthorized()) {
@@ -207,7 +221,8 @@ export class InputEventGate {
     }
     validatePayload(event);
     if (!this.pointerOrder.canAccept(event.type, event.sequence)) throw new Error("stale_pointer_event");
-    if (!["key_up", "mouse_up", "release_all", "ping", "pong"].includes(event.type)) {
+    if (event.type === "clipboard_text") this.checkClipboardTextRate();
+    else if (!["key_up", "mouse_up", "release_all", "ping", "pong"].includes(event.type)) {
       const priority=["key_down","mouse_down","text_input"].includes(event.type);
       this.checkRate(priority);
     }
@@ -232,6 +247,15 @@ export class InputEventGate {
     if(!priority&&this.nonPriorityHits.length>=this.maxPerSecond-reserved)throw new Error("input_rate_limited");
     this.hits.push(now);
     if(!priority)this.nonPriorityHits.push(now);
+  }
+
+  private checkClipboardTextRate(): void {
+    const sampledNow = this.monotonicNow();
+    const now = Number.isFinite(sampledNow) && sampledNow >= 0 ? sampledNow : performance.now();
+    if (this.lastClipboardTextAt !== undefined && (now < this.lastClipboardTextAt || now - this.lastClipboardTextAt < 1_000)) {
+      throw new Error("clipboard_text_rate_limited");
+    }
+    this.lastClipboardTextAt = now;
   }
 }
 
@@ -336,6 +360,9 @@ function validatePayload(event: RemoteInputEvent): void {
   }
   if (event.type === "quality_mode" && !isQualityMode(payload.mode)) throw new Error("invalid_quality_mode");
   if (event.type === "text_input" && (typeof payload.text !== "string" || !validRemoteText(payload.text))) throw new Error("invalid_text_payload");
+  if (event.type === "clipboard_text" && (!validClipboardTransferText(payload.text) || !Number.isSafeInteger(payload.requestId) ||
+      (payload.requestId as number) < 1 || (payload.requestId as number) > MAX_CLIPBOARD_TRANSFER_REQUEST_ID ||
+      utf8.encode(payload.text).byteLength > MAX_CLIPBOARD_TRANSFER_BYTES)) throw new Error("invalid_clipboard_text_payload");
   if (event.type.startsWith("mouse_")) {
     if (event.type === "mouse_relative") {
       if (!validGameDelta(payload.dx) || !validGameDelta(payload.dy)) throw new Error("invalid_mouse_delta");

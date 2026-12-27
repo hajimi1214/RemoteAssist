@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
-import type { HostPeer } from "./webrtc";
+import type { HostPeer, PeerCallbacks } from "./webrtc";
+import type { ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -48,6 +49,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     error: hasInitialCleanup ? "上次连接的屏幕清理仍未完成，请重试恢复访问。" : "",
   });
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
+  const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
   const latest = useRef(auth); latest.current = auth;
   const stopRef = useRef<() => Promise<void>>(async () => {});
   const activeRequestId = useRef<string | undefined>(initialCleanupIds[0]);
@@ -63,6 +65,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       error: directHostCleanupRetries.hasPending() ? "上次连接的屏幕清理仍未完成，请重试恢复访问。" : "",
     });
     setTelemetry(null);
+    setClipboardProposal(null);
     if (!nativeDesktop || !enabled || !auth || !device || paused) return;
     switchingRef.current = false;
     let disposed = false;
@@ -72,6 +75,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
     const stop = (session: RunningSession | undefined = current): Promise<void> => {
+      if (session && live(session)) setClipboardProposal(null);
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
       return stopDirectHostSession(session, {
@@ -103,6 +107,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           if (current === session) {
             current = undefined;
             setTelemetry(null);
+            setClipboardProposal(null);
           }
         },
       });
@@ -265,9 +270,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         session.capture = source;
         const gate = new InputEventGate(result.controllerToken, () => live(session));
         session.gate = gate;
-        peer = new HostPeer(pending.id, pending.hostToken, socket, [], {
+        const callbacks: PeerCallbacks = {
           onCaptureFrameRate: source.setFrameRate,
           onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming } : null); },
+          onClipboardText: (text, requestId) => { if (live(session)) setClipboardProposal({ text, requestId }); },
           onConnectionStatus: status => {
             if (!live(session)) return;
             if (status === "connected") {
@@ -280,7 +286,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             }));
           },
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
-        }, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => {
+        };
+        peer = new HostPeer(pending.id, pending.hostToken, socket, [], callbacks, { preference: "auto", gameInput: device.osName === "Windows", inputSessionToken: result.controllerToken, loadIceServers: () => {
           const forceRefresh = !initialIceServerLoad;
           initialIceServerLoad = false;
           return loadIceServersWithinNegotiationWindow(iceServerPreload, NEGOTIATION_TIMEOUT_MS, forceRefresh);
@@ -389,9 +396,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setPaused(false);
   }
 
+  function clearClipboardProposal() {
+    setClipboardProposal(null);
+  }
+
   return {
     ...state,
     telemetry,
+    clipboardProposal,
+    clearClipboardProposal,
     paused,
     pause: () => {
       switchingRef.current = true;

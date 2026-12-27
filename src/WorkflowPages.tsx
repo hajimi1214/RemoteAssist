@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { Icon, StatusMessage } from "./ui";
 import { useCodeAssistHost } from "./useCodeAssistHost";
+import { ManualClipboardText } from "./ManualClipboardText";
 import { remainingAssistCodeSeconds, shouldRevealAssistCode } from "./assistCodeExpiry";
 import { copyAssistCode } from "./assistCodeClipboard";
 import { formatAssistInvite } from "./assistInvite";
@@ -365,6 +366,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
         <div className="assist-flow-heading"><span className="workflow-icon"><Icon name="monitor"/></span><div><h3>我需要别人协助</h3><p>在这台 Windows 电脑生成本次操控码。</p></div></div>
         {host?.error&&<StatusMessage error>{host.error}{!host.code&&shouldOfferHostServiceSettings(host.error)&&<button type="button" className="secondary-action" onClick={()=>onOpenServiceSettings()}>检查服务地址</button>}</StatusMessage>}
         {hostStopNotice&&<p role="status" aria-live="polite">{hostStopNotice}</p>}
+        {host?.code && host.clipboardProposal !== null && <ManualClipboardText mode="host" proposal={host.clipboardProposal} onCopied={()=>setHostStopNotice("对方发送的文本已复制到这台电脑。")} onDismiss={host.clearClipboardProposal}/>}
         {stoppingHost ? <p role="status">正在结束远程协助…</p>
         : !host?.code && hostCleanupRetryRequired ? <button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>重试结束远程协助</button>
         : host?.waitingForReady ? <div className="share-active"><p role="status">正在等待信令服务就绪，请稍候…</p><button type="button" className="danger-quiet" onClick={()=>void stopHostSession()}>取消生成操控码</button></div>

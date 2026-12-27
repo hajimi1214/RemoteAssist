@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
-import { HostPeer } from "./webrtc";
+import { HostPeer, type PeerCallbacks } from "./webrtc";
+import type { ClipboardTextProposal } from "./clipboardTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -82,6 +83,7 @@ export function useCodeAssistHost(
   const [controllerName, setControllerName] = useState("");
   const [error, setError] = useState("");
   const [waitingForReady, setWaitingForReady] = useState(false);
+  const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
 
   function finishStoppedSession(current: RunningAssist, notice = "") {
     finishCurrentSession(running.current, current, () => {
@@ -91,6 +93,7 @@ export function useCodeAssistHost(
         setControllerName("");
         setBusy(false);
         setWaitingForReady(false);
+        setClipboardProposal(null);
         setError(switchRequested.current ? "" : notice);
       }
       onSharing(current.activityOwner, false);
@@ -115,6 +118,7 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
+    if (mounted.current) setClipboardProposal(null);
     current.iceServerPreload?.abort();
     current.iceServerPreload = undefined;
     if (mounted.current) setWaitingForReady(false);
@@ -337,8 +341,9 @@ export function useCodeAssistHost(
       }
       current.capture = capture;
       const gate = new InputEventGate(accepted.controllerToken, () => !current.stopped && running.current === current);
-      const peer = new HostPeer(current.code.id, current.code.hostToken, current.socket, [], {
+      const callbacks: PeerCallbacks = {
         onCaptureFrameRate: capture.setFrameRate,
+        onClipboardText: (text, requestId) => { if (isLive(current)) setClipboardProposal({ text, requestId }); },
         onConnectionStatus: status => {
           if (status === "recovering" && !current.stopped && running.current === current) {
             setControllerName("协助者连接暂时中断，正在恢复");
@@ -352,7 +357,8 @@ export function useCodeAssistHost(
           }
         },
         onFailure: () => { if (isLive(current)) void stop("Connection lost", connectionLostNotice).catch(() => undefined); }
-      }, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => {
+      };
+      const peer = new HostPeer(current.code.id, current.code.hostToken, current.socket, [], callbacks, { gameInput: true, inputSessionToken: accepted.controllerToken, loadIceServers: () => {
         const forceRefresh = !initialIceServerLoad;
         initialIceServerLoad = false;
         return loadIceServersWithinNegotiationWindow(iceServerPreload, NEGOTIATION_TIMEOUT_MS, forceRefresh);
@@ -377,6 +383,7 @@ export function useCodeAssistHost(
       pendingCleanup.current !== null,
     )) return;
     starting.current = true;
+    setClipboardProposal(null);
     setBusy(true);
     setError("");
     const work = (async () => {
@@ -453,5 +460,9 @@ export function useCodeAssistHost(
     mounted.current = true;
     return () => { mounted.current = false; void stop("Closed").catch(() => undefined); };
   }, []);
-  return { code, busy, waitingForReady, controllerName, error, start, stop, stopForServerSwitch };
+  function clearClipboardProposal() {
+    setClipboardProposal(null);
+  }
+
+  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clearClipboardProposal, start, stop, stopForServerSwitch };
 }

@@ -1,4 +1,5 @@
 import { InputEventGate } from "./inputEvents.ts";
+import { MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
@@ -52,6 +53,9 @@ export interface PeerCallbacks {
   onCaptureFrameRate?: (fps: number) => void;
   onTelemetry?: (sample: VideoTelemetry | null) => void;
   onTextSupport?: (supported: boolean) => void;
+  onClipboardText?: (text: string, requestId: number) => void;
+  onClipboardTextSupport?: (supported: boolean) => void;
+  onClipboardTextStatus?: (status: { requestId: number; delivered: boolean }) => void;
   onGameSupport?: (supported: boolean) => void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
@@ -67,6 +71,8 @@ export interface PeerOptions {
   createPeerConnection?: (configuration: RTCConfiguration) => RTCPeerConnection;
 }
 const MAX_MESSAGE_BYTES = 16 * 1024;
+const MAX_CLIPBOARD_PENDING_REQUESTS = 16;
+const CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS = 15_000;
 const MAX_INPUT_BUFFER = 64 * 1024;
 const MIN_VIDEO_SENDER_BITRATE = 320_000;
 const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
@@ -75,10 +81,13 @@ const MAX_POINTER_BUFFER = 2 * 1024;
 const utf8 = new TextEncoder();
 
 function parseMessage(data: unknown): Record<string, unknown> | undefined {
-  if (typeof data !== "string" || data.length > MAX_MESSAGE_BYTES || utf8.encode(data).byteLength > MAX_MESSAGE_BYTES) return;
+  if (typeof data !== "string" || data.length > MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES) return;
+  const messageBytes = utf8.encode(data).byteLength;
+  if (messageBytes > MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES) return;
   try {
     const value = JSON.parse(data);
-    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+    if (value && typeof value === "object" && !Array.isArray(value) &&
+        (messageBytes <= MAX_MESSAGE_BYTES || value.type === "clipboard_text")) return value as Record<string, unknown>;
   } catch { /* Invalid peer input is ignored. */ }
 }
 
@@ -629,6 +638,10 @@ export class HostPeer extends SessionPeer {
         if(!this.transportReady)return;
         const msg=parseMessage(ev.data);if(!msg)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
+        if(msg.type==="clipboard_text"){
+          void this.acceptClipboardText(gate,msg);
+          return;
+        }
         void gate.accept(msg).then(()=>{
           this.trackRemoteSessionToken(msg);
           if(this.closed)return;
@@ -663,7 +676,7 @@ export class HostPeer extends SessionPeer {
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
               : undefined;
-            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs}}:{})});
           }
         }).catch(error=>{
@@ -813,6 +826,26 @@ export class HostPeer extends SessionPeer {
     this.heartbeatTimer=window.setInterval(()=>{
       if(this.transportReady&&performance.now()-this.lastHeartbeat>=HEARTBEAT_TIMEOUT_MS)this.fail("heartbeat_timeout");
     },HEARTBEAT_INTERVAL_MS);
+  }
+  private async acceptClipboardText(gate:InputEventGate,msg:Record<string,unknown>):Promise<void>{
+    const onClipboardText=this.callbacks.onClipboardText;
+    const payload=msg.payload as Record<string,unknown>|undefined;
+    const requestId=payload?.requestId;
+    if(!onClipboardText||!Number.isSafeInteger(requestId)||(requestId as number)<1||(requestId as number)>MAX_CLIPBOARD_TRANSFER_REQUEST_ID)return;
+    let deliveryAttempted=false;
+    let delivered=false;
+    try{
+      await gate.accept(msg,text=>{
+        if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")throw new Error("clipboard_text_delivery_unavailable");
+        deliveryAttempted=true;
+        onClipboardText(text,requestId as number);
+        delivered=true;
+      });
+    }catch(error){
+      if(!deliveryAttempted)this.reportInputRejection(error);
+    }
+    if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return;
+    this.sendControl({type:"clipboard_text_status",sessionToken:msg.sessionToken,requestId,delivered});
   }
   private trackRemoteSessionToken(message:Record<string,unknown>){
     // The configured authorization token stays authoritative; inbound token text is never trusted.
@@ -1032,6 +1065,10 @@ export class ControllerPeer extends SessionPeer {
     }}), 45
   );
   private gameSupported=false;
+  private clipboardTextSupported=false;
+  private nextClipboardTextRequestId=1;
+  private lastClipboardTextSentAt?:number;
+  private readonly pendingClipboardTextRequests=new Map<number,number>();
   private videoReceiver?: RTCRtpReceiver;
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
@@ -1489,6 +1526,18 @@ export class ControllerPeer extends SessionPeer {
         this.inputChannel.onmessage=(message)=>{
           if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
+          if(parsed?.type==="clipboard_text_status"){
+            if(parsed.sessionToken!==this.sessionToken||!Number.isSafeInteger(parsed.requestId)||
+                (parsed.requestId as number)<1||(parsed.requestId as number)>MAX_CLIPBOARD_TRANSFER_REQUEST_ID||typeof parsed.delivered!=="boolean")return;
+            const requestId=parsed.requestId as number;
+            const requestedAt=this.pendingClipboardTextRequests.get(requestId);
+            if(requestedAt===undefined)return;
+            const now=performance.now();
+            this.pendingClipboardTextRequests.delete(requestId);
+            if(!Number.isFinite(now)||now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS)return;
+            this.callbacks.onClipboardTextStatus?.({requestId,delivered:parsed.delivered});
+            return;
+          }
           if(parsed?.type==="quality_mode_status"&&parsed.sessionId===this.sessionId&&isQualityMode(parsed.mode)){
             const automatic=parsed.automatic===true;
             if(!this.qualityModeMatchesDesired(parsed.mode,automatic))return;
@@ -1531,6 +1580,8 @@ export class ControllerPeer extends SessionPeer {
           }
           if(first)this.setQualityMode(this.desiredQuality??this.options.qualityMode??"auto");
           this.callbacks.onTextSupport?.(parsed.textInputVersion===1);
+          this.clipboardTextSupported=parsed.clipboardTextVersion===1;
+          this.callbacks.onClipboardTextSupport?.(this.clipboardTextSupported);
         };
         const open=()=>{this.inputOpened();if(!this.closed&&this.transportReady)this.startLatencyProbe();};
         this.inputChannel.onopen=open;
@@ -1622,6 +1673,27 @@ export class ControllerPeer extends SessionPeer {
     if(event.type==="mouse_down"||event.type==="mouse_up"||event.type==="release_all"||event.type==="disconnect"||event.type==="text_input")this.pointer.discard();
     return this.deliverInput(event);
   }
+  sendClipboardText(text:string):number|undefined {
+    if(!validClipboardTransferText(text)||!this.clipboardTextSupported||this.closed||!this.transportReady||
+        this.pc?.connectionState!=="connected"||this.inputChannel?.readyState!=="open")return;
+    const now=performance.now();
+    if(!Number.isFinite(now)||now<0||this.lastClipboardTextSentAt!==undefined&&
+        (now<this.lastClipboardTextSentAt||now-this.lastClipboardTextSentAt<1_000))return;
+    for(const [requestId,requestedAt] of this.pendingClipboardTextRequests){
+      if(now<requestedAt||now-requestedAt>CLIPBOARD_TEXT_REQUEST_MAX_AGE_MS)this.pendingClipboardTextRequests.delete(requestId);
+    }
+    if(this.pendingClipboardTextRequests.size>=MAX_CLIPBOARD_PENDING_REQUESTS||this.inputChannel.bufferedAmount>MAX_INPUT_BUFFER)return;
+    let requestId=this.nextClipboardTextRequestId;
+    while(this.pendingClipboardTextRequests.has(requestId))requestId=requestId===MAX_CLIPBOARD_TRANSFER_REQUEST_ID?1:requestId+1;
+    this.nextClipboardTextRequestId=requestId===MAX_CLIPBOARD_TRANSFER_REQUEST_ID?1:requestId+1;
+    this.pendingClipboardTextRequests.set(requestId,now);
+    if(!this.sendControl({type:"clipboard_text",sessionToken:this.sessionToken,ts:Date.now(),payload:{requestId,text}})){
+      this.pendingClipboardTextRequests.delete(requestId);
+      return;
+    }
+    this.lastClipboardTextSentAt=now;
+    return requestId;
+  }
   private applyPointerPacing(){
     const now=performance.now();
     this.pointer.setIntervalMs(this.pointerRateLimitBackoff.interval(POINTER_INTERVAL_MS,now));
@@ -1688,6 +1760,8 @@ export class ControllerPeer extends SessionPeer {
     }catch{this.fail("input_channel_failed");return false;}
   }
   override close(){
+    this.pendingClipboardTextRequests.clear();
+    this.clipboardTextSupported=false;
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;

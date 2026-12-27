@@ -20,9 +20,10 @@ class FakeChannel {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onbufferedamountlow: (() => void) | null = null;
+  onSend?: (value:string) => void;
   readonly sent: Record<string, unknown>[] = [];
   constructor(label: string) { this.label = label; }
-  send(value: string) { this.sent.push(JSON.parse(value)); }
+  send(value: string) { this.sent.push(JSON.parse(value)); this.onSend?.(value); }
   close() { this.readyState = "closed"; }
 }
 
@@ -357,12 +358,13 @@ test("remote ICE deduplication history remains bounded",async()=>{
   });
 });
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false, onClipboardText?: (text:string,requestId:number) => void) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
     onTelemetry,
     onCaptureFrameRate,
+    onClipboardText,
   }, {
     inputSessionToken: token,
     gameInput,
@@ -377,6 +379,81 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
   pc.emitState("connected");
   return { host, delivered, input: pc.channels.find(channel => channel.label === "input")!, token, track: source.track };
 }
+
+test("controller sends an explicitly requested clipboard proposal and receives the scoped host acknowledgement",async()=>{
+  await withBrowserGlobals(async()=>{
+    const sessionToken="clipboard-wire-session";
+    const received:Array<{text:string;requestId:number}>=[];
+    const nativeCommands:string[]=[];
+    const support:boolean[]=[];
+    const statuses:Array<{requestId:number;delivered:boolean}> = [];
+    const hostPc=new FakePeerConnection({iceServers:[]});
+    const controllerPc=new FakePeerConnection({iceServers:[]});
+    const hostSocket=new FakeSocket();
+    const controllerSocket=new FakeSocket();
+    const host=new HostPeer("session",sessionToken,hostSocket as unknown as WebSocket,[],{
+      onClipboardText:(text,requestId)=>received.push({text,requestId}),
+    },{
+      inputSessionToken:sessionToken,
+      loadIceServers:async()=>[],
+      createPeerConnection:configuration=>{Object.assign(hostPc.configuration,configuration);return hostPc as unknown as RTCPeerConnection;},
+    });
+    const controller=new ControllerPeer("session",sessionToken,controllerSocket as unknown as WebSocket,[],{
+      onClipboardTextSupport:value=>support.push(value),
+      onClipboardTextStatus:status=>statuses.push(status),
+    },{
+      createPeerConnection:()=>controllerPc as unknown as RTCPeerConnection,
+    });
+
+    try{
+      let gateNow=1_000;
+      const gate=new InputEventGate(sessionToken,()=>true,120,async command=>{nativeCommands.push(command);},()=>gateNow);
+      await host.start(hostStream(),gate);
+      const hostOffer=hostSocket.sent.find(message=>message.type==="offer");
+      assert.ok(hostOffer);
+      await controller.handleSignal({type:"offer",sessionId:"session",ts:Date.now(),payload:hostOffer.payload as RTCSessionDescriptionInit});
+      const controllerAnswer=controllerSocket.sent.find(message=>message.type==="answer");
+      assert.ok(controllerAnswer);
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:controllerAnswer.payload as RTCSessionDescriptionInit});
+
+      const hostInput=hostPc.channels.find(channel=>channel.label==="input")!;
+      const controllerInput=controllerPc.channels.find(channel=>channel.label==="input")!;
+      hostInput.onSend=value=>controllerInput.onmessage?.({data:value} as MessageEvent);
+      controllerInput.onSend=value=>hostInput.onmessage?.({data:value} as MessageEvent);
+      hostPc.emitState("connected");
+      controllerPc.emitState("connected");
+      await until(()=>support.includes(true));
+      assert.ok(hostInput.sent.some(message=>message.type==="pong"&&message.clipboardTextVersion===1));
+
+      controllerInput.bufferedAmount=65*1024;
+      assert.equal(controller.sendClipboardText("manual proposal"),undefined,"congestion rejects a proposal without failing the session");
+      controllerInput.bufferedAmount=0;
+      const requestId=controller.sendClipboardText("manual proposal");
+      assert.ok(Number.isSafeInteger(requestId));
+      await until(()=>statuses.length===1);
+
+      assert.deepEqual(received,[{text:"manual proposal",requestId}]);
+      assert.deepEqual(statuses,[{requestId,delivered:true}]);
+      assert.deepEqual(nativeCommands,["renew_input_lease","renew_input_lease"],"clipboard text renews authorization without invoking SendInput");
+      assert.ok(controllerInput.sent.some(message=>message.type==="clipboard_text"&&
+        (message.payload as Record<string,unknown>).text==="manual proposal"));
+      gateNow+=1_000;
+      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:(requestId as number)+1,text:"manual proposal"}})} as MessageEvent);
+      await until(()=>received.length===2);
+      assert.deepEqual(received[1],{text:"manual proposal",requestId:(requestId as number)+1},"a new identical proposal keeps a distinct request identity");
+      hostInput.onmessage?.({data:JSON.stringify({type:"clipboard_text",sessionToken,ts:Date.now(),payload:{requestId:99,text:"invalid"+String.fromCharCode(0)+"text"}})} as MessageEvent);
+      await until(()=>hostInput.sent.some(message=>message.type==="clipboard_text_status"&&message.requestId===99));
+      assert.equal(received.length,2,"invalid proposals are never delivered to the host callback");
+      assert.equal(hostInput.sent.find(message=>message.type==="clipboard_text_status"&&message.requestId===99)?.delivered,false);
+      assert.deepEqual(nativeCommands,["renew_input_lease","renew_input_lease","renew_input_lease"],"invalid proposals do not reach the native adapter");
+      assert.equal(controller.sendClipboardText("too soon"),undefined,"clipboard proposals are rate limited to one per second");
+      assert.equal(hostPc.closed,false);
+    }finally{
+      controller.close();
+      host.close();
+    }
+  });
+});
 
 test("host orders supported H.264 ahead of fallback codecs before creating its first offer", async () => {
   await withBrowserGlobals(async () => {
