@@ -56,6 +56,7 @@ class FakePeerConnection {
   readonly keyFrameOptionCalls: boolean[][] = [];
   readonly configuration: RTCConfiguration;
   answerCount = 0;
+  stoppedTransceivers = 0;
   closed = false;
   failStats = false;
   rejectRestartOffer = false;
@@ -84,7 +85,7 @@ class FakePeerConnection {
   constructor(configuration: RTCConfiguration) { this.configuration = configuration; }
   getConfiguration() { return this.configuration; }
   setConfiguration(configuration: RTCConfiguration) { Object.assign(this.configuration, configuration); }
-  addTransceiver() { return { sender: this.sender, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } }; }
+  addTransceiver() { return { sender: this.sender, stop: () => { this.stoppedTransceivers++; }, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } }; }
   addTrack() { return {} as RTCRtpSender; }
   createDataChannel(label: string, options?: RTCDataChannelInit) {
     const channel = new FakeChannel(label);
@@ -363,13 +364,14 @@ test("remote ICE deduplication history remains bounded",async()=>{
   });
 });
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false, onClipboardText?: (text:string,requestId:number) => void) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false, onClipboardText?: (text:string,requestId:number) => void, onDisplayPresented?: (display:{cutoverId:number;epoch:number;streamId:string}) => Promise<void> | void) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
     onTelemetry,
     onCaptureFrameRate,
     onClipboardText,
+    onDisplayPresented,
   }, {
     inputSessionToken: token,
     gameInput,
@@ -3572,5 +3574,131 @@ test("controller includes only fresh presented FPS in authenticated keepalive fe
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
     }
+  });
+});
+
+test("host display cutover waits for matching presentation, answer, and callback completion",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const lifecycle:string[]=[];
+    const presented:Array<{cutoverId:number;epoch:number;streamId:string}>=[];
+    const failures:string[]=[];
+    let finishDisplayCallback:()=>void=()=>undefined;
+    const displayCallback=new Promise<void>(resolve=>{finishDisplayCallback=()=>resolve();});
+    const started=await startedHost(pc,socket,failures,undefined,undefined,false,undefined,async display=>{
+      presented.push(display);
+      lifecycle.push("display-presented-start");
+      await displayCallback;
+      lifecycle.push("display-presented-complete");
+    });
+    started.input.onSend=value=>{
+      if(typeof value==="string"&&JSON.parse(value).type==="display_switch_resumed")lifecycle.push("display-switch-resumed");
+    };
+    let switchResolved=false;
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),displaySwitchVersion:1})} as MessageEvent);
+      await settle();
+      assert.equal((started.host as unknown as {displaySwitchSupported:boolean}).displaySwitchSupported,true,
+        "the authenticated peer ping negotiates display cutover support");
+      const nextTrack={kind:"video" as const,readyState:"live" as const,contentHint:"",getSettings:()=>({width:1280,height:720,frameRate:60})} as unknown as MediaStreamTrack;
+      const nextStream={id:"display-stream-new",getTracks:()=>[nextTrack],getVideoTracks:()=>[nextTrack]} as unknown as MediaStream;
+      let switchFailure:unknown;
+      const switching=started.host.switchDisplay(async()=>({stream:nextStream,displayEpoch:12,result:"new-display"})).then(result=>{switchResolved=true;return result;},error=>{switchFailure=error;throw error;});
+      void switching.catch(()=>undefined);
+      await until(()=>switchFailure!==undefined||socket.sent.some(message=>message.type==="offer"&&
+        (message.payload as {displaySwitch?:unknown}).displaySwitch!==undefined));
+      assert.equal(switchFailure,undefined,`switchDisplay failed before its offer: ${String(switchFailure)}; failures=${failures.join(",")}`);
+      const switchOffer=socket.sent.filter(message=>message.type==="offer"&&
+        (message.payload as {displaySwitch?:unknown}).displaySwitch!==undefined).at(-1)!;
+      const descriptor=(switchOffer.payload as {displaySwitch:{cutoverId:number;epoch:number;streamId:string}}).displaySwitch;
+      assert.deepEqual(descriptor,{cutoverId:1,epoch:12,streamId:"display-stream-new"});
+      assert.equal(started.input.sent.find(message=>message.type==="display_switch_pending")?.cutoverId,descriptor.cutoverId,
+        "the old input path is suspended by the matching pending control");
+      assert.equal((started.host as unknown as {transportReady:boolean}).transportReady,false,
+        "the host transport remains suspended before the cutover answer");
+      assert.equal(pc.stoppedTransceivers,1,"the previous display transceiver is stopped before the new path is negotiated");
+
+      const acknowledgement={type:"display_presented",sessionToken:started.token,cutoverId:descriptor.cutoverId,
+        epoch:descriptor.epoch,streamId:descriptor.streamId};
+      for(const stale of [
+        {...acknowledgement,cutoverId:descriptor.cutoverId-1},
+        {...acknowledgement,epoch:descriptor.epoch-1},
+      ]){
+        started.input.onmessage?.({data:JSON.stringify(stale)} as MessageEvent);
+        await settle();
+      }
+      assert.equal(presented.length,0,"stale cutover and epoch acknowledgements are ignored");
+      assert.equal(started.input.sent.some(message=>message.type==="display_switch_resumed"),false);
+      assert.equal(switchResolved,false);
+
+      started.input.onmessage?.({data:JSON.stringify(acknowledgement)} as MessageEvent);
+      await settle();
+      assert.equal(presented.length,0,"presentation acknowledgement alone cannot complete before the answer");
+      assert.equal(switchResolved,false);
+
+      await started.host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),
+        payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-display-cutover\r\n"}});
+      pc.emitState("connected");
+      await until(()=>presented.length===1);
+      assert.deepEqual(presented[0],descriptor);
+      assert.deepEqual(lifecycle,["display-presented-start"],
+        "the resumed control and switch promise wait for onDisplayPresented");
+      assert.equal(started.input.sent.some(message=>message.type==="display_switch_resumed"),false);
+      assert.equal(switchResolved,false);
+
+      finishDisplayCallback();
+      assert.equal(await switching,"new-display");
+      assert.deepEqual(lifecycle,["display-presented-start","display-presented-complete","display-switch-resumed"]);
+      assert.equal(switchResolved,true);
+      assert.equal(started.input.sent.some(message=>message.type==="display_switch_resumed"&&
+        message.cutoverId===descriptor.cutoverId&&message.epoch===descriptor.epoch&&message.streamId===descriptor.streamId),true);
+    }finally{
+      finishDisplayCallback();
+      started.host.close();
+    }
+  });
+});
+
+test("controller blocks input through display cutover until the matching resumed message",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{},
+      {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const inputEvent={type:"key_down" as const,sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}};
+    try{
+      await controller.handleSignal(offer("session","host-display-initial"));
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      pc.emitState("connected");
+      const oldTrack={kind:"video" as const,readyState:"live" as const,muted:false} as MediaStreamTrack;
+      pc.ontrack?.({track:oldTrack,receiver:fakeVideoReceiver(),streams:[{id:"display-stream-old"} as MediaStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(1);
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      assert.equal(controller.sendInput(inputEvent),true,"the established, presented display accepts baseline input");
+      input.sent.length=0;
+
+      const descriptor={cutoverId:4,epoch:12,streamId:"display-stream-new"};
+      input.onmessage?.({data:JSON.stringify({type:"display_switch_pending",sessionToken:"controller-token",cutoverId:descriptor.cutoverId})} as MessageEvent);
+      assert.equal(controller.sendInput(inputEvent),false,"input is blocked as soon as display cutover becomes pending");
+      await controller.handleSignal({type:"offer",sessionId:"session",ts:Date.now(),
+        payload:{type:"offer",sdp:"v=0\r\na=ice-ufrag:host-display-cutover\r\n",displaySwitch:descriptor}});
+      pc.emitState("connected");
+
+      const nextTrack={kind:"video" as const,readyState:"live" as const,muted:false} as MediaStreamTrack;
+      pc.ontrack?.({track:nextTrack,receiver:fakeVideoReceiver(),streams:[{id:descriptor.streamId} as MediaStream]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(2);
+      assert.equal(controller.observePresentedVideoFrame(1,2),true);
+      assert.deepEqual(input.sent.find(message=>message.type==="display_presented"),{
+        type:"display_presented",sessionToken:"controller-token",...descriptor,
+      },"the matching stream's first presented frame acknowledges the cutover");
+      assert.equal(controller.sendInput(inputEvent),false,"the acknowledgement does not unblock input before host resume");
+      assert.equal(input.sent.some(message=>message.type==="key_down"),false);
+
+      input.onmessage?.({data:JSON.stringify({type:"display_switch_resumed",sessionToken:"controller-token",...descriptor})} as MessageEvent);
+      assert.equal(controller.sendInput(inputEvent),true,"matching host resume reopens input");
+      const delivered=input.sent.find(message=>message.type==="key_down")!;
+      assert.equal((delivered.payload as {displayEpoch?:number}).displayEpoch,descriptor.epoch,
+        "input after cutover carries the newly presented display epoch");
+    }finally{controller.close();}
   });
 });

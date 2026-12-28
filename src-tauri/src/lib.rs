@@ -1021,7 +1021,32 @@ trait DisplayInfoAdapter {
 
 struct NoopCaptureAdapter;
 struct NoopSessionIndicator;
-struct PrimaryDisplayInfoAdapter;
+#[derive(Clone, Copy, Debug)]
+struct DisplayCoordinateAdapter {
+    display_left: i32,
+    display_top: i32,
+    display_width: u32,
+    display_height: u32,
+    virtual_left: i32,
+    virtual_top: i32,
+    virtual_width: u32,
+    virtual_height: u32,
+}
+
+impl Default for DisplayCoordinateAdapter {
+    fn default() -> Self {
+        Self {
+            display_left: 0,
+            display_top: 0,
+            display_width: 1,
+            display_height: 1,
+            virtual_left: 0,
+            virtual_top: 0,
+            virtual_width: 1,
+            virtual_height: 1,
+        }
+    }
+}
 
 impl CaptureAdapter for NoopCaptureAdapter {
     fn stop_capture(&self) {}
@@ -1031,11 +1056,71 @@ impl SessionIndicator for NoopSessionIndicator {
     fn set_status(&self, _status: &str) {}
 }
 
-impl DisplayInfoAdapter for PrimaryDisplayInfoAdapter {
+impl DisplayInfoAdapter for DisplayCoordinateAdapter {
     fn normalize_point(&self, x: f64, y: f64) -> (i32, i32) {
-        let clamped_x = x.clamp(0.0, 1.0);
-        let clamped_y = y.clamp(0.0, 1.0);
-        ((clamped_x * 65_535.0) as i32, (clamped_y * 65_535.0) as i32)
+        (
+            normalize_virtual_axis(
+                x,
+                self.display_left,
+                self.display_width,
+                self.virtual_left,
+                self.virtual_width,
+            ),
+            normalize_virtual_axis(
+                y,
+                self.display_top,
+                self.display_height,
+                self.virtual_top,
+                self.virtual_height,
+            ),
+        )
+    }
+}
+
+fn normalize_virtual_axis(
+    normalized: f64,
+    display_origin: i32,
+    display_size: u32,
+    virtual_origin: i32,
+    virtual_size: u32,
+) -> i32 {
+    let display_span = display_size.max(1);
+    let virtual_span = virtual_size.max(1);
+    let display_position = f64::from(display_origin)
+        + normalized.clamp(0.0, 1.0) * f64::from(display_span.saturating_sub(1));
+    let virtual_position = (display_position - f64::from(virtual_origin))
+        .clamp(0.0, f64::from(virtual_span.saturating_sub(1)));
+    let virtual_range = f64::from(virtual_span.saturating_sub(1).max(1));
+    (virtual_position * 65_535.0 / virtual_range)
+        .round()
+        .clamp(0.0, 65_535.0) as i32
+}
+
+#[cfg(test)]
+mod display_coordinate_tests {
+    use super::*;
+
+    #[test]
+    fn selected_monitor_coordinates_map_through_negative_virtual_desktop_origin() {
+        let display = DisplayCoordinateAdapter {
+            display_left: -1_920,
+            display_top: 0,
+            display_width: 1_920,
+            display_height: 1_080,
+            virtual_left: -1_920,
+            virtual_top: 0,
+            virtual_width: 3_840,
+            virtual_height: 1_080,
+        };
+
+        let top_left = display.normalize_point(0.0, 0.0);
+        let bottom_right = display.normalize_point(1.0, 1.0);
+        let clamped = display.normalize_point(2.0, -1.0);
+
+        assert_eq!(top_left, (0, 0));
+        assert!((32_750..32_780).contains(&bottom_right.0));
+        assert_eq!(bottom_right.1, 65_535);
+        assert_eq!(clamped, (bottom_right.0, top_left.1));
     }
 }
 
@@ -1066,6 +1151,8 @@ struct InputEvent {
 enum InputError {
     #[error("input_not_authorized")]
     NotAuthorized,
+    #[error("stale_display_epoch")]
+    StaleDisplayEpoch,
     #[error("invalid_session_token")]
     InvalidSessionToken,
     #[error("invalid_timestamp")]
@@ -1374,6 +1461,130 @@ async fn accept_code_capture(
         .await
     }
 }
+
+#[tauri::command]
+fn list_desktop_displays(
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (session_token, state);
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        let capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+        let (active_token, active_capture) =
+            capture.active.as_ref().ok_or("capture_unavailable")?;
+        if active_token != &session_token {
+            return Err("capture_not_owned".into());
+        }
+        let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+        if !permission_is_live(&permission, now_ms())
+            || permission.session_token.as_deref() != Some(&session_token)
+        {
+            return Err("direct_access_expired".into());
+        }
+        drop(permission);
+        let displays = desktop_capture::list_displays()?;
+        serde_json::to_value(serde_json::json!({
+            "displays": displays,
+            "selectedId": active_capture.current_display().id,
+        }))
+        .map_err(|_| "display_serialization_failed".into())
+    }
+}
+
+#[tauri::command]
+fn select_desktop_display(
+    session_token: String,
+    display_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (session_token, display_id, state);
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        if display_id.is_empty()
+            || display_id.len() > 128
+            || display_id.chars().any(char::is_control)
+        {
+            return Err("invalid_display_id".into());
+        }
+        if state.capture_starting.swap(true, Ordering::AcqRel) {
+            return Err("capture_busy".into());
+        }
+        let _starting = FlightGuard(&state.capture_starting);
+        let drain_deadline = Instant::now() + Duration::from_secs(2);
+        while state.capture_pulling.load(Ordering::Acquire) {
+            if Instant::now() >= drain_deadline {
+                return Err("capture_busy".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+        if state.capture_pulling.load(Ordering::Acquire) {
+            return Err("capture_busy".into());
+        }
+        let (active_token, active_capture) =
+            capture.active.as_mut().ok_or("capture_unavailable")?;
+        if active_token != &session_token {
+            return Err("capture_not_owned".into());
+        }
+        let mut permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+        if !permission_is_live(&permission, now_ms())
+            || permission.session_token.as_deref() != Some(&session_token)
+        {
+            return Err("direct_access_expired".into());
+        }
+        let current_display = active_capture.current_display();
+        let release_adapter = WindowsInputAdapter {
+            display: display_coordinate_adapter(Some(&current_display)),
+        };
+        release_pressed_with_adapter(&mut permission, &release_adapter)
+            .map_err(|_| "input_release_failed")?;
+        drop(permission);
+        let display = active_capture.select_display(&display_id)?;
+        let mut result = serde_json::to_value(display)
+            .map_err(|_| "display_serialization_failed".to_string())?;
+        result["inputEpoch"] = active_capture.input_epoch().into();
+        Ok(result)
+    }
+}
+
+#[tauri::command]
+fn confirm_display_switch(
+    session_token: String,
+    input_epoch: u32,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (session_token, input_epoch, state);
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        let mut capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+        let (active_token, active_capture) =
+            capture.active.as_mut().ok_or("capture_unavailable")?;
+        if active_token != &session_token {
+            return Err("capture_not_owned".into());
+        }
+        let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+        if !permission_is_live(&permission, now_ms())
+            || permission.session_token.as_deref() != Some(&session_token)
+        {
+            return Err("direct_access_expired".into());
+        }
+        active_capture.confirm_display_switch(input_epoch)
+    }
+}
+
 #[tauri::command]
 fn local_device_name() -> String {
     #[cfg(windows)]
@@ -1503,10 +1714,16 @@ async fn next_desktop_frame(
     }
     #[cfg(windows)]
     {
+        if state.capture_starting.load(Ordering::Acquire) {
+            return Err("capture_busy".into());
+        }
         if state.capture_pulling.swap(true, Ordering::AcqRel) {
             return Err("capture_busy".into());
         }
         let _flight = FlightGuard(&state.capture_pulling);
+        if state.capture_starting.load(Ordering::Acquire) {
+            return Err("capture_busy".into());
+        }
         {
             let p = state.permission.lock().map_err(|_| "input_unavailable")?;
             if !permission_is_live(&p, now_ms())
@@ -1795,13 +2012,39 @@ fn delete_stored_auth_for_target(target: &str) -> Result<(), String> {
 
 #[tauri::command]
 fn send_input_event(event: InputEvent, state: State<'_, AppState>) -> Result<(), InputError> {
+    #[cfg(windows)]
+    let capture = state
+        .capture
+        .lock()
+        .map_err(|_| InputError::NotAuthorized)?;
     let now = now_ms();
     let mut permission = state
         .permission
         .lock()
         .map_err(|_| InputError::NotAuthorized)?;
     validate_adapter_permission(&event, &mut permission, now)?;
-    // Keep revocation and input delivery ordered under the same lock.
+    #[cfg(windows)]
+    {
+        let (session_token, active_capture) =
+            capture.active.as_ref().ok_or(InputError::NotAuthorized)?;
+        if session_token != &event.session_token {
+            return Err(InputError::NotAuthorized);
+        }
+        if !active_capture.accepts_input_epoch(
+            event
+                .payload
+                .get("displayEpoch")
+                .and_then(|value| value.as_u64()),
+        ) {
+            return Err(InputError::StaleDisplayEpoch);
+        }
+        let display = active_capture.current_display();
+        WindowsInputAdapter {
+            display: display_coordinate_adapter(Some(&display)),
+        }
+        .send(&event)?;
+    }
+    #[cfg(not(windows))]
     platform_input_adapter().send(&event)?;
     track_pressed(&event, &mut permission);
     Ok(())
@@ -1869,9 +2112,56 @@ fn validate_adapter_permission(
     Ok(())
 }
 
+#[cfg(windows)]
 fn platform_input_adapter() -> impl InputAdapter {
     WindowsInputAdapter {
-        display: PrimaryDisplayInfoAdapter,
+        display: display_coordinate_adapter(None),
+    }
+}
+
+#[cfg(not(windows))]
+fn platform_input_adapter() -> impl InputAdapter {
+    WindowsInputAdapter {
+        display: DisplayCoordinateAdapter::default(),
+    }
+}
+
+#[cfg(windows)]
+fn display_coordinate_adapter(
+    display: Option<&desktop_capture::DisplayInfo>,
+) -> DisplayCoordinateAdapter {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    let virtual_left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let virtual_top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let virtual_width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1) as u32;
+    let virtual_height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1) as u32;
+    let (display_left, display_top, display_width, display_height) = match display {
+        Some(display) => (
+            display.origin_x,
+            display.origin_y,
+            display.width.max(1),
+            display.height.max(1),
+        ),
+        None => (
+            0,
+            0,
+            unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as u32,
+            unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as u32,
+        ),
+    };
+    DisplayCoordinateAdapter {
+        display_left,
+        display_top,
+        display_width,
+        display_height,
+        virtual_left,
+        virtual_top,
+        virtual_width,
+        virtual_height,
     }
 }
 
@@ -1960,6 +2250,9 @@ pub fn run() {
             send_input_event,
             accept_direct_capture,
             accept_code_capture,
+            list_desktop_displays,
+            select_desktop_display,
+            confirm_display_switch,
             next_desktop_frame,
             clear_direct_capture,
             local_device_name,
@@ -1970,7 +2263,7 @@ pub fn run() {
 }
 
 struct WindowsInputAdapter {
-    display: PrimaryDisplayInfoAdapter,
+    display: DisplayCoordinateAdapter,
 }
 
 #[cfg(not(windows))]
@@ -1988,8 +2281,8 @@ impl InputAdapter for WindowsInputAdapter {
     fn send(&self, event: &InputEvent) -> Result<(), InputError> {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-            KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL,
-            MOUSEINPUT, VIRTUAL_KEY,
+            KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+            MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
         };
 
         if matches!(event.event_type, InputType::TextInput) {
@@ -2062,7 +2355,9 @@ impl InputAdapter for WindowsInputAdapter {
                             dx: x,
                             dy: y,
                             mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                            dwFlags: MOUSEEVENTF_MOVE
+                                | MOUSEEVENTF_ABSOLUTE
+                                | MOUSEEVENTF_VIRTUALDESK,
                             time: 0,
                             dwExtraInfo: 0,
                         },
@@ -2074,13 +2369,18 @@ impl InputAdapter for WindowsInputAdapter {
                     &event.payload,
                     matches!(event.event_type, InputType::MouseDown),
                 )?;
-                let (dx, dy, flags) =
-                    if event.payload.get("relative").and_then(|v| v.as_bool()) == Some(true) {
-                        (0, 0, flag)
-                    } else {
-                        let (x, y) = mouse_xy(&self.display, &event.payload)?;
-                        (x, y, flag | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
-                    };
+                let (dx, dy, flags) = if event.payload.get("relative").and_then(|v| v.as_bool())
+                    == Some(true)
+                {
+                    (0, 0, flag)
+                } else {
+                    let (x, y) = mouse_xy(&self.display, &event.payload)?;
+                    (
+                        x,
+                        y,
+                        flag | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    )
+                };
                 INPUT {
                     r#type: INPUT_MOUSE,
                     Anonymous: INPUT_0 {
@@ -2220,7 +2520,7 @@ fn wheel_delta(delta: f64) -> u32 {
 
 #[cfg(windows)]
 fn mouse_xy(
-    display: &PrimaryDisplayInfoAdapter,
+    display: &DisplayCoordinateAdapter,
     payload: &serde_json::Value,
 ) -> Result<(i32, i32), InputError> {
     let x = payload

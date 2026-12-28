@@ -1,5 +1,6 @@
-//! Visible account-device sessions use Desktop Duplication on the primary monitor.
+//! Visible authorized sessions use Desktop Duplication on one selected monitor.
 //! Frames are pulled one at a time, losslessly, with no disk persistence or queue.
+use serde::Serialize;
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -19,31 +20,63 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorInfo, CURSORINFO, CURSOR_SHOWING, MONITORINFOF_PRIMARY,
 };
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+    pub origin_x: i32,
+    pub origin_y: i32,
+}
+
 pub struct Capture {
     requests: SyncSender<FrameRequest>,
     cancelled: Arc<AtomicBool>,
+    current_display: DisplayInfo,
+    input_epoch: u32,
+    pending_input_epoch: Option<u32>,
 }
 
 pub struct FrameRequest {
-    reply: Sender<Result<Vec<u8>, String>>,
+    reply: Option<Sender<Result<Vec<u8>, String>>>,
     timeout_ms: u32,
     force_full: bool,
+    display_switch: Option<DisplaySwitchRequest>,
+}
+
+struct DisplaySwitchRequest {
+    display_id: String,
+    reply: Sender<Result<DisplayInfo, String>>,
 }
 
 impl FrameRequest {
     pub fn new(reply: Sender<Result<Vec<u8>, String>>, timeout_ms: u32) -> Self {
         Self {
-            reply,
+            reply: Some(reply),
             timeout_ms,
             force_full: false,
+            display_switch: None,
         }
     }
 
     pub fn full_frame(reply: Sender<Result<Vec<u8>, String>>, timeout_ms: u32) -> Self {
         Self {
-            reply,
+            reply: Some(reply),
             timeout_ms,
             force_full: true,
+            display_switch: None,
+        }
+    }
+
+    fn display_switch(display_id: String, reply: Sender<Result<DisplayInfo, String>>) -> Self {
+        Self {
+            reply: None,
+            timeout_ms: 0,
+            force_full: false,
+            display_switch: Some(DisplaySwitchRequest { display_id, reply }),
         }
     }
 }
@@ -59,6 +92,13 @@ pub fn bounded_acquire_timeout_ms(requested_ms: Option<u32>) -> u32 {
     requested_ms
         .unwrap_or(DEFAULT_ACQUIRE_TIMEOUT_MS)
         .clamp(1, MAX_FRAME_WAIT_MS)
+}
+
+pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
+    Ok(enumerate_attached_outputs()?
+        .into_iter()
+        .map(|output| output.display)
+        .collect())
 }
 
 fn acquire_slice_timeout_ms(remaining: Duration) -> u32 {
@@ -77,7 +117,7 @@ impl Capture {
         std::thread::spawn(move || {
             let mut desktop = match Desktop::open() {
                 Ok(v) => {
-                    let _ = ready.send(Ok(()));
+                    let _ = ready.send(Ok(v.display.clone()));
                     v
                 }
                 Err(e) => {
@@ -85,29 +125,101 @@ impl Capture {
                     return;
                 }
             };
+            let mut force_full_after_switch = false;
             while let Ok(request) = rx.recv() {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let frame = if request.force_full && desktop.dimensions != (0, 0) {
+                if let Some(switch) = request.display_switch {
+                    if switch.display_id == desktop.display.id {
+                        force_full_after_switch = true;
+                        let _ = switch.reply.send(Ok(desktop.display.clone()));
+                        continue;
+                    }
+                    let result = Desktop::open_display(Some(&switch.display_id)).map(|mut next| {
+                        next.sequence = continued_capture_sequence(desktop.sequence, next.sequence);
+                        let display = next.display.clone();
+                        desktop = next;
+                        force_full_after_switch = true;
+                        display
+                    });
+                    let _ = switch.reply.send(result);
+                    continue;
+                }
+                let Some(reply) = request.reply else {
+                    continue;
+                };
+                let frame = if (request.force_full || force_full_after_switch)
+                    && desktop.dimensions != (0, 0)
+                {
                     desktop.full_snapshot()
                 } else {
                     frame_with_recovery(&mut desktop, &stop, request.timeout_ms)
                 };
+                if force_full_after_switch && matches!(&frame, Ok(bytes) if !bytes.is_empty()) {
+                    force_full_after_switch = false;
+                }
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let _ = request.reply.send(frame);
+                let _ = reply.send(frame);
             }
         });
-        check
+        let current_display = check
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "capture_start_timeout".to_string())??;
         Ok(Self {
             requests: tx,
             cancelled,
+            current_display,
+            input_epoch: 0,
+            pending_input_epoch: None,
         })
     }
+
+    pub fn current_display(&self) -> DisplayInfo {
+        self.current_display.clone()
+    }
+
+    pub fn input_epoch(&self) -> u32 {
+        self.input_epoch
+    }
+
+    pub fn accepts_input_epoch(&self, epoch: Option<u64>) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+            && epoch.unwrap_or(0) == u64::from(self.input_epoch)
+            && self.pending_input_epoch.is_none()
+    }
+
+    pub fn confirm_display_switch(&mut self, input_epoch: u32) -> Result<(), String> {
+        if self.pending_input_epoch != Some(input_epoch) || self.input_epoch != input_epoch {
+            return Err("stale_display_epoch".into());
+        }
+        self.pending_input_epoch = None;
+        Ok(())
+    }
+
+    pub fn select_display(&mut self, display_id: &str) -> Result<DisplayInfo, String> {
+        if self.pending_input_epoch.is_some() {
+            return Err("display_switch_pending".into());
+        }
+        let input_epoch = self
+            .input_epoch
+            .checked_add(1)
+            .ok_or("display_switch_limit")?;
+        let (reply, receiver) = mpsc::channel();
+        self.requests
+            .send(FrameRequest::display_switch(display_id.to_owned(), reply))
+            .map_err(|_| "capture_worker_stopped".to_string())?;
+        let display = receiver
+            .recv()
+            .map_err(|_| "capture_worker_stopped".to_string())??;
+        self.current_display = display.clone();
+        self.input_epoch = input_epoch;
+        self.pending_input_epoch = Some(input_epoch);
+        Ok(display)
+    }
+
     pub fn requester(&self) -> SyncSender<FrameRequest> {
         self.requests.clone()
     }
@@ -142,19 +254,25 @@ fn frame_with_recovery(
             return Err("capture_cancelled".into());
         }
         let previous_sequence = desktop.sequence;
-        *desktop = reopen_desktop(cancelled)?;
+        let display_id = desktop.display.id.clone();
+        let reopened = reopen_desktop(&display_id, cancelled)?;
+        if reopened.display != desktop.display {
+            cancelled.store(true, Ordering::Release);
+            return Err("desktop_capture_topology_changed".into());
+        }
+        *desktop = reopened;
         desktop.sequence = continued_capture_sequence(previous_sequence, desktop.sequence);
         frame = desktop.frame(cancelled, timeout_ms);
     }
     frame
 }
 
-fn reopen_desktop(cancelled: &AtomicBool) -> Result<Desktop, String> {
+fn reopen_desktop(display_id: &str, cancelled: &AtomicBool) -> Result<Desktop, String> {
     for attempt in 0..MAX_DESKTOP_REOPEN_ATTEMPTS {
         if cancelled.load(Ordering::Acquire) {
             return Err("capture_cancelled".into());
         }
-        match Desktop::open() {
+        match Desktop::open_display(Some(display_id)) {
             Ok(desktop) => return Ok(desktop),
             Err(_) if attempt + 1 < MAX_DESKTOP_REOPEN_ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(DESKTOP_REOPEN_RETRY_DELAY_MS));
@@ -173,6 +291,91 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device_name(value: &str) -> [u16; 32] {
+        let mut name = [0; 32];
+        for (destination, source) in name.iter_mut().zip(value.encode_utf16()) {
+            *destination = source;
+        }
+        name
+    }
+
+    #[test]
+    fn display_selection_matches_only_the_exact_id() {
+        let displays = vec![
+            DisplayInfo {
+                id: r"\\.\DISPLAY1".into(),
+                name: "DISPLAY1".into(),
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                origin_x: 0,
+                origin_y: 0,
+            },
+            DisplayInfo {
+                id: r"\\.\DISPLAY2".into(),
+                name: "DISPLAY2".into(),
+                width: 2560,
+                height: 1440,
+                is_primary: false,
+                origin_x: -2560,
+                origin_y: 0,
+            },
+        ];
+
+        assert_eq!(selected_display_index(&displays, None), Some(0));
+        assert_eq!(
+            selected_display_index(&displays, Some(r"\\.\DISPLAY2")),
+            Some(1)
+        );
+        assert_eq!(selected_display_index(&displays, Some("DISPLAY2")), None);
+        assert_eq!(
+            selected_display_index(&displays, Some(r"\\.\MISSING")),
+            None
+        );
+    }
+
+    #[test]
+    fn display_info_uses_descriptor_dimensions_and_virtual_origin() {
+        let desc = DXGI_OUTPUT_DESC {
+            DeviceName: device_name(r"\\.\DISPLAY2"),
+            DesktopCoordinates: RECT {
+                left: -2560,
+                top: 80,
+                right: 0,
+                bottom: 1520,
+            },
+            ..Default::default()
+        };
+
+        let display = display_info_from_desc(&desc, false);
+
+        assert_eq!(display.id, r"\\.\DISPLAY2");
+        assert_eq!(display.name, "DISPLAY2");
+        assert_eq!((display.width, display.height), (2560, 1440));
+        assert_eq!((display.origin_x, display.origin_y), (-2560, 80));
+        assert!(!display.is_primary);
+    }
+
+    #[test]
+    fn display_info_serializes_with_the_public_camel_case_contract() {
+        let display = DisplayInfo {
+            id: "display-1".into(),
+            name: "Display 1".into(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            origin_x: -1920,
+            origin_y: 0,
+        };
+
+        let value = serde_json::to_value(display).unwrap();
+
+        assert_eq!(value["isPrimary"], true);
+        assert_eq!(value["originX"], -1920);
+        assert_eq!(value["originY"], 0);
+        assert!(value.get("is_primary").is_none());
+    }
 
     #[test]
     fn acquire_timeout_tracks_requested_frame_period_with_a_bounded_event_wait() {
@@ -1094,6 +1297,7 @@ struct Desktop {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
+    display: DisplayInfo,
     staging: Option<ID3D11Texture2D>,
     alternate_staging: Option<ID3D11Texture2D>,
     nv12_processor: Option<ID3D11VideoProcessor>,
@@ -1576,109 +1780,191 @@ fn write_bgra8_rows(
     }
 }
 
-impl Desktop {
-    fn open() -> Result<Self, String> {
-        unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|_| "dxgi_unavailable")?;
-            let mut index = 0;
-            while let Ok(adapter) = factory.EnumAdapters1(index) {
-                let mut out = 0;
-                while let Ok(output) = adapter.EnumOutputs(out) {
-                    let desc = output.GetDesc().map_err(|_| "display_unavailable")?;
+struct AttachedOutput {
+    adapter: IDXGIAdapter1,
+    output: IDXGIOutput,
+    descriptor: DXGI_OUTPUT_DESC,
+    display: DisplayInfo,
+}
+
+fn display_device_name(name: &[u16; 32]) -> String {
+    let length = name
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..length])
+}
+
+fn display_info_from_desc(desc: &DXGI_OUTPUT_DESC, is_primary: bool) -> DisplayInfo {
+    let id = display_device_name(&desc.DeviceName);
+    let name = id.strip_prefix(r"\\.\").unwrap_or(&id).to_owned();
+    let width = (i64::from(desc.DesktopCoordinates.right) - i64::from(desc.DesktopCoordinates.left))
+        .clamp(0, i64::from(u32::MAX)) as u32;
+    let height = (i64::from(desc.DesktopCoordinates.bottom)
+        - i64::from(desc.DesktopCoordinates.top))
+    .clamp(0, i64::from(u32::MAX)) as u32;
+    DisplayInfo {
+        id,
+        name,
+        width,
+        height,
+        is_primary,
+        origin_x: desc.DesktopCoordinates.left,
+        origin_y: desc.DesktopCoordinates.top,
+    }
+}
+
+fn selected_display_index(displays: &[DisplayInfo], display_id: Option<&str>) -> Option<usize> {
+    match display_id {
+        Some(display_id) => displays.iter().position(|display| display.id == display_id),
+        None => displays.iter().position(|display| display.is_primary),
+    }
+}
+
+fn enumerate_attached_outputs() -> Result<Vec<AttachedOutput>, String> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|_| "dxgi_unavailable")?;
+        let mut outputs = Vec::new();
+        let mut adapter_index = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(adapter_index) {
+            let mut output_index = 0;
+            while let Ok(output) = adapter.EnumOutputs(output_index) {
+                let descriptor = output.GetDesc().map_err(|_| "display_unavailable")?;
+                if descriptor.AttachedToDesktop.as_bool() {
                     let mut monitor_info = MONITORINFO {
                         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                         ..Default::default()
                     };
-                    let is_primary = GetMonitorInfoW(desc.Monitor, &mut monitor_info).as_bool()
+                    let is_primary = GetMonitorInfoW(descriptor.Monitor, &mut monitor_info)
+                        .as_bool()
                         && is_primary_monitor(monitor_info.dwFlags);
-                    if is_primary && desc.AttachedToDesktop.as_bool() {
-                        let mut device = None;
-                        let mut context = None;
-                        let video_device_result = D3D11CreateDevice(
-                            &adapter,
-                            D3D_DRIVER_TYPE_UNKNOWN,
-                            HMODULE::default(),
-                            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                            None,
-                            D3D11_SDK_VERSION,
-                            Some(&mut device),
-                            None,
-                            Some(&mut context),
-                        );
-                        if video_device_result.is_err() {
-                            device = None;
-                            context = None;
-                            D3D11CreateDevice(
-                                &adapter,
-                                D3D_DRIVER_TYPE_UNKNOWN,
-                                HMODULE::default(),
-                                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                None,
-                                D3D11_SDK_VERSION,
-                                Some(&mut device),
-                                None,
-                                Some(&mut context),
-                            )
-                            .map_err(|_| "d3d_unavailable")?;
-                        }
-                        let device = device.ok_or("d3d_unavailable")?;
-                        // Prefer BGRA8 when the duplication API can provide it.
-                        // HDR outputs may still arrive as R16G16B16A16_FLOAT; copy()
-                        // tone-maps that source to the browser's SDR BGRA8 canvas.
-                        let duplication = match output.cast::<IDXGIOutput5>() {
-                            Ok(output5) => output5
-                                .DuplicateOutput1(&device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
-                                .or_else(|preferred_error| {
-                                    eprintln!(
-                                        "desktop_duplication_preferred_format_failed hresult=0x{:08X}",
-                                        preferred_error.code().0 as u32
-                                    );
-                                    output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)
-                                }),
-                            Err(_) => output
-                                .cast::<IDXGIOutput1>()
-                                .and_then(|value| value.DuplicateOutput(&device)),
-                        }
-                        .map_err(|error| {
-                            eprintln!(
-                                "desktop_duplication_failed hresult=0x{:08X}",
-                                error.code().0 as u32
-                            );
-                            "desktop_duplication_failed"
-                        })?;
-                        if duplication.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
-                            return Err("rotated_primary_display_not_supported".into());
-                        }
-                        return Ok(Self {
-                            device,
-                            context: context.ok_or("d3d_unavailable")?,
-                            duplication,
-                            staging: None,
-                            alternate_staging: None,
-                            nv12_processor: None,
-                            nv12_enumerator: None,
-                            nv12_output: None,
-                            nv12_output_view: None,
-                            nv12_staging: None,
-                            nv12_dimensions: (0, 0),
-                            nv12_unavailable_dimensions: (0, 0),
-                            last_packet_nv12: false,
-                            dimensions: (0, 0),
-                            desktop_origin: (
-                                desc.DesktopCoordinates.left,
-                                desc.DesktopCoordinates.top,
-                            ),
-                            staging_format: None,
-                            alternate_staging_format: None,
-                            sequence: 0,
-                            last_cursor: None,
+                    let display = display_info_from_desc(&descriptor, is_primary);
+                    if !display.id.is_empty() {
+                        outputs.push(AttachedOutput {
+                            adapter: adapter.clone(),
+                            output,
+                            descriptor,
+                            display,
                         });
                     }
-                    out += 1;
                 }
-                index += 1;
+                output_index += 1;
             }
-            Err("primary_display_not_found".into())
+            adapter_index += 1;
+        }
+        Ok(outputs)
+    }
+}
+
+impl Desktop {
+    fn open() -> Result<Self, String> {
+        Self::open_display(None)
+    }
+
+    fn open_display(display_id: Option<&str>) -> Result<Self, String> {
+        let outputs = enumerate_attached_outputs()?;
+        let displays = outputs
+            .iter()
+            .map(|output| output.display.clone())
+            .collect::<Vec<_>>();
+        let selected_index = selected_display_index(&displays, display_id).ok_or_else(|| {
+            if display_id.is_some() {
+                "display_not_found".to_string()
+            } else {
+                "primary_display_not_found".to_string()
+            }
+        })?;
+        let AttachedOutput {
+            adapter,
+            output,
+            descriptor: desc,
+            display,
+        } = outputs
+            .into_iter()
+            .nth(selected_index)
+            .ok_or_else(|| "display_not_found".to_string())?;
+        unsafe {
+            let mut device = None;
+            let mut context = None;
+            let video_device_result = D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            );
+            if video_device_result.is_err() {
+                device = None;
+                context = None;
+                D3D11CreateDevice(
+                    &adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+                .map_err(|_| "d3d_unavailable")?;
+            }
+            let device = device.ok_or("d3d_unavailable")?;
+            let duplication = match output.cast::<IDXGIOutput5>() {
+                Ok(output5) => output5
+                    .DuplicateOutput1(&device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                    .or_else(|preferred_error| {
+                        eprintln!(
+                            "desktop_duplication_preferred_format_failed hresult=0x{:08X}",
+                            preferred_error.code().0 as u32
+                        );
+                        output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)
+                    }),
+                Err(_) => output
+                    .cast::<IDXGIOutput1>()
+                    .and_then(|value| value.DuplicateOutput(&device)),
+            }
+            .map_err(|error| {
+                eprintln!(
+                    "desktop_duplication_failed hresult=0x{:08X}",
+                    error.code().0 as u32
+                );
+                "desktop_duplication_failed"
+            })?;
+            if duplication.GetDesc().Rotation != DXGI_MODE_ROTATION_IDENTITY {
+                return Err(if display.is_primary {
+                    "rotated_primary_display_not_supported"
+                } else {
+                    "rotated_display_not_supported"
+                }
+                .into());
+            }
+            Ok(Self {
+                device,
+                context: context.ok_or("d3d_unavailable")?,
+                duplication,
+                display,
+                staging: None,
+                alternate_staging: None,
+                nv12_processor: None,
+                nv12_enumerator: None,
+                nv12_output: None,
+                nv12_output_view: None,
+                nv12_staging: None,
+                nv12_dimensions: (0, 0),
+                nv12_unavailable_dimensions: (0, 0),
+                last_packet_nv12: false,
+                dimensions: (0, 0),
+                desktop_origin: (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top),
+                staging_format: None,
+                alternate_staging_format: None,
+                sequence: 0,
+                last_cursor: None,
+            })
         }
     }
     fn frame(&mut self, cancelled: &AtomicBool, timeout_ms: u32) -> Result<Vec<u8>, String> {

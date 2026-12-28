@@ -705,7 +705,7 @@ This matrix describes evidence from the current source and current-machine check
 | Windows second-PC installation and LAN session | UNVERIFIED | The test host reached the peer PC by ICMP (0–1 ms) and TCP 445, but host-initiated TCP to the peer PC's HTTPS port failed. This does not establish peer-initiated reachability to the host. Peer-PC CA fingerprint verification/trust, current installer launch, login, selected route, first frame, video, mouse/keyboard, input release and disconnect have not yet been reported. |
 | Android controller | IMPLEMENTED | ARM64 APK workflow exists. Current build/device behavior for this source revision is UNVERIFIED. |
 | System/game audio | UNSUPPORTED | No WASAPI loopback, Opus audio track, playback, mute or audio/video sync pipeline is implemented. |
-| Multi-monitor/rotation/HDR output | UNVERIFIED | Current capture targets the primary display. Real rotated/secondary display mapping, HDR output fidelity and DPI input mapping need device tests. |
+| Multi-monitor/rotation/HDR output | PARTIAL / UNVERIFIED | An authorized Windows host can manually select one attached display during an active session; only one display is shared at a time. Physical switching, rotated-display mapping, HDR output fidelity, hot-plug and DPI input mapping still need device tests. |
 | 30-minute session and recovery | UNVERIFIED | No physical long-duration, route-change or power/network-interruption run this turn. |
 | Go race detector | VERIFIED, local Windows | Fresh `go test -race -count=1 ./...` passed across all Go packages with Go 1.26.11, `CGO_ENABLED=1` and a temporary LLVM-MinGW compiler kept outside the repository. |
 | Go module checksums | VERIFIED | `go mod verify` reports all cached modules verified. |

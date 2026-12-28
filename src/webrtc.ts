@@ -64,6 +64,9 @@ export interface PeerCallbacks {
   onFileTransferProgress?: (progress: ManualFileProgress) => void;
   onFileReceived?: (file: ManualReceivedFile) => void;
   onGameSupport?: (supported: boolean) => void;
+  onDisplaySwitchSupport?: (supported: boolean) => void;
+  onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;
+  onDisplayPresented?: (display: { cutoverId: number; epoch: number; streamId: string }) => Promise<void> | void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
   onFailure?: (reason: string) => void;
@@ -77,6 +80,15 @@ export interface PeerOptions {
   loadIceServers?: () => Promise<IceServer[]>;
   createPeerConnection?: (configuration: RTCConfiguration) => RTCPeerConnection;
 }
+type DisplaySwitchPresentation = { cutoverId: number; epoch: number; streamId: string };
+type PendingDisplaySwitch = DisplaySwitchPresentation & {
+  answerApplied: boolean;
+  presentationReceived: boolean;
+  completing: boolean;
+  timeout?: number;
+  resolve(): void;
+  reject(error: Error): void;
+};
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_CLIPBOARD_PENDING_REQUESTS = 16;
 const MAX_INPUT_BUFFER = 64 * 1024;
@@ -84,6 +96,7 @@ const MIN_VIDEO_SENDER_BITRATE = 320_000;
 const KEYFRAME_REQUEST_COOLDOWN_MS = 5_000;
 const KEYFRAME_REQUEST_PENDING_TIMEOUT_MS = 5_000;
 const MAX_POINTER_BUFFER = 2 * 1024;
+const MAX_DISPLAY_SWITCHES_PER_SESSION = 16;
 const utf8 = new TextEncoder();
 
 function parseMessage(data: unknown): Record<string, unknown> | undefined {
@@ -563,6 +576,12 @@ export class HostPeer extends SessionPeer {
   };
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
+  private videoTransceiver?: RTCRtpTransceiver;
+  private displaySwitchSupported=false;
+  private displaySwitchPreparing=false;
+  private displaySwitchCounter=0;
+  private lastDisplayEpoch=0;
+  private displaySwitch?:PendingDisplaySwitch;
   private qualityTimer?: number;
   private qualityGeneration=0;
   private heartbeatTimer?: number;
@@ -624,6 +643,79 @@ export class HostPeer extends SessionPeer {
     this.captureTimingAt=performance.now();
     this.captureTimingRevision++;
   }
+  async switchDisplay<Result>(prepare:()=>Promise<{stream:MediaStream;displayEpoch:number;result:Result}>):Promise<Result>{
+    if(this.closed||!this.transportReady||!this.displaySwitchSupported||this.displaySwitch||
+        !this.pc||this.pc.signalingState!=="stable"||this.displaySwitchPreparing)throw new Error("display_switch_unavailable");
+    if(this.displaySwitchCounter>=MAX_DISPLAY_SWITCHES_PER_SESSION)throw new Error("display_switch_limit");
+    const cutoverId=++this.displaySwitchCounter;
+    if(!Number.isSafeInteger(cutoverId))throw new Error("display_switch_limit");
+    if(!this.sendControl({type:"display_switch_pending",sessionToken:this.options.inputSessionToken,cutoverId}))
+      throw new Error("display_switch_unavailable");
+    this.displaySwitchPreparing=true;
+    let resolve!:()=>void;
+    let reject!:(error:Error)=>void;
+    const completed=new Promise<void>((resolvePromise,rejectPromise)=>{resolve=resolvePromise;reject=rejectPromise;});
+    try{
+      const generation=this.enterRecoveryWindow(true);
+      if(generation===undefined||!await this.waitForRecoverySuspension(generation)||!this.canContinueRecovery(generation)){
+        this.sendControl({type:"display_switch_cancelled",sessionToken:this.options.inputSessionToken,cutoverId});
+        throw new Error("display_switch_unavailable");
+      }
+      const prepared=await prepare();
+      if(!this.canContinueRecovery(generation))throw new Error("display_switch_unavailable");
+      if(!Number.isSafeInteger(prepared.displayEpoch)||prepared.displayEpoch<1||prepared.displayEpoch>0xffff_ffff||
+          prepared.displayEpoch<=this.lastDisplayEpoch||!prepared.stream.id||prepared.stream.id.length>128)
+        throw new Error("invalid_display_switch");
+      const track=prepared.stream.getVideoTracks().find(value=>value.readyState==="live");
+      if(!track)throw new Error("capture_ended");
+      this.videoTransceiver?.stop();
+      this.videoTrack=track;
+      this.applyVideoContentHint();
+      const transceiver=this.pc.addTransceiver(track,{direction:"sendonly",streams:[prepared.stream],
+        sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
+      this.videoTransceiver=transceiver;
+      this.videoSender=transceiver.sender;
+      try{
+        applyH264VideoCodecPreference(transceiver,typeof RTCRtpSender!=="undefined"?RTCRtpSender.getCapabilities?.("video")?.codecs:null,
+          typeof RTCRtpReceiver!=="undefined"?RTCRtpReceiver.getCapabilities?.("video")?.codecs:null);
+      }catch{}
+      const pending:PendingDisplaySwitch={cutoverId,epoch:prepared.displayEpoch,streamId:prepared.stream.id,
+        answerApplied:false,presentationReceived:false,completing:false,resolve,reject};
+      this.lastDisplayEpoch=prepared.displayEpoch;
+      pending.timeout=window.setTimeout(()=>{
+        if(this.displaySwitch!==pending)return;
+        pending.reject(new Error("display_switch_presentation_timeout"));
+      },15_000);
+      this.displaySwitch=pending;
+      this.appliedProfile="";
+      this.displaySwitchPreparing=false;
+      await this.onRecoveryWindowStarted(generation);
+      if(this.closed)throw new Error("display_switch_unavailable");
+      await completed;
+      return prepared.result;
+    }catch(error){
+      this.fail("display_switch_failed");
+      throw error;
+    }finally{this.displaySwitchPreparing=false;}
+  }
+  private async completeDisplaySwitchIfReady():Promise<void>{
+    const pending=this.displaySwitch;
+    if(!pending||!pending.answerApplied||!pending.presentationReceived||pending.completing||this.closed)return;
+    pending.completing=true;
+    try{
+      await this.callbacks.onDisplayPresented?.({cutoverId:pending.cutoverId,epoch:pending.epoch,streamId:pending.streamId});
+      if(this.closed||this.displaySwitch!==pending)throw new Error("display_switch_cancelled");
+      if(!this.sendControl({type:"display_switch_resumed",sessionToken:this.options.inputSessionToken,
+          cutoverId:pending.cutoverId,epoch:pending.epoch,streamId:pending.streamId}))
+        throw new Error("display_switch_resume_failed");
+      window.clearTimeout(pending.timeout);
+      this.displaySwitch=undefined;
+      pending.resolve();
+    }catch(error){
+      pending.reject(error instanceof Error?error:new Error("display_switch_failed"));
+      this.fail("display_switch_failed");
+    }
+  }
   async start(stream:MediaStream,gate:InputEventGate):Promise<void>{
     if(this.closed||this.pc)return;
     this.inputGate=gate;
@@ -640,6 +732,7 @@ export class HostPeer extends SessionPeer {
           this.applyVideoContentHint();
           // Seed encoding ceilings in the first offer, not several seconds after media starts.
           const transceiver=this.pc!.addTransceiver(track,{direction:"sendonly",streams:[stream],sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
+          this.videoTransceiver=transceiver;
           this.videoSender=transceiver.sender;
           try {
             const senderCodecs=typeof RTCRtpSender !== "undefined" ? RTCRtpSender.getCapabilities?.("video")?.codecs : null;
@@ -670,8 +763,16 @@ export class HostPeer extends SessionPeer {
       };
       this.inputChannel.onmessage=(ev)=>{
         if(this.manualFileTransfer?.handleMessage(ev.data))return;
-        if(!this.transportReady)return;
         const msg=parseMessage(ev.data);if(!msg)return;
+        if(msg.type==="display_presented"){
+          const pending=this.displaySwitch;
+          if(msg.sessionToken!==this.options.inputSessionToken||!pending||msg.cutoverId!==pending.cutoverId||
+              msg.epoch!==pending.epoch||msg.streamId!==pending.streamId)return;
+          pending.presentationReceived=true;
+          void this.completeDisplaySwitchIfReady();
+          return;
+        }
+        if(!this.transportReady)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
         if(msg.type==="clipboard_text"){
           void this.acceptClipboardText(gate,msg);
@@ -717,6 +818,10 @@ export class HostPeer extends SessionPeer {
             return;
           }
           if(msg.type==="ping"){
+            if(msg.displaySwitchVersion===1&&!this.displaySwitchSupported){
+              this.displaySwitchSupported=true;
+              this.callbacks.onDisplaySwitchSupport?.(true);
+            }
             const supported=msg.clipboardTextVersion===2;
             if(supported!==this.clipboardTextSupported){
               this.clipboardTextSupported=supported;
@@ -786,7 +891,9 @@ export class HostPeer extends SessionPeer {
       if(this.closed||!attemptPending())return;
       if(attempt){
         attempt.answerApplied=true;
-        if(this.connectedDuringRecovery&&this.pc.connectionState==="connected")this.markTransportConnected();
+        if(this.displaySwitch)this.displaySwitch.answerApplied=true;
+        if((this.connectedDuringRecovery||this.displaySwitch)&&this.pc.connectionState==="connected")this.markTransportConnected();
+        void this.completeDisplaySwitchIfReady();
       }
     }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
       await this.remoteIce.accept(this.pc,msg.payload);
@@ -820,11 +927,11 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override shouldDeferRecoveryCompletion(){
-    return this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
+    return this.displaySwitchPreparing||this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
   }
   protected override async onRecoveryWindowStarted(generation:number){
     const pc=this.pc;
-    if(!this.canContinueRecovery(generation)||!this.everConnected||!pc)return;
+    if(this.displaySwitchPreparing||!this.canContinueRecovery(generation)||!this.everConnected||!pc)return;
     let attempt=this.restartAttempt;
     if(attempt?.generation===generation){
       if(attempt.answerApplied)return;
@@ -839,7 +946,7 @@ export class HostPeer extends SessionPeer {
       if(attempt.localDescriptionApplied){
         const description=pc.localDescription;
         if(!description||description.type!=="offer"||attempt.offerSignaled||!this.canContinueRecovery(generation))return;
-        if(this.sendSignal("offer",{type:description.type,sdp:description.sdp})){
+        if(this.sendSignal("offer",{type:description.type,sdp:description.sdp,...(this.displaySwitch?{displaySwitch:{cutoverId:this.displaySwitch.cutoverId,epoch:this.displaySwitch.epoch,streamId:this.displaySwitch.streamId}}:{})})){
           attempt.offerSignaled=true;
           this.prepareLocalCandidateBatch(description.sdp,true);
           this.flushLocalCandidateBatch();
@@ -865,7 +972,7 @@ export class HostPeer extends SessionPeer {
       if(!this.isRecoveryPending(generation)||this.restartAttempt!==attempt){this.discardLocalCandidateBatch();return;}
       const localDescription=pc.localDescription;
       if(!this.canContinueRecovery(generation)||!localDescription)return;
-      if(this.sendSignal("offer",{type:localDescription.type??offer.type,sdp:localDescription.sdp??offer.sdp})){
+      if(this.sendSignal("offer",{type:localDescription.type??offer.type,sdp:localDescription.sdp??offer.sdp,...(this.displaySwitch?{displaySwitch:{cutoverId:this.displaySwitch.cutoverId,epoch:this.displaySwitch.epoch,streamId:this.displaySwitch.streamId}}:{})})){
         attempt.offerSignaled=true;
         this.prepareLocalCandidateBatch(localDescription.sdp??offer.sdp,true);
         this.flushLocalCandidateBatch();
@@ -967,6 +1074,11 @@ export class HostPeer extends SessionPeer {
     if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
   }
   override close(){
+    if(this.displaySwitch){
+      window.clearTimeout(this.displaySwitch.timeout);
+      this.displaySwitch.reject(new Error("display_switch_cancelled"));
+      this.displaySwitch=undefined;
+    }
     this.pendingClipboardTextRequestId=undefined;
     this.pendingClipboardTextSessionToken=undefined;
     this.clipboardTextSupported=false;
@@ -1169,6 +1281,10 @@ export class HostPeer extends SessionPeer {
 }
 
 export class ControllerPeer extends SessionPeer {
+  private displayEpoch=0;
+  private lastDisplayCutoverId=0;
+  private displayCutoverPendingId?:number;
+  private expectedDisplay?:DisplaySwitchPresentation&{track?:MediaStreamTrack;acknowledged:boolean};
   private manualFileTransfer?: ManualFileTransfer;
   private fileTransferSupported = false;
   private pendingIncomingClipboardTextRequestId?: number;
@@ -1331,7 +1447,9 @@ export class ControllerPeer extends SessionPeer {
     if(this.transportReady&&this.hasRequiredPresentedFrame()){
       this.clearPendingKeyFrameRequest();
       this.setRemoteVideoAvailability(track,true,true);
-      return this.isRemoteVideoUsable(track);
+      const usable=this.isRemoteVideoUsable(track);
+      if(usable)this.maybeAcknowledgeDisplaySwitch();
+      return usable;
     }
     return false;
   }
@@ -1353,6 +1471,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.hasRequiredVideoProgress()){
       this.clearPendingKeyFrameRequest();
       this.setRemoteVideoAvailability(track,true,true);
+      this.maybeAcknowledgeDisplaySwitch();
     }
     return this.isRemoteVideoUsable(track);
   }
@@ -1380,6 +1499,15 @@ export class ControllerPeer extends SessionPeer {
   private hasRequiredPresentedFrame(){
     return this.latestPresentedFrameCount!==undefined&&
       (this.requiredFrameCountAfter===undefined||this.latestPresentedFrameCount>this.requiredFrameCountAfter);
+  }
+
+  private maybeAcknowledgeDisplaySwitch():void {
+    const expected=this.expectedDisplay;
+    if(!expected||expected.acknowledged||this.displayCutoverPendingId!==expected.cutoverId||
+        !this.transportReady||!expected.track||expected.track!==this.remoteVideoTrack||
+        this.remoteVideoUnavailable||!this.hasRequiredPresentedFrame())return;
+    if(this.sendControl({type:"display_presented",sessionToken:this.sessionToken,cutoverId:expected.cutoverId,
+        epoch:expected.epoch,streamId:expected.streamId}))expected.acknowledged=true;
   }
 
   private hasRequiredVideoProgress(){
@@ -1601,6 +1729,11 @@ export class ControllerPeer extends SessionPeer {
       this.pc.ontrack=(ev)=>{
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.
         if(ev.track.kind==="video"){
+          if(this.expectedDisplay){
+            if(ev.streams[0]?.id!==this.expectedDisplay.streamId)return;
+            this.displayEpoch=this.expectedDisplay.epoch;
+            this.expectedDisplay.track=ev.track;
+          }
           this.videoReceiver=ev.receiver;
           const stream=ev.streams[0];
           if(stream){
@@ -1657,8 +1790,36 @@ export class ControllerPeer extends SessionPeer {
         this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
         this.inputChannel.onmessage=(message)=>{
           if(this.manualFileTransfer?.handleMessage(message.data))return;
-          if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
+          if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_pending"&&
+              Number.isSafeInteger(parsed.cutoverId)&&(parsed.cutoverId as number)>0&&
+              (parsed.cutoverId as number)>this.lastDisplayCutoverId){
+            const cutoverId=parsed.cutoverId as number;
+            this.lastDisplayCutoverId=cutoverId;
+            this.displayCutoverPendingId=cutoverId;
+            this.callbacks.onDisplaySwitchStatus?.("switching");
+            this.pointer.discard();
+            this.relativePointer.discard();
+            this.sendReleaseAll(true);
+            return;
+          }
+          if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_pending"&&
+              parsed.cutoverId===this.displayCutoverPendingId)return;
+          if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_cancelled"&&
+              parsed.cutoverId===this.displayCutoverPendingId){
+            this.displayCutoverPendingId=undefined;
+            this.callbacks.onDisplaySwitchStatus?.("cancelled");
+            return;
+          }
+          if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_resumed"&&
+              parsed.cutoverId===this.displayCutoverPendingId&&parsed.epoch===this.displayEpoch&&
+          this.expectedDisplay?.cutoverId===parsed.cutoverId&&this.expectedDisplay?.streamId===parsed.streamId){
+            this.displayCutoverPendingId=undefined;
+            this.expectedDisplay=undefined;
+            this.callbacks.onDisplaySwitchStatus?.("resumed");
+            return;
+          }
+          if(!this.transportReady)return;
           if(parsed?.type==="clipboard_text"){
             this.acceptClipboardText(parsed);
             return;
@@ -1754,6 +1915,23 @@ export class ControllerPeer extends SessionPeer {
     const pc=this.pc;
     const description=msg.payload as RTCSessionDescriptionInit;
     if(!this.everConnected||!pc||pc.signalingState!=="stable"||!this.remoteIce.hasNewIceUfrags(description.sdp))return;
+    const displaySwitch=(msg.payload as {displaySwitch?:{cutoverId?:unknown;epoch?:unknown;streamId?:unknown}}).displaySwitch;
+    if(displaySwitch!==undefined){
+      if(!Number.isSafeInteger(displaySwitch?.cutoverId)||(displaySwitch.cutoverId as number)<1||
+          !Number.isSafeInteger(displaySwitch.epoch)||(displaySwitch.epoch as number)<1||(displaySwitch.epoch as number)>0xffff_ffff||
+          (displaySwitch.epoch as number)<this.displayEpoch||typeof displaySwitch.streamId!=="string"||
+          !displaySwitch.streamId||displaySwitch.streamId.length>128)throw new Error("invalid_display_switch");
+      const cutoverId=displaySwitch.cutoverId as number;
+      const previousDisplay=this.expectedDisplay;
+      const sameExpected=previousDisplay?.cutoverId===cutoverId&&previousDisplay.epoch===displaySwitch.epoch&&
+        previousDisplay.streamId===displaySwitch.streamId;
+      if((displaySwitch.epoch as number)===this.displayEpoch&&!sameExpected||cutoverId<this.lastDisplayCutoverId||
+          cutoverId===this.lastDisplayCutoverId&&this.expectedDisplay&&!sameExpected)
+        throw new Error("stale_display_switch");
+      this.lastDisplayCutoverId=Math.max(this.lastDisplayCutoverId,cutoverId);
+      this.displayCutoverPendingId=cutoverId;
+      if(!sameExpected)this.expectedDisplay={cutoverId,epoch:displaySwitch.epoch as number,streamId:displaySwitch.streamId,acknowledged:false};
+    }
     const generation=this.enterRecoveryWindow(true);
     if(generation===undefined||!this.canContinueRecovery(generation)||this.remoteRestartOfferHandledGeneration===generation)return;
     this.remoteRestartOfferHandledGeneration=generation;
@@ -1778,13 +1956,14 @@ export class ControllerPeer extends SessionPeer {
     if(this.canContinueRecovery(generation)&&this.sendSignal("answer",{type:localDescription?.type??answer.type,sdp:localDescription?.sdp??answer.sdp})){
       this.flushLocalCandidateBatch();
       this.remoteRestartAnswerApplied=true;
-      if(this.connectedDuringRecovery&&pc.connectionState==="connected")this.markTransportConnected();
+      if((this.connectedDuringRecovery||displaySwitch)&&pc.connectionState==="connected")this.markTransportConnected();
     }
   }
   private remoteRestartAnswerApplied=false;
   protected override shouldDeferRecoveryCompletion(){ return this.remoteRestartGeneration!==undefined&&!this.remoteRestartAnswerApplied; }
   private canSendRemoteInput(event:RemoteInputEvent):boolean{
     if(event.type==="release_all"||event.type==="disconnect")return true;
+    if(this.displayCutoverPendingId!==undefined)return false;
     const track=this.remoteVideoTrack;
     if(track&&(track.readyState!=="live"||track.muted))this.setRemoteVideoAvailability(track,false);
     if(this.remoteVideoUnavailable){
@@ -1917,6 +2096,7 @@ export class ControllerPeer extends SessionPeer {
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(!this.canSendRemoteInput(event))return false;
+    if(this.displayEpoch>0)event={...event,payload:{...event.payload,displayEpoch:this.displayEpoch}};
     const pointerChannel=(event.type==="mouse_move"||event.type==="mouse_relative")&&this.pointerChannel?.readyState==="open"?this.pointerChannel:undefined;
     if(pointerChannel){
       if(pointerChannel.bufferedAmount>MAX_POINTER_BUFFER){
@@ -2030,6 +2210,7 @@ export class ControllerPeer extends SessionPeer {
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.remoteVideoTrack&&this.hasRequiredVideoProgress())
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
+    this.maybeAcknowledgeDisplaySwitch();
     if(this.desiredQuality&&this.qualitySupported){
       const restoreAutomaticQuality=this.desiredQuality==="auto"&&this.appliedAutomaticReceiveQuality==="economy";
       if(restoreAutomaticQuality){
@@ -2070,7 +2251,7 @@ export class ControllerPeer extends SessionPeer {
     const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     const probeId=this.heartbeat.probe(now);
-    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,displaySwitchVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
     if(sent){
       this.pendingPresentationProbe=false;
       channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;

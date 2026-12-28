@@ -5,6 +5,9 @@ import { HostPeer, type PeerCallbacks } from "./webrtc";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
+import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
+import { switchHostDisplay } from "./hostDisplaySwitch";
+import type { HostDisplayCapture } from "./hostDisplaySwitch";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -61,7 +64,7 @@ type RunningAssist = {
   activityOwner: symbol;
   socket: WebSocket;
   peer?: HostPeer;
-  capture?: { stop: () => void };
+  capture?: HostDisplayCapture;
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
   iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
   captureStart?: ReturnType<typeof startNativeStream>;
@@ -111,6 +114,8 @@ export function useCodeAssistHost(
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
+  const [displayPickerSupported, setDisplayPickerSupported] = useState(false);
+  const displaySessionTokenRef = useRef<string | null>(null);
   const clipboardTextSupportedRef = useRef(false);
   const latestClipboardRequestIdRef = useRef<number | null>(null);
   const latestClipboardProposalIdRef = useRef<number | null>(null);
@@ -151,6 +156,8 @@ export function useCodeAssistHost(
   }
 
   function clearFileTransferState() {
+    displaySessionTokenRef.current = null;
+    setDisplayPickerSupported(false);
     fileTransferSupportedRef.current = false;
     setFileTransferSupported(false);
     setFileOffer(null);
@@ -169,6 +176,32 @@ export function useCodeAssistHost(
   function clearReceivedFile(requestId: number) {
     if (receivedFile?.requestId !== requestId) return;
     setReceivedFile(null);
+  }
+
+  function listDisplays(): Promise<HostDisplayPickerList> {
+    const sessionToken = displaySessionTokenRef.current;
+    if (!sessionToken) return Promise.reject(new Error("display_session_unavailable"));
+    return invoke<HostDisplayPickerList>("list_desktop_displays", { sessionToken });
+  }
+
+  function selectDisplay(displayId: string): Promise<HostDisplayPickerSelection> {
+    const current = running.current;
+    const sessionToken = displaySessionTokenRef.current;
+    const peer = current?.peer;
+    if (!current || !isLive(current) || !peer || !sessionToken) return Promise.reject(new Error("display_session_unavailable"));
+    return switchHostDisplay({
+      peer,
+      isLive: () => isLive(current),
+      stopCapture: () => { current.capture?.stop(); current.capture = undefined; },
+      selectDisplay: () => invoke<HostDisplayPickerSelection>("select_desktop_display", { sessionToken, displayId }),
+      startCapture: async () => {
+        const { startNativeStream } = await import("./nativeCapture.ts");
+        return startNativeStream(sessionToken,
+          () => { void stop("Capture stopped", connectionLostNotice).catch(() => undefined); },
+          summary => current.peer?.setCaptureTiming(summary));
+      },
+      adoptCapture: capture => { current.capture = capture; },
+    });
   }
 
   function finishStoppedSession(current: RunningAssist, notice = "") {
@@ -415,6 +448,7 @@ export function useCodeAssistHost(
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });
         return;
       }
+      displaySessionTokenRef.current = accepted.controllerToken;
       const { startNativeStream } = await captureModulePromise;
       if (current.stopped || running.current !== current) {
         await invoke<void>("clear_direct_capture", { requestId: current.requestId });
@@ -437,7 +471,14 @@ export function useCodeAssistHost(
       current.capture = capture;
       const gate = new InputEventGate(accepted.controllerToken, () => !current.stopped && running.current === current);
       const callbacks: PeerCallbacks = {
-        onCaptureFrameRate: capture.setFrameRate,
+        onCaptureFrameRate: fps => current.capture?.setFrameRate(fps),
+        onDisplaySwitchSupport: supported => {
+          if (isLive(current)) setDisplayPickerSupported(supported);
+        },
+        onDisplayPresented: async ({ epoch }) => {
+          if (!isLive(current)) throw new Error("display_session_unavailable");
+          await invoke<void>("confirm_display_switch", { sessionToken: accepted.controllerToken, inputEpoch: epoch });
+        },
         onClipboardText: (text, requestId) => {
           if (!isLive(current)) return;
           latestClipboardProposalIdRef.current = requestId;
@@ -629,5 +670,5 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
 }

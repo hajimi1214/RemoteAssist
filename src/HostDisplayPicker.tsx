@@ -1,0 +1,106 @@
+import { useState } from "react";
+
+export type HostDisplayPickerDisplay = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+};
+
+export type HostDisplayPickerSelection = HostDisplayPickerDisplay & { inputEpoch: number };
+
+export type HostDisplayPickerList = {
+  displays: HostDisplayPickerDisplay[];
+  selectedId: string;
+};
+
+export type HostDisplayPickerProps = {
+  supported: boolean;
+  listDisplays: () => Promise<HostDisplayPickerList>;
+  selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
+};
+
+function displayLabel(display: HostDisplayPickerDisplay) {
+  return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
+}
+
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: HostDisplayPickerProps) {
+  const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
+  const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [selectingId, setSelectingId] = useState<string | null>(null);
+  const [listError, setListError] = useState("");
+  const [selectionError, setSelectionError] = useState("");
+
+  async function loadDisplays() {
+    if (!supported || loading || selectingId !== null) return;
+
+    setLoading(true);
+    setDisplays(null);
+    setCurrentDisplay(null);
+    setListError("");
+    setSelectionError("");
+    try {
+      const result = await listDisplays();
+      setDisplays(result.displays);
+      setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);
+    } catch {
+      setListError("无法读取本机显示器列表。请检查权限后重试。");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
+    if (!supported || selectingId !== null || loading) return;
+
+    setSelectingId(display.id);
+    setSelectionError("");
+    try {
+      setCurrentDisplay(await selectDisplay(display.id));
+    } catch {
+      setSelectionError("切换或远端画面确认失败；为避免输入落到未确认的显示器，控制已停止。请重新进入设备；不会自动重连。");
+    } finally {
+      setSelectingId(null);
+    }
+  }
+
+  const selectionPending = selectingId !== null;
+
+  return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending}>
+    <div className="relay-preflight-copy">
+      <h4>共享显示器</h4>
+      <p>只有点击“选择共享显示器”后才会读取列表；选择具体显示器后才会切换共享目标。</p>
+    </div>
+    <div className="relay-preflight-actions">
+      <button type="button" className="secondary-action" disabled={!supported || loading || selectionPending} onClick={() => void loadDisplays()}>
+        {loading ? "正在读取显示器…" : "选择共享显示器"}
+      </button>
+    </div>
+    {!supported && <p className="field-hint" role="status" aria-live="polite">此客户端不支持选择共享显示器。</p>}
+    {loading && <p className="field-hint" role="status" aria-live="polite">正在读取本机显示器列表…</p>}
+    {listError && <p className="field-hint" role="alert">{listError}</p>}
+    {displays?.length === 0 && !loading && <p className="field-hint" role="status" aria-live="polite">没有发现可共享的显示器。请点击“选择共享显示器”重试。</p>}
+    {selectionPending && <p className="field-hint" role="status" aria-live="polite">正在切换共享显示器…</p>}
+    {displays && displays.length > 0 && <div className="relay-preflight-actions" role="group" aria-label="可共享显示器">
+      {displays.map(display => {
+        const selected = currentDisplay?.id === display.id;
+        const label = displayLabel(display);
+        return <button
+          key={display.id}
+          type="button"
+          className="secondary-action"
+          disabled={!supported || loading || selectionPending}
+          aria-label={`${label}${selected ? "，当前共享显示器" : ""}`}
+          aria-pressed={selected}
+          onClick={() => void selectDisplayFromClick(display)}
+        >
+          {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : ""}
+        </button>;
+      })}
+    </div>}
+    {currentDisplay && <p className="field-hint" role="status" aria-live="polite">当前共享显示器：{displayLabel(currentDisplay)}</p>}
+    {selectionError && <p className="field-hint" role="alert">{selectionError}</p>}
+  </section>;
+}

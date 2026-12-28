@@ -6,6 +6,9 @@ import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import type { ManualFileOffer, ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer";
 import type { ManualFileRole } from "./manualFileTransfer";
+import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
+import { switchHostDisplay } from "./hostDisplaySwitch";
+import type { HostDisplayCapture } from "./hostDisplaySwitch";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -26,7 +29,8 @@ type RunningSession = {
   requestId: string;
   socket: WebSocket;
   peer?: HostPeer;
-  capture?: { stop: () => void };
+  capture?: HostDisplayCapture;
+  captureTiming?: CaptureTimingSummary;
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
   iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
   captureStart?: ReturnType<typeof startNativeStream>;
@@ -74,10 +78,13 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
   const [clipboardResult, setClipboardResult] = useState("");
   const [fileTransferSupported, setFileTransferSupported] = useState(false);
+  const [displayPickerSupported, setDisplayPickerSupported] = useState(false);
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
+  const displaySessionTokenRef = useRef<string | null>(null);
+  const displaySessionRef = useRef<RunningSession | null>(null);
   const clipboardPeerRef = useRef<HostPeer | null>(null);
   const clipboardTextSupportedRef = useRef(false);
   const latestClipboardRequestIdRef = useRef<number | null>(null);
@@ -144,7 +151,6 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     let timer: ReturnType<typeof setTimeout> | undefined;
     let consecutivePollFailures = 0;
     let current: RunningSession | undefined;
-    let captureTiming: CaptureTimingSummary | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
     const stop = (session: RunningSession | undefined = current): Promise<void> => {
       if (session?.peer && clipboardPeerRef.current === session.peer) clipboardPeerRef.current = null;
@@ -170,6 +176,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         },
         onCleanupSucceeded: () => {
           if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
+          if (displaySessionRef.current === session) displaySessionRef.current = null;
           nativeClearPendingRef.current = false;
           nativeClearFailedRef.current = false;
           if (!disposed) setState(previous => markDirectHostInactive(previous));
@@ -293,6 +300,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       const socket = new WebSocket(signaling.wsURL(pending.id, "host"));
       const session: RunningSession = { pending, requestId: crypto.randomUUID(), socket, socketGeneration: 0, stopped: false };
       current = session;
+      displaySessionRef.current = session;
       activeRequestId.current = session.requestId;
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
       try {
@@ -334,12 +342,13 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         try { result = await session.authorization; }
         finally { session.authorization = undefined; }
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
+        displaySessionTokenRef.current = result.controllerToken;
         const { startNativeStream } = await captureModulePromise;
         if (!live(session)) { await invoke<void>("clear_direct_capture", { requestId: session.requestId }); return; }
         let peer: HostPeer | undefined;
         session.captureStart = startNativeStream(result.controllerToken, () => fail(session, "屏幕采集已中断，当前远程访问已停止且输入授权已撤销。请确认被控电脑桌面已解锁，再从设备列表手动重新连接；不会自动连接。"), (summary: CaptureTimingSummary) => {
           if (!live(session)) return;
-          captureTiming = summary;
+          session.captureTiming = summary;
           peer?.setCaptureTiming(summary);
           setTelemetry(previous => previous ? { ...previous, captureTiming: summary } : previous);
         });
@@ -353,8 +362,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         const gate = new InputEventGate(result.controllerToken, () => live(session));
         session.gate = gate;
         const callbacks: PeerCallbacks = {
-          onCaptureFrameRate: source.setFrameRate,
-          onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming } : null); },
+          onCaptureFrameRate: fps => session.capture?.setFrameRate(fps),
+          onDisplaySwitchSupport: supported => {
+            if (live(session)) setDisplayPickerSupported(supported);
+          },
+          onDisplayPresented: async ({ epoch }) => {
+            if (!live(session)) throw new Error("display_session_unavailable");
+            await invoke<void>("confirm_display_switch", { sessionToken: result.controllerToken, inputEpoch: epoch });
+          },
+          onTelemetry: sample => { if (live(session)) setTelemetry(sample ? { ...sample, captureTiming: session.captureTiming } : null); },
           onClipboardText: (text, requestId) => {
             if (!live(session)) return;
             latestClipboardProposalIdRef.current = requestId;
@@ -551,6 +567,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   }
 
   function clearFileTransferState() {
+    displaySessionTokenRef.current = null;
+    displaySessionRef.current = null;
+    setDisplayPickerSupported(false);
     fileTransferSupportedRef.current = false;
     setFileTransferSupported(false);
     setFileOffer(null);
@@ -561,6 +580,39 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   function sendFile(file: File) {
     if (!fileTransferSupportedRef.current) return undefined;
     return clipboardPeerRef.current?.sendFile(file);
+  }
+
+  function listDisplays(): Promise<HostDisplayPickerList> {
+    const sessionToken = displaySessionTokenRef.current;
+    if (!nativeDesktop || !sessionToken) return Promise.reject(new Error("display_session_unavailable"));
+    return invoke<HostDisplayPickerList>("list_desktop_displays", { sessionToken });
+  }
+
+  function selectDisplay(displayId: string): Promise<HostDisplayPickerSelection> {
+    const session = displaySessionRef.current;
+    const sessionToken = displaySessionTokenRef.current;
+    const peer = session?.peer;
+    if (!nativeDesktop || !session || session.stopped || !peer || !sessionToken)
+      return Promise.reject(new Error("display_session_unavailable"));
+    const isLive = () => displaySessionRef.current === session && !session.stopped;
+    return switchHostDisplay({
+      peer,
+      isLive,
+      stopCapture: () => { session.capture?.stop(); session.capture = undefined; },
+      selectDisplay: () => invoke<HostDisplayPickerSelection>("select_desktop_display", { sessionToken, displayId }),
+      startCapture: async () => {
+        const { startNativeStream } = await import("./nativeCapture");
+        return startNativeStream(sessionToken,
+          () => { void stopRef.current().catch(() => undefined); },
+          summary => {
+            if (!isLive()) return;
+            session.captureTiming = summary;
+            session.peer?.setCaptureTiming(summary);
+            setTelemetry(previous => previous ? { ...previous, captureTiming: summary } : previous);
+          });
+      },
+      adoptCapture: capture => { session.capture = capture; },
+    });
   }
 
   function acceptFileTransfer(requestId: number) { return clipboardPeerRef.current?.acceptFileTransfer(requestId) ?? false; }
@@ -585,6 +637,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     fileOffer,
     fileProgress,
     receivedFile,
+    displayPickerSupported,
+    listDisplays,
+    selectDisplay,
     sendFile,
     acceptFileTransfer,
     declineFileTransfer,
