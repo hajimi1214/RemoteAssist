@@ -16,6 +16,7 @@ import type { ControllerPeer, PeerCallbacks, SignalMessage } from "./webrtc";
 import { ManualClipboardText } from "./ManualClipboardText";
 import { ManualFileTransfer } from "./ManualFileTransferPanel";
 import { HostDisplayPicker } from "./HostDisplayPicker";
+import { HostVoiceShare, RemoteVoicePlayback } from "./HostVoiceShare";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
@@ -1045,8 +1046,9 @@ export function App() {
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/><ManualFileTransfer supported={directHost.fileTransferSupported} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile}/></>}
-          {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
+        {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}
+        <HostVoiceShare/>
       </section>
       <footer className="workspace-footer"><span>RemoteAssist {appVersion}</span><button className="feedback-trigger" onClick={() => setFeedbackOpen(true)}>使用反馈<Icon name="arrow"/></button><span>{sessionActive?"协助进行中 · 悬浮球可结束":"本人设备直连 · 远程协助使用一次性操控码"}</span></footer>
       {!serverOpen && view === "Remote Assist" && assistCodeServiceHealthResult?.address === currentServiceAddress && isServiceHealthCheckFresh(assistCodeServiceHealthResult, currentServiceAddress) && <div className="notice-banner" role="status" aria-live="polite">
@@ -1086,6 +1088,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStreamSessionIdRef = useRef<string | null>(null);
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number; stop?: () => void } | null>(null);
   const [remoteStreamRevision, setRemoteStreamRevision] = useState(0);
+  const [remoteAudioTrack, setRemoteAudioTrack] = useState<MediaStreamTrack | null>(null);
   const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
@@ -1452,6 +1455,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     latestClipboardProposalIdRef.current=null;
     setClipboardProposalNotice("");
     setFrameReadySessionId(null);
+    setRemoteAudioTrack(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
     videoPlaybackRetryGateRef.current?.cancel();
@@ -1550,6 +1554,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             if(!document.hidden)watchFirstPresentedFrame(videoRef.current, stream, joined.id);
           }
         }),
+        onRemoteAudioTrack: track => forCurrentGeneration(() => setRemoteAudioTrack(track)),
         onConnectionStatus: status => forCurrentGeneration(() => {
           if (status === "connected") resumeAttempted = false;
           if (status !== "connected") {
@@ -1940,6 +1945,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       try { void signaling.disconnect(current.id, current.controllerToken).catch(() => undefined); } catch { /* Local teardown must still complete. */ }
     }
     setFrameReadySessionId(null);
+    setRemoteAudioTrack(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
     videoPlaybackRetryGateRef.current?.cancel();
@@ -2098,6 +2104,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   return (
     <section className="panel control-panel" id="control-panel" aria-label="远程桌面连接">
       <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack(controlFailureNotice);}}>{joinCode?(busy?"取消连接并返回":"返回远程协助"):"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
+      {session && remoteAudioTrack && <RemoteVoicePlayback key={remoteAudioTrack.id} track={remoteAudioTrack}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {session && status === "connected" && <>{ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}<ManualFileTransfer supported={fileTransferSupported} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile}/></>}

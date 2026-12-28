@@ -21,6 +21,7 @@ import {
 import type { startNativeStream } from "./nativeCapture";
 import type { CaptureTimingSummary } from "./captureTiming";
 import { nativeDesktop } from "./platform";
+import { registerHostVoicePeer, unregisterHostVoicePeer } from "./HostVoiceShare";
 import { createSessionRecorder } from "./sessionJournal";
 import type { SessionSummary } from "./sessionJournal";
 import {
@@ -226,7 +227,7 @@ export function useCodeAssistHost(
     });
   }
 
-  function stop(reason = "Stopped by host", notice = ""): Promise<void> {
+  async function stop(reason = "Stopped by host", notice = ""): Promise<void> {
     const current = running.current;
     if (!current) return pendingCleanup.current ?? Promise.resolve();
     if (current.stopped) {
@@ -255,6 +256,8 @@ export function useCodeAssistHost(
       current.readyTimer = undefined;
     }
     current.recorder?.finish(reason);
+    await current.peer?.stopVoiceShare().catch(() => undefined);
+    if (current.peer) unregisterHostVoicePeer(current.peer);
     current.peer?.close();
     current.capture?.stop();
     if (current.socket.readyState === WebSocket.OPEN) {
@@ -556,6 +559,7 @@ export function useCodeAssistHost(
       current.peer = peer;
       peer.setPeerSignalingAvailable(current.peerConnected);
       await peer.start(capture.stream, gate);
+      if (isLive(current)) registerHostVoicePeer(peer);
       if (mounted.current && !current.stopped && running.current === current) setBusy(false);
     } catch {
       if (isLive(current)) {

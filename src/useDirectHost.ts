@@ -23,6 +23,7 @@ import { markDirectHostInactive, stopDirectHostSession } from "./directHostClean
 import { directHostCleanupRetries } from "./directHostCleanupRetry";
 import { nextDirectHostPollDelay } from "./directHostPolling";
 import { DIRECT_HOST_SIGNALING_RECOVERY_MS, retrySignalingResume, waitForDirectHostResume } from "./directHostWebSocketRecovery";
+import { registerHostVoicePeer, unregisterHostVoicePeer } from "./HostVoiceShare";
 
 type RunningSession = {
   pending: DirectPending;
@@ -152,7 +153,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     let consecutivePollFailures = 0;
     let current: RunningSession | undefined;
     const live = (session: RunningSession) => !disposed && !session.stopped && current === session;
-    const stop = (session: RunningSession | undefined = current): Promise<void> => {
+    const stop = async (session: RunningSession | undefined = current): Promise<void> => {
       if (session?.peer && clipboardPeerRef.current === session.peer) clipboardPeerRef.current = null;
       if (session && live(session)) {
         setClipboardProposal(null);
@@ -163,6 +164,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
+      await session?.peer?.stopVoiceShare().catch(() => undefined);
+      if (session?.peer) unregisterHostVoicePeer(session.peer);
       return stopDirectHostSession(session, {
         markStopping: () => { nativeClearPendingRef.current = true; },
         clearNativeCapture: requestId => invoke<void>("clear_direct_capture", { requestId }),
@@ -448,6 +451,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         peer.setPeerSignalingAvailable(session.peerSignalingAvailable === true);
         bindSocket(session, peer, socket);
         await peer.start(source.stream, gate);
+        if (live(session)) registerHostVoicePeer(peer);
       } catch (error) {
         const message = error instanceof Error && error.message === DIRECT_HOST_AUTHENTICATION_REJECTED
           ? "设备连接授权已失效，已停止远程访问。请重新进入设备。"

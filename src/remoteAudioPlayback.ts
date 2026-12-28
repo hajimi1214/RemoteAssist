@@ -1,0 +1,56 @@
+export type RemoteAudioStream = Pick<MediaStream, "getAudioTracks">;
+
+export type RemoteAudioElement = Pick<HTMLAudioElement, "muted" | "srcObject" | "play" | "pause">;
+
+export class RemoteAudioPlayback {
+  private stream: RemoteAudioStream | null = null;
+  private generation = 0;
+
+  constructor(private readonly element: RemoteAudioElement) {
+    this.element.muted = true;
+  }
+
+  attach(stream: RemoteAudioStream | null): void {
+    if (this.stream === stream) return;
+    this.generation++;
+    this.stream = stream;
+    this.element.pause();
+    this.element.muted = true;
+    this.element.srcObject = stream as MediaProvider | null;
+  }
+
+  hasLiveAudioTrack(): boolean {
+    return this.stream?.getAudioTracks().some(track => track.readyState === "live") ?? false;
+  }
+
+  async enableFromUserAction(): Promise<boolean> {
+    const stream = this.stream;
+    const generation = this.generation;
+    if (!stream || !stream.getAudioTracks().some(track => track.readyState === "live")) return false;
+
+    this.element.muted = false;
+    try {
+      await this.element.play();
+      if (generation !== this.generation || stream !== this.stream) {
+        this.element.pause();
+        this.element.muted = true;
+        return false;
+      }
+      return true;
+    } catch {
+      this.element.pause();
+      this.element.muted = true;
+      return false;
+    }
+  }
+
+  disable(): void {
+    this.generation++;
+    this.element.pause();
+    this.element.muted = true;
+  }
+
+  dispose(): void {
+    this.attach(null);
+  }
+}

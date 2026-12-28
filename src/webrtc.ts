@@ -49,6 +49,7 @@ export interface SignalMessage {
 }
 export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
+  onRemoteAudioTrack?: (track: MediaStreamTrack) => void;
   onConnectionStatus?: (status: string) => void;
   onRelayStatus?: (status: "P2P" | "TURN Relay" | "Unknown") => void;
   onLatency?: (ms: number | null) => void;
@@ -577,6 +578,12 @@ export class HostPeer extends SessionPeer {
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
   private videoTransceiver?: RTCRtpTransceiver;
+  private voiceSender?: RTCRtpSender;
+  private voiceTrack?: MediaStreamTrack;
+  private voiceOperation: Promise<void> = Promise.resolve();
+  private voiceOperationsPending = 0;
+  private voiceStopPromise?: Promise<void>;
+  private voiceClosing = false;
   private displaySwitchSupported=false;
   private displaySwitchPreparing=false;
   private displaySwitchCounter=0;
@@ -617,6 +624,48 @@ export class HostPeer extends SessionPeer {
 
   constructor(sessionId:string,hostToken:string,ws:WebSocket,iceServers:IceServer[],callbacks:PeerCallbacks={},options:PeerOptions={}){
     super(sessionId,hostToken,ws,iceServers,callbacks,options);this.preference=options.preference??"auto";this.qualityMode=options.qualityMode??"auto";
+  }
+  replaceVoiceTrack(track: MediaStreamTrack): Promise<void> {
+    if (track.kind !== "audio" || track.readyState !== "live") return Promise.reject(new Error("voice_track_unavailable"));
+    if (!this.voiceSender || this.closed || this.voiceClosing) return Promise.reject(new Error("voice_session_unavailable"));
+    this.voiceOperationsPending++;
+    const operation = this.voiceOperation.then(async () => {
+      if (this.closed || this.voiceClosing) throw new Error("voice_session_unavailable");
+      await this.voiceSender!.replaceTrack(track);
+      const previous = this.voiceTrack;
+      this.voiceTrack = track;
+      if (previous && previous !== track) previous.stop();
+    });
+    this.voiceOperation = operation.catch(() => undefined);
+    return operation.catch(error => {
+      track.stop();
+      throw error;
+    }).finally(() => { this.voiceOperationsPending--; });
+  }
+  stopVoiceShare(): Promise<void> {
+    if (this.voiceStopPromise) return this.voiceStopPromise;
+    this.voiceOperationsPending++;
+    const operation = this.voiceOperation.then(async () => {
+      const track = this.voiceTrack;
+      if (!track) return;
+      let failure: unknown;
+      try {
+        await this.voiceSender?.replaceTrack(null);
+      } catch (error) {
+        failure = error;
+      } finally {
+        this.voiceTrack = undefined;
+        track.stop();
+      }
+      if (failure) throw failure;
+    });
+    this.voiceOperation = operation.catch(() => undefined);
+    const result = operation.finally(() => {
+      this.voiceOperationsPending--;
+      if (this.voiceStopPromise === result) this.voiceStopPromise = undefined;
+    });
+    this.voiceStopPromise = result;
+    return result;
   }
   override setPeerSignalingAvailable(available:boolean){
     if(!available&&this.restartAttempt&&!this.restartAttempt.answerApplied){
@@ -726,6 +775,7 @@ export class HostPeer extends SessionPeer {
       if(this.closed)return;
       if(!stream.getVideoTracks().some(track=>track.readyState==="live"))throw new Error("capture_ended");
       this.pc=this.createPeerConnection({iceServers:servers,bundlePolicy:"max-bundle",iceCandidatePoolSize:1});
+      this.voiceSender=this.pc.addTransceiver("audio",{direction:"sendonly"}).sender;
       stream.getTracks().forEach(track=>{
         if(track.kind==="video"){
           this.videoTrack=track;
@@ -1074,6 +1124,12 @@ export class HostPeer extends SessionPeer {
     if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
   }
   override close(){
+    if(this.voiceTrack||this.voiceOperationsPending>0){
+      if(this.voiceClosing)return;
+      this.voiceClosing=true;
+      void this.stopVoiceShare().catch(()=>undefined).finally(()=>this.close());
+      return;
+    }
     if(this.displaySwitch){
       window.clearTimeout(this.displaySwitch.timeout);
       this.displaySwitch.reject(new Error("display_switch_cancelled"));
@@ -1728,6 +1784,10 @@ export class ControllerPeer extends SessionPeer {
       this.installPeerHandlers();
       this.pc.ontrack=(ev)=>{
         // This is a preferred hold time, not a guaranteed playout delay. Unsupported browsers keep their default.
+        if(ev.track.kind==="audio"){
+          this.callbacks.onRemoteAudioTrack?.(ev.track);
+          return;
+        }
         if(ev.track.kind==="video"){
           if(this.expectedDisplay){
             if(ev.streams[0]?.id!==this.expectedDisplay.streamId)return;

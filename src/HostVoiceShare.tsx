@@ -1,0 +1,157 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { HostPeer } from "./webrtc";
+import { RemoteAudioPlayback } from "./remoteAudioPlayback";
+
+let hostVoicePeer: HostPeer | null = null;
+const hostVoiceListeners = new Set<() => void>();
+
+function subscribeHostVoicePeer(listener: () => void) {
+  hostVoiceListeners.add(listener);
+  return () => hostVoiceListeners.delete(listener);
+}
+
+function getHostVoicePeer() {
+  return hostVoicePeer;
+}
+
+export function registerHostVoicePeer(peer: HostPeer) {
+  hostVoicePeer = peer;
+  for (const listener of hostVoiceListeners) listener();
+}
+
+export function unregisterHostVoicePeer(peer: HostPeer) {
+  if (hostVoicePeer !== peer) return;
+  hostVoicePeer = null;
+  for (const listener of hostVoiceListeners) listener();
+}
+
+function microphoneFailure(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "麦克风权限未获准或当前 WebView 不允许使用。请检查系统/WebView 权限后手动重试；应用不会自动批准权限或重试。";
+  if (name === "InvalidModificationError")
+    return "浏览器拒绝在已协商的音频通道中启用此麦克风；未发起重协商。请结束会话并手动重新连接后再试。";
+  return "无法开启麦克风语音分享。请检查麦克风设备与权限后手动重试。";
+}
+
+export function HostVoiceShare() {
+  const peer = useSyncExternalStore(subscribeHostVoicePeer, getHostVoicePeer, getHostVoicePeer);
+  const peerRef = useRef(peer);
+  peerRef.current = peer;
+  const generation = useRef(0);
+  const [state, setState] = useState<"off" | "requesting" | "on" | "stopping" | "error">("off");
+  const [message, setMessage] = useState("麦克风语音分享默认关闭。");
+
+  useEffect(() => {
+    generation.current++;
+    setState("off");
+    setMessage(peer ? "麦克风语音分享默认关闭。" : "");
+    return () => {
+      generation.current++;
+      void peer?.stopVoiceShare().catch(() => undefined);
+    };
+  }, [peer]);
+
+  async function start() {
+    if (!peer || state === "requesting" || state === "stopping") return;
+    const operation = ++generation.current;
+    setState("requesting");
+    setMessage("等待系统麦克风权限…");
+    let stream: MediaStream | undefined;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("microphone_unavailable");
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const track = stream.getAudioTracks()[0];
+      if (!track) throw new Error("microphone_track_unavailable");
+      for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
+      if (generation.current !== operation || peerRef.current !== peer) {
+        track.stop();
+        return;
+      }
+      await peer.replaceVoiceTrack(track);
+      if (generation.current !== operation || peerRef.current !== peer) {
+        await peer.stopVoiceShare().catch(() => undefined);
+        return;
+      }
+      setState("on");
+      setMessage("正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+    } catch (error) {
+      stream?.getTracks().forEach(track => track.stop());
+      if (generation.current === operation && peerRef.current === peer) {
+        setState("error");
+        setMessage(microphoneFailure(error));
+      }
+    }
+  }
+
+  async function stop() {
+    if (!peer || state === "stopping") return;
+    const operation = ++generation.current;
+    setState("stopping");
+    try {
+      await peer.stopVoiceShare();
+      if (generation.current !== operation || peerRef.current !== peer) return;
+      setState("off");
+      setMessage("麦克风语音已停止。");
+    } catch {
+      if (generation.current !== operation || peerRef.current !== peer) return;
+      setState("error");
+      setMessage("麦克风轨道已本地停止，但发送器未能确认置空；请结束并手动重新连接。不会自动重试。");
+    }
+  }
+
+  if (!peer) return null;
+  return <section className="panel host-voice-share" aria-label="主机麦克风语音分享">
+    <div className="panel-heading"><h2>麦克风 voice chat</h2><span role="status">{state === "on" ? "已开启" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
+    <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
+    {state === "on"
+      ? <button type="button" className="secondary-action" onClick={() => void stop()}>停止麦克风分享</button>
+      : <button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void start()}>{state === "requesting" ? "等待麦克风权限…" : state === "error" ? "手动重试开启麦克风" : "开启麦克风语音"}</button>}
+    <small>仅分享用户点击后获准的麦克风音轨；不录音，也不采集系统或游戏声音。</small>
+  </section>;
+}
+
+export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackRef = useRef<RemoteAudioPlayback | null>(null);
+  const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const playback = new RemoteAudioPlayback(audio);
+    playbackRef.current = playback;
+    playback.attach(new MediaStream([track]));
+    setState(track.readyState === "live" ? "muted" : "ended");
+    const onEnded = () => { playback.disable(); setState("ended"); };
+    track.addEventListener("ended", onEnded);
+    return () => {
+      track.removeEventListener("ended", onEnded);
+      playback.dispose();
+      if (playbackRef.current === playback) playbackRef.current = null;
+    };
+  }, [track]);
+
+  async function enable() {
+    const playback = playbackRef.current;
+    if (!playback || !playback.hasLiveAudioTrack()) return;
+    setState("starting");
+    if (await playback.enableFromUserAction()) setState("playing");
+    else { playback.disable(); setState("error"); }
+  }
+
+  function disable() {
+    playbackRef.current?.disable();
+    setState("muted");
+  }
+
+  const playing = state === "playing";
+  return <section className="panel remote-voice-playback" aria-label="对端麦克风声音">
+    <audio ref={audioRef} hidden />
+    <div className="panel-heading"><h2>对端麦克风 voice chat</h2><span role="status">{playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : "已静音"}</span></div>
+    <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? "对端麦克风音轨已结束。" : playing ? "对端麦克风声音正在播放；停止会立即静音。" : "收到对端麦克风音轨，声音默认关闭；需单独点击开启，不会自动播放。"}</p>
+    {playing
+      ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
+      : <button type="button" className="secondary-action" disabled={state === "starting" || track.readyState !== "live"} onClick={() => void enable()}>{state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : "开启对端声音"}</button>}
+  </section>;
+}

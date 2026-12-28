@@ -51,6 +51,8 @@ class FakePeerConnection {
   readonly attemptedIceCandidates: RTCIceCandidateInit[] = [];
   rejectedIceCandidate: string | undefined;
   readonly stats = new Map<string, Record<string, unknown>>();
+  readonly transceivers: Array<{ kind: string; direction?: RTCRtpTransceiverDirection }> = [];
+  readonly voiceEvents: string[] = [];
   readonly appliedVideoBitrates: number[] = [];
   readonly appliedVideoFramerates: number[] = [];
   readonly keyFrameOptionCalls: boolean[][] = [];
@@ -64,9 +66,19 @@ class FakePeerConnection {
   deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
   rejectVideoParameters = false;
   rejectKeyFrameOptions = false;
+  rejectNextVoiceTrack = false;
+  voiceReplaceGate?: Promise<void>;
   private deliveredChannels = false;
   private restartOffers = 0;
   private readonly sender = {
+    replaceTrack: async (track: MediaStreamTrack | null) => {
+      this.voiceEvents.push(track ? `replace:${track.kind}` : "replace:null");
+      if (track && this.voiceReplaceGate) await this.voiceReplaceGate;
+      if (this.rejectNextVoiceTrack && track) {
+        this.rejectNextVoiceTrack = false;
+        throw new DOMException("synthetic sender envelope rejection", "InvalidModificationError");
+      }
+    },
     getParameters: () => ({ encodings: [{}] }),
     setParameters: async (parameters: RTCRtpSendParameters, options?: { encodingOptions?: Array<{ keyFrame?: boolean }> }) => {
       if(options?.encodingOptions){
@@ -85,7 +97,11 @@ class FakePeerConnection {
   constructor(configuration: RTCConfiguration) { this.configuration = configuration; }
   getConfiguration() { return this.configuration; }
   setConfiguration(configuration: RTCConfiguration) { Object.assign(this.configuration, configuration); }
-  addTransceiver() { return { sender: this.sender, stop: () => { this.stoppedTransceivers++; }, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } }; }
+  addTransceiver(trackOrKind: string | MediaStreamTrack, init?: RTCRtpTransceiverInit) {
+    this.transceivers.push({ kind: typeof trackOrKind === "string" ? trackOrKind : trackOrKind.kind, direction: init?.direction });
+    this.negotiationSteps.push(`transceiver:${typeof trackOrKind === "string" ? trackOrKind : trackOrKind.kind}:${init?.direction ?? "sendrecv"}`);
+    return { sender: this.sender as unknown as RTCRtpSender, stop: () => { this.stoppedTransceivers++; }, setCodecPreferences: (codecs: RTCRtpCodec[]) => { this.codecPreferenceCalls.push(codecs); this.negotiationSteps.push("codec-preferences"); } };
+  }
   addTrack() { return {} as RTCRtpSender; }
   createDataChannel(label: string, options?: RTCDataChannelInit) {
     const channel = new FakeChannel(label);
@@ -257,9 +273,95 @@ function hostStream(): MediaStream {
   return hostStreamWithTrack().stream;
 }
 
+function hostAudioTrack(pc: FakePeerConnection) {
+  return { kind: "audio", readyState: "live", stop: () => pc.voiceEvents.push("track:stop") } as unknown as MediaStreamTrack;
+}
+
 function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["handleSignal"]>[0] {
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
+
+test("host pre-negotiates sendonly audio and replaces the microphone track without a new offer",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const {host}=await startedHost(pc,socket);
+    try{
+      const audioTransceiver=pc.transceivers.find(transceiver=>transceiver.kind==="audio");
+      assert.deepEqual(audioTransceiver,{kind:"audio",direction:"sendonly"});
+      assert.ok(pc.negotiationSteps.indexOf("transceiver:audio:sendonly")<pc.negotiationSteps.indexOf("create-offer"));
+      assert.deepEqual(pc.voiceEvents,[],"the initial audio transceiver has no microphone track");
+      const microphone=hostAudioTrack(pc);
+      await host.replaceVoiceTrack(microphone);
+      assert.deepEqual(pc.voiceEvents,["replace:audio"]);
+      await host.stopVoiceShare();
+      assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
+      assert.equal(socket.sent.filter(message=>message.type==="offer").length,1,"track replacement does not renegotiate");
+    }finally{await host.stopVoiceShare();host.close();}
+  });
+});
+
+test("closing a host clears the negotiated audio sender before stopping its microphone track",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    const microphone=hostAudioTrack(pc);
+    await host.replaceVoiceTrack(microphone);
+    host.close();
+    await until(()=>pc.closed);
+    assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
+  });
+});
+
+test("closing during pending microphone replacement waits, clears, then stops the track",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    let finishReplace!:()=>void;
+    pc.voiceReplaceGate=new Promise<void>(resolve=>{finishReplace=resolve;});
+    const microphone=hostAudioTrack(pc);
+    const replacing=host.replaceVoiceTrack(microphone);
+    await until(()=>pc.voiceEvents.length===1);
+    host.close();
+    assert.equal(pc.closed,false,"peer close waits for the in-flight replace operation");
+    finishReplace();
+    await replacing;
+    await until(()=>pc.closed);
+    assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
+  });
+});
+
+test("a microphone replacement failure stops the rejected track and permits a manual retry",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    try{
+      pc.rejectNextVoiceTrack=true;
+      const rejectedTrack=hostAudioTrack(pc);
+      await assert.rejects(host.replaceVoiceTrack(rejectedTrack),/InvalidModificationError/);
+      assert.deepEqual(pc.voiceEvents,["replace:audio","track:stop"]);
+      await host.replaceVoiceTrack(hostAudioTrack(pc));
+      assert.deepEqual(pc.voiceEvents,["replace:audio","track:stop","replace:audio"]);
+    }finally{await host.stopVoiceShare();host.close();}
+  });
+});
+
+test("controller exposes a negotiated remote audio track without starting playback",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const received:MediaStreamTrack[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+      onRemoteAudioTrack:track=>received.push(track),
+    },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-audio-offer"));
+      const remoteTrack={kind:"audio",readyState:"live"} as MediaStreamTrack;
+      pc.ontrack?.({track:remoteTrack,receiver:fakeVideoReceiver(),streams:[]} as unknown as RTCTrackEvent);
+      assert.deepEqual(received,[remoteTrack]);
+      assert.equal(pc.answerCount,1,"the reserved audio m-line is answered without a second negotiation");
+    }finally{controller.close();}
+  });
+});
 
 test("duplicate remote ICE candidates are added to the peer connection only once",async()=>{
   await withBrowserGlobals(async()=>{
