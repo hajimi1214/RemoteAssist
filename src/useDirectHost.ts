@@ -164,7 +164,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
-      await session?.peer?.stopVoiceShare().catch(() => undefined);
+      void session?.gate?.suspend().catch(() => undefined);
       if (session?.peer) unregisterHostVoicePeer(session.peer);
       return stopDirectHostSession(session, {
         markStopping: () => { nativeClearPendingRef.current = true; },
