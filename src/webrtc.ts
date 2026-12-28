@@ -1,6 +1,8 @@
 import { InputEventGate } from "./inputEvents.ts";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS, MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision, ClipboardTextRequester } from "./clipboardTransfer.ts";
+import { ManualFileTransfer } from "./manualFileTransfer.ts";
+import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer.ts";
 import type { RemoteInputEvent } from "./inputEvents.ts";
 import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
@@ -57,6 +59,10 @@ export interface PeerCallbacks {
   onClipboardText?: (text: string, requestId: number) => void;
   onClipboardTextSupport?: (supported: boolean) => void;
   onClipboardTextStatus?: (status: { requestId: number; requester: ClipboardTextRequester; delivered: boolean; decision?: ClipboardTextDecision }) => void;
+  onFileTransferSupport?: (supported: boolean) => void;
+  onFileOffer?: (offer: ManualFileOffer) => void;
+  onFileTransferProgress?: (progress: ManualFileProgress) => void;
+  onFileReceived?: (file: ManualReceivedFile) => void;
   onGameSupport?: (supported: boolean) => void;
   onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
@@ -540,6 +546,8 @@ abstract class SessionPeer {
 }
 
 export class HostPeer extends SessionPeer {
+  private manualFileTransfer?: ManualFileTransfer;
+  private fileTransferSupported = false;
   private pendingClipboardTextRequestId?: number;
   private pendingClipboardTextSessionToken?: string;
   private clipboardTextSupported = false;
@@ -642,6 +650,12 @@ export class HostPeer extends SessionPeer {
       });
       this.inputChannel=this.pc.createDataChannel("input",{ordered:true,priority:"high"} as PriorityDataChannelInit);
       this.pointerChannel=this.pc.createDataChannel("pointer",{ordered:false,maxRetransmits:0,priority:"high"} as PriorityDataChannelInit);
+      this.inputChannel.binaryType="arraybuffer";
+      this.manualFileTransfer=new ManualFileTransfer(this.inputChannel,this.options.inputSessionToken??"","host",{
+        onOffer:offer=>this.callbacks.onFileOffer?.(offer),
+        onProgress:progress=>this.callbacks.onFileTransferProgress?.(progress),
+        onReceived:file=>this.callbacks.onFileReceived?.(file),
+      });
       this.installInputFailureHandlers();
       this.inputChannel.onopen=()=>{
         this.inputOpened();
@@ -656,6 +670,7 @@ export class HostPeer extends SessionPeer {
       };
       this.inputChannel.onmessage=(ev)=>{
         if(!this.transportReady)return;
+        if(this.manualFileTransfer?.handleMessage(ev.data))return;
         const msg=parseMessage(ev.data);if(!msg)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
         if(msg.type==="clipboard_text"){
@@ -707,6 +722,11 @@ export class HostPeer extends SessionPeer {
               this.clipboardTextSupported=supported;
               this.callbacks.onClipboardTextSupport?.(supported);
             }
+            const fileSupported=msg.fileTransferVersion===1;
+            if(fileSupported!==this.fileTransferSupported){
+              this.fileTransferSupported=fileSupported;
+              this.callbacks.onFileTransferSupport?.(fileSupported);
+            }
             this.lastHeartbeat=performance.now();
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
@@ -724,7 +744,7 @@ export class HostPeer extends SessionPeer {
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
               : undefined;
-            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs}}:{})});
           }
         }).catch(error=>{
@@ -935,6 +955,13 @@ export class HostPeer extends SessionPeer {
     this.lastClipboardTextSentAt=now;
     return requestId;
   }
+  sendFile(file:File):number|undefined{
+    if(!this.fileTransferSupported||this.closed||!this.transportReady||this.pc?.connectionState!=="connected")return;
+    return this.manualFileTransfer?.sendFile(file);
+  }
+  acceptFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.accept(requestId)??false;}
+  declineFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.decline(requestId)??false;}
+  cancelFileTransfer(requestId:number,requester?:ManualFileRole):boolean{return this.manualFileTransfer?.cancel(requestId,requester)??false;}
   private trackRemoteSessionToken(message:Record<string,unknown>){
     // The configured authorization token stays authoritative; inbound token text is never trusted.
     if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
@@ -944,6 +971,8 @@ export class HostPeer extends SessionPeer {
     this.pendingClipboardTextSessionToken=undefined;
     this.clipboardTextSupported=false;
     this.pendingClipboardTextRequests.clear();
+    this.manualFileTransfer?.close();
+    this.manualFileTransfer=undefined;
     if(this.qualityTimer!=null)window.clearTimeout(this.qualityTimer);
     if(this.heartbeatTimer!=null)window.clearInterval(this.heartbeatTimer);
     super.close();
@@ -1140,6 +1169,8 @@ export class HostPeer extends SessionPeer {
 }
 
 export class ControllerPeer extends SessionPeer {
+  private manualFileTransfer?: ManualFileTransfer;
+  private fileTransferSupported = false;
   private pendingIncomingClipboardTextRequestId?: number;
   private lastIncomingClipboardTextAt?: number;
   private remoteRestartGeneration?: number;
@@ -1369,7 +1400,7 @@ export class ControllerPeer extends SessionPeer {
       const targetFps=this.latestRemoteSenderEncoding?.targetFps;
       if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
         this.lastPresentationFeedbackAt=now;
-        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),presentationFps:summary.fps,presentationTargetFps:targetFps});
+        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,presentationFps:summary.fps,presentationTargetFps:targetFps});
       }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;
@@ -1616,9 +1647,17 @@ export class ControllerPeer extends SessionPeer {
       this.pc.ondatachannel=(ev)=>{
         if(ev.channel.label==="pointer"&&!this.pointerChannel){this.pointerChannel=ev.channel;this.watchPointerBuffer(ev.channel);return;}
         if(ev.channel.label!=="input"||this.inputChannel){ev.channel.close();return;}
-        this.inputChannel=ev.channel;this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
+        this.inputChannel=ev.channel;
+        this.inputChannel.binaryType="arraybuffer";
+        this.manualFileTransfer=new ManualFileTransfer(this.inputChannel,this.sessionToken,"controller",{
+          onOffer:offer=>this.callbacks.onFileOffer?.(offer),
+          onProgress:progress=>this.callbacks.onFileTransferProgress?.(progress),
+          onReceived:file=>this.callbacks.onFileReceived?.(file),
+        });
+        this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
         this.inputChannel.onmessage=(message)=>{
           if(!this.transportReady)return;
+          if(this.manualFileTransfer?.handleMessage(message.data))return;
           const parsed=parseMessage(message.data);
           if(parsed?.type==="clipboard_text"){
             this.acceptClipboardText(parsed);
@@ -1690,6 +1729,8 @@ export class ControllerPeer extends SessionPeer {
           this.callbacks.onTextSupport?.(parsed.textInputVersion===1);
           this.clipboardTextSupported=parsed.clipboardTextVersion===2;
           this.callbacks.onClipboardTextSupport?.(this.clipboardTextSupported);
+          this.fileTransferSupported=parsed.fileTransferVersion===1;
+          this.callbacks.onFileTransferSupport?.(this.fileTransferSupported);
         };
         const open=()=>{this.inputOpened();if(!this.closed&&this.transportReady)this.startLatencyProbe();};
         this.inputChannel.onopen=open;
@@ -1802,6 +1843,13 @@ export class ControllerPeer extends SessionPeer {
     this.lastClipboardTextSentAt=now;
     return requestId;
   }
+  sendFile(file:File):number|undefined{
+    if(!this.fileTransferSupported||this.closed||!this.transportReady||this.pc?.connectionState!=="connected")return;
+    return this.manualFileTransfer?.sendFile(file);
+  }
+  acceptFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.accept(requestId)??false;}
+  declineFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.decline(requestId)??false;}
+  cancelFileTransfer(requestId:number,requester?:ManualFileRole):boolean{return this.manualFileTransfer?.cancel(requestId,requester)??false;}
   private acceptClipboardText(msg:Record<string,unknown>):void{
     if(msg.sessionToken!==this.sessionToken)return;
     const payload=msg.payload as Record<string,unknown>|undefined;
@@ -1905,6 +1953,8 @@ export class ControllerPeer extends SessionPeer {
   }
   override close(){
     this.pendingClipboardTextRequests.clear();
+    this.manualFileTransfer?.close();
+    this.manualFileTransfer=undefined;
     this.clipboardTextSupported=false;
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
@@ -2020,7 +2070,7 @@ export class ControllerPeer extends SessionPeer {
     const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     const probeId=this.heartbeat.probe(now);
-    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
     if(sent){
       this.pendingPresentationProbe=false;
       channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
@@ -2065,7 +2115,7 @@ export class ControllerPeer extends SessionPeer {
     const presentationRecovery=targetFps!=null
       ? {presentationVisible:true,presentationFps:1,presentationTargetFps:targetFps}
       : {presentationVisible:true,presentationFps:1};
-    if(this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,...presentationRecovery})){
+    if(this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:heartbeat.probe(now),requestKeyFrame:true,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,...presentationRecovery})){
       this.lastKeyFrameRequestAt=now;
       return true;
     }

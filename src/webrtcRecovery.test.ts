@@ -20,10 +20,15 @@ class FakeChannel {
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onbufferedamountlow: (() => void) | null = null;
-  onSend?: (value:string) => void;
+  onSend?: (value:string | ArrayBuffer) => void;
   readonly sent: Record<string, unknown>[] = [];
+  readonly sentBinary: ArrayBuffer[] = [];
   constructor(label: string) { this.label = label; }
-  send(value: string) { this.sent.push(JSON.parse(value)); this.onSend?.(value); }
+  send(value: string | ArrayBuffer) {
+    if (typeof value === "string") this.sent.push(JSON.parse(value));
+    else this.sentBinary.push(value.slice(0));
+    this.onSend?.(value);
+  }
   close() { this.readyState = "closed"; }
 }
 
@@ -386,6 +391,12 @@ test("controller sends an explicitly requested clipboard proposal and receives t
     const controllerToken="controller-role-token";
     const received:Array<{text:string;requestId:number}>=[];
     const controllerReceived:Array<{text:string;requestId:number}>=[];
+    const controllerFileOffers:unknown[]=[];
+    const hostFileOffers:unknown[]=[];
+    const controllerReceivedFiles:Blob[]=[];
+    const hostReceivedFiles:Blob[]=[];
+    const fileSupportHost:boolean[]=[];
+    const fileSupportController:boolean[]=[];
     const nativeCommands:string[]=[];
     const support:boolean[]=[];
     const statuses:Array<{requestId:number;requester:string;delivered:boolean;decision?:string}> = [];
@@ -399,6 +410,9 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       onClipboardText:(text,requestId)=>received.push({text,requestId}),
       onClipboardTextSupport:value=>hostSupport.push(value),
       onClipboardTextStatus:status=>hostStatuses.push(status),
+      onFileTransferSupport:value=>fileSupportHost.push(value),
+      onFileOffer:offer=>hostFileOffers.push(offer),
+      onFileReceived:file=>hostReceivedFiles.push(file.blob),
     },{
       inputSessionToken:controllerToken,
       loadIceServers:async()=>[],
@@ -408,6 +422,9 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       onClipboardText:(text,requestId)=>controllerReceived.push({text,requestId}),
       onClipboardTextSupport:value=>support.push(value),
       onClipboardTextStatus:status=>statuses.push(status),
+      onFileTransferSupport:value=>fileSupportController.push(value),
+      onFileOffer:offer=>controllerFileOffers.push(offer),
+      onFileReceived:file=>controllerReceivedFiles.push(file.blob),
     },{
       createPeerConnection:()=>controllerPc as unknown as RTCPeerConnection,
     });
@@ -431,6 +448,7 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       controllerPc.emitState("connected");
       await until(()=>support.includes(true));
       await until(()=>hostSupport.includes(true));
+      await until(()=>fileSupportHost.includes(true)&&fileSupportController.includes(true));
       assert.ok(hostInput.sent.some(message=>message.type==="pong"&&message.clipboardTextVersion===2));
 
       controllerInput.bufferedAmount=65*1024;
@@ -470,6 +488,22 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       assert.equal(hostInput.sent.find(message=>message.type==="clipboard_text_status"&&message.requestId===99)?.delivered,false);
       assert.deepEqual(nativeCommands,["renew_input_lease","renew_input_lease","renew_input_lease"],"invalid proposals do not reach the native adapter");
       assert.equal(controller.sendClipboardText("too soon"),undefined,"clipboard proposals are rate limited to one per second");
+      const fileBytes=Uint8Array.from({length:40_123},(_,index)=>index%251);
+      const makeFile=(name:string,bytes:Uint8Array)=>({name,type:"application/octet-stream",size:bytes.byteLength,
+        slice:(start:number,end:number)=>new Blob([bytes.slice(start,end)])}) as File;
+      const hostFileId=host.sendFile(makeFile("manual-host.bin",fileBytes));
+      assert.ok(Number.isSafeInteger(hostFileId),"host must manually submit a file after controller capability negotiation");
+      await until(()=>controllerFileOffers.length===1);
+      assert.equal(controller.acceptFileTransfer(hostFileId as number),true,"recipient explicitly accepts incoming file");
+      await until(()=>controllerReceivedFiles.length===1);
+      assert.deepEqual(new Uint8Array(await controllerReceivedFiles[0].arrayBuffer()),fileBytes);
+      const controllerBytes=Uint8Array.from({length:29_017},(_,index)=>(index*7)%253);
+      const controllerFileId=controller.sendFile(makeFile("manual-controller.bin",controllerBytes));
+      assert.ok(Number.isSafeInteger(controllerFileId),"controller can manually send a file in the reverse direction");
+      await until(()=>hostFileOffers.length===1);
+      assert.equal(host.acceptFileTransfer(controllerFileId as number),true);
+      await until(()=>hostReceivedFiles.length===1);
+      assert.deepEqual(new Uint8Array(await hostReceivedFiles[0].arrayBuffer()),controllerBytes);
       assert.equal(hostPc.closed,false);
     }finally{
       controller.close();

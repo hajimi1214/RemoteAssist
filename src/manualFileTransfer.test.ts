@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  MANUAL_FILE_BUFFER_LIMIT_BYTES,
+  MANUAL_FILE_CHUNK_BYTES,
+  MAX_MANUAL_FILE_BYTES,
+  MAX_MANUAL_FILE_MIME_TYPE_CHARS,
+  MAX_MANUAL_FILE_NAME_BYTES,
+  ManualFileTransfer,
+} from "./manualFileTransfer.ts";
+import type { ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer.ts";
+
+type SentData = string | ArrayBuffer;
+
+class FakeDataChannel {
+  readyState: RTCDataChannelState = "open";
+  ordered = true;
+  bufferedAmount: number;
+  maxBufferedAmount: number;
+  readonly sent: SentData[] = [];
+
+  constructor(initialBufferedAmount = 0) {
+    this.bufferedAmount = initialBufferedAmount;
+    this.maxBufferedAmount = initialBufferedAmount;
+  }
+
+  send(data: string | Blob | ArrayBuffer | ArrayBufferView): void {
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data).byteLength : data instanceof ArrayBuffer ? data.byteLength : data instanceof Blob ? data.size : data.byteLength;
+    this.bufferedAmount += bytes;
+    this.maxBufferedAmount = Math.max(this.maxBufferedAmount, this.bufferedAmount);
+    if (typeof data === "string" || data instanceof ArrayBuffer) this.sent.push(data);
+    else throw new TypeError("unexpected fake data channel payload");
+  }
+
+  asChannel(): RTCDataChannel {
+    return this as unknown as RTCDataChannel;
+  }
+}
+
+function fakeFile(name: string, size: number, type = "application/octet-stream", fillByte = 0x41): File {
+  return {
+    name,
+    size,
+    type,
+    slice(start = 0, end = size) {
+      const length = Math.max(0, Math.min(size, end) - Math.max(0, start));
+      const bytes = new Uint8Array(length);
+      bytes.fill(fillByte);
+      return { arrayBuffer: async () => bytes.buffer };
+    },
+  } as unknown as File;
+}
+
+function jsonMessages(channel: FakeDataChannel): Record<string, unknown>[] {
+  return channel.sent.filter((data): data is string => typeof data === "string").map(data => JSON.parse(data) as Record<string, unknown>);
+}
+
+function messageOfType(channel: FakeDataChannel, type: string): Record<string, unknown> | undefined {
+  return jsonMessages(channel).find(message => message.type === type);
+}
+
+function protocolMessage(type: string, requester: "host" | "controller", requestId: number, overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({ type, sessionToken: "file-session", requester, requestId, ...overrides });
+}
+
+function offerMessage(requestId: number, overrides: Record<string, unknown> = {}): string {
+  return protocolMessage("file_offer", "host", requestId, { name: "incoming.txt", mimeType: "text/plain", size: 3, ...overrides });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail("timed out waiting for manual file transfer state");
+}
+
+test("offers require the session and peer role, explicit consent, and complete bounded receipt", async () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const senderProgress: ManualFileProgress[] = [];
+  const received: ManualReceivedFile[] = [];
+  const offers: unknown[] = [];
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: progress => senderProgress.push(progress) });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", {
+    onOffer: offer => offers.push(offer),
+    onReceived: file => received.push(file),
+  });
+
+  const requestId = sender.sendFile(fakeFile("hello.txt", 5, "text/plain"));
+  assert.equal(requestId, 1);
+  const offer = messageOfType(senderChannel, "file_offer");
+  assert.equal(offer?.requester, "host");
+  assert.equal(receiver.handleMessage(protocolMessage("file_offer", "host", requestId, { sessionToken: "other-session" })), false);
+  assert.equal(receiver.handleMessage(protocolMessage("file_offer", "controller", requestId)), false);
+  assert.equal(receiver.handleMessage(offerMessage(requestId, { name: "../unsafe.txt" })), false);
+  assert.equal(offers.length, 0);
+  assert.equal(receiver.handleMessage(JSON.stringify(offer)), true);
+  assert.equal(offers.length, 1);
+  assert.equal(receiver.handleMessage(new ArrayBuffer(5)), false);
+  assert.equal(received.length, 0);
+  assert.equal(receiver.accept(requestId), true);
+  assert.equal(receiver.accept(requestId), false);
+  assert.equal(sender.handleMessage(protocolMessage("file_accept", "host", requestId, { sessionToken: "other-session" })), false);
+  assert.equal(sender.handleMessage(protocolMessage("file_accept", "controller", requestId)), false);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+
+  await waitFor(() => senderChannel.sent.some(data => data instanceof ArrayBuffer) && messageOfType(senderChannel, "file_finish") !== undefined);
+  const chunk = senderChannel.sent.find((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  const finish = messageOfType(senderChannel, "file_finish");
+  assert.ok(chunk);
+  assert.equal(chunk.byteLength, 5);
+  assert.equal(receiver.handleMessage(chunk), true);
+  assert.equal(receiver.handleMessage(JSON.stringify(finish)), true);
+  assert.equal(receiver.handleMessage(JSON.stringify(finish)), false);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].requester, "host");
+  assert.equal(received[0].name, "hello.txt");
+  assert.equal(received[0].size, 5);
+  assert.equal(received[0].blob.type, "text/plain");
+  assert.equal(await received[0].blob.text(), "AAAAA");
+  assert.deepEqual(senderProgress.map(progress => progress.status), ["offered", "accepted", "sending", "accepted"]);
+  assert.equal(sender.handleMessage(protocolMessage("file_complete", "controller", requestId)), false);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_complete"))), true);
+  assert.equal(senderProgress.at(-1)?.status, "completed");
+  assert.equal(receiver.handleMessage(protocolMessage("file_cancel", "host", requestId)), false);
+  sender.close();
+  receiver.close();
+});
+
+test("file metadata enforces UTF-8 basename, MIME, size, and request bounds", () => {
+  const channel = new FakeDataChannel();
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "host");
+  const invalidFiles = [
+    fakeFile("", 1),
+    fakeFile("../secret.txt", 1),
+    fakeFile("C:\\secret.txt", 1),
+    fakeFile("CON.txt", 1),
+    fakeFile("name.", 1),
+    fakeFile("a".repeat(MAX_MANUAL_FILE_NAME_BYTES + 1), 1),
+    fakeFile("💡".repeat(64), 1),
+    fakeFile("\ud800", 1),
+    fakeFile("mime.txt", 1, "x".repeat(MAX_MANUAL_FILE_MIME_TYPE_CHARS + 1)),
+    fakeFile("empty.txt", 0),
+    fakeFile("oversized.txt", MAX_MANUAL_FILE_BYTES + 1),
+  ];
+  for (const file of invalidFiles) assert.equal(transfer.sendFile(file), undefined);
+  assert.equal(transfer.sendFile(fakeFile("é".repeat(127) + "a", MAX_MANUAL_FILE_BYTES, "x".repeat(MAX_MANUAL_FILE_MIME_TYPE_CHARS))), 1);
+  const offer = messageOfType(channel, "file_offer");
+  assert.equal(offer?.size, MAX_MANUAL_FILE_BYTES);
+  assert.equal(offer?.mimeType, "x".repeat(MAX_MANUAL_FILE_MIME_TYPE_CHARS));
+
+  const receiver = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "controller");
+  const invalidOffers = [
+    offerMessage(0),
+    offerMessage(2_147_483_648),
+    offerMessage(1, { name: ".." }),
+    offerMessage(1, { name: "💡".repeat(64) }),
+    offerMessage(1, { mimeType: "x".repeat(MAX_MANUAL_FILE_MIME_TYPE_CHARS + 1) }),
+    offerMessage(1, { size: 0 }),
+    offerMessage(1, { size: MAX_MANUAL_FILE_BYTES + 1 }),
+  ];
+  for (const offer of invalidOffers) assert.equal(receiver.handleMessage(offer), false);
+  assert.equal(receiver.handleMessage(offerMessage(1, { name: "n".repeat(MAX_MANUAL_FILE_NAME_BYTES), mimeType: "x".repeat(MAX_MANUAL_FILE_MIME_TYPE_CHARS), size: MAX_MANUAL_FILE_BYTES })), true);
+  receiver.close();
+  transfer.close();
+});
+
+test("decline and both-side cancellation are explicit and stale IDs are ignored", () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const senderStatuses: string[] = [];
+  const receiverStatuses: string[] = [];
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: progress => senderStatuses.push(progress.status) });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onProgress: progress => receiverStatuses.push(progress.status) });
+
+  const declinedId = sender.sendFile(fakeFile("decline.txt", 1));
+  assert.equal(receiver.handleMessage(JSON.stringify(jsonMessages(senderChannel)[0])), true);
+  assert.equal(receiver.decline(declinedId as number), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_decline"))), true);
+  assert.equal(senderStatuses.at(-1), "declined");
+
+  const incomingCancelId = sender.sendFile(fakeFile("incoming-cancel.txt", 1));
+  const secondOffer = jsonMessages(senderChannel).find(message => message.requestId === incomingCancelId && message.type === "file_offer");
+  assert.equal(receiver.handleMessage(JSON.stringify(secondOffer)), true);
+  assert.equal(receiver.accept(incomingCancelId as number), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+  assert.equal(receiver.cancel(incomingCancelId as number), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_cancel"))), true);
+  assert.equal(receiverStatuses.at(-1), "cancelled");
+  assert.equal(senderStatuses.at(-1), "cancelled");
+  assert.equal(sender.handleMessage(protocolMessage("file_cancel", "host", 999)), false);
+
+  const senderCancelId = sender.sendFile(fakeFile("sender-cancel.txt", 1));
+  const thirdOffer = jsonMessages(senderChannel).find(message => message.requestId === senderCancelId && message.type === "file_offer");
+  assert.equal(receiver.handleMessage(JSON.stringify(thirdOffer)), true);
+  assert.equal(sender.cancel(senderCancelId as number), true);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderChannel, "file_cancel"))), true);
+  assert.equal(receiverStatuses.at(-1), "cancelled");
+  assert.equal(sender.cancel(senderCancelId as number), false);
+  sender.close();
+  receiver.close();
+});
+
+test("requester role separates colliding IDs in simultaneous opposite-direction transfers", async () => {
+  const hostChannel = new FakeDataChannel();
+  const controllerChannel = new FakeDataChannel();
+  const hostReceived: ManualReceivedFile[] = [];
+  const controllerReceived: ManualReceivedFile[] = [];
+  const host = new ManualFileTransfer(hostChannel.asChannel(), "file-session", "host", { onReceived: file => hostReceived.push(file) });
+  const controller = new ManualFileTransfer(controllerChannel.asChannel(), "file-session", "controller", { onReceived: file => controllerReceived.push(file) });
+
+  const hostRequestId = host.sendFile(fakeFile("host.txt", 1, "text/plain", 0x48));
+  const controllerRequestId = controller.sendFile(fakeFile("controller.txt", 1, "text/plain", 0x43));
+  assert.equal(hostRequestId, 1);
+  assert.equal(controllerRequestId, 1);
+  assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_offer"))), true);
+  assert.equal(controller.handleMessage(JSON.stringify(messageOfType(hostChannel, "file_offer"))), true);
+  assert.equal(host.accept(controllerRequestId as number), true);
+  assert.equal(controller.accept(hostRequestId as number), true);
+  const hostAcceptsControllerOffer = jsonMessages(hostChannel).find(message => message.type === "file_accept");
+  const controllerAcceptsHostOffer = jsonMessages(controllerChannel).find(message => message.type === "file_accept");
+  assert.equal(hostAcceptsControllerOffer?.requester, "controller");
+  assert.equal(controllerAcceptsHostOffer?.requester, "host");
+  assert.equal(host.handleMessage(JSON.stringify(controllerAcceptsHostOffer)), true);
+  assert.equal(controller.handleMessage(JSON.stringify(hostAcceptsControllerOffer)), true);
+
+  await waitFor(() => messageOfType(hostChannel, "file_finish") !== undefined && messageOfType(controllerChannel, "file_finish") !== undefined);
+  const hostChunk = hostChannel.sent.find((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  const controllerChunk = controllerChannel.sent.find((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  assert.ok(hostChunk);
+  assert.ok(controllerChunk);
+  assert.equal(controller.handleMessage(hostChunk), true);
+  assert.equal(controller.handleMessage(JSON.stringify(messageOfType(hostChannel, "file_finish"))), true);
+  assert.equal(host.handleMessage(controllerChunk), true);
+  assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_finish"))), true);
+  assert.equal(await hostReceived[0].blob.text(), "C");
+  assert.equal(await controllerReceived[0].blob.text(), "H");
+  assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_complete"))), true);
+  assert.equal(controller.handleMessage(JSON.stringify(messageOfType(hostChannel, "file_complete"))), true);
+  host.close();
+  controller.close();
+});
+
+test("direction-scoped cancel does not cancel a local outgoing transfer with the same request id", () => {
+  const hostChannel = new FakeDataChannel();
+  const controllerChannel = new FakeDataChannel();
+  const host = new ManualFileTransfer(hostChannel.asChannel(), "file-session", "host");
+  const controller = new ManualFileTransfer(controllerChannel.asChannel(), "file-session", "controller");
+  const hostRequestId = host.sendFile(fakeFile("host.txt", 1));
+  controller.sendFile(fakeFile("controller.txt", 1));
+  assert.equal(hostRequestId, 1);
+  assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_offer"))), true);
+  assert.equal(controller.handleMessage(JSON.stringify(messageOfType(hostChannel, "file_offer"))), true);
+  assert.equal(host.cancel(hostRequestId as number, "controller"), true);
+  assert.equal(messageOfType(hostChannel, "file_cancel")?.requester, "controller");
+  assert.equal(controller.accept(hostRequestId as number), true);
+  assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_accept"))), true);
+  host.close();
+  controller.close();
+});
+
+test("sending polls backpressure and never queues more than 64 KiB", async () => {
+  const channel = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES - 4_096);
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "host");
+  const requestId = transfer.sendFile(fakeFile("buffered.bin", MANUAL_FILE_CHUNK_BYTES));
+  assert.equal(requestId, 1);
+  assert.equal(transfer.handleMessage(protocolMessage("file_accept", "host", requestId as number)), true);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(channel.sent.some(data => data instanceof ArrayBuffer), false);
+  channel.bufferedAmount = 0;
+  await waitFor(() => messageOfType(channel, "file_finish") !== undefined);
+  const chunks = channel.sent.filter((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].byteLength, MANUAL_FILE_CHUNK_BYTES);
+  assert.ok(channel.maxBufferedAmount <= MANUAL_FILE_BUFFER_LIMIT_BYTES);
+  transfer.close();
+});
+
+test("deferred control responses are deduplicated and bounded under backpressure", async () => {
+  const channel = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES);
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller");
+  assert.equal(transfer.handleMessage(offerMessage(1)), true);
+  for (let requestId = 2; requestId < 102; requestId++) {
+    assert.equal(transfer.handleMessage(offerMessage(requestId)), true);
+    assert.equal(transfer.handleMessage(offerMessage(requestId)), true);
+  }
+  channel.bufferedAmount = 0;
+  await waitFor(() => jsonMessages(channel).some(message => message.type === "file_decline"));
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const declines = jsonMessages(channel).filter(message => message.type === "file_decline");
+  assert.ok(declines.length > 0);
+  assert.ok(declines.length <= 32);
+  assert.equal(new Set(declines.map(message => message.requestId)).size, declines.length);
+  transfer.close();
+});
+
+test("rejects malformed chunks and short finish without delivering a partial Blob", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const received: ManualReceivedFile[] = [];
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
+    onProgress: item => progress.push(item),
+    onReceived: file => received.push(file),
+  });
+
+  assert.equal(transfer.handleMessage(offerMessage(1, { size: MANUAL_FILE_CHUNK_BYTES + 1 })), true);
+  assert.equal(transfer.accept(1), true);
+  const fullChunk = new ArrayBuffer(MANUAL_FILE_CHUNK_BYTES);
+  assert.equal(transfer.handleMessage(fullChunk), true);
+  assert.equal(transfer.handleMessage(new ArrayBuffer(2)), false);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.equal(received.length, 0);
+
+  assert.equal(transfer.handleMessage(offerMessage(2, { size: MANUAL_FILE_CHUNK_BYTES + 1 })), true);
+  assert.equal(transfer.accept(2), true);
+  assert.equal(transfer.handleMessage(new ArrayBuffer(MANUAL_FILE_CHUNK_BYTES)), true);
+  assert.equal(transfer.handleMessage(protocolMessage("file_finish", "host", 2)), false);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.equal(received.length, 0);
+  transfer.close();
+});

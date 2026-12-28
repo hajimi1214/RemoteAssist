@@ -28,10 +28,11 @@ Connection settings infer whether the address is a local development endpoint, a
 - **Primary desktop target:** Windows 10/11 x64. Other desktop platforms are not verified.
 - **Connection flows:** same-account Windows devices and host-generated, single-use Remote Assist codes.
 - **Media and input:** primary-display video over WebRTC, with supported mouse and keyboard input. A host stays visible and can pause or stop control.
+- **Manual transfers:** send one file up to 32 MiB only after the sender selects it and clicks **Send**; the recipient must explicitly accept, then click **Save**. Text clipboard transfer is manual and text-only: the sender enters text and clicks **Send**, with no automatic clipboard reads; the recipient explicitly clicks **Copy**.
 - **Networking:** peers attempt direct WebRTC connectivity. TURN can relay traffic when direct connectivity fails. The server does not configure a public STUN provider by default. Same-LAN, public-network and TURN behavior have different verification status.
 - **Self-hosting:** the repository includes a Go signaling server, PostgreSQL persistence, Coturn, Caddy TLS proxy, Docker Compose configuration, migrations and backup/restore procedures.
 
-The product is alpha software. System audio, file transfer, clipboard synchronization and complete multi-monitor support are not implemented. Sustained high-resolution performance, physical input-to-display latency, a new-user installation on another PC, and public TURN operation remain unverified. See the [verification matrix](docs/verification-matrix.md), [known limitations](docs/known-limitations.md) and [architecture](docs/architecture.md).
+The product is alpha software. System audio, complete clipboard synchronization and complete multi-monitor support are not implemented. Real-device/WebView transfer behavior, sustained high-resolution performance, physical input-to-display latency, a new-user installation on another PC, and public TURN operation remain unverified. See the [verification matrix](docs/verification-matrix.md), [known limitations](docs/known-limitations.md) and [architecture](docs/architecture.md).
 
 Version 0.15.1 adds a five-section settings center with search, precise mouse sensitivity input, confirmed preference reset and visible save outcomes. Local storage failures retain usable in-memory preferences for the current run. See the [settings UX design and validation notes](docs/settings-ux-0.15.md).
 

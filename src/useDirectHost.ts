@@ -4,6 +4,8 @@ import type { AuthResult, Device, DirectPending, SignalingClient } from "./signa
 import type { HostPeer, PeerCallbacks } from "./webrtc";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
+import type { ManualFileOffer, ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer";
+import type { ManualFileRole } from "./manualFileTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -71,6 +73,11 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
   const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
   const [clipboardResult, setClipboardResult] = useState("");
+  const [fileTransferSupported, setFileTransferSupported] = useState(false);
+  const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
+  const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
+  const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
+  const fileTransferSupportedRef = useRef(false);
   const clipboardPeerRef = useRef<HostPeer | null>(null);
   const clipboardTextSupportedRef = useRef(false);
   const latestClipboardRequestIdRef = useRef<number | null>(null);
@@ -130,6 +137,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setClipboardProposalNotice("");
     latestClipboardProposalIdRef.current = null;
     resetClipboardSendState();
+    clearFileTransferState();
     if (!nativeDesktop || !enabled || !auth || !device || paused) return;
     switchingRef.current = false;
     let disposed = false;
@@ -145,6 +153,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         setClipboardProposalNotice("");
         latestClipboardProposalIdRef.current = null;
         resetClipboardSendState();
+        clearFileTransferState();
       }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
@@ -376,9 +385,32 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             if (status.decision === "copied" || status.decision === "declined" || status.decision === "superseded" || status.decision === "expired") clearClipboardRequestTimer();
             setClipboardResult(clipboardStatusMessage(status, "控制端"));
           },
+          onFileTransferSupport: supported => {
+            if (!live(session)) return;
+            fileTransferSupportedRef.current = supported;
+            setFileTransferSupported(supported);
+          },
+          onFileOffer: offer => {
+            if (!live(session)) return;
+            setFileOffer(offer);
+            setFileProgress(previous => [...previous.filter(item => !(item.requestId === offer.requestId && item.requester === offer.requester)), { ...offer, direction: "incoming", status: "offered", transferredBytes: 0 }]);
+          },
+          onFileTransferProgress: progress => {
+            if (!live(session)) return;
+            setFileProgress(previous => [...previous.filter(item => !(item.requestId === progress.requestId && item.requester === progress.requester)), progress].slice(-8));
+            if (["declined", "cancelled", "failed", "completed"].includes(progress.status))
+              setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
+          },
+          onFileReceived: file => {
+            if (live(session)) setReceivedFile(file);
+          },
           onConnectionStatus: status => {
             if (!live(session)) return;
-            if (status !== "connected") resetClipboardSendState();
+            if (status !== "connected") {
+              resetClipboardSendState();
+              fileTransferSupportedRef.current = false;
+              setFileTransferSupported(false);
+            }
             if (status === "connected") {
               session.recoveryDeadline = undefined;
               session.recoveryAttempted = false;
@@ -518,6 +550,27 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     return clipboardPeerRef.current?.respondToClipboardText(requestId, decision) ?? false;
   }
 
+  function clearFileTransferState() {
+    fileTransferSupportedRef.current = false;
+    setFileTransferSupported(false);
+    setFileOffer(null);
+    setFileProgress([]);
+    setReceivedFile(null);
+  }
+
+  function sendFile(file: File) {
+    if (!fileTransferSupportedRef.current) return undefined;
+    return clipboardPeerRef.current?.sendFile(file);
+  }
+
+  function acceptFileTransfer(requestId: number) { return clipboardPeerRef.current?.acceptFileTransfer(requestId) ?? false; }
+  function declineFileTransfer(requestId: number) { return clipboardPeerRef.current?.declineFileTransfer(requestId) ?? false; }
+  function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return clipboardPeerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
+  function clearReceivedFile(requestId: number) {
+    if (receivedFile?.requestId !== requestId) return;
+    setReceivedFile(null);
+  }
+
   return {
     ...state,
     telemetry,
@@ -528,6 +581,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     sendClipboardText,
     clearClipboardProposal,
     respondClipboardProposal,
+    fileTransferSupported,
+    fileOffer,
+    fileProgress,
+    receivedFile,
+    sendFile,
+    acceptFileTransfer,
+    declineFileTransfer,
+    cancelFileTransfer,
+    clearReceivedFile,
     paused,
     pause: () => {
       switchingRef.current = true;

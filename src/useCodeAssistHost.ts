@@ -4,6 +4,7 @@ import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer, type PeerCallbacks } from "./webrtc";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
+import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import type { IceServerPreload, PreloadedIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
@@ -105,6 +106,11 @@ export function useCodeAssistHost(
   const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
   const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
   const [clipboardResult, setClipboardResult] = useState("");
+  const [fileTransferSupported, setFileTransferSupported] = useState(false);
+  const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
+  const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
+  const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
+  const fileTransferSupportedRef = useRef(false);
   const clipboardTextSupportedRef = useRef(false);
   const latestClipboardRequestIdRef = useRef<number | null>(null);
   const latestClipboardProposalIdRef = useRef<number | null>(null);
@@ -142,6 +148,27 @@ export function useCodeAssistHost(
       setClipboardResult(CLIPBOARD_REQUEST_TIMEOUT_STATUS);
     }, CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS);
     return requestId;
+  }
+
+  function clearFileTransferState() {
+    fileTransferSupportedRef.current = false;
+    setFileTransferSupported(false);
+    setFileOffer(null);
+    setFileProgress([]);
+    setReceivedFile(null);
+  }
+
+  function sendFile(file: File) {
+    if (!fileTransferSupportedRef.current) return undefined;
+    return running.current?.peer?.sendFile(file);
+  }
+
+  function acceptFileTransfer(requestId: number) { return running.current?.peer?.acceptFileTransfer(requestId) ?? false; }
+  function declineFileTransfer(requestId: number) { return running.current?.peer?.declineFileTransfer(requestId) ?? false; }
+  function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return running.current?.peer?.cancelFileTransfer(requestId, requester) ?? false; }
+  function clearReceivedFile(requestId: number) {
+    if (receivedFile?.requestId !== requestId) return;
+    setReceivedFile(null);
   }
 
   function finishStoppedSession(current: RunningAssist, notice = "") {
@@ -185,6 +212,7 @@ export function useCodeAssistHost(
       setClipboardProposalNotice("");
       latestClipboardProposalIdRef.current = null;
       resetClipboardSendState();
+      clearFileTransferState();
     }
     current.iceServerPreload?.abort();
     current.iceServerPreload = undefined;
@@ -440,9 +468,32 @@ export function useCodeAssistHost(
           if (status.decision === "copied" || status.decision === "declined" || status.decision === "superseded" || status.decision === "expired") clearClipboardRequestTimer();
           setClipboardResult(clipboardStatusMessage(status, "协助者"));
         },
+        onFileTransferSupport: supported => {
+          if (!isLive(current)) return;
+          fileTransferSupportedRef.current = supported;
+          setFileTransferSupported(supported);
+        },
+        onFileOffer: offer => {
+          if (!isLive(current)) return;
+          setFileOffer(offer);
+          setFileProgress(previous => [...previous.filter(item => !(item.requestId === offer.requestId && item.requester === offer.requester)), { ...offer, direction: "incoming", status: "offered", transferredBytes: 0 }]);
+        },
+        onFileTransferProgress: progress => {
+          if (!isLive(current)) return;
+          setFileProgress(previous => [...previous.filter(item => !(item.requestId === progress.requestId && item.requester === progress.requester)), progress].slice(-8));
+          if (["declined", "cancelled", "failed", "completed"].includes(progress.status))
+            setFileOffer(currentOffer => currentOffer?.requestId === progress.requestId && currentOffer.requester === progress.requester ? null : currentOffer);
+        },
+        onFileReceived: file => {
+          if (isLive(current)) setReceivedFile(file);
+        },
         onConnectionStatus: status => {
           if (!isLive(current)) return;
-          if (status !== "connected") resetClipboardSendState();
+            if (status !== "connected") {
+              resetClipboardSendState();
+              fileTransferSupportedRef.current = false;
+              setFileTransferSupported(false);
+            }
           if (status === "recovering" && !current.stopped && running.current === current) {
             setControllerName("协助者连接暂时中断，正在恢复");
           }
@@ -578,5 +629,5 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
 }
