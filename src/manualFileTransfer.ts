@@ -47,6 +47,7 @@ interface OutgoingTransfer {
   file: File;
   offer: ManualFileOffer;
   transferredBytes: number;
+  lastSendingProgressBytes?: number;
   accepted: boolean;
   awaitingCompletion: boolean;
   completionTimer?: number;
@@ -56,6 +57,7 @@ interface IncomingTransfer {
   offer: ManualFileOffer;
   chunks: ArrayBuffer[];
   transferredBytes: number;
+  lastSendingProgressBytes?: number;
   accepted: boolean;
 }
 
@@ -67,6 +69,7 @@ interface SerializedControl {
 const MAX_CONTROL_MESSAGE_BYTES = 2 * 1024;
 const MAX_SESSION_TOKEN_BYTES = 512;
 const BACKPRESSURE_POLL_INTERVAL_MS = 20;
+const MANUAL_FILE_PROGRESS_INTERVAL_BYTES = 256 * 1024;
 const utf8 = new TextEncoder();
 const decodedUtf8 = new TextDecoder("utf-8", { fatal: true });
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
@@ -267,7 +270,7 @@ export class ManualFileTransfer {
     }
     transfer.chunks.push(chunk.slice(0));
     transfer.transferredBytes += chunk.byteLength;
-    this.notifyProgress(transfer.offer, "incoming", "sending", transfer.transferredBytes);
+    this.notifySendingProgress(transfer, "incoming");
     return true;
   }
 
@@ -338,7 +341,7 @@ export class ManualFileTransfer {
           return;
         }
         transfer.transferredBytes += chunk.byteLength;
-        this.notifyProgress(transfer.offer, "outgoing", "sending", transfer.transferredBytes);
+        this.notifySendingProgress(transfer, "outgoing");
       }
 
       if (this.outgoing !== transfer) return;
@@ -445,6 +448,16 @@ export class ManualFileTransfer {
       this.callbacks.onOffer?.({ ...offer });
     } catch {
     }
+  }
+
+  private notifySendingProgress(transfer: OutgoingTransfer | IncomingTransfer, direction: ManualFileProgress["direction"]): void {
+    const { offer, transferredBytes, lastSendingProgressBytes } = transfer;
+    const crossedProgressInterval = lastSendingProgressBytes !== undefined &&
+      Math.floor(transferredBytes / MANUAL_FILE_PROGRESS_INTERVAL_BYTES) >
+        Math.floor(lastSendingProgressBytes / MANUAL_FILE_PROGRESS_INTERVAL_BYTES);
+    if (lastSendingProgressBytes !== undefined && !crossedProgressInterval && transferredBytes !== offer.size) return;
+    transfer.lastSendingProgressBytes = transferredBytes;
+    this.notifyProgress(offer, direction, "sending", transferredBytes);
   }
 
   private notifyProgress(offer: ManualFileOffer, direction: ManualFileProgress["direction"], status: ManualFileTransferStatus, transferredBytes: number): void {

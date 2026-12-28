@@ -278,6 +278,57 @@ test("sending polls backpressure and never queues more than 64 KiB", async () =>
   transfer.close();
 });
 
+test("coalesces intermediate sending progress and preserves exact terminal bytes", async () => {
+  const fileSize = 512 * 1024 + 1;
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const senderProgress: ManualFileProgress[] = [];
+  const receiverProgress: ManualFileProgress[] = [];
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: progress => senderProgress.push(progress) });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onProgress: progress => receiverProgress.push(progress) });
+
+  const requestId = sender.sendFile(fakeFile("large.bin", fileSize));
+  assert.equal(requestId, 1);
+  const offer = messageOfType(senderChannel, "file_offer");
+  assert.ok(offer);
+  assert.equal(receiver.handleMessage(JSON.stringify(offer)), true);
+  assert.equal(receiver.accept(requestId), true);
+  const accept = messageOfType(receiverChannel, "file_accept");
+  assert.ok(accept);
+  assert.equal(sender.handleMessage(JSON.stringify(accept)), true);
+
+  const drainBuffer = setInterval(() => { senderChannel.bufferedAmount = 0; }, 1);
+  try {
+    await waitFor(() => messageOfType(senderChannel, "file_finish") !== undefined);
+  } finally {
+    clearInterval(drainBuffer);
+  }
+
+  const chunks = senderChannel.sent.filter((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  assert.equal(chunks.length, Math.ceil(fileSize / MANUAL_FILE_CHUNK_BYTES));
+  for (const chunk of chunks) assert.equal(receiver.handleMessage(chunk), true);
+  const finish = messageOfType(senderChannel, "file_finish");
+  assert.ok(finish);
+  assert.equal(receiver.handleMessage(JSON.stringify(finish)), true);
+  const complete = messageOfType(receiverChannel, "file_complete");
+  assert.ok(complete);
+  assert.equal(sender.handleMessage(JSON.stringify(complete)), true);
+
+  const outgoingSending = senderProgress.filter(progress => progress.status === "sending");
+  const incomingSending = receiverProgress.filter(progress => progress.status === "sending");
+  const expectedProgressBytes = [MANUAL_FILE_CHUNK_BYTES, 256 * 1024, 512 * 1024, fileSize];
+  assert.ok(outgoingSending.length < chunks.length);
+  assert.deepEqual(outgoingSending.map(progress => progress.transferredBytes), expectedProgressBytes);
+  assert.deepEqual(incomingSending.map(progress => progress.transferredBytes), expectedProgressBytes);
+  assert.equal(senderProgress.at(-1)?.status, "completed");
+  assert.equal(senderProgress.at(-1)?.transferredBytes, fileSize);
+  assert.equal(receiverProgress.at(-1)?.status, "completed");
+  assert.equal(receiverProgress.at(-1)?.transferredBytes, fileSize);
+
+  sender.close();
+  receiver.close();
+});
+
 test("deferred control responses are deduplicated and bounded under backpressure", async () => {
   const channel = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES);
   const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller");
