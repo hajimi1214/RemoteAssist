@@ -669,8 +669,8 @@ export class HostPeer extends SessionPeer {
         }
       };
       this.inputChannel.onmessage=(ev)=>{
-        if(!this.transportReady)return;
         if(this.manualFileTransfer?.handleMessage(ev.data))return;
+        if(!this.transportReady)return;
         const msg=parseMessage(ev.data);if(!msg)return;
         if(gameMouse(msg)&&!this.options.gameInput)return;
         if(msg.type==="clipboard_text"){
@@ -1656,8 +1656,8 @@ export class ControllerPeer extends SessionPeer {
         });
         this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
         this.inputChannel.onmessage=(message)=>{
-          if(!this.transportReady)return;
           if(this.manualFileTransfer?.handleMessage(message.data))return;
+          if(!this.transportReady)return;
           const parsed=parseMessage(message.data);
           if(parsed?.type==="clipboard_text"){
             this.acceptClipboardText(parsed);

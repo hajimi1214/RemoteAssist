@@ -501,9 +501,10 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       const controllerFileId=controller.sendFile(makeFile("manual-controller.bin",controllerBytes));
       assert.ok(Number.isSafeInteger(controllerFileId),"controller can manually send a file in the reverse direction");
       await until(()=>hostFileOffers.length===1);
+      hostPc.emitState("disconnected");
       assert.equal(host.acceptFileTransfer(controllerFileId as number),true);
       await until(()=>hostReceivedFiles.length===1);
-      assert.deepEqual(new Uint8Array(await hostReceivedFiles[0].arrayBuffer()),controllerBytes);
+      assert.deepEqual(new Uint8Array(await hostReceivedFiles[0].arrayBuffer()),controllerBytes,"recovery-state delivery retains every ordered file chunk");
       assert.equal(hostPc.closed,false);
     }finally{
       controller.close();
