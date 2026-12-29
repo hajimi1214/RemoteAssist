@@ -6,7 +6,7 @@ import { MobileGuestPage, MobileHome, ServerDialog } from "./MobileHome";
 import type { GuestServiceHealthConfirmation, ServiceHealthCheckCompletion } from "./MobileHome";
 import type { MobileAction } from "./mobileInput";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ComponentType } from "react";
 import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents.ts";
 import { RelativeMouseFrameQueue } from "./gameInput.ts";
@@ -978,9 +978,9 @@ export function App() {
     );
   }
 
-  function registerCodeAssistStop(stop: () => Promise<void>) {
+  const registerCodeAssistStop = useCallback((stop: () => Promise<void>) => {
     codeAssistStopRef.current = stop;
-  }
+  }, []);
 
   const signedIn = !!auth && !!user;
   const devicePreparationState = selectDevicePreparationState(signedIn, device !== null, serviceStatus);
