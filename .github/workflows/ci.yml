@@ -39,12 +39,24 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Verify local pq source and run its hermetic cancellation race tests
         run: node ../scripts/test-libpq-cancellation.mjs
-      - run: go test -race ./...
+      - name: Run server race tests with retained output
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./... 2>&1 | tee "$RUNNER_TEMP/remoteassist-server-race.log"
       - run: go vet ./...
       - run: go mod verify
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Verify direct WebSocket revalidation against isolated PostgreSQL
         run: bash ../scripts/test-postgres-revalidation.sh
+      - name: Upload server race output after failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-server-race-output-${{ github.run_id }}
+          path: ${{ runner.temp }}/remoteassist-server-race.log
+          if-no-files-found: warn
+          retention-days: 14
 
   component-inventory:
     runs-on: ubuntu-latest
@@ -262,9 +274,31 @@ jobs:
         run: bash scripts/test-compose-runtime.sh verify-backup-restore
       - name: Verify signaling database-loss recovery
         run: bash scripts/test-compose-runtime.sh recovery
+      - name: Collect Compose diagnostics after failure
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          set +e
+          output="$RUNNER_TEMP/remoteassist-compose-diagnostics.txt"
+          {
+            printf 'captured_at_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            printf 'github_sha=%s\n' "$GITHUB_SHA"
+            docker compose version
+            docker compose --profile maintenance --project-name remoteassist-ci-config --env-file deploy/.env.example -f deploy/docker-compose.yml -f deploy/docker-compose.ci.yml ps --all
+            docker compose --profile maintenance --project-name remoteassist-ci-config --env-file deploy/.env.example -f deploy/docker-compose.yml -f deploy/docker-compose.ci.yml logs --no-color --tail=300
+          } 2>&1 | sed -E -e 's#(postgresql?://)[^[:space:]]+#\1<redacted-database-url>#g' -e 's#((password|secret|token)[[:space:]]*[=:])[[:space:]]*[^[:space:]]+#\1<redacted>#gi' > "$output"
+          test -s "$output"
       - name: Clean up isolated Compose project
         if: always()
         run: bash scripts/test-compose-runtime.sh cleanup
+      - name: Upload Compose diagnostics after failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-compose-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/remoteassist-compose-diagnostics.txt
+          if-no-files-found: warn
+          retention-days: 14
 
   self-hosted-env-unix:
     runs-on: ubuntu-latest
