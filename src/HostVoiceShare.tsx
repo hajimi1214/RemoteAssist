@@ -174,7 +174,7 @@ export function HostVoiceShare() {
     };
   }, [peer]);
 
-  async function installVoiceTrack(track: MediaStreamTrack, operation: number, targetPeer: HostPeer, statusMessage: string, muted = false, dispose?: () => void) {
+  async function installVoiceTrack(track: MediaStreamTrack, operation: number, targetPeer: HostPeer, statusMessage: string, muted = false, dispose?: () => void, retrySource: "microphone" | "display" | "system" = "microphone") {
     if (generation.current !== operation || peerRef.current !== targetPeer) {
       track.stop();
       dispose?.();
@@ -194,7 +194,7 @@ export function HostVoiceShare() {
       if (generation.current === operation && peerRef.current === targetPeer) {
         setAudioSource(null);
         setActiveMicrophoneId("");
-        setRequestedSource("microphone");
+        setRequestedSource(retrySource);
         setState("error");
         setMessage("新音频轨道在安装期间结束；音频分享已停止。请检查设备后手动重试。");
       }
@@ -278,7 +278,7 @@ export function HostVoiceShare() {
       const switchStatusMessage = preserveMuted
         ? `已切换到${selectedLabel}；麦克风仍保持静音。`
         : `正在分享${selectedLabel}；这不是 WASAPI 系统/游戏音频。`;
-      const installed = await installVoiceTrack(track, operation, peer, switchStatusMessage, preserveMuted);
+      const installed = await installVoiceTrack(track, operation, peer, switchStatusMessage, preserveMuted, undefined, "microphone");
       if (!installed) return;
       peer.setVoiceSource("microphone");
       if (generation.current === operation && peerRef.current === peer) {
@@ -313,7 +313,7 @@ export function HostVoiceShare() {
       const switchStatusMessage = preserveMuted
         ? "已切换到你在选择器中明确选择的窗口/屏幕音频；仍保持静音。"
         : "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。";
-      const installed = await installVoiceTrack(track, operation, peer, switchStatusMessage, preserveMuted);
+      const installed = await installVoiceTrack(track, operation, peer, switchStatusMessage, preserveMuted, undefined, "display");
       if (!installed) return;
       peer.setVoiceSource("display");
       if (generation.current === operation && peerRef.current === peer) {
@@ -342,7 +342,7 @@ export function HostVoiceShare() {
       if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("display_audio_unavailable");
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       const track = takeDisplayAudioTrack(stream);
-      const installed = await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+      const installed = await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。", false, undefined, "display");
       if (!installed) return;
       peer.setVoiceSource("display");
       if (generation.current === operation && peerRef.current === peer) {
@@ -391,6 +391,7 @@ export function HostVoiceShare() {
         muted ? "已分享本机默认播放设备的系统声音，但仍保持静音。" : "正在分享本机默认播放设备的系统声音；可能包含通知音，不会录制到文件。",
         muted,
         () => disposeSystemSession(systemSession),
+        "system",
       );
       if (!installed) {
         await systemSession.stop();
@@ -445,6 +446,7 @@ export function HostVoiceShare() {
         preserveMuted ? "已切换到本机系统声音；仍保持静音。" : "正在分享本机默认播放设备的系统声音；可能包含通知音，不会录制到文件。",
         preserveMuted,
         () => disposeSystemSession(systemSession),
+        "system",
       );
       if (!installed) {
         await systemSession.stop();
