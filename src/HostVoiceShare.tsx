@@ -176,7 +176,8 @@ export function HostVoiceShare() {
     const muted = state === "on";
     if (!peer.setVoiceMuted(muted)) {
       setState("error");
-      setMessage("麦克风轨道已不可用；请停止后手动重新开启。不会自动重试。");
+      const sourceLabel = (audioSource ?? requestedSource) === "display" ? "所选音频" : "麦克风";
+      setMessage(`${sourceLabel}轨道已不可用；请停止后手动重新开启。不会自动重试。`);
       return;
     }
     setState(muted ? "muted" : "on");
