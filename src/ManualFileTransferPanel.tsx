@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from "react";
+import { useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
@@ -55,14 +55,30 @@ export function ManualFileTransfer({
   const [offerNotice, setOfferNotice] = useState<OfferNotice | null>(null);
   const [transferNotice, setTransferNotice] = useState<TransferNotice | null>(null);
   const [receivedNotice, setReceivedNotice] = useState<ReceivedNotice | null>(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
   const selectedFileWithinLimit = selectedFile !== null && selectedFile.size <= MAX_FILE_TRANSFER_BYTES;
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
 
   function fileSelectionChanged(event: ChangeEvent<HTMLInputElement>) {
     const nextFile = event.currentTarget.files?.[0] ?? null;
     event.currentTarget.value = "";
+    selectFile(nextFile);
+  }
+
+  function selectFile(nextFile: File | null) {
     setSelectedFile(nextFile);
     setSendNotice("");
+  }
+
+  function handleFileDragOver(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    if (event.dataTransfer.types.includes("Files")) setFileDragActive(true);
+  }
+
+  function handleFileDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setFileDragActive(false);
+    if (supported) selectFile(event.dataTransfer.files[0] ?? null);
   }
 
   function sendSelectedFile() {
@@ -151,9 +167,12 @@ export function ManualFileTransfer({
     <h3>手动文件传输</h3>
     <p className="field-hint">单个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；只有点击“发送文件”后才会提交。</p>
     {!supported && <p className="field-hint" role="status" aria-live="polite">当前连接尚不支持文件传输。</p>}
-    <label>选择要发送的文件
-      <input type="file" disabled={!supported} onChange={fileSelectionChanged} />
-    </label>
+    <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
+      <label>选择要发送的文件
+        <input type="file" disabled={!supported} onChange={fileSelectionChanged} />
+      </label>
+      <p className="field-hint">也可以将文件拖到此区域选择；拖放只会选中文件，不会自动发送。</p>
+    </section>
     {selectedFile && <p className="field-hint">已选择：{selectedFile.name}（{formatByteCount(selectedFile.size)}）</p>}
     {selectedFile && !selectedFileWithinLimit && <p className="field-hint" role="alert">文件超过 32 MiB 上限，无法发送。</p>}
     <button type="button" className="secondary-action" disabled={!supported || !selectedFileWithinLimit} onClick={sendSelectedFile}>发送文件</button>
