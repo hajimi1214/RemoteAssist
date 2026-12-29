@@ -109,6 +109,10 @@ const MAX_POINTER_BUFFER = 2 * 1024;
 const MAX_DISPLAY_SWITCHES_PER_SESSION = 16;
 const utf8 = new TextEncoder();
 
+function safePresentationInterval(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 60_000 ? value : undefined;
+}
+
 function parseMessage(data: unknown): Record<string, unknown> | undefined {
   if (typeof data !== "string" || data.length > MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES) return;
   const messageBytes = utf8.encode(data).byteLength;
@@ -1620,7 +1624,7 @@ export class ControllerPeer extends SessionPeer {
       const targetFps=this.latestRemoteSenderEncoding?.targetFps;
       if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
         this.lastPresentationFeedbackAt=now;
-        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,presentationFps:summary.fps,presentationTargetFps:targetFps,presentationIntervalP95Ms:summary.intervalP95Ms,presentationIntervalP99Ms:summary.intervalP99Ms,presentationIntervalMaxMs:summary.intervalMaxMs});
+        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,presentationFps:summary.fps,presentationTargetFps:targetFps,presentationIntervalP95Ms:safePresentationInterval(summary.intervalP95Ms),presentationIntervalP99Ms:safePresentationInterval(summary.intervalP99Ms),presentationIntervalMaxMs:safePresentationInterval(summary.intervalMaxMs)});
       }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;

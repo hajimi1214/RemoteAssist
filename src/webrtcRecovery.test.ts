@@ -3842,6 +3842,33 @@ test("controller includes only fresh presented FPS in authenticated keepalive fe
   });
 });
 
+test("controller omits invalid presentation tails instead of poisoning authenticated keepalives",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>2_000});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-invalid-presentation-tail"));
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto",qualityProfileApplied:true,senderEncoding:{targetFps:60}})} as MessageEvent);
+      await settle();
+      controller.observePresentation({samples:60,presentedFrames:1,fps:60,intervalP95Ms:Number.NaN,intervalP99Ms:Number.POSITIVE_INFINITY,intervalMaxMs:-1});
+      const ping=input.sent.at(-1)!;
+      assert.equal(ping.type,"ping");
+      assert.equal("presentationIntervalP95Ms" in ping,false);
+      assert.equal("presentationIntervalP99Ms" in ping,false);
+      assert.equal("presentationIntervalMaxMs" in ping,false);
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("host display cutover waits for matching presentation, answer, and callback completion",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
