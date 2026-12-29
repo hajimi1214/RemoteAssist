@@ -3,7 +3,7 @@ import { mapVideoPoint } from "./pointerMapping.ts";
 import { PointerOrder } from "./inputSequence.ts";
 import { validRemoteText } from "./mobileInput.ts";
 import { isQualityMode } from "./qualityMode.ts";
-import { validGameDelta } from "./gameInput.ts";
+import { clampGameDelta, validGameDelta } from "./gameInput.ts";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 
 export type InputEventType =
@@ -143,7 +143,7 @@ export class InputEventGate {
       this.pointerOrder.resume();
       return;
     }
-    if (event.type === "mouse_move") {
+    if (event.type === "mouse_move" || event.type === "mouse_relative") {
       return this.enqueuePointerEvent(event);
     }
     if (["mouse_down", "mouse_up", "text_input", "disconnect"].includes(event.type)) {
@@ -153,7 +153,21 @@ export class InputEventGate {
   }
 
   private enqueuePointerEvent(event: RemoteInputEvent): Promise<void> {
-    this.pendingPointerEvent = event;
+    const pending = this.pendingPointerEvent;
+    if (event.type === "mouse_relative" && pending?.type === "mouse_relative") {
+      const pendingPayload = pending.payload ?? {};
+      const nextPayload = event.payload ?? {};
+      this.pendingPointerEvent = {
+        ...event,
+        payload: {
+          ...nextPayload,
+          dx: clampGameDelta(Number(pendingPayload.dx) + Number(nextPayload.dx)),
+          dy: clampGameDelta(Number(pendingPayload.dy) + Number(nextPayload.dy)),
+        },
+      };
+    } else {
+      this.pendingPointerEvent = event;
+    }
     if (!this.pointerDrain) {
       this.pointerDrain = this.drainPointerEvents().finally(() => {
         this.pointerDrain = undefined;

@@ -244,6 +244,40 @@ test("relative mouse controls remain schema-bounded and authorization-gated",asy
   await assert.rejects(gate.accept({type:"mouse_down",sessionToken:"session-secret",ts:Date.now(),sequence:3,payload:{relative:true}}),/invalid_mouse_button/);
 });
 
+test("queued relative mouse motion coalesces while native IPC is busy", async () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  let finishFirst: (() => void) | undefined;
+  let firstStarted: (() => void) | undefined;
+  const firstDelivery = new Promise<void>(resolve => { finishFirst = resolve; });
+  const firstStartedPromise = new Promise<void>(resolve => { firstStarted = resolve; });
+  const gate = new InputEventGate("session-secret", () => true, 120, async (command, args) => {
+    calls.push({ command, args });
+    if (calls.length === 1) {
+      firstStarted?.();
+      await firstDelivery;
+    }
+  });
+  const relative = (sequence: number, dx: number, dy: number) => ({
+    type: "mouse_relative" as const,
+    sessionToken: "session-secret",
+    ts: Date.now(),
+    sequence,
+    payload: { dx, dy },
+  });
+
+  const first = gate.accept(relative(1, 3, -2));
+  await firstStartedPromise;
+  const second = gate.accept(relative(2, 4, -1));
+  const third = gate.accept(relative(3, 5, -3));
+  finishFirst?.();
+  await Promise.all([first, second, third]);
+
+  assert.deepEqual(calls.map(call => (call.args?.event as { payload: { dx: number; dy: number } }).payload), [
+    { dx: 3, dy: -2 },
+    { dx: 9, dy: -4 },
+  ]);
+});
+
 test("90Hz relative pointer leaves budget for 30 keyboard events",async()=>{
   let delivered=0;
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{delivered++;});
