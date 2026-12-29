@@ -152,6 +152,19 @@ test("an ICE-style suspension pauses an accepted transfer and resume continues i
   receiver.close();
 });
 
+test("closing a suspended transfer wakes the sender without sending another chunk", async () => {
+  const senderChannel = new FakeDataChannel();
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host");
+  const requestId = sender.sendFile(fakeFile("closed-while-paused.bin", MANUAL_FILE_CHUNK_BYTES + 1));
+  assert.equal(requestId, 1);
+  sender.suspend();
+  assert.equal(sender.handleMessage(protocolMessage("file_accept", "host", requestId)), true);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  sender.close();
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false);
+});
+
 test("an unanswered outgoing offer expires and releases the single-transfer slot", () => {
   const oldTimer = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
   const oldClearTimer = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");

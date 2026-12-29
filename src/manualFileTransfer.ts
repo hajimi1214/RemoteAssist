@@ -130,6 +130,8 @@ export class ManualFileTransfer {
   private readonly peerRole: ManualFileRole;
   private closed = false;
   private suspended = false;
+  private resumeSignal?: Promise<void>;
+  private resolveResume?: () => void;
   private nextRequestId = 1;
   private outgoing?: OutgoingTransfer;
   private incoming?: IncomingTransfer;
@@ -244,12 +246,18 @@ export class ManualFileTransfer {
   }
 
   suspend(): void {
+    if (this.closed || this.suspended) return;
     this.suspended = true;
+    this.resumeSignal = new Promise(resolve => { this.resolveResume = resolve; });
   }
 
   resume(): void {
     if (this.closed || !this.suspended) return;
     this.suspended = false;
+    const resolve = this.resolveResume;
+    this.resolveResume = undefined;
+    this.resumeSignal = undefined;
+    resolve?.();
     void this.flushControlMessages();
   }
 
@@ -308,6 +316,10 @@ export class ManualFileTransfer {
   close(): void {
     this.closed = true;
     this.suspended = false;
+    const resolve = this.resolveResume;
+    this.resolveResume = undefined;
+    this.resumeSignal = undefined;
+    resolve?.();
     if (this.outgoing?.completionTimer !== undefined) clearTimeout(this.outgoing.completionTimer);
     this.clearOfferExpiry(this.outgoing?.offerTimer);
     this.clearOfferExpiry(this.incoming?.offerTimer);
@@ -510,7 +522,7 @@ export class ManualFileTransfer {
   private async waitForBufferRoom(bytes: number, isCurrent: () => boolean): Promise<boolean> {
     while (!this.closed && isCurrent() && this.channel.readyState === "open") {
       if (this.suspended) {
-        await this.delayForBackpressure();
+        await this.resumeSignal;
         continue;
       }
       if (this.hasBufferRoom(bytes)) return true;
