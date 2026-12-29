@@ -59,16 +59,17 @@ test("presentation observer failures do not escape the frame callback", () => {
   assert.doesNotThrow(() => frameCallback?.(1, { presentedFrames: 1 }));
 });
 
-test("silence monitoring tolerates a scheduler that cannot create timers", () => {
-  assert.doesNotThrow(() => {
-    const watch = watchVideoFrameCallbackSilence(() => {}, {
-      now: () => 0,
-      setTimeout: () => { throw new Error("timer unavailable"); },
-      clearTimeout: () => {},
-    });
-    watch.noteCallback();
-    watch.stop();
+test("silence monitoring enters playback fallback once when a scheduler cannot create timers", () => {
+  let fallbacks = 0;
+  const watch = watchVideoFrameCallbackSilence(() => { fallbacks++; }, {
+    now: () => 0,
+    setTimeout: () => { throw new Error("timer unavailable"); },
+    clearTimeout: () => {},
   });
+  watch.noteCallback();
+  watch.noteCallback();
+  assert.equal(fallbacks, 1, "timer failure immediately switches to the existing playback-progress fallback without a retry loop");
+  watch.stop();
 });
 
 test("a failing silence fallback callback keeps the monitor retryable", () => {

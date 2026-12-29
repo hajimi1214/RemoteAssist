@@ -141,6 +141,7 @@ export function watchVideoFrameCallbackSilence(
   let timer: unknown;
   let timerPending = false;
   let timerGeneration = 0;
+  let timerUnavailable = false;
 
   const checkSilence = (generation: number) => {
     if (generation !== timerGeneration) return;
@@ -157,6 +158,7 @@ export function watchVideoFrameCallbackSilence(
     }
   };
   const schedule = (delayMs = VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) => {
+    if (stopped || timerUnavailable) return;
     if (timerPending) scheduler.clearTimeout(timer);
     const generation = ++timerGeneration;
     timerPending = true;
@@ -165,6 +167,8 @@ export function watchVideoFrameCallbackSilence(
     } catch {
       timer = undefined;
       timerPending = false;
+      timerUnavailable = true;
+      try { onSilence(); } catch { }
     }
   };
 
