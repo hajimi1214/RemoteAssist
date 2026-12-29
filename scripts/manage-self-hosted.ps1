@@ -516,6 +516,14 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
         $diagnoseChoice = Read-ManageInput "Enter D to run read-only Diagnose, or anything else to return"
         if ([string]::Equals($diagnoseChoice.Trim(), "D", [System.StringComparison]::OrdinalIgnoreCase)) {
           Invoke-ManageAction "Diagnose"
+          if ($script:ManageLastDiagnosisComplete) {
+            $retryChoice = Read-ManageInput "After reviewing the diagnosis, enter R to explicitly retry Start; anything else returns"
+            if ([string]::Equals($retryChoice.Trim(), "R", [System.StringComparison]::OrdinalIgnoreCase)) {
+              Invoke-ManageAction "Start"
+            }
+          } else {
+            Write-Host "Diagnosis is incomplete; retry remains unavailable until both read-only checks complete. Return to the menu and run Diagnose again after fixing the collection issue."
+          }
         }
       } else {
         Write-Host "Startup failed. Some services may already be running after a partial startup. Use read-only Status and Logs to inspect and troubleshoot before you explicitly retry. No automatic retry, stop, or rollback was performed."
