@@ -3993,6 +3993,11 @@ test("hiding presentation clears stale receiver telemetry until foreground sampl
       assert.equal(samples.at(-1),null,"hidden presentation clears the last sample instead of retaining stale pressure");
       assert.equal(latencies.length,latencyNotifications+1,"hidden presentation invalidates the previous RTT sample");
       assert.equal(latencies.at(-1),null,"hidden presentation reports no stale RTT");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const hiddenProbe=input.sent.at(-1)?.probeId;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:hiddenProbe,qualityControlVersion:1,gameInputVersion:0,qualityMode:"auto"})} as MessageEvent);
+      await settle();
+      assert.equal(latencies.length,latencyNotifications+1,"a pong sent before focus returns cannot repopulate hidden RTT");
     }finally{controller.close();}
   });
 });

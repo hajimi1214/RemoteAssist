@@ -2085,7 +2085,7 @@ export class ControllerPeer extends SessionPeer {
             }
             this.latestRemoteSenderEncoding=senderEncoding;
             this.latestRemoteSenderEncodingAt=this.latestRemoteSenderEncoding?performance.now():0;
-            this.callbacks.onLatency?.(rtt);
+            if(this.presentationVisible)this.callbacks.onLatency?.(rtt);
           }
           const supported=parsed.qualityControlVersion===1;
           this.gameSupported=parsed.gameInputVersion===1;
