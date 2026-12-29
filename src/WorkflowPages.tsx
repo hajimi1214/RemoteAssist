@@ -170,7 +170,10 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
     onHostActive,
     onRecord,
   );
-  onRegisterHostTeardown(host.stopForServerSwitch);
+  useEffect(() => {
+    onRegisterHostTeardown(host.stopForServerSwitch);
+    return () => onRegisterHostTeardown(async () => {});
+  }, [host.stopForServerSwitch, onRegisterHostTeardown]);
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
     if (!host?.code || host.controllerName) return;
