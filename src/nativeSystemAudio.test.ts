@@ -68,6 +68,41 @@ test("system audio worklet resets a partial packet cursor when dropping queued a
   assert.ok(Math.abs(render() - 0.4) < 0.00001, "the first retained packet starts at its first sample, not the discarded packet offset");
 });
 
+test("continuous system-audio packets keep the current cursor until queue overflow drops it", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 48_000,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 1, channelMask: 0 } });
+  const sendPacket = (samples: number[]) => processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from(samples) } });
+  sendPacket([0, 0.1, 0.2, 0.3]);
+  const render = () => {
+    const left = new Float32Array(1);
+    const right = new Float32Array(1);
+    processor.process([], [[left, right]]);
+    return left[0];
+  };
+
+  assert.equal(render(), 0);
+  sendPacket([0.4, 0.5, 0.6, 0.7]);
+  assert.ok(Math.abs(render() - 0.1) < 0.00001, "a normal packet arrival must not replay the old packet");
+});
+
 test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
