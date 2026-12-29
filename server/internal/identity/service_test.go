@@ -56,6 +56,50 @@ func TestRefreshKeepsOldTokenWhenRotationWriteFails(t *testing.T) {
 	}
 }
 
+func TestConcurrentRefreshRotationAllowsOnlyOneWinner(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewService(NewMemoryStore(), ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+		AccessTTL:     time.Minute,
+		RefreshTTL:    time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := service.Register(ctx, "concurrent-user", "concurrent-user@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, refreshErr := service.Refresh(ctx, auth.RefreshToken)
+			results <- refreshErr
+		}()
+	}
+	close(start)
+	var successes, unauthorized int
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case err == ErrUnauthorized:
+			unauthorized++
+		default:
+			t.Fatalf("concurrent refresh returned unexpected error: %v", err)
+		}
+	}
+	if successes != 1 || unauthorized != 1 {
+		t.Fatalf("concurrent refresh outcomes = successes %d, unauthorized %d; want one each", successes, unauthorized)
+	}
+	if _, err := service.Refresh(ctx, auth.RefreshToken); err != ErrUnauthorized {
+		t.Fatalf("losing refresh token remained usable: %v", err)
+	}
+}
+
 func TestUpdateDeviceNoteUsesUnicodeCodePointLimit(t *testing.T) {
 	ctx := context.Background()
 	service, err := NewService(NewMemoryStore(), ServiceConfig{
