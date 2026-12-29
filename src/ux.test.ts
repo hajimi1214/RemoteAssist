@@ -25,6 +25,13 @@ test("ICE configuration failures give self-hosted operators an actionable safe m
   assert.equal(friendlyError(new Error("ice_credentials_expiring")), "STUN/TURN 凭据在连接协商期间已失效，请检查自建服务的 ICE 凭据配置后重试。");
 });
 
+test("display capture guidance matches the manual single-display picker", () => {
+  assert.equal(
+    friendlyError(new Error("primary full display")),
+    "请选择整个显示器，窗口和标签页暂不支持；连接后可在会话内手动选择其他已连接显示器。",
+  );
+});
+
 test("403 shows fixed permission guidance without reflecting the server response body", () => {
   const error = Object.assign(new Error("internal policy detail and secret-value"), { status: 403 });
   const message = friendlyError(error);

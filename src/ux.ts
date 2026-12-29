@@ -35,7 +35,7 @@ export function friendlyError(error: unknown): string {
   if (message.includes("ice_configuration_invalid")) return "自建服务返回的 ICE 配置格式无效，请检查 STUN/TURN 配置后重试。";
   if (message.includes("ice_credentials_expiring")) return "STUN/TURN 凭据在连接协商期间已失效，请检查自建服务的 ICE 凭据配置后重试。";
   if (message.includes("signaling_service") || message.includes("requires_tls")) return "服务地址无效，请使用 HTTPS 服务地址。";
-  if (message.includes("primary full display")) return "请选择主显示器的整个屏幕。当前暂不支持窗口、标签页或副屏控制。";
+  if (message.includes("primary full display")) return "请选择整个显示器，窗口和标签页暂不支持；连接后可在会话内手动选择其他已连接显示器。";
   if (name === "TypeError") return "无法连接服务器，请检查网络与服务地址。";
   return "操作未完成，请检查连接后重试。";
 }
