@@ -166,6 +166,8 @@ jobs:
         with:
           name: RemoteAssist-Windows-x64-unsigned
           path: |
+            src-tauri/target/release/remoteassist.exe
+            src-tauri/target/release/remoteassist.exe.sha256
             src-tauri/target/release/bundle/nsis/*_x64-setup.exe
             SHA256SUMS.txt
             LICENSE
