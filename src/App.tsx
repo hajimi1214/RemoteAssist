@@ -2134,7 +2134,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       peerRef.current?.setPresentationVisible(false);
     };
     const onWindowFocus = () => {
-      peerRef.current?.setPresentationVisible(!document.hidden);
+      peerRef.current?.setPresentationVisible(!document.hidden && document.hasFocus());
     };
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
