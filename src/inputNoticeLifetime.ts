@@ -1,10 +1,11 @@
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
-export type InputNoticeReason = "limited" | "rejected";
+export type InputNoticeReason = "limited" | "rejected" | "paused";
 export type InputNoticeUpdate = string | ((current: string) => string);
 
 export const INPUT_RATE_LIMIT_NOTICE = "输入频率较高，已降低鼠标发送频率并合并移动；稳定后将自动恢复。";
 export const INPUT_REJECTED_NOTICE = "部分输入未送达电脑，请查看连接状态。";
+export const INPUT_PAUSED_NOTICE = "连接正在恢复，远程输入暂时暂停；恢复后再继续操作，请勿重复点击。";
 
 export class InputNoticeLifetime {
   private timer?: ReturnType<typeof setTimeout>;
@@ -20,6 +21,10 @@ export class InputNoticeLifetime {
     this.cancelTimer();
     if (reason === "rejected") {
       this.updateNotice(INPUT_REJECTED_NOTICE);
+      return;
+    }
+    if (reason === "paused") {
+      this.updateNotice(INPUT_PAUSED_NOTICE);
       return;
     }
     this.updateNotice(INPUT_RATE_LIMIT_NOTICE);

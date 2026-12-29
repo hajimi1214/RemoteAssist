@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
 function noticeHarness() {
@@ -37,6 +37,15 @@ test("a rejection cancels the older rate-limit expiry and remains visible",()=>{
   harness.fire(timer);
   assert.equal(harness.notice(),INPUT_REJECTED_NOTICE);
   assert.equal(harness.timers.size,0);
+});
+
+test("a recovery pause remains visible until the transport reports connected",()=>{
+  const harness=noticeHarness();
+  harness.lifetime.report("paused");
+  assert.equal(harness.notice(),INPUT_PAUSED_NOTICE);
+  assert.equal(harness.timers.size,0);
+  harness.lifetime.clear();
+  assert.equal(harness.notice(),"");
 });
 
 test("disconnect clear cancels pending notice expiry",()=>{

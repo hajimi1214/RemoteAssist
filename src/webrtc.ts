@@ -83,7 +83,7 @@ export interface PeerCallbacks {
   onDisplaySwitchSupport?: (supported: boolean) => void;
   onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;
   onDisplayPresented?: (display: { cutoverId: number; epoch: number; streamId: string }) => Promise<void> | void;
-  onInputStatus?: (status: { reason: "limited" | "rejected"; rejected: number }) => void;
+  onInputStatus?: (status: { reason: "limited" | "rejected" | "paused"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
   onFailure?: (reason: string) => void;
 }
@@ -1240,6 +1240,14 @@ export class HostPeer extends SessionPeer {
     // Delayed unordered motion is expected at sequence barriers, not an input failure.
     if(reason==="stale_pointer_event")return;
     if(["input_not_authorized","input_authorization_lost","invalid_session_token","send_input_failed","input_delivery_backlogged"].includes(reason)){this.fail(reason==="send_input_failed"?"input_delivery_failed":reason==="input_delivery_backlogged"?"input_congested":"input_authorization_lost");return;}
+    if(reason==="input_suspended"){
+      if(performance.now()-this.lastInputWarning<1000)return;
+      this.lastInputWarning=performance.now();
+      const status={reason:"paused" as const,rejected:this.rejectedInputs};
+      this.callbacks.onInputStatus?.(status);
+      this.sendControl({type:"input_status",sessionId:this.sessionId,...status});
+      return;
+    }
     this.rejectedInputs++;
     if(performance.now()-this.lastInputWarning<1000)return;
     this.lastInputWarning=performance.now();
@@ -2060,7 +2068,7 @@ export class ControllerPeer extends SessionPeer {
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
             if(parsed.reason==="limited"){this.pointerRateLimitBackoff.noteLimited(performance.now());this.applyPointerPacing();}
-            if((parsed.reason==="limited"||parsed.reason==="rejected")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number});
+            if((parsed.reason==="limited"||parsed.reason==="rejected"||parsed.reason==="paused")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number});
             return;
           }
           if(parsed?.type!=="pong"||parsed.sessionToken!==this.sessionToken||!this.heartbeat)return;

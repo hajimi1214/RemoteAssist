@@ -2941,6 +2941,24 @@ test("controller reserves event budget for reliable input edges and restores poi
   });
 });
 
+test("controller surfaces a host recovery pause without treating it as a rejection",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const statuses:Array<{reason:string;rejected:number}>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+      onInputStatus:status=>statuses.push(status),
+    },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-input-paused"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0})} as MessageEvent);
+      assert.deepEqual(statuses,[{reason:"paused",rejected:0}]);
+      assert.equal(pc.closed,false);
+    }finally{controller.close();}
+  });
+});
+
 test("controller queues a keyframe request above 64 KiB and sends one authenticated ping after input drains",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

@@ -1590,6 +1590,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           }
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
+            inputNoticeLifetimeRef.current?.clear();
             recorder.current?.connected();
           }
           if (status === "recovering") {
