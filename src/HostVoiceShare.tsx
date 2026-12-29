@@ -143,9 +143,13 @@ export function HostVoiceShare() {
     setMicrophoneListMessage("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
     setRefreshingMicrophones(false);
     setMessage(peer ? "麦克风语音分享默认关闭。" : "");
+    const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+    const onDeviceChange = () => { void refreshMicrophoneInputs(); };
+    mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     return () => {
       generation.current++;
       microphoneRefreshGeneration.current++;
+      mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
       clearVoiceTrackListener();
       void peer?.stopVoiceShare().catch(() => undefined);
     };
