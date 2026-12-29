@@ -290,6 +290,42 @@ func (s *PostgresStore) ListDevices(ctx context.Context, userID string) ([]Devic
 	return out, mapSQLError(rows.Err())
 }
 
+func (s *PostgresStore) liveDevicePair(ctx context.Context, userID, hostDeviceID, controllerDeviceID string) (bool, Device, Device, error) {
+	var disabledAt *time.Time
+	var host, controller Device
+	args := []any{&disabledAt}
+	args = append(args, deviceScanArgs(&host)...)
+	args = append(args, deviceScanArgs(&controller)...)
+	err := s.db.QueryRowContext(ctx, `SELECT u.disabled_at,
+COALESCE(h.id,''), COALESCE(h.user_id,''), COALESCE(h.device_name,''), COALESCE(h.device_fingerprint,''), COALESCE(h.os_name,''), COALESCE(h.app_version,''), COALESCE(h.note,''), COALESCE(h.last_seen_at,to_timestamp(0)), COALESCE(h.created_at,to_timestamp(0)),
+COALESCE(c.id,''), COALESCE(c.user_id,''), COALESCE(c.device_name,''), COALESCE(c.device_fingerprint,''), COALESCE(c.os_name,''), COALESCE(c.app_version,''), COALESCE(c.note,''), COALESCE(c.last_seen_at,to_timestamp(0)), COALESCE(c.created_at,to_timestamp(0))
+FROM users u
+LEFT JOIN devices h ON h.id=$2 AND h.user_id=u.id AND h.revoked_at IS NULL
+LEFT JOIN devices c ON c.id=$3 AND c.user_id=u.id AND c.revoked_at IS NULL
+WHERE u.id=$1`, userID, hostDeviceID, controllerDeviceID).Scan(args...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, Device{}, Device{}, ErrUnauthorized
+	}
+	if err != nil {
+		return false, Device{}, Device{}, mapSQLError(err)
+	}
+	if disabledAt != nil {
+		return true, host, controller, nil
+	}
+	if hostDeviceID == "" || controllerDeviceID == "" || hostDeviceID == controllerDeviceID {
+		return false, Device{}, Device{}, ErrInvalidInput
+	}
+	if host.ID == "" || controller.ID == "" {
+		return false, Device{}, Device{}, ErrNotFound
+	}
+	return false, host, controller, nil
+}
+
+func deviceScanArgs(device *Device) []any {
+	return []any{&device.ID, &device.UserID, &device.DeviceName, &device.DeviceFingerprint, &device.OSName,
+		&device.AppVersion, &device.Note, &device.LastSeenAt, &device.CreatedAt}
+}
+
 func (s *PostgresStore) UpdateDeviceNote(ctx context.Context, userID, deviceID, note string) (Device, error) {
 	row := s.db.QueryRowContext(ctx, `UPDATE devices SET note=$1 WHERE id=$2 AND user_id=$3 AND revoked_at IS NULL RETURNING id, user_id, device_name, device_fingerprint, os_name, app_version, note, last_seen_at, created_at, revoked_at`, note, deviceID, userID)
 	return scanDevice(row)

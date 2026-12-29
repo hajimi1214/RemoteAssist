@@ -266,36 +266,51 @@ func (s *Service) Heartbeat(ctx context.Context, accessToken, deviceID string) (
 // also used for signaling sockets so a token cannot outlive device revocation
 // or an account being disabled. Device IDs are never accepted across accounts.
 func (s *Service) LiveDevicePair(ctx context.Context, userID, hostDeviceID, controllerDeviceID string) (Device, Device, error) {
-	user, err := s.store.GetUserByID(ctx, userID)
-	if err != nil || user.DisabledAt != nil {
-		return Device{}, Device{}, ErrUnauthorized
-	}
-	if hostDeviceID == "" || controllerDeviceID == "" || hostDeviceID == controllerDeviceID {
-		return Device{}, Device{}, ErrInvalidInput
-	}
-	devices, err := s.store.ListDevices(ctx, userID)
-	if err != nil {
-		return Device{}, Device{}, err
-	}
-	var host, controller *Device
-	for i := range devices {
-		if devices[i].ID == hostDeviceID && devices[i].RevokedAt == nil {
-			host = &devices[i]
+	var host, controller Device
+	if pairStore, ok := s.store.(interface {
+		liveDevicePair(context.Context, string, string, string) (bool, Device, Device, error)
+	}); ok {
+		userDisabled, currentHost, currentController, err := pairStore.liveDevicePair(ctx, userID, hostDeviceID, controllerDeviceID)
+		if err != nil {
+			return Device{}, Device{}, err
 		}
-		if devices[i].ID == controllerDeviceID && devices[i].RevokedAt == nil {
-			controller = &devices[i]
+		if userDisabled {
+			return Device{}, Device{}, ErrUnauthorized
 		}
-	}
-	if host == nil || controller == nil {
-		return Device{}, Device{}, ErrNotFound
+		host, controller = currentHost, currentController
+	} else {
+		user, err := s.store.GetUserByID(ctx, userID)
+		if err != nil || user.DisabledAt != nil {
+			return Device{}, Device{}, ErrUnauthorized
+		}
+		if hostDeviceID == "" || controllerDeviceID == "" || hostDeviceID == controllerDeviceID {
+			return Device{}, Device{}, ErrInvalidInput
+		}
+		devices, err := s.store.ListDevices(ctx, userID)
+		if err != nil {
+			return Device{}, Device{}, err
+		}
+		var foundHost, foundController *Device
+		for i := range devices {
+			if devices[i].ID == hostDeviceID && devices[i].RevokedAt == nil {
+				foundHost = &devices[i]
+			}
+			if devices[i].ID == controllerDeviceID && devices[i].RevokedAt == nil {
+				foundController = &devices[i]
+			}
+		}
+		if foundHost == nil || foundController == nil {
+			return Device{}, Device{}, ErrNotFound
+		}
+		host, controller = *foundHost, *foundController
 	}
 	now := s.cfg.Now()
-	if !s.isOnline(*host, now) || !s.isOnline(*controller, now) {
+	if !s.isOnline(host, now) || !s.isOnline(controller, now) {
 		return Device{}, Device{}, ErrConflict
 	}
 	host.Online = true
 	controller.Online = true
-	return *host, *controller, nil
+	return host, controller, nil
 }
 
 func (s *Service) issueTokens(ctx context.Context, user User, deviceID string) (AuthResult, error) {
