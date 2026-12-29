@@ -3,6 +3,28 @@ export type AudioInputChoice = {
   label: string;
 };
 
+export const MICROPHONE_INPUT_PREFERENCE_KEY = "remoteassist.microphoneInputDevice";
+
+type MicrophonePreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function readPreferredMicrophoneId(storage?: MicrophonePreferenceStorage): string {
+  try {
+    const value = storage?.getItem(MICROPHONE_INPUT_PREFERENCE_KEY);
+    return typeof value === "string" && value.length > 0 && value.length <= 256 ? value : "";
+  } catch {
+    return "";
+  }
+}
+
+export function writePreferredMicrophoneId(storage: MicrophonePreferenceStorage | undefined, deviceId: string): void {
+  if (!storage) return;
+  try {
+    if (deviceId.length > 0 && deviceId.length <= 256) storage.setItem(MICROPHONE_INPUT_PREFERENCE_KEY, deviceId);
+    else storage.removeItem(MICROPHONE_INPUT_PREFERENCE_KEY);
+  } catch {
+  }
+}
+
 export function listAudioInputChoices(devices: readonly Pick<MediaDeviceInfo, "deviceId" | "kind" | "label">[]): AudioInputChoice[] {
   return devices
     .filter(device => device.kind === "audioinput" && device.deviceId.length > 0)

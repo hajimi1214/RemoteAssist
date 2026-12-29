@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
-import { listAudioInputChoices, microphoneConstraints, type AudioInputChoice } from "./microphoneDevices";
+import { listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -93,7 +93,9 @@ export function HostVoiceShare() {
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
   const [microphoneInputs, setMicrophoneInputs] = useState<AudioInputChoice[]>([]);
-  const [selectedMicrophoneId, setSelectedMicrophoneId] = useState("");
+  const [selectedMicrophoneId, setSelectedMicrophoneId] = useState(() =>
+    readPreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage),
+  );
   const [activeMicrophoneId, setActiveMicrophoneId] = useState("");
   const [switchingMicrophone, setSwitchingMicrophone] = useState(false);
   const [microphoneListMessage, setMicrophoneListMessage] = useState("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
@@ -137,10 +139,10 @@ export function HostVoiceShare() {
     setAudioSource(null);
     setRequestedSource("microphone");
     setMicrophoneInputs([]);
-    setSelectedMicrophoneId("");
+    setSelectedMicrophoneId(readPreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage));
     setActiveMicrophoneId("");
     setSwitchingMicrophone(false);
-    setMicrophoneListMessage("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
+    setMicrophoneListMessage("可手动刷新输入设备；上次选择仅在本机记住，仍需点击开启才会请求权限。");
     setRefreshingMicrophones(false);
     setMessage(peer ? "麦克风语音分享默认关闭。" : "");
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
@@ -345,7 +347,7 @@ export function HostVoiceShare() {
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{switchingMicrophone ? "正在切换麦克风（当前轨道继续工作）" : state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     <label className="field-hint">麦克风输入设备
-      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => setSelectedMicrophoneId(event.currentTarget.value)}>
+      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => { const next = event.currentTarget.value; setSelectedMicrophoneId(next); writePreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage, next); }}>
         <option value="">系统默认麦克风</option>
         {selectedMicrophoneId && !microphoneInputs.some(device => device.deviceId === selectedMicrophoneId) && <option value={selectedMicrophoneId} disabled>上次选择的设备当前未列出</option>}
         {microphoneInputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
