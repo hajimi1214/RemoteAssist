@@ -223,7 +223,9 @@ try {
     Set-Acl -LiteralPath $aclParentDirectory -AclObject $parentSecurity
 
     $aclGenerated = Invoke-Initializer $templatePath $aclOutputPath
-    Assert-EnvFixture ($aclGenerated.ExitCode -eq 0 -and (Test-Path -LiteralPath $aclOutputPath -PathType Leaf)) "A Windows env file could not be generated in a directory with a broad inherited read ACE."
+    $aclGenerationDiagnostics = Get-SafeInitializerText ([string]::Join(" ", @([string]$aclGenerated.Stdout, [string]$aclGenerated.Stderr)))
+    $aclGenerationMessage = "A Windows env file could not be generated in a directory with a broad inherited read ACE (exit=$($aclGenerated.ExitCode); parent=$($aclGenerated.ParentEdition) $($aclGenerated.ParentVersion); child=$($aclGenerated.ShellName); output=$aclGenerationDiagnostics)."
+    Assert-EnvFixture ($aclGenerated.ExitCode -eq 0 -and (Test-Path -LiteralPath $aclOutputPath -PathType Leaf)) $aclGenerationMessage
     $outputSecurity = Get-Acl -LiteralPath $aclOutputPath
     $outputRules = @($outputSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     Assert-EnvFixture ($outputSecurity.AreAccessRulesProtected) "The generated Windows env ACL still inherits permissions from its parent directory."
