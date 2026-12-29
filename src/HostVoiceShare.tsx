@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { HostPeer } from "./webrtc";
+import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback } from "./remoteAudioPlayback";
 
 let hostVoicePeer: HostPeer | null = null;
@@ -88,6 +88,7 @@ export function HostVoiceShare() {
     const onEnded = () => {
       if (generation.current !== operation || peerRef.current !== targetPeer) return;
       clearVoiceTrackListener();
+      targetPeer.setVoiceSource(null);
       void targetPeer.stopVoiceShare().catch(() => undefined).finally(() => {
         if (generation.current !== operation || peerRef.current !== targetPeer) return;
         setState("error");
@@ -116,6 +117,7 @@ export function HostVoiceShare() {
       if (!track) throw new Error("microphone_track_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
       await installVoiceTrack(track, operation, peer, "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+      peer.setVoiceSource("microphone");
       if (generation.current === operation && peerRef.current === peer) setAudioSource("microphone");
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
@@ -142,6 +144,7 @@ export function HostVoiceShare() {
       if (!track) throw new Error("display_audio_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
       await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+      peer.setVoiceSource("display");
       if (generation.current === operation && peerRef.current === peer) setAudioSource("display");
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
@@ -158,6 +161,7 @@ export function HostVoiceShare() {
     setState("stopping");
     clearVoiceTrackListener();
     try {
+      peer.setVoiceSource(null);
       await peer.stopVoiceShare();
       if (generation.current !== operation || peerRef.current !== peer) return;
       setState("off");
@@ -198,7 +202,7 @@ export function HostVoiceShare() {
   </section>;
 }
 
-export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
+export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack; source?: VoiceSource | null }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
   const [volume, setVolume] = useState(1);
@@ -256,11 +260,12 @@ export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
   }
 
   const playing = state === "playing";
-  return <section className="panel remote-voice-playback" aria-label="对端麦克风声音">
+  const sourceLabel = source === "display" ? "所选窗口/屏幕音频" : source === "microphone" ? "对端麦克风" : "对端音频";
+  return <section className="panel remote-voice-playback" aria-label={sourceLabel}>
     <audio ref={audioRef} hidden />
-    <div className="panel-heading"><h2>对端麦克风 voice chat</h2><span role="status">{playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : "已静音"}</span></div>
-    <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? "对端麦克风音轨已结束。" : playing ? "对端麦克风声音正在播放；停止会立即静音。" : "收到对端麦克风音轨，声音默认关闭；需单独点击开启，不会自动播放。"}</p>
-    <label className="field-hint"><span>对端声音音量 {Math.round(volume * 100)}%</span><input aria-label="对端声音音量" type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
+    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : "已静音"}</span></div>
+    <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`}</p>
+    <label className="field-hint"><span>{sourceLabel}音量 {Math.round(volume * 100)}%</span><input aria-label={`${sourceLabel}音量`} type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
     {playing
       ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
       : <button type="button" className="secondary-action" disabled={state === "starting" || track.readyState !== "live"} onClick={() => void enable()}>{state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : "开启对端声音"}</button>}

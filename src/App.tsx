@@ -12,7 +12,7 @@ import { inputFromPointer, keyInput, WheelDeltaAccumulator } from "./inputEvents
 import { RelativeMouseFrameQueue } from "./gameInput.ts";
 import { AuthResult, Device, SignalingClient, SignalingHttpError, User } from "./signaling";
 import type { UnauthorizedAccessRecovery } from "./signaling";
-import type { ControllerPeer, PeerCallbacks, SignalMessage } from "./webrtc";
+import type { ControllerPeer, PeerCallbacks, SignalMessage, VoiceSource } from "./webrtc";
 import { ManualClipboardText } from "./ManualClipboardText";
 import { ManualFileTransfer } from "./ManualFileTransferPanel";
 import { HostDisplayPicker } from "./HostDisplayPicker";
@@ -1089,6 +1089,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const firstFrameCallbackRef = useRef<{ video: PresentedFrameVideo; stream: MediaStream; sessionId: string; handle?: number; stop?: () => void } | null>(null);
   const [remoteStreamRevision, setRemoteStreamRevision] = useState(0);
   const [remoteAudioTrack, setRemoteAudioTrack] = useState<MediaStreamTrack | null>(null);
+  const [remoteAudioSource, setRemoteAudioSource] = useState<VoiceSource | null>(null);
   const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
@@ -1555,6 +1556,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           }
         }),
         onRemoteAudioTrack: track => forCurrentGeneration(() => setRemoteAudioTrack(track)),
+        onRemoteAudioSource: source => forCurrentGeneration(() => setRemoteAudioSource(source)),
         onConnectionStatus: status => forCurrentGeneration(() => {
           if (status === "connected") resumeAttempted = false;
           if (status !== "connected") {
@@ -1567,6 +1569,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             latestClipboardProposalIdRef.current=null;
             setClipboardProposalNotice("");
             setFileTransferSupported(false);
+            setRemoteAudioSource(null);
           }
           setStatusEpoch(epoch => epoch + 1);
           setStatus(status);
@@ -1946,6 +1949,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     }
     setFrameReadySessionId(null);
     setRemoteAudioTrack(null);
+    setRemoteAudioSource(null);
     updateVideoStallRecovery(null);
     setVideoPlaybackRetryPending(false);
     videoPlaybackRetryGateRef.current?.cancel();
@@ -2104,7 +2108,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   return (
     <section className="panel control-panel" id="control-panel" aria-label="远程桌面连接">
       <div className="panel-heading"><button className="secondary-action" onClick={()=>{disconnect("Stopped by controller");onBack(controlFailureNotice);}}>{joinCode?(busy?"取消连接并返回":"返回远程协助"):"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
-      {session && remoteAudioTrack && <RemoteVoicePlayback key={remoteAudioTrack.id} track={remoteAudioTrack}/>}
+      {session && remoteAudioTrack && <RemoteVoicePlayback key={remoteAudioTrack.id} track={remoteAudioTrack} source={remoteAudioSource}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {session && status === "connected" && <>{ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}<ManualFileTransfer supported={fileTransferSupported} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile}/></>}

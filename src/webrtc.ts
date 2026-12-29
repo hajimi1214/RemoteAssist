@@ -37,6 +37,14 @@ function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
     (message.payload as Record<string, unknown> | undefined)?.relative === true);
 }
 
+export type VoiceSource = "microphone" | "display";
+
+function parseVoiceSource(value: unknown): VoiceSource | null | undefined {
+  if (value === "microphone" || value === "display") return value;
+  if (value === "none") return null;
+  return undefined;
+}
+
 export type SignalType = "offer" | "answer" | "ice" | "ping" | "pong" | "disconnect" | "rejected" | "expired" | "ready" | "peer_ready" | "peer_suspended" | "peer_resumed";
 export interface SignalMessage {
   type: SignalType;
@@ -50,6 +58,7 @@ export interface SignalMessage {
 export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
   onRemoteAudioTrack?: (track: MediaStreamTrack) => void;
+  onRemoteAudioSource?: (source: VoiceSource | null) => void;
   onConnectionStatus?: (status: string) => void;
   onRelayStatus?: (status: "P2P" | "TURN Relay" | "Unknown") => void;
   onLatency?: (ms: number | null) => void;
@@ -580,6 +589,7 @@ export class HostPeer extends SessionPeer {
   private videoTransceiver?: RTCRtpTransceiver;
   private voiceSender?: RTCRtpSender;
   private voiceTrack?: MediaStreamTrack;
+  private voiceSource: VoiceSource | null = null;
   private voiceOperation: Promise<void> = Promise.resolve();
   private voiceOperationsPending = 0;
   private voiceStopPromise?: Promise<void>;
@@ -642,6 +652,11 @@ export class HostPeer extends SessionPeer {
       throw error;
     }).finally(() => { this.voiceOperationsPending--; });
   }
+  setVoiceSource(source: VoiceSource | null): boolean {
+    this.voiceSource = source;
+    if (!this.transportReady || this.inputChannel?.readyState !== "open" || !this.inputSessionToken) return false;
+    return this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: source ?? "none" });
+  }
   setVoiceMuted(muted: boolean): boolean {
     const track = this.voiceTrack;
     if (!track || track.readyState !== "live") return false;
@@ -652,6 +667,9 @@ export class HostPeer extends SessionPeer {
     if (this.voiceStopPromise) return this.voiceStopPromise;
     this.voiceOperationsPending++;
     const operation = this.voiceOperation.then(async () => {
+      this.voiceSource = null;
+      if (this.transportReady && this.inputChannel?.readyState === "open" && this.inputSessionToken)
+        this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: "none" });
       const track = this.voiceTrack;
       if (!track) return;
       let failure: unknown;
@@ -905,7 +923,7 @@ export class HostPeer extends SessionPeer {
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
               : undefined;
-            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",captureTiming,
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs}}:{})});
           }
         }).catch(error=>{
@@ -1349,6 +1367,7 @@ export class ControllerPeer extends SessionPeer {
   private expectedDisplay?:DisplaySwitchPresentation&{track?:MediaStreamTrack;acknowledged:boolean};
   private manualFileTransfer?: ManualFileTransfer;
   private fileTransferSupported = false;
+  private remoteVoiceSource: VoiceSource | null | undefined;
   private pendingIncomingClipboardTextRequestId?: number;
   private lastIncomingClipboardTextAt?: number;
   private remoteRestartGeneration?: number;
@@ -1857,6 +1876,14 @@ export class ControllerPeer extends SessionPeer {
         this.inputChannel.onmessage=(message)=>{
           if(this.manualFileTransfer?.handleMessage(message.data))return;
           const parsed=parseMessage(message.data);
+          if(parsed?.type === "voice_source" && parsed.sessionToken === this.sessionToken){
+            const source = parseVoiceSource(parsed.source);
+            if(source !== undefined && source !== this.remoteVoiceSource){
+              this.remoteVoiceSource = source;
+              this.callbacks.onRemoteAudioSource?.(source);
+            }
+            return;
+          }
           if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_pending"&&
               Number.isSafeInteger(parsed.cutoverId)&&(parsed.cutoverId as number)>0&&
               (parsed.cutoverId as number)>this.lastDisplayCutoverId){
@@ -1927,6 +1954,11 @@ export class ControllerPeer extends SessionPeer {
           }
           if(parsed?.type!=="pong"||parsed.sessionToken!==this.sessionToken||!this.heartbeat)return;
           this.latestCaptureTiming=parseCaptureTiming(parsed.captureTiming);
+          const voiceSource=parseVoiceSource(parsed.voiceSource);
+          if(voiceSource!==undefined&&voiceSource!==this.remoteVoiceSource){
+            this.remoteVoiceSource=voiceSource;
+            this.callbacks.onRemoteAudioSource?.(voiceSource);
+          }
           const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
           if(rtt!=null){
             const senderEncoding=parseSenderEncodingSummary(parsed.senderEncoding);

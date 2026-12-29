@@ -285,7 +285,7 @@ test("host pre-negotiates sendonly audio and replaces the microphone track witho
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
     const socket=new FakeSocket();
-    const {host}=await startedHost(pc,socket);
+    const {host,input}=await startedHost(pc,socket);
     try{
       const audioTransceiver=pc.transceivers.find(transceiver=>transceiver.kind==="audio");
       assert.deepEqual(audioTransceiver,{kind:"audio",direction:"sendonly"});
@@ -294,10 +294,34 @@ test("host pre-negotiates sendonly audio and replaces the microphone track witho
       const microphone=hostAudioTrack(pc);
       await host.replaceVoiceTrack(microphone);
       assert.deepEqual(pc.voiceEvents,["replace:audio"]);
+      assert.equal(host.setVoiceSource("microphone"),true);
+      assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="microphone"));
       await host.stopVoiceShare();
       assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
+      assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="none"));
       assert.equal(socket.sent.filter(message=>message.type==="offer").length,1,"track replacement does not renegotiate");
     }finally{await host.stopVoiceShare();host.close();}
+  });
+});
+
+test("controller accepts authenticated voice source metadata without starting playback",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const sources:Array<"microphone"|"display"|null>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+      onRemoteAudioSource:source=>sources.push(source),
+    },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-voice-source"));
+      const input=pc.channels.find(channel=>channel.label==="input");
+      assert.ok(input);
+      const validToken = "controller" + "-token";
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:"invalid-token",source:"display"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"none"})} as MessageEvent);
+      assert.deepEqual(sources,["display",null]);
+    }finally{controller.close();}
   });
 });
 
