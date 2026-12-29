@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeHostDisplayPickerList } from "./hostDisplayPickerModel.ts";
+import { normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
 
 const display = (overrides: Record<string, unknown> = {}) => ({
   id: "\\.\DISPLAY1",
@@ -33,4 +33,14 @@ test("allows an empty display response but rejects more than the bounded display
   assert.deepEqual(normalizeHostDisplayPickerList({displays:[],selectedId:""}),{displays:[],selectedId:""});
   const displays = Array.from({length:17},(_,index) => display({id:`DISPLAY${index}`}));
   assert.equal(normalizeHostDisplayPickerList({displays,selectedId:"DISPLAY0"}),undefined);
+});
+
+test("normalizes a selected display and bounds its input epoch", () => {
+  assert.deepEqual(normalizeHostDisplayPickerSelection({ ...display(), inputEpoch: 7 }), {
+    ...display(), inputEpoch: 7,
+  });
+  for (const inputEpoch of [0, -1, 1.5, Number.NaN, 0x1_0000_0000]) {
+    assert.equal(normalizeHostDisplayPickerSelection({ ...display(), inputEpoch }), undefined);
+  }
+  assert.equal(normalizeHostDisplayPickerSelection({ ...display({ id: " DISPLAY1" }), inputEpoch: 7 }), undefined);
 });

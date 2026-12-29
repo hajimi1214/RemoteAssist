@@ -43,3 +43,13 @@ export function normalizeHostDisplayPickerList(value: unknown): HostDisplayPicke
   if (record.selectedId && !ids.has(record.selectedId)) return undefined;
   return {displays,selectedId:record.selectedId};
 }
+
+export function normalizeHostDisplayPickerSelection(value: unknown): HostDisplayPickerSelection | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const inputEpoch = record.inputEpoch;
+  if (!Number.isSafeInteger(inputEpoch) || (inputEpoch as number) < 1 || (inputEpoch as number) > 0xffff_ffff) return undefined;
+  const list = normalizeHostDisplayPickerList({ displays: [record], selectedId: record.id });
+  if (!list || list.displays.length !== 1) return undefined;
+  return { ...list.displays[0], inputEpoch: inputEpoch as number };
+}
