@@ -128,6 +128,7 @@ test("offers require the session and peer role, explicit consent, and complete b
   assert.ok(chunk);
   assert.equal(chunk.byteLength, 5);
   assert.equal(receiver.handleMessage(chunk), true);
+  assert.equal((receiver as unknown as { incoming?: { chunks: ArrayBuffer[] } }).incoming?.chunks[0], chunk);
   assert.equal(receiver.handleMessage(JSON.stringify(finish)), true);
   assert.equal(receiver.handleMessage(JSON.stringify(finish)), false);
   assert.equal(received.length, 1);

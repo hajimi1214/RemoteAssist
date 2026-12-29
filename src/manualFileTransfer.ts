@@ -360,7 +360,7 @@ export class ManualFileTransfer {
       this.failIncoming(transfer);
       return false;
     }
-    transfer.chunks.push(chunk.slice(0));
+    transfer.chunks.push(chunk);
     transfer.transferredBytes += chunk.byteLength;
     this.notifySendingProgress(transfer, "incoming");
     return true;
