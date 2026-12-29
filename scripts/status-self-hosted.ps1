@@ -32,6 +32,36 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   return [System.IO.Path]::GetFullPath($Path)
 }
 
+function Get-StatusNextAction([string]$FailureCode, [string]$RuntimeState = "PARTIAL", [bool]$Healthy = $false, [object]$HealthEndpoint = $null) {
+  if ($Healthy) {
+    return [ordered]@{ code = "none"; message = "No action required; the local deployment status is healthy." }
+  }
+  switch ($FailureCode) {
+    "env_file_not_found" { return [ordered]@{ code = "configure_env"; message = "Create or select the deployment env file, then run configuration validation again." } }
+    "compose_file_not_found" { return [ordered]@{ code = "select_compose_file"; message = "Restore or select the Docker Compose file, then run configuration validation again." } }
+    "docker_cli_not_found" { return [ordered]@{ code = "install_docker_cli"; message = "Install Docker Desktop or the Docker CLI, then run Status again." } }
+    "docker_engine_unavailable" { return [ordered]@{ code = "start_docker_engine"; message = "Start Docker Desktop or check the active Docker context, then run Status again." } }
+    "docker_engine_query_timeout" { return [ordered]@{ code = "check_docker_engine"; message = "Docker Engine did not answer in time; check Docker Desktop or the active context, then run Status again." } }
+    "config_validation_failed" { return [ordered]@{ code = "fix_deployment_config"; message = "Fix the selected env and Compose files, then run configuration validation again." } }
+    "compose_status_query_timeout" { return [ordered]@{ code = "check_compose_status"; message = "Compose status did not answer in time; inspect Docker Engine and run read-only Diagnose before retrying." } }
+    "compose_status_query_failed" { return [ordered]@{ code = "check_compose_status"; message = "Compose status could not be read; run read-only Diagnose and inspect the selected project before retrying." } }
+    "compose_status_invalid_json" { return [ordered]@{ code = "check_compose_status"; message = "Compose returned an invalid status response; inspect Docker/Compose output with read-only Diagnose." } }
+    "compose_inspect_query_timeout" { return [ordered]@{ code = "check_compose_status"; message = "Compose container details did not answer in time; inspect Docker/Compose access with read-only Diagnose." } }
+    "invalid_project_name" { return [ordered]@{ code = "correct_project_name"; message = "Use a valid Compose project name, then run Status again." } }
+    "invalid_health_check_url" { return [ordered]@{ code = "correct_health_url"; message = "Use an allowed health-check URL, then run Status again." } }
+  }
+  if (!$Healthy -and $null -ne $HealthEndpoint -and [string]$HealthEndpoint.status -ceq "unhealthy") {
+    return [ordered]@{ code = "review_health_endpoint"; message = "Review DNS, HTTPS certificate trust, and service health; run read-only Diagnose before an explicit retry." }
+  }
+  if ($RuntimeState -ceq "STOPPED") {
+    return [ordered]@{ code = "start_services"; message = "Review the read-only status, then explicitly choose Start when the deployment is ready." }
+  }
+  if ($RuntimeState -eq "PARTIAL") {
+    return [ordered]@{ code = "diagnose_deployment"; message = "Run read-only Diagnose to inspect Status and Logs before explicitly retrying services." }
+  }
+  return [ordered]@{ code = "diagnose_deployment"; message = "Review the status details and run read-only Diagnose before making deployment changes." }
+}
+
 $healthCheckUri = $null
 $statusFailureCode = "status_check_failed"
 try {
@@ -528,6 +558,7 @@ if ($IncludeBackupFreshness) {
 }
 
 if ($Json) {
+  $nextAction = Get-StatusNextAction "status_check_failed" $runtimeState $healthy $healthEndpoint
   $jsonResult = [ordered]@{
     status = if ($healthy) { "HEALTHY" } else { "DEGRADED" }
     healthy = $healthy
@@ -535,6 +566,7 @@ if ($Json) {
     services = @($serviceResults)
     healthEndpoint = $healthEndpoint
     warnings = @($warnings)
+    nextAction = $nextAction
     error = $null
   }
   if ($IncludeBackupFreshness) { $jsonResult.backupFreshness = $backupFreshness }
@@ -547,6 +579,8 @@ if ($Json) {
     Write-Output "Deployment runtime services: DEGRADED"
   }
   Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
+  $nextAction = Get-StatusNextAction "status_check_failed" $runtimeState $healthy $healthEndpoint
+  Write-Output ("Next action: {0}" -f $nextAction.message)
 }
 if (!$healthy -and $RequireHealthy) {
   if ($Json) { exit 1 }
@@ -554,6 +588,7 @@ if (!$healthy -and $RequireHealthy) {
 }
 } catch {
   if ($Json) {
+    $nextAction = Get-StatusNextAction $statusFailureCode "PARTIAL" $false $null
     $jsonErrorResult = [ordered]@{
       status = "ERROR"
       healthy = $false
@@ -561,6 +596,7 @@ if (!$healthy -and $RequireHealthy) {
       services = @()
       healthEndpoint = [ordered]@{ status = "not_checked"; diagnostic = "not_checked"; certificateExpiresUtc = $null; certificateDaysRemaining = $null }
       warnings = @()
+      nextAction = $nextAction
       error = $statusFailureCode
     }
     Write-Output (ConvertTo-Json -InputObject $jsonErrorResult -Depth 8 -Compress)
