@@ -164,6 +164,9 @@ jobs:
       - name: Assemble unsigned portable Windows x64 ZIP
         shell: pwsh
         run: .\scripts\package-portable-windows.ps1
+      - name: Verify portable ZIP matches the Windows build
+        shell: pwsh
+        run: .\scripts\test-package-portable-windows.ps1 -PackagePath .\src-tauri\target\release\RemoteAssist-Portable-Windows-x64.zip -ExpectedExecutablePath .\src-tauri\target\release\remoteassist.exe
       - name: Verify hosted Release startup and normal exit
         id: packaged-startup
         shell: pwsh
