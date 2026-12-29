@@ -90,12 +90,18 @@ export function ManualFileTransfer({
   useEffect(() => {
     if (previousSessionKey.current === sessionKey) return;
     previousSessionKey.current = sessionKey;
+    if (activeOutgoingRequestId !== undefined) {
+      setSelectedFiles(previous => previous.map(item => item.requestId === activeOutgoingRequestId
+        ? { ...item, requestId: undefined, retryNotice: "会话已更换；可手动重试或移出队列。" }
+        : item));
+      setActiveOutgoingRequestId(undefined);
+    }
     setOfferNotice(null);
     setTransferNotice(null);
     setReceivedNotice(null);
     setSendNotice("");
     setFileDragActive(false);
-  }, [sessionKey]);
+  }, [activeOutgoingRequestId, sessionKey]);
 
   useEffect(() => {
     if (supported || activeOutgoingRequestId === undefined) return;
