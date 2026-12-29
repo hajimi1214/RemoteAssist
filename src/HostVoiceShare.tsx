@@ -145,6 +145,7 @@ export function HostVoiceShare() {
 export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
+  const [volume, setVolume] = useState(1);
   const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
 
   useEffect(() => {
@@ -152,6 +153,7 @@ export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
     if (!audio) return;
     const playback = new RemoteAudioPlayback(audio);
     playbackRef.current = playback;
+    audio.volume = volume;
     playback.attach(new MediaStream([track]));
     setState(track.readyState === "live" ? "muted" : "ended");
     const onEnded = () => { playback.disable(); setState("ended"); };
@@ -189,6 +191,7 @@ export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
     <audio ref={audioRef} hidden />
     <div className="panel-heading"><h2>对端麦克风 voice chat</h2><span role="status">{playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : "已静音"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? "对端麦克风音轨已结束。" : playing ? "对端麦克风声音正在播放；停止会立即静音。" : "收到对端麦克风音轨，声音默认关闭；需单独点击开启，不会自动播放。"}</p>
+    <label className="field-hint"><span>对端声音音量 {Math.round(volume * 100)}%</span><input aria-label="对端声音音量" type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
     {playing
       ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
       : <button type="button" className="secondary-action" disabled={state === "starting" || track.readyState !== "live"} onClick={() => void enable()}>{state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : "开启对端声音"}</button>}
