@@ -135,6 +135,7 @@ export class ManualFileTransfer {
   private nextRequestId = 1;
   private outgoing?: OutgoingTransfer;
   private incoming?: IncomingTransfer;
+  private bulkChannel?: RTCDataChannel;
   private readonly queuedControlMessages = new Map<string, SerializedControl>();
   private flushingControlMessages = false;
 
@@ -143,6 +144,7 @@ export class ManualFileTransfer {
     private readonly sessionToken: string,
     private readonly role: ManualFileRole,
     private readonly callbacks: ManualFileTransferCallbacks = {},
+    bulkChannel?: RTCDataChannel,
   ) {
     if (!channel || typeof channel.send !== "function") throw new TypeError("manual_file_transfer_invalid_channel");
     if (channel.ordered === false) throw new TypeError("manual_file_transfer_requires_ordered_channel");
@@ -151,6 +153,12 @@ export class ManualFileTransfer {
       throw new TypeError("manual_file_transfer_invalid_session_token");
     }
     this.peerRole = role === "host" ? "controller" : "host";
+    this.setBulkChannel(bulkChannel);
+  }
+
+  setBulkChannel(channel?: RTCDataChannel): void {
+    if (channel?.ordered === false) throw new TypeError("manual_file_transfer_requires_ordered_bulk_channel");
+    this.bulkChannel = channel;
   }
 
   private scheduleOfferExpiry(callback: () => void): number {
@@ -427,17 +435,30 @@ export class ManualFileTransfer {
   }
 
   private async sendFileChunks(transfer: OutgoingTransfer): Promise<void> {
+    let transferChannel = this.bulkChannel?.readyState === "open" ? this.bulkChannel : this.channel;
     try {
       while (this.outgoing === transfer && transfer.transferredBytes < transfer.offer.size) {
         const start = transfer.transferredBytes;
         const expectedBytes = Math.min(MANUAL_FILE_CHUNK_BYTES, transfer.offer.size - start);
         const chunk = await transfer.file.slice(start, start + expectedBytes).arrayBuffer();
         if (this.outgoing !== transfer) return;
-        if (chunk.byteLength !== expectedBytes || !await this.waitForBufferRoom(chunk.byteLength, () => this.outgoing === transfer)) {
+        if (transferChannel !== this.channel && transfer.transferredBytes === 0 && transferChannel.readyState !== "open")
+          transferChannel = this.channel;
+        if (chunk.byteLength !== expectedBytes || !await this.waitForBufferRoom(chunk.byteLength, () => this.outgoing === transfer, transferChannel)) {
+          if (chunk.byteLength === expectedBytes && transferChannel !== this.channel && transfer.transferredBytes === 0 &&
+              transferChannel.readyState !== "open" && !this.closed && !this.suspended && this.outgoing === transfer) {
+            transferChannel = this.channel;
+            continue;
+          }
           if (this.outgoing === transfer) this.failOutgoing(transfer);
           return;
         }
-        if (this.outgoing !== transfer || !this.sendData(chunk)) {
+        if (this.outgoing !== transfer || !this.sendData(chunk, chunk.byteLength, transferChannel)) {
+          if (this.outgoing === transfer && transferChannel !== this.channel && transfer.transferredBytes === 0 &&
+              transferChannel.readyState !== "open" && !this.closed && !this.suspended) {
+            transferChannel = this.channel;
+            continue;
+          }
           if (this.outgoing === transfer) this.failOutgoing(transfer);
           return;
         }
@@ -447,7 +468,8 @@ export class ManualFileTransfer {
 
       if (this.outgoing !== transfer) return;
       const finish = this.serializeControl({ type: "file_finish", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
-      if (!finish || !await this.waitForBufferRoom(finish.bytes, () => this.outgoing === transfer) || this.outgoing !== transfer || !this.sendData(finish.text)) {
+      if (!finish || !await this.waitForBufferRoom(finish.bytes, () => this.outgoing === transfer, transferChannel) ||
+          this.outgoing !== transfer || !this.sendData(finish.text, finish.bytes, transferChannel)) {
         if (this.outgoing === transfer) this.failOutgoing(transfer);
         return;
       }
@@ -519,28 +541,28 @@ export class ManualFileTransfer {
     }
   }
 
-  private async waitForBufferRoom(bytes: number, isCurrent: () => boolean): Promise<boolean> {
-    while (!this.closed && isCurrent() && this.channel.readyState === "open") {
+  private async waitForBufferRoom(bytes: number, isCurrent: () => boolean, channel: RTCDataChannel): Promise<boolean> {
+    while (!this.closed && isCurrent() && channel.readyState === "open") {
       if (this.suspended) {
         await this.resumeSignal;
         continue;
       }
-      if (this.hasBufferRoom(bytes)) return true;
+      if (this.hasBufferRoom(bytes, channel)) return true;
       await this.delayForBackpressure();
     }
     return false;
   }
 
-  private hasBufferRoom(bytes: number): boolean {
-    const bufferedAmount = this.channel.bufferedAmount;
+  private hasBufferRoom(bytes: number, channel = this.channel): boolean {
+    const bufferedAmount = channel.bufferedAmount;
     return Number.isFinite(bufferedAmount) && bufferedAmount >= 0 && bufferedAmount + bytes <= MANUAL_FILE_BUFFER_LIMIT_BYTES;
   }
 
-  private sendData(data: string | ArrayBuffer, bytes = byteLength(data)): boolean {
-    if (this.closed || this.suspended || this.channel.readyState !== "open" || !this.hasBufferRoom(bytes)) return false;
+  private sendData(data: string | ArrayBuffer, bytes = byteLength(data), channel = this.channel): boolean {
+    if (this.closed || this.suspended || channel.readyState !== "open" || !this.hasBufferRoom(bytes, channel)) return false;
     try {
-      if (typeof data === "string") this.channel.send(data);
-      else this.channel.send(data);
+      if (typeof data === "string") channel.send(data);
+      else channel.send(data);
       return true;
     } catch {
       return false;

@@ -148,7 +148,7 @@ class FakePeerConnection {
     this.signalingState = description.type === "offer" ? "have-remote-offer" : "stable";
     if (description.type === "offer" && !this.deliveredChannels && this.ondatachannel) {
       this.deliveredChannels = true;
-      for (const label of ["input", "pointer"]) {
+      for (const label of ["input", "pointer", "file-transfer"]) {
         const channel = this.createDataChannel(label);
         this.ondatachannel({ channel } as unknown as RTCDataChannelEvent);
       }
@@ -628,8 +628,12 @@ test("controller sends an explicitly requested clipboard proposal and receives t
 
       const hostInput=hostPc.channels.find(channel=>channel.label==="input")!;
       const controllerInput=controllerPc.channels.find(channel=>channel.label==="input")!;
+      const hostFileChannel=hostPc.channels.find(channel=>channel.label==="file-transfer")!;
+      const controllerFileChannel=controllerPc.channels.find(channel=>channel.label==="file-transfer")!;
       hostInput.onSend=value=>controllerInput.onmessage?.({data:value} as MessageEvent);
       controllerInput.onSend=value=>hostInput.onmessage?.({data:value} as MessageEvent);
+      hostFileChannel.onSend=value=>controllerFileChannel.onmessage?.({data:value} as MessageEvent);
+      controllerFileChannel.onSend=value=>hostFileChannel.onmessage?.({data:value} as MessageEvent);
       hostPc.emitState("connected");
       controllerPc.emitState("connected");
       await until(()=>support.includes(true));
@@ -680,8 +684,11 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       const hostFileId=host.sendFile(makeFile("manual-host.bin",fileBytes));
       assert.ok(Number.isSafeInteger(hostFileId),"host must manually submit a file after controller capability negotiation");
       await until(()=>controllerFileOffers.length===1);
+      assert.ok(hostInput.sent.some(message=>message.type==="file_offer"),"file consent stays on the reliable control channel");
       assert.equal(controller.acceptFileTransfer(hostFileId as number),true,"recipient explicitly accepts incoming file");
       await until(()=>controllerReceivedFiles.length===1);
+      assert.ok(hostFileChannel.sentBinary.length>0,"file bytes use the separate lower-priority channel");
+      assert.equal(hostInput.sentBinary.length,0,"file chunks do not queue behind keyboard/control events");
       assert.deepEqual(new Uint8Array(await controllerReceivedFiles[0].arrayBuffer()),fileBytes);
       const controllerBytes=Uint8Array.from({length:29_017},(_,index)=>(index*7)%253);
       const controllerFileId=controller.sendFile(makeFile("manual-controller.bin",controllerBytes));
@@ -691,6 +698,8 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       assert.equal(host.acceptFileTransfer(controllerFileId as number),true);
       hostPc.emitState("connected");
       await until(()=>hostReceivedFiles.length===1);
+      assert.ok(controllerFileChannel.sentBinary.length>0,"the same isolated stream supports reverse file direction");
+      assert.equal(controllerInput.sentBinary.length,0);
       assert.deepEqual(new Uint8Array(await hostReceivedFiles[0].arrayBuffer()),controllerBytes,"recovery-state delivery retains every ordered file chunk");
       assert.equal(hostPc.closed,false);
     }finally{
@@ -711,7 +720,7 @@ test("host orders supported H.264 ahead of fallback codecs before creating its f
     const { host } = await startedHost(pc, new FakeSocket());
 
     assert.deepEqual(pc.codecPreferenceCalls[0]?.map(item => item.mimeType), ["video/H264", "video/AV1", "video/red", "video/rtx"]);
-    assert.deepEqual(pc.channelOptions.map(options => options.priority), ["high", "high"]);
+    assert.deepEqual(pc.channelOptions.map(options => options.priority), ["high", "high", "low"]);
     assert.equal(pc.configuration.iceCandidatePoolSize, 1);
     assert.ok(pc.negotiationSteps.indexOf("codec-preferences") < pc.negotiationSteps.indexOf("create-offer"));
     host.close();

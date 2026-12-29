@@ -129,6 +129,54 @@ test("offers require the session and peer role, explicit consent, and complete b
   receiver.close();
 });
 
+test("a closed optional bulk channel falls back to the legacy reliable input channel",async()=>{
+  const senderControl=new FakeDataChannel();
+  const unavailableBulk=new FakeDataChannel();
+  unavailableBulk.readyState="closed";
+  const receiverControl=new FakeDataChannel();
+  const received:ManualReceivedFile[]=[];
+  const sender=new ManualFileTransfer(senderControl.asChannel(),"file-session","host",{},unavailableBulk.asChannel());
+  const receiver=new ManualFileTransfer(receiverControl.asChannel(),"file-session","controller",{onReceived:file=>{received.push(file);}});
+  const requestId=sender.sendFile(fakeFile("legacy.txt",5,"text/plain"));
+  assert.ok(requestId);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_offer"))),true);
+  assert.equal(receiver.accept(requestId),true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverControl,"file_accept"))),true);
+  await waitFor(()=>senderControl.sent.some(data=>data instanceof ArrayBuffer)&&messageOfType(senderControl,"file_finish")!==undefined);
+  assert.equal(unavailableBulk.sent.length,0);
+  const chunk=senderControl.sent.find((data):data is ArrayBuffer=>data instanceof ArrayBuffer);
+  assert.ok(chunk);
+  assert.equal(receiver.handleMessage(chunk),true);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  assert.equal(await received[0]?.blob.text(),"AAAAA");
+  sender.close();
+  receiver.close();
+});
+
+test("a legacy peer closing the bulk channel before the first chunk falls back safely",async()=>{
+  const senderControl=new FakeDataChannel();
+  const bulk=new FakeDataChannel();
+  const receiverControl=new FakeDataChannel();
+  const received:ManualReceivedFile[]=[];
+  const sender=new ManualFileTransfer(senderControl.asChannel(),"file-session","host",{},bulk.asChannel());
+  const receiver=new ManualFileTransfer(receiverControl.asChannel(),"file-session","controller",{onReceived:file=>{received.push(file);}});
+  const requestId=sender.sendFile(fakeFile("legacy-race.txt",5,"text/plain"));
+  assert.ok(requestId);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_offer"))),true);
+  assert.equal(receiver.accept(requestId),true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverControl,"file_accept"))),true);
+  bulk.readyState="closed";
+  await waitFor(()=>senderControl.sent.some(data=>data instanceof ArrayBuffer)&&messageOfType(senderControl,"file_finish")!==undefined);
+  assert.equal(bulk.sent.length,0);
+  const chunk=senderControl.sent.find((data):data is ArrayBuffer=>data instanceof ArrayBuffer);
+  assert.ok(chunk);
+  assert.equal(receiver.handleMessage(chunk),true);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  assert.equal(await received[0]?.blob.text(),"AAAAA");
+  sender.close();
+  receiver.close();
+});
+
 test("an ICE-style suspension pauses an accepted transfer and resume continues its chunks", async () => {
   const senderChannel = new FakeDataChannel();
   const receiverChannel = new FakeDataChannel();
