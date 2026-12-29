@@ -108,8 +108,28 @@ test("invalid, duplicate, and out-of-order timestamps are rejected", () => {
   assert.equal(policy.observe(5, 1_000), false);
   assert.equal(policy.observe(5, 1_000), false);
   assert.equal(policy.observe(5, 500), false);
-  assert.equal(policy.observe(5, 2_000), true);
-  assert.equal(policy.limit(REQUESTED_BITRATE, 2_000), 6_000_000);
+  assert.equal(policy.observe(5, 2_000), false);
+  assert.equal(policy.observe(5, 3_000), true);
+  assert.equal(policy.limit(REQUESTED_BITRATE, 3_000), 6_000_000);
+});
+
+test("duplicate or out-of-order timestamps break pending loss evidence streaks", () => {
+  const pressure = new RemotePacketLossBitratePolicy();
+  assert.equal(pressure.observe(5, 0), false);
+  assert.equal(pressure.observe(5, 0), false);
+  assert.equal(pressure.observe(5, 1_000), false, "a duplicate timestamp cannot count toward pressure");
+  assert.equal(pressure.observe(5, 2_000), true, "two fresh loss samples are still required");
+  assert.equal(pressure.limit(REQUESTED_BITRATE, 2_000), 6_000_000);
+
+  const recovery = new RemotePacketLossBitratePolicy();
+  recovery.observe(12, 0);
+  recovery.observe(12, 1_000);
+  recovery.observe(1, 2_000);
+  recovery.observe(1, 3_000);
+  recovery.observe(1, 4_000);
+  assert.equal(recovery.observe(1, 3_500), false, "an out-of-order sample breaks recovery hysteresis");
+  assert.equal(recovery.observe(1, 5_000), false);
+  assert.equal(recovery.limit(REQUESTED_BITRATE, 5_000), 4_000_000);
 });
 
 test("a pressure candidate must use fresh samples", () => {

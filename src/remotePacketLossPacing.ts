@@ -23,7 +23,11 @@ export class RemotePacketLossBitratePolicy {
     if (!Number.isFinite(observedAtMs) || observedAtMs < 0) return false;
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0) return false;
+      if (gapMs <= 0) {
+        this.candidate = undefined;
+        this.consecutiveSevereSamples = 0;
+        return false;
+      }
       if (gapMs > MAX_SAMPLE_GAP_MS) {
         this.candidate = undefined;
         this.consecutiveSevereSamples = 0;
