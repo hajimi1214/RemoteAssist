@@ -110,6 +110,13 @@ func (s *MemoryStore) RotateRefreshToken(_ context.Context, tokenHash string, re
 	if replacement.UserID != current.UserID || replacement.DeviceID != current.DeviceID {
 		return ErrConflict
 	}
+	user, ok := s.users[replacement.UserID]
+	if !ok {
+		return ErrNotFound
+	}
+	if user.DisabledAt != nil {
+		return ErrUnauthorized
+	}
 	if replacement.TokenHash == "" || replacement.TokenHash == tokenHash {
 		return ErrConflict
 	}
