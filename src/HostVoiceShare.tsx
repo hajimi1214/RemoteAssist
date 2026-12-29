@@ -155,9 +155,17 @@ export function RemoteVoicePlayback({ track }: { track: MediaStreamTrack }) {
     playback.attach(new MediaStream([track]));
     setState(track.readyState === "live" ? "muted" : "ended");
     const onEnded = () => { playback.disable(); setState("ended"); };
+    const onVisibilityChange = () => {
+      if (document.hidden && playbackRef.current === playback) {
+        playback.disable();
+        setState("muted");
+      }
+    };
     track.addEventListener("ended", onEnded);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       track.removeEventListener("ended", onEnded);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       playback.dispose();
       if (playbackRef.current === playback) playbackRef.current = null;
     };
