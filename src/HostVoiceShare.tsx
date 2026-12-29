@@ -116,7 +116,8 @@ export function HostVoiceShare() {
       const track = stream.getAudioTracks()[0];
       if (!track) throw new Error("microphone_track_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
-      await installVoiceTrack(track, operation, peer, "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+      const installed = await installVoiceTrack(track, operation, peer, "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+      if (!installed) return;
       peer.setVoiceSource("microphone");
       if (generation.current === operation && peerRef.current === peer) setAudioSource("microphone");
     } catch (error) {
@@ -143,7 +144,8 @@ export function HostVoiceShare() {
       for (const videoTrack of stream.getVideoTracks()) videoTrack.stop();
       if (!track) throw new Error("display_audio_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
-      await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+      const installed = await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+      if (!installed) return;
       peer.setVoiceSource("display");
       if (generation.current === operation && peerRef.current === peer) setAudioSource("display");
     } catch (error) {

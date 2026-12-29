@@ -525,7 +525,7 @@ export function useCodeAssistHost(
         onFileTransferProgress: progress => {
           if (!isLive(current)) return;
           setFileProgress(previous => [...previous.filter(item => !(item.requestId === progress.requestId && item.requester === progress.requester)), progress].slice(-8));
-          if (["declined", "cancelled", "failed", "completed"].includes(progress.status))
+          if (["declined", "cancelled", "expired", "failed", "completed"].includes(progress.status))
             setFileOffer(currentOffer => currentOffer?.requestId === progress.requestId && currentOffer.requester === progress.requester ? null : currentOffer);
         },
         onFileReceived: file => {

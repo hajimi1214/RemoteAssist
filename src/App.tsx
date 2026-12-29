@@ -1649,7 +1649,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         }),
         onFileTransferProgress: progress => forCurrentGeneration(() => {
           setFileProgress(previous => [...previous.filter(item => !(item.requestId === progress.requestId && item.requester === progress.requester)), progress].slice(-8));
-          if (["declined", "cancelled", "failed", "completed"].includes(progress.status))
+          if (["declined", "cancelled", "expired", "failed", "completed"].includes(progress.status))
             setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
         }),
         onFileReceived: file => forCurrentGeneration(() => setReceivedFile(file)),

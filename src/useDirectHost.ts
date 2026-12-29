@@ -417,7 +417,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           onFileTransferProgress: progress => {
             if (!live(session)) return;
             setFileProgress(previous => [...previous.filter(item => !(item.requestId === progress.requestId && item.requester === progress.requester)), progress].slice(-8));
-            if (["declined", "cancelled", "failed", "completed"].includes(progress.status))
+            if (["declined", "cancelled", "expired", "failed", "completed"].includes(progress.status))
               setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
           },
           onFileReceived: file => {

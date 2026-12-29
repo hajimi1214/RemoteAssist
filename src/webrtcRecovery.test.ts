@@ -319,8 +319,10 @@ test("controller accepts authenticated voice source metadata without starting pl
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:"invalid-token",source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
+      (controller as unknown as { onTransportSuspended: () => void }).onTransportSuspended();
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"none"})} as MessageEvent);
-      assert.deepEqual(sources,["display",null]);
+      assert.deepEqual(sources,["display","display",null]);
     }finally{controller.close();}
   });
 });
