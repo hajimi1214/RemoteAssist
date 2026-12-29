@@ -129,6 +129,34 @@ test("offers require the session and peer role, explicit consent, and complete b
   receiver.close();
 });
 
+test("an unanswered outgoing offer expires and releases the single-transfer slot", () => {
+  const oldTimer = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  const oldClearTimer = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  const timers = new Map<number, () => void>();
+  let nextTimer = 0;
+  Object.defineProperty(globalThis, "setTimeout", { configurable: true, value: ((callback: () => void) => {
+    const id = ++nextTimer;
+    timers.set(id, callback);
+    return id;
+  }) as typeof setTimeout });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, value: ((id: number) => { timers.delete(id); }) as typeof clearTimeout });
+  try {
+    const channel = new FakeDataChannel();
+    const progress: ManualFileProgress[] = [];
+    const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "host", { onProgress: value => progress.push(value) });
+    assert.equal(transfer.sendFile(fakeFile("expires.txt", 1)), 1);
+    assert.equal(timers.size, 1);
+    timers.get(1)?.();
+    assert.deepEqual(progress.map(value => value.status), ["offered", "expired"]);
+    assert.equal(transfer.sendFile(fakeFile("retry.txt", 1)), 2, "expiry releases the sender slot for a later manual request");
+  } finally {
+    if (oldTimer) Object.defineProperty(globalThis, "setTimeout", oldTimer);
+    else delete (globalThis as unknown as Record<string, unknown>).setTimeout;
+    if (oldClearTimer) Object.defineProperty(globalThis, "clearTimeout", oldClearTimer);
+    else delete (globalThis as unknown as Record<string, unknown>).clearTimeout;
+  }
+});
+
 test("file metadata enforces UTF-8 basename, MIME, size, and request bounds", () => {
   const channel = new FakeDataChannel();
   const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "host");

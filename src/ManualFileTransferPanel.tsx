@@ -8,6 +8,7 @@ const FILE_TRANSFER_STATUS_LABELS = {
   sending: "正在发送",
   declined: "对方已拒绝",
   cancelled: "传输已取消",
+  expired: "请求已过期",
   completed: "传输完成",
   failed: "传输失败",
 } as const;
