@@ -69,6 +69,19 @@ function displayAudioFailure(error: unknown) {
   return "无法开启所选窗口或屏幕音频。请检查 WebView 支持和系统音频选项后手动重试。";
 }
 
+function outputDeviceFailure(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "系统或 WebView 未允许更换音频输出；当前输出不变，可在权限允许后手动重试。";
+  if (name === "NotFoundError" || name === "AbortError")
+    return "所选音频输出不可用或切换失败；当前输出不变，可手动重试。";
+  return "无法选择音频输出设备；当前输出不变，可手动重试。";
+}
+
+type SelectAudioOutputMediaDevices = MediaDevices & {
+  selectAudioOutput?: () => Promise<MediaDeviceInfo>;
+};
+
 export function HostVoiceShare() {
   const peer = useSyncExternalStore(subscribeHostVoicePeer, getHostVoicePeer, getHostVoicePeer);
   const peerRef = useRef(peer);
@@ -281,8 +294,14 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
   if (!playbackAttemptGateRef.current) playbackAttemptGateRef.current = new RemoteAudioPlaybackAttemptGate();
   const [volume, setVolume] = useState(readRemoteAudioVolume);
   const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
+  const [outputDeviceLabel, setOutputDeviceLabel] = useState("系统默认输出");
+  const [outputDeviceMessage, setOutputDeviceMessage] = useState("对端声音默认使用系统输出；切换设备需要你手动选择。");
+  const [selectingOutput, setSelectingOutput] = useState(false);
+  const outputSelectionGeneration = useRef(0);
 
   useEffect(() => {
+    outputSelectionGeneration.current++;
+    setSelectingOutput(false);
     const audio = audioRef.current;
     if (!audio) return;
     const playback = new RemoteAudioPlayback(audio);
@@ -318,6 +337,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     track.addEventListener("unmute", onUnmute);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      outputSelectionGeneration.current++;
       playbackAttemptGateRef.current?.invalidate();
       track.removeEventListener("ended", onEnded);
       track.removeEventListener("mute", onMute);
@@ -346,6 +366,37 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     setState("muted");
   }
 
+  async function selectOutputDevice() {
+    const mediaDevices = navigator.mediaDevices as SelectAudioOutputMediaDevices | undefined;
+    const audioElement = audioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+    const playback = playbackRef.current;
+    if (selectingOutput || !playback || !audioElement) return;
+    if (typeof mediaDevices?.selectAudioOutput !== "function" || typeof audioElement.setSinkId !== "function") {
+      setOutputDeviceMessage("当前浏览器/WebView 不支持应用内选择音频输出；仍使用系统默认设备。");
+      return;
+    }
+    const attempt = ++outputSelectionGeneration.current;
+    setSelectingOutput(true);
+    try {
+      const selected = await mediaDevices.selectAudioOutput();
+      if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
+      if (!await playback.setOutputDevice(selected.deviceId)) {
+        if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
+          setOutputDeviceMessage("未能应用所选输出；当前输出不变，可手动重试。");
+        return;
+      }
+      if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
+      const label = selected.label.trim() || "所选输出设备";
+      setOutputDeviceLabel(label);
+      setOutputDeviceMessage("只更改此对端音频的输出，不会自动开始播放。");
+    } catch (error) {
+      if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
+        setOutputDeviceMessage(outputDeviceFailure(error));
+    } finally {
+      if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
+    }
+  }
+
   const playing = state === "playing";
   const sourceLabel = source === "display" ? "所选窗口/屏幕音频" : source === "microphone" ? "对端麦克风" : "对端音频";
   return <section className="panel remote-voice-playback" aria-label={sourceLabel}>
@@ -353,6 +404,8 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : "已静音"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`}</p>
     <label className="field-hint"><span>{sourceLabel}音量 {Math.round(volume * 100)}%</span><input aria-label={`${sourceLabel}音量`} type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); persistRemoteAudioVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
+    <button type="button" className="secondary-action" disabled={selectingOutput} onClick={() => void selectOutputDevice()}>{selectingOutput ? "等待输出设备选择…" : `选择音频输出（当前：${outputDeviceLabel}）`}</button>
+    <p className="field-hint" role="status" aria-live="polite">{outputDeviceMessage}</p>
     {playing
       ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
       : <button type="button" className="secondary-action" disabled={state === "starting" || track.readyState !== "live"} onClick={() => void enable()}>{state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : "开启对端声音"}</button>}

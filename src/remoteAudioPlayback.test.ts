@@ -10,6 +10,8 @@ class FakeAudioElement {
   pauseCount = 0;
   rejectPlay = false;
   pendingPlay?: () => void;
+  sinkId = "default";
+  rejectSinkSelection = false;
 
   play(): Promise<void> {
     this.playCount++;
@@ -22,6 +24,11 @@ class FakeAudioElement {
   pause(): void {
     this.paused = true;
     this.pauseCount++;
+  }
+
+  async setSinkId(sinkId: string): Promise<void> {
+    if (this.rejectSinkSelection) throw new Error("output selection blocked");
+    this.sinkId = sinkId;
   }
 }
 
@@ -148,6 +155,28 @@ test("disable immediately pauses and mutes remote audio", async () => {
 
   assert.equal(element.muted, true);
   assert.equal(element.paused, true);
+});
+
+test("output device selection routes audio without starting playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  assert.equal(await playback.setOutputDevice("headset-1"), true);
+  assert.equal(element.sinkId, "headset-1");
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+});
+
+test("output device selection failure preserves the current sink", async () => {
+  const element = new FakeAudioElement();
+  element.rejectSinkSelection = true;
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  assert.equal(await playback.setOutputDevice("headset-1"), false);
+  assert.equal(element.sinkId, "default");
+  assert.equal(element.muted, true);
 });
 
 test("audio UI attempt invalidation prevents an older playback promise from replacing newer track state", () => {
