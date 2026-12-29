@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { RemoteAudioPlayback } from "./remoteAudioPlayback.ts";
+import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback.ts";
 
 class FakeAudioElement {
   muted = false;
@@ -148,4 +148,19 @@ test("disable immediately pauses and mutes remote audio", async () => {
 
   assert.equal(element.muted, true);
   assert.equal(element.paused, true);
+});
+
+test("audio UI attempt invalidation prevents an older playback promise from replacing newer track state", () => {
+  const gate = new RemoteAudioPlaybackAttemptGate();
+  const first = gate.begin();
+  assert.equal(gate.isCurrent(first), true);
+
+  gate.invalidate();
+  const retry = gate.begin();
+  assert.notEqual(retry, first);
+  assert.equal(gate.isCurrent(first), false, "mute, resume, visibility and cleanup transitions invalidate the old UI result");
+  assert.equal(gate.isCurrent(retry), true, "a later explicit user click owns the current UI result");
+
+  gate.invalidate();
+  assert.equal(gate.isCurrent(retry), false);
 });

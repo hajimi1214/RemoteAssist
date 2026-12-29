@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
-import { RemoteAudioPlayback } from "./remoteAudioPlayback";
+import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -228,6 +228,8 @@ export function HostVoiceShare() {
 export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack; source?: VoiceSource | null }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
+  const playbackAttemptGateRef = useRef<RemoteAudioPlaybackAttemptGate | null>(null);
+  if (!playbackAttemptGateRef.current) playbackAttemptGateRef.current = new RemoteAudioPlaybackAttemptGate();
   const [volume, setVolume] = useState(readRemoteAudioVolume);
   const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
 
@@ -239,18 +241,25 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     audio.volume = volume;
     playback.attach(new MediaStream([track]));
     setState(track.readyState === "live" ? "muted" : "ended");
-    const onEnded = () => { playback.disable(); setState("ended"); };
+    const onEnded = () => {
+      playbackAttemptGateRef.current?.invalidate();
+      playback.disable();
+      setState("ended");
+    };
     const onMute = () => {
       if (playbackRef.current !== playback) return;
+      playbackAttemptGateRef.current?.invalidate();
       playback.disable();
       setState("muted");
     };
     const onUnmute = () => {
       if (playbackRef.current !== playback) return;
+      playbackAttemptGateRef.current?.invalidate();
       setState("muted");
     };
     const onVisibilityChange = () => {
       if (document.hidden && playbackRef.current === playback) {
+        playbackAttemptGateRef.current?.invalidate();
         playback.disable();
         setState("muted");
       }
@@ -260,6 +269,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     track.addEventListener("unmute", onUnmute);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      playbackAttemptGateRef.current?.invalidate();
       track.removeEventListener("ended", onEnded);
       track.removeEventListener("mute", onMute);
       track.removeEventListener("unmute", onUnmute);
@@ -272,12 +282,17 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
   async function enable() {
     const playback = playbackRef.current;
     if (!playback || !playback.hasLiveAudioTrack()) return;
+    const attempt = playbackAttemptGateRef.current?.begin();
+    if (attempt === undefined) return;
     setState("starting");
-    if (await playback.enableFromUserAction()) setState("playing");
+    const enabled = await playback.enableFromUserAction();
+    if (!playbackAttemptGateRef.current?.isCurrent(attempt) || playbackRef.current !== playback) return;
+    if (enabled) setState("playing");
     else { playback.disable(); setState("error"); }
   }
 
   function disable() {
+    playbackAttemptGateRef.current?.invalidate();
     playbackRef.current?.disable();
     setState("muted");
   }

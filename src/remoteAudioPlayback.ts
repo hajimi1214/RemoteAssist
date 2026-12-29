@@ -2,6 +2,22 @@ export type RemoteAudioStream = Pick<MediaStream, "getAudioTracks">;
 
 export type RemoteAudioElement = Pick<HTMLAudioElement, "muted" | "srcObject" | "play" | "pause">;
 
+export class RemoteAudioPlaybackAttemptGate {
+  private generation = 0;
+
+  begin(): number {
+    return ++this.generation;
+  }
+
+  invalidate(): void {
+    this.generation++;
+  }
+
+  isCurrent(attempt: number): boolean {
+    return Number.isSafeInteger(attempt) && attempt === this.generation;
+  }
+}
+
 export class RemoteAudioPlayback {
   private stream: RemoteAudioStream | null = null;
   private generation = 0;
