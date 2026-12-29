@@ -1,7 +1,8 @@
-import { useState, type ChangeEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
+const MAX_QUEUED_FILE_COUNT = 8;
 const FILE_TRANSFER_STATUS_LABELS = {
   offered: "等待对方确认",
   accepted: "对方已接受，等待传输开始",
@@ -37,6 +38,7 @@ export type ManualFileTransferProps = {
 type OfferNotice = { requestId: number; message: string; resolved: boolean };
 type TransferNotice = { requestId: number; requester: ManualFileTransferRole; message: string; cancelled: boolean };
 type ReceivedNotice = { requestId: number; message: string };
+type QueuedFile = { id: number; file: File };
 
 export function ManualFileTransfer({
   supported = false,
@@ -50,24 +52,36 @@ export function ManualFileTransfer({
   received = null,
   onClearReceived,
 }: ManualFileTransferProps) {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<QueuedFile[]>([]);
   const [sendNotice, setSendNotice] = useState("");
   const [offerNotice, setOfferNotice] = useState<OfferNotice | null>(null);
   const [transferNotice, setTransferNotice] = useState<TransferNotice | null>(null);
   const [receivedNotice, setReceivedNotice] = useState<ReceivedNotice | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
-  const selectedFileWithinLimit = selectedFile !== null && selectedFile.size <= MAX_FILE_TRANSFER_BYTES;
+  const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
+  const nextQueuedFileId = useRef(1);
+  const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
+    (current.status === "offered" || current.status === "accepted" || current.status === "sending"));
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
 
+  useEffect(() => {
+    if (activeOutgoingRequestId === undefined) return;
+    const current = progress.find(item => item.direction === "outgoing" && item.requestId === activeOutgoingRequestId);
+    if (current && (current.status === "completed" || current.status === "declined" || current.status === "cancelled" || current.status === "expired" || current.status === "failed"))
+      setActiveOutgoingRequestId(undefined);
+  }, [activeOutgoingRequestId, progress]);
+
   function fileSelectionChanged(event: ChangeEvent<HTMLInputElement>) {
-    const nextFile = event.currentTarget.files?.[0] ?? null;
+    const nextFiles = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    selectFile(nextFile);
+    selectFiles(nextFiles);
   }
 
-  function selectFile(nextFile: File | null) {
-    setSelectedFile(nextFile);
-    setSendNotice("");
+  function selectFiles(nextFiles: File[]) {
+    setSelectedFiles(nextFiles.slice(0, MAX_QUEUED_FILE_COUNT).map(file => ({ id: nextQueuedFileId.current++, file })));
+    setSendNotice(nextFiles.length > MAX_QUEUED_FILE_COUNT
+      ? `一次最多选择 ${MAX_QUEUED_FILE_COUNT} 个文件，超出部分未加入队列。`
+      : "");
   }
 
   function handleFileDragOver(event: DragEvent<HTMLElement>) {
@@ -78,19 +92,29 @@ export function ManualFileTransfer({
   function handleFileDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setFileDragActive(false);
-    if (supported) selectFile(event.dataTransfer.files[0] ?? null);
+    const droppedFiles = Array.from(event.dataTransfer.files);
+    if (supported && droppedFiles.length > 0) selectFiles(droppedFiles);
   }
 
-  function sendSelectedFile() {
-    if (!selectedFile || !selectedFileWithinLimit || !supported) return;
+  function sendQueuedFile(queuedFile: QueuedFile) {
+    if (!supported || outgoingTransferInProgress || queuedFile.file.size > MAX_FILE_TRANSFER_BYTES) return;
     try {
-      const requestId = onSend(selectedFile);
-      setSendNotice(requestId === undefined
-        ? "文件未能提交发送，请确认连接状态后重试。"
-        : "已提交发送请求；等待对方确认。");
+      const requestId = onSend(queuedFile.file);
+      if (requestId === undefined) {
+        setSendNotice("文件未能提交发送；该文件仍留在队列中，请确认连接状态后重试。");
+        return;
+      }
+      setSelectedFiles(previous => previous.filter(item => item.id !== queuedFile.id));
+      setActiveOutgoingRequestId(requestId);
+      setSendNotice(`已提交“${queuedFile.file.name}”发送请求；等待对方确认。`);
     } catch {
-      setSendNotice("文件未能提交发送，请确认连接状态后重试。");
+      setSendNotice("文件未能提交发送；该文件仍留在队列中，请确认连接状态后重试。");
     }
+  }
+
+  function removeQueuedFile(id: number) {
+    setSelectedFiles(previous => previous.filter(item => item.id !== id));
+    setSendNotice("");
   }
 
   function decideOffer(decision: "accept" | "decline") {
@@ -165,17 +189,27 @@ export function ManualFileTransfer({
 
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
-    <p className="field-hint">单个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；只有点击“发送文件”后才会提交。</p>
+    <p className="field-hint">每个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；每次点击对应文件的“发送此文件”后才会提交。</p>
     {!supported && <p className="field-hint" role="status" aria-live="polite">当前连接尚不支持文件传输。</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
-        <input type="file" disabled={!supported} onChange={fileSelectionChanged} />
+        <input type="file" multiple disabled={!supported} onChange={fileSelectionChanged} />
       </label>
-      <p className="field-hint">也可以将文件拖到此区域选择；拖放只会选中文件，不会自动发送。</p>
+      <p className="field-hint">也可以将文件拖到此区域选择；最多 {MAX_QUEUED_FILE_COUNT} 个，每个文件都需单独点击发送，不会自动发送。</p>
     </section>
-    {selectedFile && <p className="field-hint">已选择：{selectedFile.name}（{formatByteCount(selectedFile.size)}）</p>}
-    {selectedFile && !selectedFileWithinLimit && <p className="field-hint" role="alert">文件超过 32 MiB 上限，无法发送。</p>}
-    <button type="button" className="secondary-action" disabled={!supported || !selectedFileWithinLimit} onClick={sendSelectedFile}>发送文件</button>
+    {selectedFiles.length > 0 && <section className="field-hint" aria-label="待发送文件队列">
+      <h4>待发送文件（{selectedFiles.length}）</h4>
+      {selectedFiles.map(queuedFile => {
+        const withinLimit = queuedFile.file.size <= MAX_FILE_TRANSFER_BYTES;
+        return <div className="manual-file-queue-item" key={queuedFile.id}>
+          <span>{queuedFile.file.name}（{formatByteCount(queuedFile.file.size)}）</span>
+          {!withinLimit && <span role="alert">文件超过 32 MiB 上限，无法发送。</span>}
+          <button type="button" className="secondary-action" disabled={!supported || !withinLimit || outgoingTransferInProgress} onClick={() => sendQueuedFile(queuedFile)}>发送此文件</button>
+          <button type="button" className="secondary-action" onClick={() => removeQueuedFile(queuedFile.id)}>移出队列</button>
+        </div>;
+      })}
+      {outgoingTransferInProgress && <p className="field-hint" role="status">当前有一个文件正在发送或等待对方确认；完成、取消或失败后可继续发送队列。</p>}
+    </section>}
     {sendNotice && <p className="field-hint" role="status" aria-live="polite">{sendNotice}</p>}
 
     {offer && <section className="field-hint" aria-label="收到文件请求">

@@ -94,6 +94,8 @@ label { display: grid; gap: 8px; font-size: .875rem; font-weight: 600; min-inlin
 .manual-file-drop { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; transition: border-color 120ms, background-color 120ms; }
 .manual-file-drop.is-dragging { border-color: var(--blue); background: var(--blue-soft); }
 .manual-file-drop > p { margin: 0; }
+.manual-file-queue-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 8px; border-block-start: 1px solid var(--line); }
+.manual-file-queue-item > span:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
 .check-row { display: flex; align-items: start; gap: 10px; min-block-size: 32px; line-height: 1.6; color: var(--muted); font-weight: 400; }
 .check-row input { margin: 3px 0 0; inline-size: 20px; block-size: 20px; min-block-size: 20px; accent-color: #245cdb; flex: 0 0 auto; }
 .error-box, .info-box { padding: 13px 16px; border-radius: 11px; line-height: 1.65; font-size: .875rem; margin-block: 12px; }
