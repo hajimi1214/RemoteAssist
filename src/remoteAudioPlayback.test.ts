@@ -71,6 +71,25 @@ test("a replacement stream never inherits playback without another user action",
   assert.equal(element.playCount, 1);
 });
 
+test("a replacement stream keeps the selected output but still requires explicit playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  const first = audioStream().stream;
+  const replacement = audioStream().stream;
+
+  playback.attach(first);
+  assert.equal(await playback.setOutputDevice("headset-1"), true);
+  assert.equal(await playback.enableFromUserAction(), true);
+  playback.attach(replacement);
+
+  assert.equal(element.sinkId, "headset-1");
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+  assert.equal(element.playCount, 1);
+  assert.equal(await playback.enableFromUserAction(), true);
+  assert.equal(element.playCount, 2);
+});
+
 test("stale playback completion cannot reopen a replaced stream", async () => {
   const element = new FakeAudioElement();
   element.pendingPlay = () => {};
