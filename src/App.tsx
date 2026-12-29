@@ -2026,6 +2026,23 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     let callbackHandle: number | undefined;
     let stopPlaybackFallback: (() => void) | undefined;
     let callbackSilenceWatch: ReturnType<typeof watchVideoFrameCallbackSilence> | undefined;
+    const publishPresentationSummary = (summary: ReturnType<VideoPresentationWindow["add"]>, at: number) => {
+      if (!summary) return;
+      presentationRef.current = summary;
+      presentationAtRef.current = at;
+      peerRef.current?.observePresentation(summary);
+      setTelemetry(previous => previous ? { ...previous, presentation: summary } : previous);
+      clearTimeout(presentationExpiry.current);
+      presentationExpiry.current = setTimeout(() => {
+        if (presentationRef.current !== summary) return;
+        presentationRef.current = undefined;
+        setTelemetry(previous => {
+          if (!previous?.presentation) return previous;
+          const { presentation: _expired, ...current } = previous;
+          return current;
+        });
+      }, 2_000);
+    };
     const usePlaybackFallback = () => {
       if (stopped || stopPlaybackFallback) return;
       callbackSilenceWatch?.stop();
@@ -2033,6 +2050,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       stopPlaybackFallback = watchVideoPlaybackProgress(video, displayedFrames => {
         if (stopped || !isCurrentVideoPresentation(observedStreamRevision, remoteStreamRevisionRef.current, observedStream, video.srcObject)) return;
         if (!peerRef.current?.observePlaybackFrameCount(displayedFrames, observedStreamRevision)) return;
+        const now = performance.now();
+        publishPresentationSummary(presentation.add(now, displayedFrames), now);
         const currentSessionId = session?.id;
         if (currentSessionId && sessionRef.current?.id === currentSessionId) {
           setFrameReadySessionId(currentSessionId);
@@ -2050,23 +2069,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         if(currentFrameReady)setFrameReadySessionId(resumedSessionId);
         if(currentFrameReady)markVideoRecoverySucceeded(resumedSessionId);
       }
-      const summary = presentation.add(now, metadata.presentedFrames);
-      if (summary) {
-        presentationRef.current = summary;
-        presentationAtRef.current = now;
-        peerRef.current?.observePresentation(summary);
-        setTelemetry(previous => previous ? { ...previous, presentation: summary } : previous);
-        clearTimeout(presentationExpiry.current);
-        presentationExpiry.current = setTimeout(() => {
-          if (presentationRef.current !== summary) return;
-          presentationRef.current = undefined;
-          setTelemetry(previous => {
-            if (!previous?.presentation) return previous;
-            const { presentation: _expired, ...current } = previous;
-            return current;
-          });
-        }, 2_000);
-      }
+      publishPresentationSummary(presentation.add(now, metadata.presentedFrames), now);
       const nextHandle=requestVideoPresentationCallback(video,onFrame);
       if(nextHandle===undefined){usePlaybackFallback();return;}
       callbackHandle=nextHandle;
