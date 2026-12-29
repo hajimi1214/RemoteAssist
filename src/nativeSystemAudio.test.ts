@@ -132,6 +132,35 @@ test("an oversized system-audio packet keeps only its newest bounded frame windo
   assert.ok(Math.abs(left[0] - 0.0008) < 0.00001, "the oldest 8 samples are dropped from the oversized packet");
 });
 
+test("the worklet bounds total queued audio frames instead of only packet count", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    packetOffset: number;
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 48_000,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 1, channelMask: 0 } });
+  const sendPacket = (value: number) => processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from({ length: 6_000 }, () => value) } });
+  sendPacket(0.1);
+  sendPacket(0.2);
+
+  assert.equal(processor.packetOffset, 3_808, "the oldest 3,808 frames are removed from the 12,000-frame backlog");
+});
+
 test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
