@@ -260,6 +260,22 @@ test("automatic receiver quality reacts to sustained jitter-buffer delay",()=>{
   assert.equal(policy.observe(healthy,14_000),"auto");
 });
 
+test("automatic receiver quality reacts to sustained host RTP send queue",()=>{
+  const policy=new ReceiveQualityPolicy();
+  const pressured={remoteSendQueueMs:60,decodeMs:20,droppedFramePercent:0};
+  assert.equal(policy.observe(pressured,0),undefined);
+  assert.equal(policy.observe(pressured,2_000),"economy");
+  const healthy={remoteSendQueueMs:0,decodeMs:20,droppedFramePercent:0};
+  for(const time of [4_000,6_000,8_000,10_000,12_000])assert.equal(policy.observe(healthy,time),undefined);
+  assert.equal(policy.observe(healthy,14_000),"auto");
+});
+
+test("severe host RTP send queue lowers receiver quality immediately",()=>{
+  const policy=new ReceiveQualityPolicy();
+  assert.equal(policy.observe({remoteSendQueueMs:250},0),"economy");
+  assert.equal(policy.observe({remoteSendQueueMs:250},2_000),undefined);
+});
+
 test("automatic receiver quality reacts to sustained browser decoder inefficiency",()=>{
   const policy=new ReceiveQualityPolicy();
   const pressured={decoderPowerEfficient:false,decodeMs:20,droppedFramePercent:0};

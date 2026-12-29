@@ -1,5 +1,5 @@
 export type ReceiveNetworkSample = {packetLossPercent?: number; jitterMs?: number; freezeDelta?: number; jitterBufferMs?: number};
-export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean; streamArrivedWithoutDecode?: boolean};
+export type ReceiveQualitySample = {packetLossPercent?: number; decodeMs?: number; droppedFramePercent?: number; freezeDelta?: number; jitterBufferMs?: number; remoteSendQueueMs?: number; presentationFps?: number; presentationTargetFps?: number; presentationIntervalP95Ms?: number; presentationIntervalP99Ms?: number; presentationIntervalMaxMs?: number; decoderPowerEfficient?: boolean; streamArrivedWithoutDecode?: boolean};
 
 const DEGRADED_PACKET_LOSS_PERCENT = 3;
 const DEGRADED_JITTER_MS = 20;
@@ -20,9 +20,13 @@ const SEVERE_RECEIVE_DECODE_MS = 120;
 const SEVERE_RECEIVE_DROPPED_FRAME_PERCENT = 60;
 const SEVERE_RECEIVE_JITTER_BUFFER_MS = 300;
 const SEVERE_RECEIVE_PRESENTATION_STALL_MS = 1_000;
+const REMOTE_SEND_QUEUE_PRESSURE_MS = 50;
+const SEVERE_REMOTE_SEND_QUEUE_MS = 250;
+const HEALTHY_REMOTE_SEND_QUEUE_MS = 25;
 const MAX_RECEIVE_FREEZE_DELTA = 1_000;
 const MAX_RECEIVE_DECODE_MS = 10_000;
 const MAX_RECEIVE_JITTER_BUFFER_MS = 60_000;
+const MAX_REMOTE_SEND_QUEUE_MS = 60_000;
 const MAX_PRESENTATION_INTERVAL_MS = 60_000;
 const INTERACTIVE_JITTER_BUFFER_MS = 5;
 
@@ -214,6 +218,7 @@ export class ReceiveQualityPolicy {
     const decodeMs = sample?.decodeMs;
     const droppedFramePercent = sample?.droppedFramePercent;
     const jitterBufferMs = sample?.jitterBufferMs;
+    const remoteSendQueueMs = sample?.remoteSendQueueMs;
     const presentationFps = sample?.presentationFps;
     const presentationTargetFps = sample?.presentationTargetFps;
     const presentationIntervalP95Ms = sample?.presentationIntervalP95Ms;
@@ -226,6 +231,7 @@ export class ReceiveQualityPolicy {
     const validDecode = typeof decodeMs === "number" && Number.isFinite(decodeMs) && decodeMs >= 0 && decodeMs <= MAX_RECEIVE_DECODE_MS;
     const validDropped = typeof droppedFramePercent === "number" && Number.isFinite(droppedFramePercent) && droppedFramePercent >= 0 && droppedFramePercent <= 100;
     const validJitterBuffer = typeof jitterBufferMs === "number" && Number.isFinite(jitterBufferMs) && jitterBufferMs >= 0 && jitterBufferMs <= MAX_RECEIVE_JITTER_BUFFER_MS;
+    const validRemoteSendQueue = typeof remoteSendQueueMs === "number" && Number.isFinite(remoteSendQueueMs) && remoteSendQueueMs >= 0 && remoteSendQueueMs <= MAX_REMOTE_SEND_QUEUE_MS;
     const validPresentationFps = typeof presentationFps === "number" && Number.isFinite(presentationFps) && presentationFps >= 0;
     const validPresentationTargetFps = typeof presentationTargetFps === "number" && Number.isFinite(presentationTargetFps) && presentationTargetFps >= 5 && presentationTargetFps <= 120;
     const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) && presentationIntervalP95Ms >= 0 && presentationIntervalP95Ms <= MAX_PRESENTATION_INTERVAL_MS;
@@ -248,6 +254,7 @@ export class ReceiveQualityPolicy {
     const pressure = (validFreeze && freezeDelta > 0) || (validLoss && packetLossPercent >= 5) ||
       (validDecode && decodeMs >= 50) || (validDropped && droppedFramePercent >= 15) ||
       (validJitterBuffer && jitterBufferMs >= DEGRADED_JITTER_BUFFER_MS) ||
+      (validRemoteSendQueue && remoteSendQueueMs >= REMOTE_SEND_QUEUE_PRESSURE_MS) ||
       (validPresentationFps && presentationFps < presentationFpsPressureThreshold) || (validPresentationInterval && presentationIntervalP95Ms >= presentationP95PressureThresholdMs) ||
       (validPresentationP99 && presentationIntervalP99Ms >= presentationP99PressureThresholdMs) || (validPresentationMax && presentationIntervalMaxMs >= presentationMaxPressureThresholdMs) || decoderInefficient;
     const severePressure = streamArrivedWithoutDecode || (validFreeze && freezeDelta >= SEVERE_RECEIVE_FREEZE_DELTA) ||
@@ -255,6 +262,7 @@ export class ReceiveQualityPolicy {
       (validDecode && decodeMs >= SEVERE_RECEIVE_DECODE_MS) ||
       (validDropped && droppedFramePercent >= SEVERE_RECEIVE_DROPPED_FRAME_PERCENT) ||
       (validJitterBuffer && jitterBufferMs >= SEVERE_RECEIVE_JITTER_BUFFER_MS) ||
+      (validRemoteSendQueue && remoteSendQueueMs >= SEVERE_REMOTE_SEND_QUEUE_MS) ||
       (validPresentationP99 && presentationIntervalP99Ms >= SEVERE_RECEIVE_PRESENTATION_STALL_MS) ||
       (validPresentationMax && presentationIntervalMaxMs >= SEVERE_RECEIVE_PRESENTATION_STALL_MS);
     const freezeCounterHealthy = freezeDelta === undefined || (validFreeze && freezeDelta === 0);
@@ -266,8 +274,9 @@ export class ReceiveQualityPolicy {
     const healthyWithPresentation = freezeCounterHealthy && (validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || sample?.decoderPowerEfficient === true) &&
       (!validLoss || packetLossPercent < 1) && (!validDecode || decodeMs < 40) && (!validDropped || droppedFramePercent < 5) &&
       (!validJitterBuffer || jitterBufferMs < HEALTHY_JITTER_BUFFER_MS) &&
+      (!validRemoteSendQueue || remoteSendQueueMs < HEALTHY_REMOTE_SEND_QUEUE_MS) &&
       presentationHealthy;
-    const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || hasPresentationMetric || validDecoderEfficiency || streamArrivedWithoutDecode;
+    const hasValidEvidence = validFreeze || validLoss || validDecode || validDropped || validJitterBuffer || validRemoteSendQueue || hasPresentationMetric || validDecoderEfficiency || streamArrivedWithoutDecode;
     if (!hasValidEvidence) {
       this.candidate = undefined;
       return expiredReduction ? "auto" : undefined;
