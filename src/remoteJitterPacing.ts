@@ -26,7 +26,10 @@ export class RemoteJitterBitratePolicy {
     }
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0) return false;
+      if (gapMs <= 0) {
+        this.resetCandidates();
+        return false;
+      }
       if (gapMs > MAX_SAMPLE_GAP_MS) this.resetCandidates();
     }
     this.expireStalePressure(observedAtMs);

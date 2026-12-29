@@ -69,6 +69,25 @@ test("missing, invalid, duplicate, and out-of-order jitter do not refresh pressu
   assert.equal(policy.limit(8_000_000,8_001),8_000_000,"stale valid jitter releases the cap instead of holding bitrate down");
 });
 
+test("duplicate or out-of-order timestamps break pending pressure and recovery streaks",()=>{
+  const pressure=new RemoteJitterBitratePolicy();
+  assert.equal(pressure.observe(35,0),false);
+  assert.equal(pressure.observe(35,0),false);
+  assert.equal(pressure.observe(35,1_500),false,"a duplicate timestamp cannot count toward pressure");
+  assert.equal(pressure.limit(8_000_000,1_500),8_000_000);
+  assert.equal(pressure.observe(35,3_000),true,"two fresh pressure samples are still required");
+
+  const recovery=new RemoteJitterBitratePolicy();
+  recovery.observe(120,0);
+  recovery.observe(120,1_500);
+  recovery.observe(15,2_000);
+  recovery.observe(15,3_500);
+  recovery.observe(15,5_000);
+  assert.equal(recovery.observe(15,4_000),false,"an out-of-order sample breaks recovery hysteresis");
+  assert.equal(recovery.observe(15,6_500),false);
+  assert.equal(recovery.limit(8_000_000,6_500),4_000_000);
+});
+
 test("invalid bitrate inputs stay invalid and lower requested profiles are not raised",()=>{
   const policy=new RemoteJitterBitratePolicy();
   policy.observe(35,0);
