@@ -17,6 +17,7 @@ const jsx = `const element = (type, props) => ({ type, props: props ?? {} });
   export const Fragment = Symbol.for("assist-join-test.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
 const prefix = `import { useState, useRef, useEffect } from "react";
+  import { ManualFileTransfer } from "./ManualFileTransferPanel";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
@@ -60,11 +61,13 @@ const server = await createServer({
     enforce: "pre",
     resolveId(source, importer) {
       if (source.startsWith("react")) return `\0assist-join-test:${source}`;
+      if (source === "./ManualFileTransferPanel") return "\0assist-join-test:ManualFileTransferPanel";
       return null;
     },
     load(id) {
       if (id === "\0assist-join-test:react") return hooks;
       if (id.startsWith("\0assist-join-test:react/jsx")) return jsx;
+      if (id === "\0assist-join-test:ManualFileTransferPanel") return "export const ManualFileTransfer = null;";
       return null;
     },
     transform(source, id) {

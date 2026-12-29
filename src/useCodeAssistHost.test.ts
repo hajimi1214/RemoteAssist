@@ -18,7 +18,10 @@ const stubs = new Map([
   ["./sessionJournal", "export const createSessionRecorder = () => ({ connected() {}, finish() {} });"],
   ["./webrtc", `export class HostPeer { constructor(...args) { return ${bridgeSource}.createPeer(...args); } }`],
   ["./inputEvents", "export class InputEventGate {}"],
+  ["./hostDisplaySwitch", "export const switchHostDisplay = async () => {};"],
+  ["./clipboardTransfer.ts", "export const CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS = 15000;"],
   ["./nativeCapture.ts", `export const startNativeStream = (...args) => ${bridgeSource}.startNativeStream(...args);`],
+  ["./HostVoiceShare", "export const registerHostVoicePeer = () => {}; export const unregisterHostVoicePeer = () => {};"],
   ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
     export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
     export const waitForDirectHostResume = retrySignalingResume;`],
@@ -133,6 +136,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
           events.push("peer.ice.restart.ready");
           callbacks.onConnectionStatus("connected");
         },
+        async stopVoiceShare() {},
         close() { closed = true; events.push("peer.close"); },
       };
     },
@@ -181,11 +185,16 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
 function installHarness(t: { after: (cleanup: () => void | Promise<void>) => void }, cleanupFails = false, nextStartFails = false, captureEnabled = false, autoReady = true) {
   const harness = createHarness(cleanupFails, nextStartFails, captureEnabled, autoReady);
   const previousSocket = globalThis.WebSocket;
+  const nodeGlobal = globalThis as unknown as Record<string, unknown>;
+  const previousWindow = nodeGlobal.window;
+  nodeGlobal.window = globalThis;
   bridge.current = harness;
   globalThis.WebSocket = harness.FakeSocket as unknown as typeof WebSocket;
   t.after(async () => {
     await harness.render().stop().catch(() => undefined);
     globalThis.WebSocket = previousSocket;
+    if (previousWindow === undefined) delete nodeGlobal.window;
+    else nodeGlobal.window = previousWindow;
     bridge.current = undefined;
   });
   return harness;

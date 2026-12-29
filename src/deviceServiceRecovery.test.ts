@@ -18,6 +18,7 @@ const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, 
 const testSessionId = "test-session";
 const testSessionToken = "invalid-test-session-token";
 const prefix = `import { useState, useRef, useEffect } from "react";
+  import { ManualFileTransfer } from "./ManualFileTransferPanel";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { SignalingHttpError } from "./signaling.ts";
@@ -134,11 +135,13 @@ const server = await createServer({
     enforce: "pre",
     resolveId(source) {
       if (source.startsWith("react")) return `\0device-service-test:${source}`;
+      if (source === "./ManualFileTransferPanel") return "\0device-service-test:ManualFileTransferPanel";
       return null;
     },
     load(id) {
       if (id === "\0device-service-test:react") return hooks;
       if (id.startsWith("\0device-service-test:react/jsx")) return jsx;
+      if (id === "\0device-service-test:ManualFileTransferPanel") return "export const ManualFileTransfer = null;";
       return null;
     },
     transform(source, id) {

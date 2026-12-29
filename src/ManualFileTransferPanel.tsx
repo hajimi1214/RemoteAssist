@@ -38,15 +38,15 @@ type TransferNotice = { requestId: number; requester: ManualFileTransferRole; me
 type ReceivedNotice = { requestId: number; message: string };
 
 export function ManualFileTransfer({
-  supported,
+  supported = false,
   recipientLabel,
   onSend,
   onAccept,
   onDecline,
   onCancel,
-  offer,
-  progress,
-  received,
+  offer = null,
+  progress = [],
+  received = null,
   onClearReceived,
 }: ManualFileTransferProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
