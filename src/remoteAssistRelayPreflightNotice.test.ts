@@ -6,6 +6,7 @@ import type { RemoteAssistRelayPreflightResult } from "./remoteAssistRelayPrefli
 type Notice = (props: {
   result: RemoteAssistRelayPreflightResult;
   onOpenConnectionDiagnostics?: () => void;
+  onRetry?: () => void;
 }) => React.JSX.Element;
 
 let server: ViteDevServer;
@@ -35,7 +36,7 @@ function collectText(node: unknown): string {
   return collectText((node as { props?: { children?: unknown } }).props?.children);
 }
 
-test("failed relay outcomes expose one action that only invokes connection diagnostics", () => {
+test("failed relay outcomes expose explicit retry and diagnostics actions", () => {
   const failedStatuses: RemoteAssistRelayPreflightResult[] = [
     { status: "turn_not_configured" },
     { status: "allocation_failed" },
@@ -46,16 +47,21 @@ test("failed relay outcomes expose one action that only invokes connection diagn
   ];
   const actions: string[] = [];
   const onOpenConnectionDiagnostics = () => actions.push("settings-connection");
+  let retries = 0;
 
   for (const result of failedStatuses) {
-    const notice = RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics });
+    const notice = RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics, onRetry: () => { retries += 1; } });
     const buttons = findButtons(notice);
-    assert.equal(buttons.length, 1, `${result.status} should expose exactly one diagnostic action`);
+    assert.equal(buttons.length, 2, `${result.status} should expose retry and diagnostic actions`);
+    const actionsBeforeRetry = actions.length;
     buttons[0].props.onClick?.();
+    assert.equal(actions.length, actionsBeforeRetry, `${result.status} retry must not navigate to diagnostics`);
+    buttons[1].props.onClick?.();
     assert.equal(actions.at(-1), "settings-connection", `${result.status} should invoke only the diagnostic navigation callback`);
   }
 
   assert.equal(actions.length, failedStatuses.length, "each explicit click invokes the supplied navigation callback once");
+  assert.equal(retries, failedStatuses.length, "each retry is explicit and invokes the supplied retry callback once");
 });
 
 test("passed and cancelled relay outcomes do not expose a diagnostics action", () => {

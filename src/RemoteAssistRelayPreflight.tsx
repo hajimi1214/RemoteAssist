@@ -99,13 +99,14 @@ export function RemoteAssistRelayPreflight({ auth, signaling, onOpenConnectionDi
     </div>
     <small>检查会创建短时本机 TURN 连接并产生少量中继流量；结果只验证本机，不代表双机或公网验收。</small>
     {pending && <p role="status" aria-live="polite">正在检查本机 TURN 中继…</p>}
-    {result && <RemoteAssistRelayPreflightResultNotice result={result} onOpenConnectionDiagnostics={onOpenConnectionDiagnostics}/>}
+    {result && <RemoteAssistRelayPreflightResultNotice result={result} onOpenConnectionDiagnostics={onOpenConnectionDiagnostics} onRetry={startCheck}/>}
   </section>;
 }
 
-export function RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics }: {
+export function RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectionDiagnostics, onRetry }: {
   result: RemoteAssistRelayPreflightResult;
   onOpenConnectionDiagnostics?: () => void;
+  onRetry?: () => void;
 }) {
   const failed = result.status !== "passed" && result.status !== "cancelled";
   return <div className="relay-preflight-result">
@@ -113,6 +114,9 @@ export function RemoteAssistRelayPreflightResultNotice({ result, onOpenConnectio
       {remoteAssistRelayPreflightMessage(result)}
     </p>
     {result.status === "passed" && <p className="field-hint">请核对双方服务地址一致，输入对方当前的 8 位操控码，再点击“连接电脑”。</p>}
-    {failed && onOpenConnectionDiagnostics && <button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button>}
+    {failed && <div className="relay-preflight-actions">
+      {onRetry && <button type="button" className="secondary-action" onClick={onRetry}>再次检查</button>}
+      {onOpenConnectionDiagnostics && <button type="button" className="secondary-action" onClick={onOpenConnectionDiagnostics}>打开连接诊断</button>}
+    </div>}
   </div>;
 }

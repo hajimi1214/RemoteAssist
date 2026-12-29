@@ -8,6 +8,7 @@ function readRemoteAudioVolume(): number {
   try {
     const raw = window.localStorage.getItem(REMOTE_AUDIO_VOLUME_KEY);
     if (raw === null) return 1;
+    if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(raw)) return 1;
     const value = Number(raw);
     return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1;
   } catch {
