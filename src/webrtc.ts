@@ -2209,7 +2209,10 @@ export class ControllerPeer extends SessionPeer {
       }
       try{pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));return true;}
       catch{
-        if(this.pointerChannel===pointerChannel)this.pointerChannel=undefined;
+        if(this.pointerChannel===pointerChannel){
+          this.pointerChannel=undefined;
+          try{pointerChannel.close();}catch{}
+        }
         this.pointerRateLimitBackoff.clearBackpressure("pointer");
         this.applyPointerPacing();
         return this.deliverInput(event);

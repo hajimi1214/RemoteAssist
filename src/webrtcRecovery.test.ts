@@ -3194,6 +3194,7 @@ test("controller falls back to reliable input when the unordered pointer send th
       const move={type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx:7,dy:-4}};
       assert.equal(controller.sendInput(move),true);
       assert.equal(pointer.sent.length,0,"the throwing unordered channel does not retain the movement");
+      assert.equal(pointer.readyState,"closed","the failed unordered channel is retired after fallback");
       assert.equal(input.sent.filter(message=>message.type==="mouse_relative").length,1,"the same live session delivers the move over ordered input");
       assert.deepEqual(input.sent.at(-1)?.payload,{dx:7,dy:-4});
       assert.deepEqual(failures,[]);
