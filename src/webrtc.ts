@@ -1825,7 +1825,10 @@ export class ControllerPeer extends SessionPeer {
         }
         if(ev.track.kind==="video"){
           if(this.expectedDisplay){
-            if(ev.streams[0]?.id!==this.expectedDisplay.streamId)return;
+            if(ev.streams[0]?.id!==this.expectedDisplay.streamId){
+              ev.track.stop();
+              return;
+            }
             this.displayEpoch=this.expectedDisplay.epoch;
             this.expectedDisplay.track=ev.track;
           }

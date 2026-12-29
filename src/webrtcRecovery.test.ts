@@ -3945,7 +3945,12 @@ test("controller blocks input through display cutover until the matching resumed
         payload:{type:"offer",sdp:"v=0\r\na=ice-ufrag:host-display-cutover\r\n",displaySwitch:descriptor}});
       pc.emitState("connected");
 
-      const nextTrack={kind:"video" as const,readyState:"live" as const,muted:false} as MediaStreamTrack;
+      let staleTrackStopped=0;
+      const staleTrack={kind:"video" as const,readyState:"live" as const,muted:false,stop:()=>{staleTrackStopped++;}} as unknown as MediaStreamTrack;
+      pc.ontrack?.({track:staleTrack,receiver:fakeVideoReceiver(),streams:[{id:"display-stream-old"} as MediaStream]} as unknown as RTCTrackEvent);
+      assert.equal(staleTrackStopped,1,"a track from the previous display is stopped instead of leaking during cutover");
+
+      const nextTrack={kind:"video" as const,readyState:"live" as const,muted:false,stop:()=>undefined} as unknown as MediaStreamTrack;
       pc.ontrack?.({track:nextTrack,receiver:fakeVideoReceiver(),streams:[{id:descriptor.streamId} as MediaStream]} as unknown as RTCTrackEvent);
       controller.setPresentationStreamRevision(2);
       assert.equal(controller.observePresentedVideoFrame(1,2),true);
