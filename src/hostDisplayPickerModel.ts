@@ -1,0 +1,45 @@
+export type HostDisplayPickerDisplay = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+};
+
+export type HostDisplayPickerSelection = HostDisplayPickerDisplay & { inputEpoch: number };
+
+export type HostDisplayPickerList = {
+  displays: HostDisplayPickerDisplay[];
+  selectedId: string;
+};
+
+const MAX_HOST_DISPLAYS = 16;
+const MAX_HOST_DISPLAY_ID_LENGTH = 128;
+const MAX_HOST_DISPLAY_NAME_LENGTH = 256;
+const MAX_HOST_DISPLAY_DIMENSION = 65_535;
+
+function validDisplayDimension(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= MAX_HOST_DISPLAY_DIMENSION;
+}
+
+export function normalizeHostDisplayPickerList(value: unknown): HostDisplayPickerList | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.displays) || record.displays.length > MAX_HOST_DISPLAYS || typeof record.selectedId !== "string") return undefined;
+  const displays: HostDisplayPickerDisplay[] = [];
+  const ids = new Set<string>();
+  for (const item of record.displays) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
+    const display = item as Record<string, unknown>;
+    const width = display.width;
+    const height = display.height;
+    if (typeof display.id !== "string" || display.id.length === 0 || display.id.length > MAX_HOST_DISPLAY_ID_LENGTH || display.id !== display.id.trim() || ids.has(display.id) ||
+        typeof display.name !== "string" || display.name.length > MAX_HOST_DISPLAY_NAME_LENGTH ||
+        !validDisplayDimension(width) || !validDisplayDimension(height) ||
+        typeof display.isPrimary !== "boolean") return undefined;
+    ids.add(display.id);
+    displays.push({id:display.id,name:display.name,width,height,isPrimary:display.isPrimary});
+  }
+  if (record.selectedId && !ids.has(record.selectedId)) return undefined;
+  return {displays,selectedId:record.selectedId};
+}

@@ -1,19 +1,8 @@
 import { useRef, useState } from "react";
+import { normalizeHostDisplayPickerList } from "./hostDisplayPickerModel";
+import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
-export type HostDisplayPickerDisplay = {
-  id: string;
-  name: string;
-  width: number;
-  height: number;
-  isPrimary: boolean;
-};
-
-export type HostDisplayPickerSelection = HostDisplayPickerDisplay & { inputEpoch: number };
-
-export type HostDisplayPickerList = {
-  displays: HostDisplayPickerDisplay[];
-  selectedId: string;
-};
+export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
 export type HostDisplayPickerProps = {
   supported: boolean;
@@ -42,7 +31,8 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     setListError("");
     setSelectionError("");
     try {
-      const result = await listDisplays();
+      const result = normalizeHostDisplayPickerList(await listDisplays());
+      if (!result) throw new Error("invalid_display_list");
       if (request !== listRequest.current) return;
       setDisplays(result.displays);
       setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);

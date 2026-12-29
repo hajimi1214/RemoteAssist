@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { normalizeHostDisplayPickerList } from "./hostDisplayPickerModel.ts";
+
+const display = (overrides: Record<string, unknown> = {}) => ({
+  id: "\\.\DISPLAY1",
+  name: "DISPLAY1",
+  width: 2560,
+  height: 1440,
+  isPrimary: true,
+  ...overrides,
+});
+
+test("normalizes a bounded display list without changing the selected native id", () => {
+  assert.deepEqual(normalizeHostDisplayPickerList({displays:[display()],selectedId:"\\.\DISPLAY1"}), {
+    displays:[display()],
+    selectedId:"\\.\DISPLAY1",
+  });
+});
+
+test("rejects duplicate, malformed, oversized, and unselected display responses", () => {
+  const cases = [
+    {displays:[display(),display()],selectedId:"\\.\DISPLAY1"},
+    {displays:[display({width:0})],selectedId:"\\.\DISPLAY1"},
+    {displays:[display({height:65_536})],selectedId:"\\.\DISPLAY1"},
+    {displays:[display({id:" DISPLAY1"})],selectedId:"\\.\DISPLAY1"},
+    {displays:[display()],selectedId:"\\.\DISPLAY2"},
+  ];
+  for (const value of cases) assert.equal(normalizeHostDisplayPickerList(value),undefined);
+});
+
+test("allows an empty display response but rejects more than the bounded display count", () => {
+  assert.deepEqual(normalizeHostDisplayPickerList({displays:[],selectedId:""}),{displays:[],selectedId:""});
+  const displays = Array.from({length:17},(_,index) => display({id:`DISPLAY${index}`}));
+  assert.equal(normalizeHostDisplayPickerList({displays,selectedId:"DISPLAY0"}),undefined);
+});
