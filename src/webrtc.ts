@@ -641,8 +641,17 @@ export class HostPeer extends SessionPeer {
     this.voiceOperationsPending++;
     const operation = this.voiceOperation.then(async () => {
       if (this.closed || this.voiceClosing) throw new Error("voice_session_unavailable");
-      await this.voiceSender!.replaceTrack(track);
       const previous = this.voiceTrack;
+      await this.voiceSender!.replaceTrack(track);
+      if (track.readyState !== "live") {
+        try {
+          await this.voiceSender!.replaceTrack(previous?.readyState === "live" ? previous : null);
+        } catch {
+          previous?.stop();
+          if (this.voiceTrack === previous) this.voiceTrack = undefined;
+        }
+        throw new Error("voice_track_unavailable");
+      }
       this.voiceTrack = track;
       if (previous && previous !== track) previous.stop();
     });

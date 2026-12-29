@@ -70,6 +70,7 @@ class FakePeerConnection {
   rejectKeyFrameOptions = false;
   rejectNextVoiceTrack = false;
   voiceReplaceGate?: Promise<void>;
+  activeVoiceTrack: MediaStreamTrack | null = null;
   private deliveredChannels = false;
   private restartOffers = 0;
   private readonly sender = {
@@ -80,6 +81,7 @@ class FakePeerConnection {
         this.rejectNextVoiceTrack = false;
         throw new DOMException("synthetic sender envelope rejection", "InvalidModificationError");
       }
+      this.activeVoiceTrack = track;
     },
     getParameters: () => ({ encodings: [{}] }),
     setParameters: async (parameters: RTCRtpSendParameters, options?: { encodingOptions?: Array<{ keyFrame?: boolean }> }) => {
@@ -302,6 +304,29 @@ test("host pre-negotiates sendonly audio and replaces the microphone track witho
       assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
       assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="none"));
       assert.equal(socket.sent.filter(message=>message.type==="offer").length,1,"track replacement does not renegotiate");
+    }finally{await host.stopVoiceShare();host.close();}
+  });
+});
+
+test("a replacement track ending during WebRTC swap restores the previous live microphone",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    try{
+      const previous=hostAudioTrack(pc);
+      await host.replaceVoiceTrack(previous);
+      let replacementState:MediaStreamTrackState="live";
+      const replacement={kind:"audio",get readyState(){return replacementState;},enabled:true,stop:()=>pc.voiceEvents.push("track:stop")} as unknown as MediaStreamTrack;
+      let finishReplace!:()=>void;
+      pc.voiceReplaceGate=new Promise<void>(resolve=>{finishReplace=resolve;});
+      const replacing=host.replaceVoiceTrack(replacement);
+      await until(()=>pc.voiceEvents.length===2);
+      replacementState="ended";
+      finishReplace();
+      await assert.rejects(replacing,/voice_track_unavailable/);
+      assert.equal(pc.activeVoiceTrack,previous);
+      assert.deepEqual(pc.voiceEvents,["replace:audio","replace:audio","replace:audio","track:stop"]);
+      assert.equal(previous.readyState,"live");
     }finally{await host.stopVoiceShare();host.close();}
   });
 });

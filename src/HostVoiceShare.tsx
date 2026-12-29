@@ -166,6 +166,18 @@ export function HostVoiceShare() {
       await targetPeer.stopVoiceShare().catch(() => undefined);
       return false;
     }
+    if (track.readyState !== "live") {
+      targetPeer.setVoiceSource(null);
+      await targetPeer.stopVoiceShare().catch(() => undefined);
+      if (generation.current === operation && peerRef.current === targetPeer) {
+        setAudioSource(null);
+        setActiveMicrophoneId("");
+        setRequestedSource("microphone");
+        setState("error");
+        setMessage("新音频轨道在安装期间结束；音频分享已停止。请检查设备后手动重试。");
+      }
+      return false;
+    }
     clearVoiceTrackListener();
     const onEnded = () => {
       if (generation.current !== operation || peerRef.current !== targetPeer) return;
