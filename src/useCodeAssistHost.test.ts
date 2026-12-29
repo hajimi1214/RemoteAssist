@@ -12,6 +12,7 @@ const bridgeSource = 'globalThis[Symbol.for("remoteassist.useCodeAssistHost.test
 const stubs = new Map([
   ["react", `export const useRef = value => ${bridgeSource}.useRef(value);
     export const useState = value => ${bridgeSource}.useState(value);
+    export const useCallback = value => value;
     export const useEffect = () => {};`],
   ["@tauri-apps/api/core", `export const invoke = command => ${bridgeSource}.invoke(command);`],
   ["./platform", "export const nativeDesktop = true;"],
@@ -23,8 +24,8 @@ const stubs = new Map([
   ["./nativeCapture.ts", `export const startNativeStream = (...args) => ${bridgeSource}.startNativeStream(...args);`],
   ["./HostVoiceShare", "export const registerHostVoicePeer = () => {}; export const unregisterHostVoicePeer = () => {};"],
   ["./directHostWebSocketRecovery", `export const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5000;
-    export const retrySignalingResume = () => { throw new Error('unexpected_resume'); };
-    export const waitForDirectHostResume = retrySignalingResume;`],
+    export const retrySignalingResume = (...args) => ${bridgeSource}.retrySignalingResume(...args);
+    export const waitForDirectHostResume = (...args) => ${bridgeSource}.waitForDirectHostResume(...args);`],
 ]);
 const hookURL = new URL("./useCodeAssistHost.ts", import.meta.url).href;
 const registration = registerHooks({
@@ -60,6 +61,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
   const sockets: FakeSocket[] = [];
   const events: string[] = [];
   let sendFails = false;
+  let recoverySignal: AbortSignal | undefined;
   let resolveIceConfiguration: ((configuration: { iceServers: { urls: string[] }[] }) => void) | undefined;
   let iceConfigurationCalls = 0;
   const iceSignals: AbortSignal[] = [];
@@ -117,6 +119,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     failCapture() { assert.ok(captureFailure); captureFailure(); },
     get iceRequests() { return iceConfigurationCalls; },
     get iceSignals() { return iceSignals; },
+    get recoverySignal() { return recoverySignal; },
     resolveIceConfiguration() { resolveIceConfiguration?.({ iceServers: [{ urls: ["stun:relay.example.test"] }] }); },
     createPeer(...args: unknown[]) {
       if (!captureEnabled) throw new Error("unexpected_peer_start");
@@ -125,6 +128,9 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
       let closed = false;
       return {
         setPeerSignalingAvailable() {},
+        suspendSignaling() { events.push("peer.suspend"); return true; },
+        waitForSignalingSuspension() { return Promise.resolve(true); },
+        resumeSignaling() { events.push("peer.resume"); return true; },
         async start() {
           events.push("peer.ice.wait");
           const servers = await options.loadIceServers();
@@ -139,6 +145,13 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
         async stopVoiceShare() {},
         close() { closed = true; events.push("peer.close"); },
       };
+    },
+    retrySignalingResume(...args: unknown[]) {
+      recoverySignal = args[5] as AbortSignal | undefined;
+      return new Promise<void>(() => {});
+    },
+    waitForDirectHostResume() {
+      return Promise.resolve();
     },
     async startNativeStream(_controllerToken: string, onFailure?: () => void) {
       if (!captureEnabled) throw new Error("unexpected_capture_start");
@@ -253,6 +266,20 @@ test("stopping an authorized host aborts its in-flight ICE configuration request
   harness.resolveIceConfiguration();
   await settle();
   assert.ok(!harness.events.includes("peer.ice.ready"));
+});
+
+test("stopping during signaling recovery aborts the pending replacement handshake", async t => {
+  const harness = installHarness(t, false, false, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+  harness.close(1006);
+  await settle();
+
+  assert.ok(harness.recoverySignal, "the interrupted host should start a bounded resume attempt");
+  assert.equal(harness.recoverySignal!.aborted, false);
+  await harness.render().stop();
+  assert.equal(harness.recoverySignal!.aborted, true, "manual stop cancels the pending replacement handshake");
 });
 
 test("activation failure remains visible after successful native cleanup", async t => {
