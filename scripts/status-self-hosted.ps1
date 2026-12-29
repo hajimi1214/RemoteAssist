@@ -589,7 +589,8 @@ if ($Json) {
   }
   Write-Output "This local Compose snapshot does not verify external network reachability or client connectivity."
   $nextAction = Get-StatusNextAction "status_check_failed" $runtimeState $healthy $healthEndpoint
-  Write-Output ("Next action: {0}" -f $nextAction.message)
+  $actionRequirement = if ($nextAction.requiresExplicitUserAction) { "manual action required" } else { "no action required" }
+  Write-Output ("Next action [{0}; {1}]: {2}" -f $nextAction.operation, $actionRequirement, $nextAction.message)
 }
 if (!$healthy -and $RequireHealthy) {
   if ($Json) { exit 1 }
