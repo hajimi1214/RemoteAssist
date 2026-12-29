@@ -220,7 +220,7 @@ export function HostVoiceShare() {
   }
 
   async function switchMicrophone() {
-    if (!peer || audioSource !== "microphone" || (state !== "on" && state !== "muted") || switchingMicrophone || selectedMicrophoneId === activeMicrophoneId) return;
+    if (!peer || (audioSource !== "microphone" && audioSource !== "display") || (state !== "on" && state !== "muted") || switchingMicrophone || (audioSource === "microphone" && selectedMicrophoneId === activeMicrophoneId)) return;
     const operation = ++generation.current;
     const preserveMuted = state === "muted";
     const selectedLabel = microphoneInputs.find(device => device.deviceId === selectedMicrophoneId)?.label ?? "所选麦克风";
@@ -243,11 +243,14 @@ export function HostVoiceShare() {
       const installed = await installVoiceTrack(track, operation, peer, switchStatusMessage, preserveMuted);
       if (!installed) return;
       peer.setVoiceSource("microphone");
-      if (generation.current === operation && peerRef.current === peer) setActiveMicrophoneId(selectedMicrophoneId);
+      if (generation.current === operation && peerRef.current === peer) {
+        setAudioSource("microphone");
+        setActiveMicrophoneId(selectedMicrophoneId);
+      }
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
       if (generation.current === operation && peerRef.current === peer)
-        setMessage(`${microphoneFailure(error, Boolean(selectedMicrophoneId))} 当前麦克风继续工作；切换未完成。`);
+        setMessage(`${microphoneFailure(error, Boolean(selectedMicrophoneId))} 当前音频仍继续工作；切换未完成。`);
     } finally {
       if (generation.current === operation) setSwitchingMicrophone(false);
     }
@@ -330,7 +333,7 @@ export function HostVoiceShare() {
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{switchingMicrophone ? "正在切换麦克风（当前轨道继续工作）" : state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     <label className="field-hint">麦克风输入设备
-      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone || (audioSource === "display" && (state === "on" || state === "muted"))} onChange={event => setSelectedMicrophoneId(event.currentTarget.value)}>
+      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => setSelectedMicrophoneId(event.currentTarget.value)}>
         <option value="">系统默认麦克风</option>
         {selectedMicrophoneId && !microphoneInputs.some(device => device.deviceId === selectedMicrophoneId) && <option value={selectedMicrophoneId} disabled>上次选择的设备当前未列出</option>}
         {microphoneInputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
@@ -338,7 +341,7 @@ export function HostVoiceShare() {
     </label>
     <button type="button" className="secondary-action" disabled={refreshingMicrophones || state === "requesting" || state === "stopping" || switchingMicrophone} onClick={() => void refreshMicrophoneInputs()}>{refreshingMicrophones ? "正在刷新麦克风…" : "刷新麦克风列表"}</button>
     <small>{microphoneListMessage} 当前输入：{activeMicrophoneLabel}。{audioSource === "display" ? "请先停止窗口/屏幕音频后再开启麦克风。" : "选择不同设备后可手动切换；应用不会自动切换麦克风。"}</small>
-    {audioSource === "microphone" && (state === "on" || state === "muted") && <button type="button" className="secondary-action" disabled={switchingMicrophone || selectedMicrophoneId === activeMicrophoneId} onClick={() => void switchMicrophone()}>{switchingMicrophone ? "正在切换麦克风…" : "切换到所选麦克风"}</button>}
+    {(audioSource === "microphone" || audioSource === "display") && (state === "on" || state === "muted") && <button type="button" className="secondary-action" disabled={switchingMicrophone || (audioSource === "microphone" && selectedMicrophoneId === activeMicrophoneId)} onClick={() => void switchMicrophone()}>{switchingMicrophone ? "正在切换麦克风…" : "切换到所选麦克风"}</button>}
     {state === "on" || state === "muted"
       ? <><button type="button" className="secondary-action" disabled={switchingMicrophone} aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? `取消${sourceLabel}静音` : `静音${sourceLabel}`}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止音频分享</button></>
       : <div className="relay-preflight-actions"><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void (state === "error" && requestedSource === "display" ? startDisplayAudio() : start())}>{state === "requesting" ? requestedSource === "display" ? "等待窗口/屏幕选择…" : "等待麦克风权限…" : state === "error" ? retryLabel : "开启麦克风语音"}</button><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void startDisplayAudio()}>选择窗口/屏幕音频（实验）</button></div>}
