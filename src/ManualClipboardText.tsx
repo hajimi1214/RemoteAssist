@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
+import { readManualClipboardText } from "./manualClipboardRead";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 
 type ComposerProps = {
@@ -34,8 +35,12 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
 function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, result }: ComposerProps) {
   const [text, setText] = useState("");
   const [submittedText, setSubmittedText] = useState<string | null>(null);
+  const [clipboardReadNotice, setClipboardReadNotice] = useState("");
+  const clipboardReadGeneration = useRef(0);
   const byteLength = new TextEncoder().encode(text).byteLength;
   const valid = validClipboardTransferText(text);
+
+  useEffect(() => () => { clipboardReadGeneration.current++; }, []);
 
   function preventFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,13 +53,42 @@ function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, 
     setSubmittedText(text);
   }
 
+  async function readLocalClipboard() {
+    const operation = ++clipboardReadGeneration.current;
+    setClipboardReadNotice("等待系统剪贴板权限；读取后不会自动发送。");
+    let readText: (() => Promise<string>) | undefined;
+    try {
+      const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+      if (clipboard && typeof clipboard.readText === "function") readText = () => clipboard.readText();
+    } catch {
+    }
+    const result = await readManualClipboardText(readText);
+    if (operation !== clipboardReadGeneration.current) return;
+    if (result.status === "read") {
+      setText(result.text);
+      setSubmittedText(null);
+      const bytes = new TextEncoder().encode(result.text).byteLength;
+      setClipboardReadNotice(`已填入 ${bytes} 个 UTF-8 字节到草稿；检查预览后仍需点击“发送文本”。`);
+    } else if (result.status === "empty") {
+      setText("");
+      setSubmittedText(null);
+      setClipboardReadNotice("本机剪贴板为空，草稿已清空；未发送任何内容。");
+    } else if (result.status === "unavailable") {
+      setClipboardReadNotice("当前环境不支持读取剪贴板；可以手动粘贴到文本框。未发送任何内容。");
+    } else {
+      setClipboardReadNotice("未能读取本机剪贴板；请检查系统权限或手动粘贴。未发送任何内容。");
+    }
+  }
+
   return <section className="field-hint manual-clipboard-text" aria-label="手动发送文本">
     <h3>手动发送文本</h3>
     <form noValidate onSubmit={preventFormSubmit}>
       <label>{fieldLabel}
-        <textarea rows={4} value={text} onChange={event => { setText(event.target.value); setSubmittedText(null); }} />
+        <textarea rows={4} value={text} onChange={event => { clipboardReadGeneration.current++; setText(event.target.value); setSubmittedText(null); setClipboardReadNotice(""); }} />
       </label>
-      <p className="field-hint">{byteLength} / {MAX_CLIPBOARD_TRANSFER_BYTES} UTF-8 字节。只有点击“发送文本”后才会发送；不会自动读取本机剪贴板。</p>
+      <p className="field-hint">{byteLength} / {MAX_CLIPBOARD_TRANSFER_BYTES} UTF-8 字节。可点击读取本机剪贴板到草稿；只有再点击“发送文本”后才会传输。</p>
+      <button type="button" className="secondary-action" onClick={() => void readLocalClipboard()}>读取本机剪贴板并预览</button>
+      {clipboardReadNotice && <p className="field-hint" role="status" aria-live="polite">{clipboardReadNotice}</p>}
       {text.length > 0 && !valid && <p className="field-hint" role="alert">{byteLength > MAX_CLIPBOARD_TRANSFER_BYTES ? "文本超过 4096 UTF-8 字节，无法发送。" : "文本为空或包含不支持的字符，无法发送。"}</p>}
       {!supported && <p className="field-hint" role="status">等待连接及{recipientLabel}文本传输支持；支持前无法发送。</p>}
       <button type="submit" className="secondary-action" disabled={!supported || !valid} onClick={sendClicked}>发送文本</button>
