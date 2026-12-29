@@ -522,6 +522,15 @@ try {
     Assert-ManageFixture ($directDnsPreflight.RemainingResponses -eq 0) "Direct -Action CheckDns consumed unexpected input."
     Write-Host "PASS direct CheckDns action accepts explicit domain and expected addresses without prompting"
 
+    $diagnoseWithDns = Invoke-ManageFixture -Responses @() -Action "Diagnose" -Domain $domain -ExpectedAddress @("203.0.113.8", "2001:db8::8") -DnsServer "1.1.1.1" -EmitSafeDiagnosticOutput
+    Assert-ManageFixture ($null -eq $diagnoseWithDns.Failure) "Direct Diagnose with a DNS target failed unexpectedly: $($diagnoseWithDns.Failure.Exception.Message)"
+    Assert-ManageFixture (($diagnoseWithDns.Calls.script -join ",") -ceq "status-self-hosted,logs-self-hosted,check-public-server-dns") "Diagnose with an explicit domain did not collect status, logs, and DNS exactly once."
+    Assert-ManageFixture ($diagnoseWithDns.Prompts.Count -eq 0 -and $diagnoseWithDns.RemainingResponses -eq 0) "Direct Diagnose with explicit DNS settings unexpectedly prompted."
+    Assert-ManageFixture ($diagnoseWithDns.Calls[2].arguments.DnsServer -ceq "1.1.1.1") "Diagnose did not forward the explicit DNS resolver to its read-only check."
+    $diagnoseWithDnsText = [string]::Join([Environment]::NewLine, [string[]]@($diagnoseWithDns.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($diagnoseWithDnsText.Contains("public DNS was also checked") -and !$diagnoseWithDnsText.Contains($secretMarker)) "Diagnose with DNS did not show safe combined completion guidance."
+    Write-Host "PASS direct Diagnose combines status, logs, and explicit DNS preflight without deployment changes"
+
     $failedDnsPreflight = Invoke-ManageFixture @("12", $domain, $expectedAddresses, "0") "Menu" "" "check-public-server-dns"
     Assert-ManageFixture ($null -eq $failedDnsPreflight.Failure) "A failed DNS preflight should return to the menu and allow exit: $($failedDnsPreflight.Failure.Exception.Message)"
     Assert-ManageFixture ($failedDnsPreflight.Calls.Count -eq 1 -and $failedDnsPreflight.Calls[0].script -ceq "check-public-server-dns") "A failed DNS preflight was retried or invoked a non-DNS command."

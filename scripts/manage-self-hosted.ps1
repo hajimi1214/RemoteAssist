@@ -263,6 +263,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
 
       $statusCollected = $false
       $logsCollected = $false
+      $dnsCollected = $true
       try {
         Invoke-ManageSelfHostedScript "status-self-hosted" $statusArguments
         $statusCollected = $true
@@ -277,13 +278,30 @@ function Invoke-ManageAction([string]$SelectedAction) {
         Write-Host "Logs could not be collected. No deployment changes were made."
       }
 
-      $diagnosisFailed = !$statusCollected -or !$logsCollected
+      if ($script:ManageDomainProvided) {
+        $dnsCollected = $false
+        try {
+          $dnsArguments = @{ Domain = $Domain }
+          if ($script:ManageExpectedAddressProvided -and @($ExpectedAddress).Count -gt 0) { $dnsArguments.ExpectedAddress = [string[]]$ExpectedAddress }
+          if ($script:ManageDnsServerProvided -and ![string]::IsNullOrWhiteSpace($DnsServer)) { $dnsArguments.DnsServer = $DnsServer }
+          Invoke-ManageSelfHostedScript "check-public-server-dns" $dnsArguments
+          $dnsCollected = $true
+        } catch {
+          Write-Host "Public DNS could not be checked. No deployment changes were made."
+        }
+      }
+
+      $diagnosisFailed = !$statusCollected -or !$logsCollected -or !$dnsCollected
       $script:ManageLastDiagnosisComplete = !$diagnosisFailed
       if ($diagnosisFailed) {
         Write-Host "Diagnosis collection: INCOMPLETE. One or both read-only checks did not complete."
         Write-Host "Next: check Docker Engine and the selected environment/Compose files, then run Diagnose again. No services were changed."
       } else {
-        Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health."
+        if ($script:ManageDomainProvided) {
+          Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; public DNS was also checked; this does not guarantee deployment health."
+        } else {
+          Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health."
+        }
         Write-Host "Next: review the output, fix the reported cause, then explicitly choose Start or Start selected services to retry. Diagnose made no service changes."
       }
 

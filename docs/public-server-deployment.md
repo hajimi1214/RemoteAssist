@@ -130,6 +130,12 @@ To compare a known resolver without changing system DNS, add its IPv4 or IPv6 ad
 .\scripts\manage-self-hosted.ps1 -Action CheckDns -Domain assist.example.com -DnsServer 1.1.1.1
 ```
 
+To include the DNS snapshot in the same read-only deployment diagnosis, provide the domain to `Diagnose`; status and logs are collected first, and no service is started or retried:
+
+```powershell
+.\scripts\manage-self-hosted.ps1 -Action Diagnose -Domain assist.example.com -ExpectedAddress 203.0.113.10 -DnsServer 1.1.1.1
+```
+
 This remains a resolver snapshot only; it does not change services or verify public reachability, TCP, TLS, or certificate readiness.
 
 If the service is expected to answer on both IPv4 and IPv6, provide the complete expected address set; the script compares the DNS A/AAAA answer set with the supplied addresses:
