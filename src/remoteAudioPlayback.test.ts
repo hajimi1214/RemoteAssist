@@ -157,6 +157,29 @@ test("disable immediately pauses and mutes remote audio", async () => {
   assert.equal(element.paused, true);
 });
 
+test("remote mute immediately silences playback and remote unmute never starts unapproved playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  playback.setMutedByRemote(true);
+  assert.equal(element.muted, true);
+  assert.equal(element.playCount, 0);
+  assert.equal(await playback.enableFromUserAction(), false, "a remote mute cannot be bypassed by a later local play attempt");
+
+  playback.setMutedByRemote(false);
+  assert.equal(element.muted, true, "remote unmute does not replace the local playback opt-in");
+  assert.equal(element.playCount, 0);
+  assert.equal(await playback.enableFromUserAction(), true);
+
+  playback.setMutedByRemote(true);
+  assert.equal(element.muted, true, "remote mute immediately silences previously authorized playback");
+  assert.equal(element.paused, false, "remote mute does not tear down the user's playback session");
+  playback.setMutedByRemote(false);
+  assert.equal(element.muted, false, "an explicit remote unmute restores previously user-enabled playback");
+  assert.equal(element.playCount, 1, "remote unmute never invokes play");
+});
+
 test("output device selection routes audio without starting playback", async () => {
   const element = new FakeAudioElement();
   const playback = new RemoteAudioPlayback(element);

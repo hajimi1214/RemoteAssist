@@ -24,6 +24,8 @@ export class RemoteAudioPlayback {
   private stream: RemoteAudioStream | null = null;
   private generation = 0;
   private outputGeneration = 0;
+  private userEnabled = false;
+  private mutedByRemote = false;
 
   constructor(private readonly element: RemoteAudioElement) {
     this.element.muted = true;
@@ -34,6 +36,8 @@ export class RemoteAudioPlayback {
     this.generation++;
     this.outputGeneration++;
     this.stream = stream;
+    this.userEnabled = false;
+    this.mutedByRemote = false;
     this.element.pause();
     this.element.muted = true;
     this.element.srcObject = stream as MediaProvider | null;
@@ -58,7 +62,7 @@ export class RemoteAudioPlayback {
   async enableFromUserAction(): Promise<boolean> {
     const stream = this.stream;
     const generation = this.generation;
-    if (!stream || !stream.getAudioTracks().some(track => track.readyState === "live")) return false;
+    if (this.mutedByRemote || !stream || !stream.getAudioTracks().some(track => track.readyState === "live")) return false;
 
     this.element.muted = false;
     try {
@@ -66,9 +70,12 @@ export class RemoteAudioPlayback {
       if (generation !== this.generation || stream !== this.stream) {
         return false;
       }
+      this.userEnabled = true;
+      this.element.muted = this.mutedByRemote;
       return true;
     } catch {
       if (generation !== this.generation || stream !== this.stream) return false;
+      this.userEnabled = false;
       this.element.pause();
       this.element.muted = true;
       return false;
@@ -77,8 +84,15 @@ export class RemoteAudioPlayback {
 
   disable(): void {
     this.generation++;
+    this.userEnabled = false;
     this.element.pause();
     this.element.muted = true;
+  }
+
+  setMutedByRemote(muted: boolean): void {
+    if (typeof muted !== "boolean") return;
+    this.mutedByRemote = muted;
+    this.element.muted = muted || !this.userEnabled;
   }
 
   dispose(): void {

@@ -300,6 +300,10 @@ test("host pre-negotiates sendonly audio and replaces the microphone track witho
       assert.deepEqual(pc.voiceEvents,["replace:audio"]);
       assert.equal(host.setVoiceSource("microphone"),true);
       assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="microphone"));
+      assert.equal(host.setVoiceMuted(true),true);
+      assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="microphone"&&message.muted===true),"manual host mute is shared as authenticated source metadata");
+      assert.equal(host.setVoiceMuted(false),true);
+      assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="microphone"&&message.muted===false),"manual host unmute updates the same source metadata");
       await host.stopVoiceShare();
       assert.deepEqual(pc.voiceEvents,["replace:audio","replace:null","track:stop"]);
       assert.ok(input.sent.some(message=>message.type==="voice_source"&&message.source==="none"));
@@ -335,8 +339,10 @@ test("controller accepts authenticated voice source metadata without starting pl
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
     const sources:Array<"microphone"|"display"|null>=[];
+    const muteStates:boolean[]=[];
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
       onRemoteAudioSource:source=>sources.push(source),
+      onRemoteAudioMuted:muted=>muteStates.push(muted),
     },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-voice-source"));
@@ -345,11 +351,13 @@ test("controller accepts authenticated voice source metadata without starting pl
       const validToken = "controller" + "-token";
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:"invalid-token",source:"display"})} as MessageEvent);
-      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:true})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:"yes"})} as MessageEvent);
       (controller as unknown as { onTransportSuspended: () => void }).onTransportSuspended();
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"none"})} as MessageEvent);
       assert.deepEqual(sources,["display","display",null]);
+      assert.deepEqual(muteStates,[true,false],"only authenticated boolean mute state changes are observed");
     }finally{controller.close();}
   });
 });

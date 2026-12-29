@@ -45,6 +45,11 @@ function parseVoiceSource(value: unknown): VoiceSource | null | undefined {
   return undefined;
 }
 
+function parseVoiceMuted(value: unknown): boolean | undefined {
+  if (value === undefined) return false;
+  return typeof value === "boolean" ? value : undefined;
+}
+
 export type SignalType = "offer" | "answer" | "ice" | "ping" | "pong" | "disconnect" | "rejected" | "expired" | "ready" | "peer_ready" | "peer_suspended" | "peer_resumed";
 export interface SignalMessage {
   type: SignalType;
@@ -59,6 +64,7 @@ export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
   onRemoteAudioTrack?: (track: MediaStreamTrack) => void;
   onRemoteAudioSource?: (source: VoiceSource | null) => void;
+  onRemoteAudioMuted?: (muted: boolean) => void;
   onConnectionStatus?: (status: string) => void;
   onRelayStatus?: (status: "P2P" | "TURN Relay" | "Unknown") => void;
   onLatency?: (ms: number | null) => void;
@@ -594,6 +600,7 @@ export class HostPeer extends SessionPeer {
   private voiceSender?: RTCRtpSender;
   private voiceTrack?: MediaStreamTrack;
   private voiceSource: VoiceSource | null = null;
+  private voiceMuted = false;
   private voiceOperation: Promise<void> = Promise.resolve();
   private voiceOperationsPending = 0;
   private voiceStopPromise?: Promise<void>;
@@ -667,13 +674,17 @@ export class HostPeer extends SessionPeer {
   }
   setVoiceSource(source: VoiceSource | null): boolean {
     this.voiceSource = source;
+    if(source===null)this.voiceMuted=false;
     if (!this.transportReady || this.inputChannel?.readyState !== "open" || !this.inputSessionToken) return false;
-    return this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: source ?? "none" });
+    return this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: source ?? "none", muted: this.voiceMuted });
   }
   setVoiceMuted(muted: boolean): boolean {
     const track = this.voiceTrack;
     if (!track || track.readyState !== "live") return false;
     track.enabled = !muted;
+    this.voiceMuted = muted;
+    if (this.voiceSource === null || !this.transportReady || this.inputChannel?.readyState !== "open" || !this.inputSessionToken) return true;
+    this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: this.voiceSource, muted });
     return true;
   }
   stopVoiceShare(): Promise<void> {
@@ -681,8 +692,9 @@ export class HostPeer extends SessionPeer {
     this.voiceOperationsPending++;
     const operation = this.voiceOperation.then(async () => {
       this.voiceSource = null;
+      this.voiceMuted = false;
       if (this.transportReady && this.inputChannel?.readyState === "open" && this.inputSessionToken)
-        this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: "none" });
+        this.sendControl({ type: "voice_source", sessionToken: this.inputSessionToken, source: "none", muted: false });
       const track = this.voiceTrack;
       if (!track) return;
       let failure: unknown;
@@ -938,7 +950,7 @@ export class HostPeer extends SessionPeer {
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
               ? this.latestSenderEncoding
               : undefined;
-            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs}}:{})});
           }
         }).catch(error=>{
@@ -1082,7 +1094,7 @@ export class HostPeer extends SessionPeer {
     this.capturePausedForTransport=false;
     this.presentationRecoveryPendingAt=undefined;
     if(this.inputChannel?.readyState==="open"&&this.inputSessionToken){
-      this.sendControl({type:"voice_source",sessionToken:this.inputSessionToken,source:this.voiceSource??"none"});
+      this.sendControl({type:"voice_source",sessionToken:this.inputSessionToken,source:this.voiceSource??"none",muted:this.voiceMuted});
     }
     this.manualFileTransfer?.resume();
     void this.applyVideoProfile();
@@ -1388,6 +1400,7 @@ export class ControllerPeer extends SessionPeer {
   private manualFileTransfer?: ManualFileTransfer;
   private fileTransferSupported = false;
   private remoteVoiceSource: VoiceSource | null | undefined;
+  private remoteVoiceMuted = false;
   private pendingIncomingClipboardTextRequestId?: number;
   private lastIncomingClipboardTextAt?: number;
   private remoteRestartGeneration?: number;
@@ -1905,6 +1918,11 @@ export class ControllerPeer extends SessionPeer {
               this.remoteVoiceSource = source;
               this.callbacks.onRemoteAudioSource?.(source);
             }
+            const muted = parseVoiceMuted(parsed.muted);
+            if(muted !== undefined && muted !== this.remoteVoiceMuted){
+              this.remoteVoiceMuted = muted;
+              this.callbacks.onRemoteAudioMuted?.(muted);
+            }
             return;
           }
           if(parsed?.sessionToken===this.sessionToken&&parsed.type==="display_switch_pending"&&
@@ -1981,6 +1999,11 @@ export class ControllerPeer extends SessionPeer {
           if(voiceSource!==undefined&&voiceSource!==this.remoteVoiceSource){
             this.remoteVoiceSource=voiceSource;
             this.callbacks.onRemoteAudioSource?.(voiceSource);
+          }
+          const voiceMuted=parseVoiceMuted(parsed.voiceMuted);
+          if(voiceMuted!==undefined&&voiceMuted!==this.remoteVoiceMuted){
+            this.remoteVoiceMuted=voiceMuted;
+            this.callbacks.onRemoteAudioMuted?.(voiceMuted);
           }
           const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
           if(rtt!=null){
