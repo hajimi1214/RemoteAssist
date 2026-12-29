@@ -2087,7 +2087,7 @@ export class ControllerPeer extends SessionPeer {
       return this.sendReleaseAll();
     }
     if(event.type==="mouse_relative"){
-      if(this.pointerChannel?.readyState!=="open"||!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
+      if(!validGameDelta(event.payload?.dx)||!validGameDelta(event.payload?.dy))return false;
       this.pointer.discard();this.relativePointer.push(event);return true;
     }
     if(event.type==="mouse_move"){this.relativePointer.discard();this.pointer.push(event);return true;}
@@ -2187,7 +2187,10 @@ export class ControllerPeer extends SessionPeer {
       }
       this.pointerRateLimitBackoff.clearBackpressure(source);
       if(source==="pointer")this.relativePointer.resume();
-      if(!this.pointerRateLimitBackoff.isBackpressured("input")&&!this.pointerRateLimitBackoff.isBackpressured("pointer"))this.pointer.resume();
+      if(!this.pointerRateLimitBackoff.isBackpressured("input")&&!this.pointerRateLimitBackoff.isBackpressured("pointer")){
+        this.pointer.resume();
+        this.relativePointer.resume();
+      }
       this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
     }};
     if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.relativePointer.discard();if(!this.pointerRateLimitBackoff.isBackpressured("input"))this.pointer.resume();this.applyPointerPacing();}};
@@ -2207,10 +2210,10 @@ export class ControllerPeer extends SessionPeer {
       try{pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));return true;}
       catch{this.fail("input_channel_failed");return false;}
     }else{
-      if(event.type==="mouse_relative")return false;
-      if(event.type==="mouse_move"&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
+      if((event.type==="mouse_move"||event.type==="mouse_relative")&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
         this.pointerRateLimitBackoff.noteBackpressure("input");
-        this.pointer.pause();
+        if(event.type==="mouse_move")this.pointer.pause();
+        else this.relativePointer.pause();
         this.applyPointerPacing();
         return false;
       }

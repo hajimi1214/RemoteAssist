@@ -3130,6 +3130,48 @@ test("controller slows pointer pacing after remote input limiting and restores w
   });
 });
 
+test("controller sends relative game motion through reliable input after pointer channel closes",async()=>{
+  await withBrowserGlobals(async()=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-game-pointer-fallback"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      controller.observePresentedVideoFrame(1,1);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
+      await settle();
+      pointer.readyState="closed";
+      const move={type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx:4,dy:-2}};
+      assert.equal(controller.sendInput(move),true);
+      assert.equal(pointer.sent.length,0,"closed pointer channel receives no relative motion");
+      assert.deepEqual(input.sent.at(-1)?.payload,{dx:4,dy:-2});
+      assert.equal(input.sent.at(-1)?.type,"mouse_relative");
+      input.bufferedAmount=2_049;
+      const delayed={...move,payload:{dx:5,dy:-3}};
+      nowMs=20;
+      assert.equal(controller.sendInput(delayed),true);
+      assert.equal(input.sent.filter(message=>message.type==="mouse_relative").length,1,"reliable fallback obeys the pointer-sized low-water budget");
+      input.bufferedAmount=1_000;
+      nowMs=40;
+      input.onbufferedamountlow?.();
+      assert.equal(input.sent.filter(message=>message.type==="mouse_relative").length,2,"relative fallback resumes after the reliable channel drains");
+      assert.deepEqual(input.sent.at(-1)?.payload,{dx:5,dy:-3});
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);
+      else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller bounds queued pointer data and flushes the latest position after backpressure clears", async () => {
   await withBrowserGlobals(async () => {
     const performanceNow = Object.getOwnPropertyDescriptor(performance, "now");
