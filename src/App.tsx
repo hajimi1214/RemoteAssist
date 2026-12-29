@@ -1200,6 +1200,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const presentationExpiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const peerRef = useRef<ControllerPeer | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const resumeAbortControllerRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
   function clearManualQualityRequest(expected?:{id:number;mode:QualityMode}){
     if(expected&&manualQualityRequestRef.current!==expected)return false;
@@ -1446,6 +1447,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   async function connect() {
     if (connectingRef.current) return;
+    resumeAbortControllerRef.current?.abort();
+    resumeAbortControllerRef.current = null;
     connectingRef.current = true;
     clearFirstFrameCallback();
     firstFrameTimingRef.current = beginFirstFrameTiming(performance.now());
@@ -1703,6 +1706,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (!ownsSocket() || resumeHandshakePending || resumeAttempted) return;
           if (!peer.suspendSignaling()) { disconnect("Connection lost", generation); return; }
           resumeAttempted = true;
+          const resumeAbortController = new AbortController();
+          resumeAbortControllerRef.current = resumeAbortController;
           resumeDeadline = Date.now() + DIRECT_HOST_SIGNALING_RECOVERY_MS;
           setError("连接暂时中断，正在尝试恢复…");
           window.setTimeout(() => forCurrentGeneration(() => {
@@ -1724,8 +1729,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
                   return false;
                 }
                 return true;
-              });
-            }, 100, 1_000, () => ownsSocket() && generationRef.current === generation).catch(error => forCurrentGeneration(() => {
+              }, resumeAbortController.signal);
+            }, 100, 1_000, () => ownsSocket() && generationRef.current === generation, resumeAbortController.signal).catch(error => forCurrentGeneration(() => {
               if (error instanceof Error && error.message === "direct_host_resume_rejected") {
                 rejectAuthentication();
                 return;
@@ -1942,6 +1947,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false, transportFailureReason?: string) {
     if (generationRef.current !== expectedGeneration) return;
+    resumeAbortControllerRef.current?.abort();
+    resumeAbortControllerRef.current = null;
     iceServerPreloadRef.current?.abort();
     iceServerPreloadRef.current = null;
     inputNoticeLifetimeRef.current?.clear();

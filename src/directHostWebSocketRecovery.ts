@@ -15,12 +15,13 @@ export async function retrySignalingResume<T>(
   retryDelayMs = 100,
   maxAttemptMs = 1_000,
   shouldContinue: () => boolean = () => true,
+  signal?: AbortSignal,
 ): Promise<T> {
   const effectiveMaxAttemptMs = Number.isFinite(maxAttemptMs) && maxAttemptMs > 0 ? maxAttemptMs : 1;
   const effectiveRetryDelayMs = Number.isFinite(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : 0;
   if (!Number.isFinite(deadlineAt)) throw new Error("direct_host_resume_timeout");
   for (;;) {
-    if (!shouldContinue()) throw new Error("direct_host_resume_stale");
+    if (!shouldContinue() || signal?.aborted) throw new Error("direct_host_resume_stale");
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error("direct_host_resume_timeout");
     try {
@@ -31,7 +32,7 @@ export async function retrySignalingResume<T>(
       if (!(error instanceof RetryableSignalingResumeError)) throw error;
       const nextRemaining = deadlineAt - Date.now();
       if (nextRemaining <= 0) throw new Error("direct_host_resume_timeout");
-      if (!shouldContinue()) throw new Error("direct_host_resume_stale");
+      if (!shouldContinue() || signal?.aborted) throw new Error("direct_host_resume_stale");
       await new Promise(resolve => setTimeout(resolve, Math.min(effectiveRetryDelayMs, nextRemaining)));
     }
   }
@@ -43,6 +44,7 @@ export function waitForDirectHostResume(
   hostToken: string,
   timeoutMs: number,
   onResumed?: (peerConnected: boolean) => boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -58,6 +60,7 @@ export function waitForDirectHostResume(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       if (socket.onopen === onOpen) socket.onopen = null;
       if (socket.onerror === onError) socket.onerror = null;
       if (socket.onclose === onClose) socket.onclose = null;
@@ -68,6 +71,7 @@ export function waitForDirectHostResume(
       if (error) reject(error);
       else resolve();
     };
+    const onAbort = () => finish(new Error("direct_host_resume_stale"));
     const onOpen = () => {
       if (settled || resumeSent) return;
       opened = true;
@@ -122,6 +126,11 @@ export function waitForDirectHostResume(
     socket.onerror = onError;
     socket.onclose = onClose;
     socket.onmessage = onMessage;
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     if (opened) onOpen();
   });
 }

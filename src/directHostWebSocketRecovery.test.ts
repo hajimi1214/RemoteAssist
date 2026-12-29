@@ -83,6 +83,18 @@ test("resume retry stops before another dial when its session is no longer activ
   assert.equal(attempts, 1);
 });
 
+test("aborting a pending resume closes the replacement socket and removes handlers", async () => {
+  const socket = new FakeSocket();
+  const abort = new AbortController();
+  const waiting = waitForDirectHostResume(socket as unknown as WebSocket, "session", "host-token", 10_000, undefined, abort.signal);
+  abort.abort();
+  await assert.rejects(waiting, { message: "direct_host_resume_stale" });
+  assert.equal(socket.readyState, 3);
+  assert.equal(socket.onopen, null);
+  assert.equal(socket.onmessage, null);
+  assert.equal(socket.onclose, null);
+});
+
 test("resume authorization rejection is terminal and does not dial again", async () => {
   let attempts = 0;
   await assert.rejects(retrySignalingResume(Date.now() + 1_000, async () => {
