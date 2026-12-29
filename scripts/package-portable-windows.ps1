@@ -11,6 +11,26 @@ $sidecar = "$output.sha256"
 if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Portable Windows executable is missing." }
 if ((Test-Path -LiteralPath $output) -or (Test-Path -LiteralPath $sidecar)) { throw "Portable output already exists; choose a new output path." }
 
+function Test-WindowsX64Executable([string]$Path) {
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    if ($stream.Length -lt 134) { return $false }
+    $dosHeader = [byte[]]::new(64)
+    if ($stream.Read($dosHeader, 0, $dosHeader.Length) -ne $dosHeader.Length -or
+        $dosHeader[0] -ne 0x4d -or $dosHeader[1] -ne 0x5a) { return $false }
+    $peOffset = [System.BitConverter]::ToInt32($dosHeader, 0x3c)
+    if ($peOffset -lt 64 -or $peOffset -gt $stream.Length - 6) { return $false }
+    $stream.Position = $peOffset
+    $peHeader = [byte[]]::new(6)
+    if ($stream.Read($peHeader, 0, $peHeader.Length) -ne $peHeader.Length) { return $false }
+    return [System.BitConverter]::ToUInt32($peHeader, 0) -eq 0x00004550 -and
+      [System.BitConverter]::ToUInt16($peHeader, 4) -eq 0x8664
+  } finally {
+    $stream.Dispose()
+  }
+}
+if (!(Test-WindowsX64Executable $executable)) { throw "Portable input is not a Windows x64 PE executable." }
+
 $requiredFiles = @(
   @{ Source = (Join-Path $root "LICENSE"); Relative = "LICENSE" },
   @{ Source = (Join-Path $root "LICENSES.md"); Relative = "LICENSES.md" },

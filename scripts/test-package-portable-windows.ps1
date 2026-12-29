@@ -11,7 +11,12 @@ try {
   $executablePath = Join-Path $resolvedTemporaryRoot "remoteassist.exe"
   $outputPath = Join-Path $resolvedTemporaryRoot "RemoteAssist-Portable-Windows-x64.zip"
   $extractPath = Join-Path $resolvedTemporaryRoot "extracted"
-  [System.IO.File]::WriteAllBytes($executablePath, [byte[]](0x4d, 0x5a, 0x52, 0x41, 0x2d, 0x50, 0x4f, 0x52, 0x54, 0x41, 0x42, 0x4c, 0x45))
+  $executableBytes = [byte[]]::new(134)
+  $executableBytes[0] = 0x4d
+  $executableBytes[1] = 0x5a
+  [System.Buffer]::BlockCopy([System.BitConverter]::GetBytes([int]128), 0, $executableBytes, 0x3c, 4)
+  [System.Buffer]::BlockCopy([byte[]](0x50, 0x45, 0, 0, 0x64, 0x86), 0, $executableBytes, 128, 6)
+  [System.IO.File]::WriteAllBytes($executablePath, $executableBytes)
 
   $packageScript = Join-Path $PSScriptRoot "package-portable-windows.ps1"
   & $packageScript -ExecutablePath $executablePath -OutputPath $outputPath
@@ -38,6 +43,23 @@ try {
     if ($readme -notmatch [Regex]::Escape($requiredText)) { throw "Portable README is missing the $requiredText limitation or instruction." }
   }
   Write-Host "PASS portable ZIP includes the exact executable, license inventory, honest runtime instructions and matching checksum"
+
+  $x86ExecutablePath = Join-Path $resolvedTemporaryRoot "remoteassist-x86.exe"
+  $x86OutputPath = Join-Path $resolvedTemporaryRoot "RemoteAssist-Portable-x86.zip"
+  $x86ExecutableBytes = [byte[]]$executableBytes.Clone()
+  [System.Buffer]::BlockCopy([System.BitConverter]::GetBytes([UInt16]0x014c), 0, $x86ExecutableBytes, 132, 2)
+  [System.IO.File]::WriteAllBytes($x86ExecutablePath, $x86ExecutableBytes)
+  $x86Rejected = $false
+  try {
+    & $packageScript -ExecutablePath $x86ExecutablePath -OutputPath $x86OutputPath
+  } catch {
+    if ($_.Exception.Message -notmatch "not a Windows x64 PE executable") { throw }
+    $x86Rejected = $true
+  }
+  if (!$x86Rejected -or (Test-Path -LiteralPath $x86OutputPath) -or (Test-Path -LiteralPath "$x86OutputPath.sha256")) {
+    throw "A 32-bit input was not rejected before portable package creation."
+  }
+  Write-Host "PASS non-x64 PE input is rejected before archive creation"
 
   $previousHash = $hash
   $overwriteRejected = $false
