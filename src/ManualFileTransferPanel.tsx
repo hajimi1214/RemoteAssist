@@ -24,6 +24,7 @@ export type ManualFileTransferReceived = ManualReceivedFile;
 
 export type ManualFileTransferProps = {
   supported: boolean;
+  sessionKey?: string;
   recipientLabel: string;
   onSend: (file: File) => number | undefined;
   onAccept: (requestId: number) => boolean;
@@ -42,6 +43,7 @@ type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: st
 
 export function ManualFileTransfer({
   supported = false,
+  sessionKey,
   recipientLabel,
   onSend,
   onAccept,
@@ -60,6 +62,7 @@ export function ManualFileTransfer({
   const [fileDragActive, setFileDragActive] = useState(false);
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
   const nextQueuedFileId = useRef(1);
+  const previousSessionKey = useRef(sessionKey);
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
     (current.status === "offered" || current.status === "accepted" || current.status === "sending"));
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
@@ -83,6 +86,24 @@ export function ManualFileTransfer({
       setActiveOutgoingRequestId(undefined);
     }
   }, [activeOutgoingRequestId, progress]);
+
+  useEffect(() => {
+    if (previousSessionKey.current === sessionKey) return;
+    previousSessionKey.current = sessionKey;
+    setOfferNotice(null);
+    setTransferNotice(null);
+    setReceivedNotice(null);
+    setSendNotice("");
+    setFileDragActive(false);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (supported || activeOutgoingRequestId === undefined) return;
+    setSelectedFiles(previous => previous.map(item => item.requestId === activeOutgoingRequestId
+      ? { ...item, requestId: undefined, retryNotice: "连接已断开；重连后可手动重试或移出队列。" }
+      : item));
+    setActiveOutgoingRequestId(undefined);
+  }, [activeOutgoingRequestId, supported]);
 
   function fileSelectionChanged(event: ChangeEvent<HTMLInputElement>) {
     const nextFiles = Array.from(event.currentTarget.files ?? []);
@@ -202,10 +223,12 @@ export function ManualFileTransfer({
     }
   }
 
+  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received) return null;
+
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
     <p className="field-hint">每个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；每次点击对应文件的“发送此文件”后才会提交。</p>
-    {!supported && <p className="field-hint" role="status" aria-live="polite">当前连接尚不支持文件传输。</p>}
+    {!supported && <p className="field-hint" role="status" aria-live="polite">文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
         <input type="file" multiple disabled={!supported} onChange={fileSelectionChanged} />
