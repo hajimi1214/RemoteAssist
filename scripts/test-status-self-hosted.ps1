@@ -1368,7 +1368,10 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $blockedHealthClock = [System.Diagnostics.Stopwatch]::StartNew()
   $blockedHealth = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -HealthCheckUrl $healthProbeUrl -HealthFailure "hang" -RequireHealthy
   $blockedHealthClock.Stop()
-  Assert-StatusFixture (!$blockedHealth.HarnessTimedOut -and $blockedHealth.ElapsedMilliseconds -lt 10000) "A stuck HTTPS health worker exceeded the bounded status-script process window. Elapsed=$($blockedHealth.ElapsedMilliseconds)ms"
+  # Windows PowerShell 5.1 can take a small additional interval to reap the
+  # killed worker after the production helper's eight-second endpoint deadline.
+  # The fixture process itself already has a twelve-second hard timeout.
+  Assert-StatusFixture (!$blockedHealth.HarnessTimedOut -and $blockedHealth.ElapsedMilliseconds -lt 12000) "A stuck HTTPS health worker exceeded the bounded status-script process window. Elapsed=$($blockedHealth.ElapsedMilliseconds)ms"
   Assert-StatusFixture ($blockedHealth.ExitCode -ne 0 -and $blockedHealth.Transcript -match "HTTPS /healthz endpoint: UNHEALTHY" -and $blockedHealth.Transcript -match "Deployment runtime services: DEGRADED") "A stuck HTTPS health worker did not produce bounded degraded status and a nonzero -RequireHealthy result. Exit=$($blockedHealth.ExitCode); output=$($blockedHealth.Transcript)"
   Assert-StatusFixture (!$blockedHealth.Transcript.Contains($healthProbeUrl) -and !$blockedHealth.Transcript.Contains($secret)) "A stuck HTTPS health worker exposed the endpoint URL or a synthetic secret."
   Write-Host ("PASS stuck HTTPS worker returns DEGRADED within the hard deadline ({0:N2}s)" -f $blockedHealthClock.Elapsed.TotalSeconds)
