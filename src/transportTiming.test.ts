@@ -279,6 +279,24 @@ test("invalid pointer clocks discard queued motion instead of scheduling an inva
   queue.close();
 });
 
+test("a monotonic clock rollback discards stale motion and lets fresh input send immediately",()=>{
+  let now=0;
+  let callback:(()=>void)|undefined;
+  const sent:number[]=[];
+  const queue=new LatestPointer<number>(value=>{sent.push(value);return true;},20,()=>now,
+    fn=>{callback=fn;return 1 as unknown as ReturnType<typeof setTimeout>;},()=>{callback=undefined;});
+  queue.push(1);
+  now=5;
+  queue.push(2);
+  now=1;
+  queue.flush();
+  assert.deepEqual(sent,[1],"the queued pre-rollback coordinate is discarded");
+  queue.push(3);
+  assert.deepEqual(sent,[1,3],"fresh post-rollback input does not inherit the old pacing timestamp");
+  assert.equal(callback,undefined);
+  queue.close();
+});
+
 test("a stale pointer timer cannot bypass a newer pacing interval",()=>{
   let now=0;
   const callbacks:(()=>void)[]=[];

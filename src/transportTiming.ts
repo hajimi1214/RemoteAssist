@@ -125,6 +125,7 @@ export class LatestPointer<T> {
   private readonly cancel: (id: ReturnType<typeof setTimeout>) => void;
   private readonly merge?: (older: T, newer: T) => T;
   private readonly maxAgeMs: number;
+  private lastObservedNow?: number;
   constructor(
     send: (value: T) => boolean | void,
     intervalMs = POINTER_INTERVAL_MS,
@@ -160,6 +161,8 @@ export class LatestPointer<T> {
     if (this.closed) return;
     const now = this.now();
     if(!validMonotonicTime(now)){this.discard();return;}
+    if(this.lastObservedNow!==undefined&&now<this.lastObservedNow){this.discard();this.lastSent=-Infinity;}
+    this.lastObservedNow=now;
     if (this.merge && this.value !== undefined && now - this.queuedAt < this.maxAgeMs) this.value = this.merge(this.value, value);
     else { this.value = value; this.queuedAt = now; }
     if(this.paused)return;
@@ -173,6 +176,8 @@ export class LatestPointer<T> {
     if (this.closed || this.paused || this.value === undefined) return;
     const now = this.now();
     if(!validMonotonicTime(now)){this.value=undefined;return;}
+    if(this.lastObservedNow!==undefined&&now<this.lastObservedNow){this.discard();this.lastSent=-Infinity;this.lastObservedNow=now;return;}
+    this.lastObservedNow=now;
     const remainingAge = this.maxAgeMs - (now - this.queuedAt);
     if (remainingAge <= 0) { this.value = undefined; return; }
     const remainingInterval = this.intervalMs - (now - this.lastSent);
@@ -199,6 +204,8 @@ export class LatestPointer<T> {
     this.value = undefined;
     const now = this.now();
     if(!validMonotonicTime(now)){return false;}
+    if(this.lastObservedNow!==undefined&&now<this.lastObservedNow){this.discard();this.lastSent=-Infinity;this.lastObservedNow=now;return false;}
+    this.lastObservedNow=now;
     const remainingAge = this.maxAgeMs - (now - queuedAt);
     if (remainingAge <= 0) return false;
     if (send(value) === false) {
