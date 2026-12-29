@@ -3971,6 +3971,28 @@ test("controller pauses receiver stats polling while hidden and resumes it in fo
   });
 });
 
+test("hiding presentation clears stale receiver telemetry until foreground sampling resumes",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const stats=new Map<string,Record<string,unknown>>([[
+      "video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:1_000,bytesReceived:10_000,framesDecoded:30,packetsReceived:40,freezeCount:0},
+    ]]);
+    const samples:Array<VideoTelemetry|null>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-hidden-telemetry"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver:fakeVideoReceiver(stats),streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      fireTimeouts(2_000);await settle();
+      assert.ok(samples.some(sample=>sample!==null),"foreground sampling produces telemetry before hiding");
+      controller.setPresentationVisible(false);
+      assert.equal(samples.at(-1),null,"hidden presentation clears the last sample instead of retaining stale pressure");
+    }finally{controller.close();}
+  });
+});
+
 test("an in-flight receiver stats reply is discarded when the view becomes hidden",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
