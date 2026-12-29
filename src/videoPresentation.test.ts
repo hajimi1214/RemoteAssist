@@ -134,6 +134,27 @@ test("a stale silence timer cannot trigger fallback after a newer callback resch
   watch.stop();
 });
 
+test("silence monitoring tolerates timer cancellation failure and keeps newer callbacks current",()=>{
+  let now=0;
+  const callbacks=new Map<number,()=>void>();
+  let nextHandle=0;
+  const fallbacks:number[]=[];
+  const watch=watchVideoFrameCallbackSilence(()=>fallbacks.push(now),{
+    now:()=>now,
+    setTimeout(callback){const handle=++nextHandle;callbacks.set(handle,callback);return handle;},
+    clearTimeout(){throw new Error("timer cancellation unavailable");},
+  });
+  const stale=callbacks.get(1)!;
+  now=100;
+  assert.doesNotThrow(()=>watch.noteCallback());
+  stale();
+  assert.deepEqual(fallbacks,[],"the uncleared older timer cannot win over the newer callback generation");
+  now=VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS+100;
+  callbacks.get(2)!();
+  assert.deepEqual(fallbacks,[now]);
+  assert.doesNotThrow(()=>watch.stop());
+});
+
 test("playback fallback samples playback progress events while usable video is playing and stops cleanly", () => {
   const listeners = new Map<string, EventListener>();
   let quality = { totalVideoFrames: 10, droppedVideoFrames: 2 };

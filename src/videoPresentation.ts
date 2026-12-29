@@ -157,9 +157,15 @@ export function watchVideoFrameCallbackSilence(
       schedule(VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS - elapsed);
     }
   };
+  const clearPendingTimer = () => {
+    if (!timerPending) return;
+    try { scheduler.clearTimeout(timer); } catch { }
+    timerPending = false;
+    timer = undefined;
+  };
   const schedule = (delayMs = VIDEO_FRAME_CALLBACK_SILENCE_TIMEOUT_MS) => {
     if (stopped || timerUnavailable) return;
-    if (timerPending) scheduler.clearTimeout(timer);
+    clearPendingTimer();
     const generation = ++timerGeneration;
     timerPending = true;
     try {
@@ -185,9 +191,7 @@ export function watchVideoFrameCallbackSilence(
       if (stopped) return;
       stopped = true;
       timerGeneration++;
-      if (timerPending) scheduler.clearTimeout(timer);
-      timerPending = false;
-      timer = undefined;
+      clearPendingTimer();
     },
   };
 }
