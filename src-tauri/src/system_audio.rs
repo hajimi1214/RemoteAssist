@@ -6,6 +6,7 @@ use tauri::ipc::Channel;
 use uuid::Uuid;
 
 const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
+const MAX_AUDIO_SAMPLES_PER_PACKET: usize = 32_768;
 const AUDIO_POLL_INTERVAL_MS: u64 = 5;
 
 #[derive(Serialize)]
@@ -150,6 +151,7 @@ fn decode_samples(
     };
     let sample_count = frame_count
         .checked_mul(usize::from(format.channels))
+        .filter(|count| *count <= MAX_AUDIO_SAMPLES_PER_PACKET)
         .ok_or("system_audio_stream_failed")?;
     if format.channels == 0
         || format.channels > 8
@@ -396,7 +398,7 @@ fn pcm_sample_kind(bits: u16) -> Option<SampleKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_samples, MixFormat, SampleKind};
+    use super::{decode_samples, MixFormat, SampleKind, MAX_AUDIO_SAMPLES_PER_PACKET};
 
     #[test]
     fn decodes_float_and_integer_pcm_into_finite_normalized_samples() {
@@ -471,6 +473,24 @@ mod tests {
         assert_eq!(
             decode_samples(&[0; 18], 1, too_many_channels, false),
             Err("system_audio_format_unsupported")
+        );
+    }
+
+    #[test]
+    fn oversized_pcm_sample_packets_are_rejected_before_ipc_serialization() {
+        let format = MixFormat {
+            sample_rate: 48_000,
+            channels: 1,
+            channel_mask: 0,
+            block_align: 1,
+            sample: SampleKind::Pcm8,
+        };
+        let frames = u32::try_from(MAX_AUDIO_SAMPLES_PER_PACKET + 1).unwrap();
+        let packet = vec![128; MAX_AUDIO_SAMPLES_PER_PACKET + 1];
+
+        assert_eq!(
+            decode_samples(&packet, frames, format, false),
+            Err("system_audio_stream_failed")
         );
     }
 }
