@@ -60,6 +60,17 @@ test("recent receive freezes surface a recovery hint without mislabeling sender 
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
 });
+test("health advice surfaces dropped-frame pressure without calling it network loss",()=>{
+  const receive=connectionHealth({direction:"receive",route:"P2P",droppedFramePercent:12});
+  assert.equal(receive.severity,"warning");
+  assert.equal(receive.title,"接收端丢弃帧偏高");
+  assert.match(receive.detail,/不等同于网络丢包/);
+  const send=connectionHealth({direction:"send",route:"P2P",droppedFramePercent:15});
+  assert.equal(send.severity,"warning");
+  assert.equal(send.title,"电脑端编码前丢弃帧偏高");
+  for(const value of [undefined,-1,Number.NaN,101])
+    assert.equal(connectionHealth({direction:"receive",route:"P2P",droppedFramePercent:value}).severity,"pending");
+});
 test("receive health surfaces long-tail presentation stalls",()=>{
   const advice=connectionHealth({direction:"receive",route:"P2P",presentation:{samples:120,presentedFrames:120,fps:30,intervalP50Ms:33.3,intervalP95Ms:35,intervalP99Ms:240,intervalMaxMs:600}});
   assert.equal(advice.severity,"warning");

@@ -6,6 +6,7 @@ const REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS=50;
 const CAPTURE_REPLY_WARNING_THRESHOLD_MS=25;
 const RENDER_SUBMIT_WARNING_THRESHOLD_MS=16;
 const GPU_IMAGE_WARNING_THRESHOLD_MS=8;
+const DROPPED_FRAME_WARNING_THRESHOLD_PERCENT=10;
 
 export function shouldOfferQueueEconomyAction(sample:VideoTelemetry|null,connected:boolean,qualityControlSupported:boolean,currentMode:QualityMode):boolean {
   if(!sample||sample.direction!=="receive"||!connected||!qualityControlSupported||currentMode==="economy")return false;
@@ -26,6 +27,12 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
     return{severity:"warning",title:"近期画面出现冻结",detail:target===undefined
       ?"浏览器未报告可用的接收缓冲提示，自动缓冲可能未生效；观察画面是否恢复。若持续发生，可检查网络抖动、丢包和接收设备负载。"
       :`已向浏览器请求 ${target} ms 的接收缓冲提示；实际缓冲由浏览器决定。观察画面是否恢复，若持续发生可检查网络抖动、丢包和接收设备负载。`};
+  }
+  const droppedFramePercent=safe(sample.droppedFramePercent);
+  if(droppedFramePercent!=null&&droppedFramePercent>=DROPPED_FRAME_WARNING_THRESHOLD_PERCENT&&droppedFramePercent<=100){
+    return receive
+      ? {severity:"warning",title:"接收端丢弃帧偏高",detail:"最近接收统计约有 "+Math.round(droppedFramePercent)+"% 视频帧被丢弃；这可能来自解码、渲染或设备负载，不等同于网络丢包。请结合呈现帧率、解码耗时和冻结次数判断。"}
+      : {severity:"warning",title:"电脑端编码前丢弃帧偏高",detail:"最近电脑端统计约有 "+Math.round(droppedFramePercent)+"% 视频帧未能进入编码链路；这可能来自采集或编码压力，不等同于网络丢包。可尝试流畅模式并观察后续采样。"};
   }
   const presentationTail=sample.presentation;
   const remoteTargetFps=safe(sample.remoteTargetFps);
