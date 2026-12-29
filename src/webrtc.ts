@@ -37,10 +37,10 @@ function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
     (message.payload as Record<string, unknown> | undefined)?.relative === true);
 }
 
-export type VoiceSource = "microphone" | "display";
+export type VoiceSource = "microphone" | "display" | "system";
 
 function parseVoiceSource(value: unknown): VoiceSource | null | undefined {
-  if (value === "microphone" || value === "display") return value;
+  if (value === "microphone" || value === "display" || value === "system") return value;
   if (value === "none") return null;
   return undefined;
 }

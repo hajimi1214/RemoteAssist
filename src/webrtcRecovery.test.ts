@@ -345,7 +345,7 @@ test("a replacement track ending during WebRTC swap restores the previous live m
 test("controller accepts authenticated voice source metadata without starting playback",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
-    const sources:Array<"microphone"|"display"|null>=[];
+    const sources:Array<"microphone"|"display"|"system"|null>=[];
     const muteStates:boolean[]=[];
     const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
       onRemoteAudioSource:source=>sources.push(source),
@@ -357,6 +357,8 @@ test("controller accepts authenticated voice source metadata without starting pl
       assert.ok(input);
       const validToken = "controller" + "-token";
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:"invalid-token",source:"system"})} as MessageEvent);
+      input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"system"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:"invalid-token",source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:true})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:"yes"})} as MessageEvent);
@@ -365,7 +367,7 @@ test("controller accepts authenticated voice source metadata without starting pl
       assert.equal(muteStates.at(-1),false,"suspension clears stale remote mute metadata");
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"none"})} as MessageEvent);
-      assert.deepEqual(sources,["display",null,"display",null]);
+      assert.deepEqual(sources,["display","system","display",null,"display",null]);
       assert.deepEqual(muteStates,[true,false],"only authenticated boolean mute state changes are observed");
     }finally{controller.close();}
   });

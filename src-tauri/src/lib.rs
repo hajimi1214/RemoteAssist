@@ -12,6 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 #[cfg(windows)]
 mod desktop_capture;
+mod system_audio;
 
 #[cfg(all(feature = "lan-test", not(debug_assertions)))]
 compile_error!("the lan-test feature must only be used in a debug build");
@@ -916,12 +917,26 @@ mod tests {
 #[derive(Default)]
 struct AppState {
     permission: Arc<Mutex<PermissionAdapter>>,
+    system_audio: system_audio::SystemAudioCaptureManager,
     #[cfg(windows)]
     capture: Arc<Mutex<DirectCaptureState>>,
     #[cfg(windows)]
     capture_starting: AtomicBool,
     #[cfg(windows)]
     capture_pulling: AtomicBool,
+}
+
+#[tauri::command]
+fn start_system_audio_capture(
+    on_audio: tauri::ipc::Channel<system_audio::SystemAudioMessage>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.system_audio.start(on_audio).map_err(str::to_string)
+}
+
+#[tauri::command]
+fn stop_system_audio_capture(capture_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.system_audio.stop(&capture_id).map_err(str::to_string)
 }
 #[cfg(windows)]
 #[derive(Default)]
@@ -2231,6 +2246,7 @@ pub fn run() {
                 event,
                 tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
             ) {
+                window.state::<AppState>().system_audio.shutdown();
                 #[cfg(windows)]
                 if let Ok(mut capture) = window.state::<AppState>().capture.lock() {
                     capture.clear();
@@ -2256,7 +2272,9 @@ pub fn run() {
             next_desktop_frame,
             clear_direct_capture,
             local_device_name,
-            local_device_fingerprint
+            local_device_fingerprint,
+            start_system_audio_capture,
+            stop_system_audio_capture
         ])
         .run(tauri::generate_context!())
         .expect("failed to run RemoteAssist");
