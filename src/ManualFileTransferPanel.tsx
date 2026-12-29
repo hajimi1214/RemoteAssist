@@ -38,7 +38,7 @@ export type ManualFileTransferProps = {
 type OfferNotice = { requestId: number; message: string; resolved: boolean };
 type TransferNotice = { requestId: number; requester: ManualFileTransferRole; message: string; cancelled: boolean };
 type ReceivedNotice = { requestId: number; message: string };
-type QueuedFile = { id: number; file: File };
+type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: string };
 
 export function ManualFileTransfer({
   supported = false,
@@ -67,8 +67,21 @@ export function ManualFileTransfer({
   useEffect(() => {
     if (activeOutgoingRequestId === undefined) return;
     const current = progress.find(item => item.direction === "outgoing" && item.requestId === activeOutgoingRequestId);
-    if (current && (current.status === "completed" || current.status === "declined" || current.status === "cancelled" || current.status === "expired" || current.status === "failed"))
+    if (current?.status === "completed") {
+      setSelectedFiles(previous => previous.filter(item => item.requestId !== activeOutgoingRequestId));
       setActiveOutgoingRequestId(undefined);
+      return;
+    }
+    if (current && (current.status === "declined" || current.status === "cancelled" || current.status === "expired" || current.status === "failed")) {
+      const retryNotice = current.status === "declined" ? "对方拒绝了请求；可手动重试或移出队列。"
+        : current.status === "expired" ? "请求已过期；可手动重试或移出队列。"
+          : current.status === "cancelled" ? "传输已取消；可手动重试或移出队列。"
+            : "传输失败；可手动重试或移出队列。";
+      setSelectedFiles(previous => previous.map(item => item.requestId === activeOutgoingRequestId
+        ? { ...item, requestId: undefined, retryNotice }
+        : item));
+      setActiveOutgoingRequestId(undefined);
+    }
   }, [activeOutgoingRequestId, progress]);
 
   function fileSelectionChanged(event: ChangeEvent<HTMLInputElement>) {
@@ -104,7 +117,9 @@ export function ManualFileTransfer({
         setSendNotice("文件未能提交发送；该文件仍留在队列中，请确认连接状态后重试。");
         return;
       }
-      setSelectedFiles(previous => previous.filter(item => item.id !== queuedFile.id));
+      setSelectedFiles(previous => previous.map(item => item.id === queuedFile.id
+        ? { ...item, requestId, retryNotice: undefined }
+        : item));
       setActiveOutgoingRequestId(requestId);
       setSendNotice(`已提交“${queuedFile.file.name}”发送请求；等待对方确认。`);
     } catch {
@@ -204,7 +219,9 @@ export function ManualFileTransfer({
         return <div className="manual-file-queue-item" key={queuedFile.id}>
           <span>{queuedFile.file.name}（{formatByteCount(queuedFile.file.size)}）</span>
           {!withinLimit && <span role="alert">文件超过 32 MiB 上限，无法发送。</span>}
-          <button type="button" className="secondary-action" disabled={!supported || !withinLimit || outgoingTransferInProgress} onClick={() => sendQueuedFile(queuedFile)}>发送此文件</button>
+          {queuedFile.retryNotice && <span role="alert">{queuedFile.retryNotice}</span>}
+          {queuedFile.requestId !== undefined && <span role="status">请求已提交；等待传输结果。</span>}
+          <button type="button" className="secondary-action" disabled={!supported || !withinLimit || outgoingTransferInProgress || queuedFile.requestId !== undefined} onClick={() => sendQueuedFile(queuedFile)}>{queuedFile.retryNotice ? "手动重试此文件" : "发送此文件"}</button>
           <button type="button" className="secondary-action" onClick={() => removeQueuedFile(queuedFile.id)}>移出队列</button>
         </div>;
       })}
