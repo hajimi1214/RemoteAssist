@@ -262,13 +262,19 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       if (stopped) return;
       lastPull = performance.now();
       let requestFailed = false;
+      let retryableRequestFailure = false;
       let emptyResponse = false;
       try {
         const replyStarted = performance.now();
         runtimeStats.requests++;
         let raw: ArrayBuffer;
         try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true), forceFull: forceFullFrame }); transientRequestFailures = 0; }
-        catch { runtimeStats.failedRequests++; requestFailed = true; throw new Error("capture_frame_request_failed"); }
+        catch (error) {
+          requestFailed = true;
+          retryableRequestFailure = isTransientCaptureAcquireError(error);
+          runtimeStats.failedRequests++;
+          throw new Error("capture_frame_request_failed");
+        }
         emptyResponse = raw.byteLength === 0;
         const replyMs = performance.now() - replyStarted;
         const renderStarted = performance.now();
@@ -285,7 +291,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
           if (!stopped) schedulePull();
           return;
         }
-        if (requestFailed && transientRequestFailures < STEADY_CAPTURE_RETRY_ATTEMPTS) {
+        if (requestFailed && retryableRequestFailure && transientRequestFailures < STEADY_CAPTURE_RETRY_ATTEMPTS) {
           transientRequestFailures++;
           nextPullAt = performance.now() + STEADY_CAPTURE_RETRY_DELAY_MS;
           if (!stopped) schedulePull();
