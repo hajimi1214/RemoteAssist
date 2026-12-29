@@ -304,6 +304,7 @@ test("application refusal fails the receive instead of acknowledging an unretain
   assert.equal(receivedCount, 1);
   assert.equal(progress.at(-1)?.status, "failed");
   assert.ok(messageOfType(channel, "file_cancel"));
+  assert.equal(messageOfType(channel, "file_cancel")?.reason, "receiver_not_retained");
   assert.equal(messageOfType(channel, "file_complete"), undefined);
   assert.equal(transfer.handleMessage(offerMessage(2, { size: 1 })), true, "the rejected receive releases its active slot");
   transfer.close();
@@ -341,6 +342,21 @@ test("missing receive handler does not acknowledge an unretained file", () => {
   assert.ok(messageOfType(channel, "file_cancel"));
   assert.equal(messageOfType(channel, "file_complete"), undefined);
   transfer.close();
+});
+
+test("sender reports a receiver retention rejection as a failed manual retry", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const sender = new ManualFileTransfer(channel.asChannel(), "file-session", "host", {
+    onProgress: item => progress.push(item),
+  });
+  const requestId = sender.sendFile(fakeFile("outgoing.txt", 1));
+
+  assert.equal(requestId, 1);
+  assert.equal(sender.handleMessage(protocolMessage("file_cancel", "host", requestId as number, { reason: "receiver_not_retained" })), true);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.equal(progress.at(-1)?.failureReason, "receiver_not_retained");
+  sender.close();
 });
 
 test("sending polls backpressure and never queues more than 64 KiB", async () => {

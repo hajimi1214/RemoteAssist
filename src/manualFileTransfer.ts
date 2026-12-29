@@ -8,6 +8,7 @@ export const MANUAL_FILE_OFFER_TIMEOUT_MS = 30_000;
 
 export type ManualFileRole = "host" | "controller";
 export type ManualFileTransferStatus = "offered" | "accepted" | "sending" | "completed" | "declined" | "cancelled" | "expired" | "failed";
+export type ManualFileFailureReason = "receiver_not_retained";
 
 export interface ManualFileOffer {
   requestId: number;
@@ -21,6 +22,7 @@ export interface ManualFileProgress extends ManualFileOffer {
   direction: "incoming" | "outgoing";
   status: ManualFileTransferStatus;
   transferredBytes: number;
+  failureReason?: ManualFileFailureReason;
 }
 
 export interface ManualReceivedFile extends ManualFileOffer {
@@ -42,6 +44,7 @@ interface FileControlPayload {
   name?: string;
   mimeType?: string;
   size?: number;
+  reason?: ManualFileFailureReason;
 }
 
 interface OutgoingTransfer {
@@ -215,7 +218,10 @@ export class ManualFileTransfer {
       return true;
     }
 
-    if (message.type === "file_cancel") return this.handleCancel(message.requester, requestId);
+    if (message.type === "file_cancel") {
+      if (message.reason !== undefined && message.reason !== "receiver_not_retained") return false;
+      return this.handleCancel(message.requester, requestId, message.reason === "receiver_not_retained" ? message.reason : undefined);
+    }
     if (message.type === "file_finish") return this.handleFinish(message.requester, requestId);
     if (message.type === "file_complete") return this.handleComplete(message.requester, requestId);
     return false;
@@ -322,14 +328,14 @@ export class ManualFileTransfer {
     return true;
   }
 
-  private handleCancel(requester: ManualFileRole, requestId: number): boolean {
+  private handleCancel(requester: ManualFileRole, requestId: number, reason?: ManualFileFailureReason): boolean {
     const outgoing = this.outgoing;
     if (requester === this.role && outgoing?.offer.requestId === requestId) {
       if (outgoing.completionTimer !== undefined) clearTimeout(outgoing.completionTimer);
       this.clearOfferExpiry(outgoing.offerTimer);
       outgoing.offerTimer = undefined;
       this.outgoing = undefined;
-      this.notifyProgress(outgoing.offer, "outgoing", "cancelled", outgoing.transferredBytes);
+      this.notifyProgress(outgoing.offer, "outgoing", reason ? "failed" : "cancelled", outgoing.transferredBytes, reason);
       return true;
     }
     const incoming = this.incoming;
@@ -353,7 +359,7 @@ export class ManualFileTransfer {
     const received: ManualReceivedFile = { ...transfer.offer, blob: new Blob(transfer.chunks, { type: transfer.offer.mimeType }) };
     const onReceived = this.callbacks.onReceived;
     if (!onReceived) {
-      this.failIncoming(transfer);
+      this.failIncoming(transfer, "receiver_not_retained");
       return false;
     }
     let retained = true;
@@ -363,7 +369,7 @@ export class ManualFileTransfer {
       retained = false;
     }
     if (!retained) {
-      this.failIncoming(transfer);
+      this.failIncoming(transfer, "receiver_not_retained");
       return false;
     }
     this.incoming = undefined;
@@ -381,12 +387,12 @@ export class ManualFileTransfer {
     return true;
   }
 
-  private failIncoming(transfer: IncomingTransfer): void {
+  private failIncoming(transfer: IncomingTransfer, reason?: ManualFileFailureReason): void {
     if (this.incoming !== transfer) return;
     this.clearOfferExpiry(transfer.offerTimer);
     transfer.offerTimer = undefined;
     this.incoming = undefined;
-    this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
+    this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId, reason });
     this.notifyProgress(transfer.offer, "incoming", "failed", transfer.transferredBytes);
   }
 
@@ -527,9 +533,9 @@ export class ManualFileTransfer {
     this.notifyProgress(offer, direction, "sending", transferredBytes);
   }
 
-  private notifyProgress(offer: ManualFileOffer, direction: ManualFileProgress["direction"], status: ManualFileTransferStatus, transferredBytes: number): void {
+  private notifyProgress(offer: ManualFileOffer, direction: ManualFileProgress["direction"], status: ManualFileTransferStatus, transferredBytes: number, failureReason?: ManualFileFailureReason): void {
     try {
-      this.callbacks.onProgress?.({ ...offer, direction, status, transferredBytes });
+      this.callbacks.onProgress?.({ ...offer, direction, status, transferredBytes, ...(failureReason ? { failureReason } : {}) });
     } catch {
     }
   }
