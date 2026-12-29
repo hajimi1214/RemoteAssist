@@ -103,6 +103,35 @@ test("continuous system-audio packets keep the current cursor until queue overfl
   assert.ok(Math.abs(render() - 0.1) < 0.00001, "a normal packet arrival must not replay the old packet");
 });
 
+test("an oversized system-audio packet keeps only its newest bounded frame window", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 48_000,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 1, channelMask: 0 } });
+  processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from({ length: 8_200 }, (_, index) => index / 10_000) } });
+  const left = new Float32Array(1);
+  const right = new Float32Array(1);
+  processor.process([], [[left, right]]);
+
+  assert.ok(Math.abs(left[0] - 0.0008) < 0.00001, "the oldest 8 samples are dropped from the oversized packet");
+});
+
 test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
