@@ -4,6 +4,7 @@ param(
   [string]$ComposeFile = "",
   [string]$ProjectName,
   [string]$HealthCheckUrl = "",
+  [switch]$PreflightOnly,
   [ValidateRange(1, 300)]
   [int]$HealthTimeoutSeconds = 60,
   [ValidateRange(1, 300)]
@@ -17,6 +18,9 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "self-hosted-health.ps1")
 $projectNameSpecified = $PSBoundParameters.ContainsKey("ProjectName")
 $healthCheckUrlSpecified = $PSBoundParameters.ContainsKey("HealthCheckUrl")
+if ($PreflightOnly -and $healthCheckUrlSpecified) {
+  throw "HealthCheckUrl cannot be used with -PreflightOnly because no service health endpoint is started."
+}
 if ($projectNameSpecified -and ($ProjectName -cnotmatch '\A[a-z0-9][a-z0-9_-]*\z')) {
   throw "Invalid Compose project name. Use lowercase letters, digits, hyphens, or underscores, starting with a lowercase letter or digit."
 }
@@ -241,6 +245,10 @@ if ($hostPortConflicts.Count -gt 0) {
   $omittedNote = if ($omitted -gt 0) { "; $omitted additional conflict(s) omitted" } else { "" }
   $details = [string]::Join("; ", [string[]]$shownConflicts) + $omittedNote
   throw "Required host ports are already in use: $details. Stop the conflicting service or adjust its port binding, then retry. No services were changed."
+}
+if ($PreflightOnly) {
+  Write-Output "Self-hosted preflight passed: configuration, Docker Engine, signaling status and required host ports are ready. No services were started or changed."
+  return
 }
 
 $rolePreflightPath = Join-Path $PSScriptRoot "postgres-role-preflight.ps1"

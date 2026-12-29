@@ -648,6 +648,19 @@ try {
   Assert-StartFixture ($defaultResult.Calls.Count -gt 0 -and $defaultResult.Calls[0].kind -ceq "verify") "The wrapper started Docker before validating configuration."
   $defaultVerifier = @($defaultResult.Calls | Where-Object kind -CEQ "verify")
   Assert-StartFixture ($defaultVerifier.Count -eq 1) "The wrapper did not run config validation exactly once."
+  $preflightResult = Invoke-StartFixture -Parameters @{ PreflightOnly = $true }
+  Assert-StartFixture ($null -eq $preflightResult.Failure) "Read-only self-hosted preflight failed unexpectedly."
+  $preflightTranscript = [string]::Join("`n", [string[]]$preflightResult.Output)
+  Assert-StartFixture ($preflightTranscript -match "(?i)preflight passed" -and $preflightTranscript -match "no services were started or changed") "Read-only preflight omitted its no-change success summary."
+  $preflightDocker = @($preflightResult.Calls | Where-Object kind -CEQ "docker")
+  $preflightPhases = @($preflightDocker | ForEach-Object { Get-StartFixturePhase @($_.arguments) })
+  Assert-StartFixture (($preflightPhases -join ",") -ceq "engine,signaling-status") "Read-only preflight reached a mutating Docker phase: $($preflightPhases -join ",")"
+  Assert-StartFixture (@($preflightResult.Calls | Where-Object kind -CEQ "verify").Count -eq 1) "Read-only preflight did not validate configuration exactly once."
+  Write-Host "PASS -PreflightOnly validates configuration, Docker, signaling and ports without startup mutations"
+  $invalidPreflightHealth = Invoke-StartFixture -Parameters @{ PreflightOnly = $true; HealthCheckUrl = "https://health.example.invalid/healthz" }
+  Assert-StartFixture ($null -ne $invalidPreflightHealth.Failure) "-PreflightOnly accepted an endpoint probe that cannot run before service startup."
+  Assert-StartFixture ($invalidPreflightHealth.Calls.Count -eq 0) "An invalid -PreflightOnly health probe reached validation or Docker."
+  Write-Host "PASS -PreflightOnly rejects an endpoint probe before any side effect"
   Assert-StartFixture ([System.IO.Path]::IsPathRooted($defaultVerifier[0].envFile)) "The verifier did not receive an absolute default env path."
   Assert-StartFixture ([System.IO.Path]::IsPathRooted($defaultVerifier[0].composeFile)) "The verifier did not receive an absolute default Compose path."
   $defaultDocker = @($defaultResult.Calls | Where-Object kind -CEQ "docker")
