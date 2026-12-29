@@ -8,7 +8,7 @@ import type { IceServer } from "./signaling.ts";
 import { AdaptiveBitrateCeiling, AdaptiveVideoPolicy, connectionRouteDetails, connectionSample } from "./connectionQuality.ts";
 import type { VideoPreference, VideoQuality } from "./connectionQuality.ts";
 import { DEFAULT_CAPTURE_FPS, MAX_CAPTURE_FPS } from "./framePacing.ts";
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerPacingBackoff } from "./transportTiming.ts";
+import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, NEGOTIATION_TIMEOUT_MS, POINTER_IDLE_RECONCILIATION_MS, POINTER_INTERVAL_MS, RELATIVE_POINTER_INTERVAL_MS, HeartbeatTracker, LatestPointer, PointerPacingBackoff } from "./transportTiming.ts";
 import { VideoStatsSampler } from "./videoTelemetry.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import type { VideoPresentationSummary } from "./videoPresentation.ts";
@@ -1412,6 +1412,9 @@ export class ControllerPeer extends SessionPeer {
   private heartbeat?:HeartbeatTracker;
   private readonly pointerRateLimitBackoff=new PointerPacingBackoff();
   private readonly pointer=new LatestPointer<RemoteInputEvent>((event)=>this.deliverInput(event));
+  private pendingReliablePointerTail?:RemoteInputEvent;
+  private reliablePointerTailTimer?:ReturnType<typeof setTimeout>;
+  private reliablePointerTailGeneration=0;
   private readonly relativePointer=new LatestPointer<RemoteInputEvent>(
     event=>this.deliverInput(event), RELATIVE_POINTER_INTERVAL_MS, undefined, undefined, undefined,
     (older, newer)=>({...newer,payload:{
@@ -1722,6 +1725,7 @@ export class ControllerPeer extends SessionPeer {
     this.sendPresentationStallHint();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
     if(this.closed)return;
+    this.clearReliablePointerTail();
     this.pointer.discard();
     this.relativePointer.discard();
     this.remoteVideoUnavailable=true;
@@ -1756,6 +1760,7 @@ export class ControllerPeer extends SessionPeer {
     this.remoteVideoAwaitingFreshFrame=true;
     this.requiredFrameCountAfter=this.latestPresentedFrameCount;
     this.requiredPlaybackFrameCountAfter=this.latestPlaybackFrameCount;
+    this.clearReliablePointerTail();
     this.pointer.discard();
     this.relativePointer.discard();
     if(this.remoteVideoUnavailable)return;
@@ -1932,6 +1937,7 @@ export class ControllerPeer extends SessionPeer {
             this.lastDisplayCutoverId=cutoverId;
             this.displayCutoverPendingId=cutoverId;
             this.callbacks.onDisplaySwitchStatus?.("switching");
+            this.clearReliablePointerTail();
             this.pointer.discard();
             this.relativePointer.discard();
             this.sendReleaseAll(true);
@@ -2118,6 +2124,7 @@ export class ControllerPeer extends SessionPeer {
     return true;
   }
   sendInput(event:RemoteInputEvent){
+    if(event.type!=="mouse_move")this.clearReliablePointerTail();
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(!this.canSendRemoteInput(event))return false;
     if(gameMouse(event) && !this.gameSupported)return false;
@@ -2214,6 +2221,25 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.setIntervalMs(this.pointerRateLimitBackoff.interval(POINTER_INTERVAL_MS,now));
     this.relativePointer.setIntervalMs(this.pointerRateLimitBackoff.interval(RELATIVE_POINTER_INTERVAL_MS,now));
   }
+  private queueReliablePointerTail(event:RemoteInputEvent):void{
+    this.clearReliablePointerTail();
+    const generation=this.reliablePointerTailGeneration;
+    this.pendingReliablePointerTail=event;
+    this.reliablePointerTailTimer=setTimeout(()=>{
+      if(generation!==this.reliablePointerTailGeneration||this.pendingReliablePointerTail!==event)return;
+      this.pendingReliablePointerTail=undefined;
+      this.reliablePointerTailTimer=undefined;
+      const channel=this.inputChannel;
+      if(this.closed||!this.transportReady||!channel||channel.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||!this.canSendRemoteInput(event))return;
+      this.sendControl({...event,ts:Date.now(),sequence:++this.inputSequence});
+    },POINTER_IDLE_RECONCILIATION_MS);
+  }
+  private clearReliablePointerTail():void{
+    this.reliablePointerTailGeneration++;
+    if(this.reliablePointerTailTimer!==undefined)clearTimeout(this.reliablePointerTailTimer);
+    this.reliablePointerTailTimer=undefined;
+    this.pendingReliablePointerTail=undefined;
+  }
   private watchPointerBuffer(channel:RTCDataChannel){
     channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
     const source=channel.label==="pointer"?"pointer":"input";
@@ -2238,7 +2264,7 @@ export class ControllerPeer extends SessionPeer {
       }
       this.applyPointerPacing();this.pointer.flush();this.relativePointer.flush();
     }};
-    if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.pointerRateLimitBackoff.clearBackpressure(source);this.relativePointer.discard();if(!this.pointerRateLimitBackoff.isBackpressured("input"))this.pointer.resume();this.applyPointerPacing();}};
+    if(source==="pointer")channel.onclose=()=>{if(!this.closed){this.clearReliablePointerTail();this.pointerRateLimitBackoff.clearBackpressure(source);this.relativePointer.discard();if(!this.pointerRateLimitBackoff.isBackpressured("input"))this.pointer.resume();this.applyPointerPacing();}};
   }
   private deliverInput(event:RemoteInputEvent):boolean{
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
@@ -2252,7 +2278,11 @@ export class ControllerPeer extends SessionPeer {
         this.applyPointerPacing();
         return false;
       }
-      try{pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));return true;}
+      try{
+        pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));
+        if(event.type==="mouse_move")this.queueReliablePointerTail(event);
+        return true;
+      }
       catch{
         if(this.pointerChannel===pointerChannel){
           this.pointerChannel=undefined;
@@ -2302,6 +2332,7 @@ export class ControllerPeer extends SessionPeer {
     this.remoteVideoTrack=undefined;
     this.remoteStreamlessTrack=undefined;
     this.pointerRateLimitBackoff.reset();
+    this.clearReliablePointerTail();
     this.pointer.close();
     this.relativePointer.close();
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
@@ -2324,6 +2355,7 @@ export class ControllerPeer extends SessionPeer {
     if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
     this.telemetryTimer=undefined;
     this.statsSampler.reset();
+    this.clearReliablePointerTail();
     this.pointerRateLimitBackoff.reset();
     this.pointer.discard();
     this.relativePointer.discard();
@@ -2364,6 +2396,7 @@ export class ControllerPeer extends SessionPeer {
     this.remoteRestartGeneration=undefined;
     this.remoteRestartAnswerApplied=false;
     this.manualFileTransfer?.resume();
+    this.clearReliablePointerTail();
     this.pointer.discard();
     this.relativePointer.discard();
     this.pointer.resume();

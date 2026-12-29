@@ -3,7 +3,7 @@ import test from "node:test";
 import { InputEventGate } from "./inputEvents.ts";
 import { PEER_RECOVERY_WINDOW_MS } from "./peerRecovery.ts";
 import { ControllerPeer, HostPeer } from "./webrtc.ts";
-import { INTERACTIVE_INPUT_POINTER_RESERVE_MS, POINTER_INTERVAL_MS, RATE_LIMITED_POINTER_INTERVAL_MS } from "./transportTiming.ts";
+import { INTERACTIVE_INPUT_POINTER_RESERVE_MS, POINTER_IDLE_RECONCILIATION_MS, POINTER_INTERVAL_MS, RATE_LIMITED_POINTER_INTERVAL_MS } from "./transportTiming.ts";
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { watchVideoPlaybackProgress } from "./videoPresentation.ts";
 import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
@@ -3187,6 +3187,51 @@ test("controller slows pointer pacing after remote input limiting and restores w
       nowMs=5_003;controller.sendInput(move(4));
       nowMs=5_012;fireTimeouts(9);assert.equal(pointer.sent.length,3);
       nowMs=5_016;fireTimeouts(12);assert.equal(pointer.sent.length,4,"the default 80Hz relative pointer pace returns after five clean seconds");
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
+test("controller reliably reconciles the latest absolute pointer after lossy movement goes idle",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const token="unit-test-session-token";
+    const controller=new ControllerPeer("session",token,new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-pointer-idle-reconciliation"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      const move=(x:number)=>({type:"mouse_move" as const,sessionToken:token,ts:Date.now(),payload:{x,y:1}});
+      assert.equal(controller.sendInput(move(1)),true);
+      nowMs=1;
+      assert.equal(controller.sendInput(move(2)),true);
+      nowMs=20;
+      fireTimeouts(20);
+      assert.deepEqual(pointer.sent.map(message=>message.payload),[{x:1,y:1},{x:2,y:1}]);
+      assert.equal(input.sent.some(message=>message.type==="mouse_move"),false,"the correction waits until pointer movement settles");
+      nowMs=120;
+      fireTimeouts(POINTER_IDLE_RECONCILIATION_MS);
+      const reconciled=input.sent.filter(message=>message.type==="mouse_move");
+      assert.equal(reconciled.length,1);
+      assert.deepEqual(reconciled[0]?.payload,{x:2,y:1},"only the latest absolute position is repeated reliably");
+      assert.ok(Number(reconciled[0]?.sequence)>Number(pointer.sent.at(-1)?.sequence),"the reliable tail remains ordered after lossy pointer packets");
+
+      nowMs=121;
+      assert.equal(controller.sendInput(move(3)),true);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:token,ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true);
+      nowMs=221;
+      fireTimeouts(POINTER_IDLE_RECONCILIATION_MS);
+      assert.equal(input.sent.filter(message=>message.type==="mouse_move").length,1,"a key edge cancels a stale pointer tail");
     }finally{
       controller.close();
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
