@@ -1922,7 +1922,7 @@ export class ControllerPeer extends SessionPeer {
         if(ev.channel.label==="file-transfer"&&!this.fileChannel){
           this.fileChannel=ev.channel;
           ev.channel.binaryType="arraybuffer";
-          this.manualFileTransfer?.setBulkChannel(ev.channel);
+          if(this.fileBulkSupported)this.manualFileTransfer?.setBulkChannel(ev.channel);
           ev.channel.onmessage=message=>{this.manualFileTransfer?.handleMessage(message.data);};
           return;
         }
