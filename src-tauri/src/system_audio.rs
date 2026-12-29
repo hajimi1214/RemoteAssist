@@ -37,14 +37,6 @@ fn send_system_audio_message(
         .map_err(|_| "system_audio_cancelled")
 }
 
-fn samples_to_little_endian_bytes(samples: &[f32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(samples.len() * std::mem::size_of::<f32>());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    bytes
-}
-
 struct ActiveCapture {
     id: String,
     stop: Arc<AtomicBool>,
@@ -130,6 +122,7 @@ impl SystemAudioCaptureManager {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 struct MixFormat {
     sample_rate: u32,
@@ -139,6 +132,7 @@ struct MixFormat {
     sample: SampleKind,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 enum SampleKind {
     Float32,
@@ -148,12 +142,11 @@ enum SampleKind {
     Pcm32,
 }
 
-fn decode_samples(
-    data: &[u8],
+#[cfg(any(windows, test))]
+fn validated_sample_counts(
     frames: u32,
     format: MixFormat,
-    silent: bool,
-) -> Result<Vec<f32>, &'static str> {
+) -> Result<(usize, usize, usize, usize), &'static str> {
     let frame_count = usize::try_from(frames).map_err(|_| "system_audio_stream_failed")?;
     let byte_count = frame_count
         .checked_mul(format.block_align)
@@ -169,56 +162,78 @@ fn decode_samples(
         .checked_mul(usize::from(format.channels))
         .filter(|count| *count <= MAX_AUDIO_SAMPLES_PER_PACKET)
         .ok_or("system_audio_packet_too_large")?;
+    let output_byte_count = sample_count
+        .checked_mul(std::mem::size_of::<f32>())
+        .filter(|count| *count <= MAX_AUDIO_PACKET_BYTES)
+        .ok_or("system_audio_packet_too_large")?;
     if format.channels == 0
         || format.channels > 8
         || format.block_align < usize::from(format.channels) * sample_bytes
     {
         return Err("system_audio_format_unsupported");
     }
+    Ok((byte_count, sample_count, sample_bytes, output_byte_count))
+}
+
+#[cfg(any(windows, test))]
+fn decode_sample(frame: &[u8], channel: usize, format: MixFormat, sample_bytes: usize) -> f32 {
+    let offset = channel * sample_bytes;
+    let sample = match format.sample {
+        SampleKind::Float32 => f32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap()),
+        SampleKind::Pcm8 => (f32::from(frame[offset]) - 128.0) / 128.0,
+        SampleKind::Pcm16 => {
+            f32::from(i16::from_ne_bytes(
+                frame[offset..offset + 2].try_into().unwrap(),
+            )) / 32768.0
+        }
+        SampleKind::Pcm24 => {
+            let raw = i32::from(frame[offset])
+                | (i32::from(frame[offset + 1]) << 8)
+                | (i32::from(frame[offset + 2]) << 16);
+            let signed = if raw & 0x0080_0000 != 0 {
+                raw | !0x00ff_ffff
+            } else {
+                raw
+            };
+            signed as f32 / 8_388_608.0
+        }
+        SampleKind::Pcm32 => {
+            i32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap()) as f32
+                / 2_147_483_648.0
+        }
+    };
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(any(windows, test))]
+fn decode_audio_packet(
+    data: &[u8],
+    frames: u32,
+    format: MixFormat,
+    silent: bool,
+) -> Result<Vec<u8>, &'static str> {
+    let (byte_count, sample_count, sample_bytes, output_byte_count) =
+        validated_sample_counts(frames, format)?;
     if silent {
-        return Ok(vec![0.0; sample_count]);
+        return Ok(vec![0; output_byte_count]);
     }
     if data.len() < byte_count {
         return Err("system_audio_stream_failed");
     }
-    let mut samples = Vec::with_capacity(sample_count);
+    let mut packet = Vec::with_capacity(output_byte_count);
     for frame in data[..byte_count].chunks_exact(format.block_align) {
         for channel in 0..usize::from(format.channels) {
-            let offset = channel * sample_bytes;
-            let sample = match format.sample {
-                SampleKind::Float32 => {
-                    f32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap())
-                }
-                SampleKind::Pcm8 => (f32::from(frame[offset]) - 128.0) / 128.0,
-                SampleKind::Pcm16 => {
-                    f32::from(i16::from_ne_bytes(
-                        frame[offset..offset + 2].try_into().unwrap(),
-                    )) / 32768.0
-                }
-                SampleKind::Pcm24 => {
-                    let raw = i32::from(frame[offset])
-                        | (i32::from(frame[offset + 1]) << 8)
-                        | (i32::from(frame[offset + 2]) << 16);
-                    let signed = if raw & 0x0080_0000 != 0 {
-                        raw | !0x00ff_ffff
-                    } else {
-                        raw
-                    };
-                    signed as f32 / 8_388_608.0
-                }
-                SampleKind::Pcm32 => {
-                    i32::from_ne_bytes(frame[offset..offset + 4].try_into().unwrap()) as f32
-                        / 2_147_483_648.0
-                }
-            };
-            samples.push(if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            });
+            packet.extend_from_slice(
+                &decode_sample(frame, channel, format, sample_bytes).to_le_bytes(),
+            );
         }
     }
-    Ok(samples)
+    debug_assert_eq!(packet.len(), sample_count * std::mem::size_of::<f32>());
+    Ok(packet)
 }
 
 #[cfg(windows)]
@@ -365,9 +380,9 @@ fn capture_default_render_loopback(
                 .ok_or("system_audio_packet_too_large");
             match byte_count {
                 Ok(_) if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 => {
-                    decode_samples(&[], frames, format, true)
+                    decode_audio_packet(&[], frames, format, true)
                 }
-                Ok(length) => decode_samples(
+                Ok(length) => decode_audio_packet(
                     unsafe { std::slice::from_raw_parts(data, length) },
                     frames,
                     format,
@@ -378,13 +393,8 @@ fn capture_default_render_loopback(
         };
         let released = unsafe { capture.ReleaseBuffer(frames) };
         released.map_err(|_| "system_audio_stream_failed")?;
-        let samples = decoded?;
-        if channel
-            .send(InvokeResponseBody::Raw(samples_to_little_endian_bytes(
-                &samples,
-            )))
-            .is_err()
-        {
+        let packet = decoded?;
+        if channel.send(InvokeResponseBody::Raw(packet)).is_err() {
             break;
         }
     }
@@ -402,6 +412,7 @@ fn capture_default_render_loopback(
 }
 
 #[cfg(windows)]
+#[cfg(windows)]
 fn pcm_sample_kind(bits: u16) -> Option<SampleKind> {
     match bits {
         8 => Some(SampleKind::Pcm8),
@@ -414,15 +425,30 @@ fn pcm_sample_kind(bits: u16) -> Option<SampleKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_samples, samples_to_little_endian_bytes, MixFormat, SampleKind,
-        MAX_AUDIO_SAMPLES_PER_PACKET,
-    };
+    use super::{decode_audio_packet, MixFormat, SampleKind, MAX_AUDIO_SAMPLES_PER_PACKET};
+
+    fn packet_samples(packet: &[u8]) -> Vec<f32> {
+        packet
+            .chunks_exact(std::mem::size_of::<f32>())
+            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect()
+    }
 
     #[test]
     fn raw_pcm_channel_bytes_are_little_endian_f32() {
+        let format = MixFormat {
+            sample_rate: 48_000,
+            channels: 1,
+            channel_mask: 0,
+            block_align: 4,
+            sample: SampleKind::Float32,
+        };
+        let input = [1.0f32, -1.0]
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect::<Vec<_>>();
         assert_eq!(
-            samples_to_little_endian_bytes(&[1.0, -1.0]),
+            decode_audio_packet(&input, 2, format, false).unwrap(),
             vec![0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0xbf]
         );
     }
@@ -441,7 +467,7 @@ mod tests {
             .flat_map(f32::to_ne_bytes)
             .collect::<Vec<_>>();
         assert_eq!(
-            decode_samples(&float, 2, float_format, false).unwrap(),
+            packet_samples(&decode_audio_packet(&float, 2, float_format, false).unwrap()),
             [1.0, 0.0]
         );
 
@@ -456,7 +482,7 @@ mod tests {
             .into_iter()
             .flat_map(i16::to_ne_bytes)
             .collect::<Vec<_>>();
-        let decoded = decode_samples(&pcm16, 1, pcm16_format, false).unwrap();
+        let decoded = packet_samples(&decode_audio_packet(&pcm16, 1, pcm16_format, false).unwrap());
         assert_eq!(decoded[0], -1.0);
         assert!(decoded[1] < 1.0 && decoded[1] > 0.99);
     }
@@ -471,10 +497,13 @@ mod tests {
             sample: SampleKind::Pcm24,
         };
         assert_eq!(
-            decode_samples(&[0, 0, 0x80], 1, format, false).unwrap(),
+            packet_samples(&decode_audio_packet(&[0, 0, 0x80], 1, format, false).unwrap()),
             [-1.0]
         );
-        assert_eq!(decode_samples(&[], 2, format, true).unwrap(), [0.0, 0.0]);
+        assert_eq!(
+            packet_samples(&decode_audio_packet(&[], 2, format, true).unwrap()),
+            [0.0, 0.0]
+        );
     }
 
     #[test]
@@ -487,7 +516,7 @@ mod tests {
             sample: SampleKind::Pcm16,
         };
         assert_eq!(
-            decode_samples(&[0, 0], 1, truncated, false),
+            decode_audio_packet(&[0, 0], 1, truncated, false),
             Err("system_audio_stream_failed")
         );
         let too_many_channels = MixFormat {
@@ -498,7 +527,7 @@ mod tests {
             sample: SampleKind::Pcm16,
         };
         assert_eq!(
-            decode_samples(&[0; 18], 1, too_many_channels, false),
+            decode_audio_packet(&[0; 18], 1, too_many_channels, false),
             Err("system_audio_format_unsupported")
         );
     }
@@ -516,7 +545,7 @@ mod tests {
         let packet = vec![128; MAX_AUDIO_SAMPLES_PER_PACKET + 1];
 
         assert_eq!(
-            decode_samples(&packet, frames, format, false),
+            decode_audio_packet(&packet, frames, format, false),
             Err("system_audio_packet_too_large")
         );
     }
