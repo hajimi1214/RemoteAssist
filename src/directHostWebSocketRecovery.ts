@@ -9,6 +9,26 @@ export class RetryableSignalingResumeError extends Error {
   }
 }
 
+function waitForRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error("direct_host_resume_stale"));
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => finish(new Error("direct_host_resume_stale"));
+    const timer = setTimeout(() => finish(), delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+}
+
 export async function retrySignalingResume<T>(
   deadlineAt: number,
   attempt: (timeoutMs: number) => Promise<T>,
@@ -33,7 +53,7 @@ export async function retrySignalingResume<T>(
       const nextRemaining = deadlineAt - Date.now();
       if (nextRemaining <= 0) throw new Error("direct_host_resume_timeout");
       if (!shouldContinue() || signal?.aborted) throw new Error("direct_host_resume_stale");
-      await new Promise(resolve => setTimeout(resolve, Math.min(effectiveRetryDelayMs, nextRemaining)));
+      await waitForRetryDelay(Math.min(effectiveRetryDelayMs, nextRemaining), signal);
     }
   }
 }

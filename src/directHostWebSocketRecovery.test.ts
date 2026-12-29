@@ -83,6 +83,19 @@ test("resume retry stops before another dial when its session is no longer activ
   assert.equal(attempts, 1);
 });
 
+test("aborting the retry backoff stops immediately without another dial", async () => {
+  const abort = new AbortController();
+  let attempts = 0;
+  const waiting = retrySignalingResume(Date.now() + 5_000, async () => {
+    attempts++;
+    throw new RetryableSignalingResumeError();
+  }, 1_000, 200, () => true, abort.signal);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  abort.abort();
+  await assert.rejects(waiting, { message: "direct_host_resume_stale" });
+  assert.equal(attempts, 1);
+});
+
 test("aborting a pending resume closes the replacement socket and removes handlers", async () => {
   const socket = new FakeSocket();
   const abort = new AbortController();
