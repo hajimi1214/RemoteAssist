@@ -224,6 +224,7 @@ test("native IPC backlog fails closed and releases all held inputs instead of dr
   await firstStarted;
   const queued=Array.from({length:MAX_PENDING_NATIVE_EVENTS-1},()=>gate.accept(down).catch(error=>error));
   await assert.rejects(gate.accept(up),/input_delivery_backlogged/);
+  assert.equal(calls.filter(call=>call.command==="release_remote_inputs").length,1);
   assert.equal(calls.filter(call=>call.command==="clear_input_authorization").length,1);
   finishFirst?.();
   await Promise.all([first,...queued]);

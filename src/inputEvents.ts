@@ -184,9 +184,12 @@ export class InputEventGate {
       this.suspended = true;
       this.pendingPointerEvent = undefined;
       this.pointerOrder.suspend();
-      return this.deliver("clear_input_authorization").then(() => {
-        throw new Error("input_delivery_backlogged");
-      });
+      return this.deliver("release_remote_inputs", { sessionToken: this.expectedSessionToken })
+        .catch(() => undefined)
+        .then(() => this.deliver("clear_input_authorization"))
+        .then(() => {
+          throw new Error("input_delivery_backlogged");
+        });
     }
     if (this.pendingNativeEvents >= MAX_PENDING_NATIVE_EVENTS && command !== "clear_input_authorization") {
       return Promise.reject(new Error("input_delivery_backlogged"));
