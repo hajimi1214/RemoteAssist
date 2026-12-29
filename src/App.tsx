@@ -1818,6 +1818,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function sendPointer(type: "mouse_move" | "mouse_down" | "mouse_up", ev: React.PointerEvent<HTMLVideoElement>) {
     if (!session || !videoRef.current) return;
+    if (!canSendControllerInput()) {
+      if (type === "mouse_up") releaseInputs();
+      return;
+    }
     const input = inputFromPointer(type, session.controllerToken, videoRef.current, ev);
     if (input) {
       ev.preventDefault();
@@ -1837,9 +1841,13 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (current) peerRef.current?.sendInput({ type: "release_all", sessionToken: current.controllerToken, ts: Date.now() });
   }
 
+  function canSendControllerInput(): boolean {
+    return Boolean(sessionRef.current) && statusRef.current === "connected" && !document.hidden && document.hasFocus();
+  }
+
   function sendMobile(action: MobileAction): boolean {
     const current=sessionRef.current;
-    if(!current || status!=="connected"){gameRelativeFrameRef.current?.reset();return false;}
+    if(!current || !canSendControllerInput()){gameRelativeFrameRef.current?.reset();return false;}
     gameRelativeFrameRef.current?.flush();
     return peerRef.current?.sendInput({...action,sessionToken:current.controllerToken,ts:Date.now()}) ?? false;
   }
@@ -1890,7 +1898,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }
   function sendGameMouse(action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>}):boolean {
     const current=sessionRef.current;
-    if(!current||status!=="connected"||!gameInputSupported){gameRelativeFrameRef.current?.reset();return false;}
+    if(!current||!canSendControllerInput()||!gameInputSupported){gameRelativeFrameRef.current?.reset();return false;}
     if(action.type==="mouse_relative")return gameRelativeFrameRef.current?.push(Number(action.payload.dx),Number(action.payload.dy))??false;
     const flushed=gameRelativeFrameRef.current?.flush()??true;
     const sent=peerRef.current?.sendInput({...action,sessionToken:current.controllerToken,ts:Date.now()})??false;
@@ -1898,6 +1906,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }
   function sendKey(type: "key_down" | "key_up", ev: React.KeyboardEvent<HTMLVideoElement>) {
     if (!sessionRef.current) return;
+    if (!canSendControllerInput()) return;
     ev.preventDefault();
     gameRelativeFrameRef.current?.flush();
     peerRef.current?.sendInput(keyInput(type, sessionRef.current.controllerToken, ev));
@@ -1905,7 +1914,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function sendWheel(ev: WheelEvent) {
     const current=sessionRef.current;
-    if (!current) return;
+    if (!current || !canSendControllerInput()) return;
     ev.preventDefault();
     gameRelativeFrameRef.current?.flush();
     const input=wheelDeltaAccumulatorRef.current?.sample(current.controllerToken,ev);
