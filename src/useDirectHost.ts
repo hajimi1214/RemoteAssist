@@ -83,6 +83,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
+  const receivedFileRef = useRef<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
   const displaySessionTokenRef = useRef<string | null>(null);
   const displaySessionRef = useRef<RunningSession | null>(null);
@@ -421,7 +422,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
               setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
           },
           onFileReceived: file => {
-            if (live(session)) setReceivedFile(current => current ?? file);
+            if (!live(session) || receivedFileRef.current) return false;
+            receivedFileRef.current = file;
+            setReceivedFile(file);
+            return true;
           },
           onConnectionStatus: status => {
             if (!live(session)) return;
@@ -622,7 +626,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   function declineFileTransfer(requestId: number) { return clipboardPeerRef.current?.declineFileTransfer(requestId) ?? false; }
   function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return clipboardPeerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
   function clearReceivedFile(requestId: number) {
-    if (receivedFile?.requestId !== requestId) return;
+    if (receivedFileRef.current?.requestId !== requestId) return;
+    receivedFileRef.current = null;
     setReceivedFile(null);
   }
 

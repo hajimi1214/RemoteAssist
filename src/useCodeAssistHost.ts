@@ -114,6 +114,7 @@ export function useCodeAssistHost(
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
+  const receivedFileRef = useRef<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
   const [displayPickerSupported, setDisplayPickerSupported] = useState(false);
   const displaySessionTokenRef = useRef<string | null>(null);
@@ -174,7 +175,8 @@ export function useCodeAssistHost(
   function declineFileTransfer(requestId: number) { return running.current?.peer?.declineFileTransfer(requestId) ?? false; }
   function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return running.current?.peer?.cancelFileTransfer(requestId, requester) ?? false; }
   function clearReceivedFile(requestId: number) {
-    if (receivedFile?.requestId !== requestId) return;
+    if (receivedFileRef.current?.requestId !== requestId) return;
+    receivedFileRef.current = null;
     setReceivedFile(null);
   }
 
@@ -528,7 +530,10 @@ export function useCodeAssistHost(
             setFileOffer(currentOffer => currentOffer?.requestId === progress.requestId && currentOffer.requester === progress.requester ? null : currentOffer);
         },
         onFileReceived: file => {
-          if (isLive(current)) setReceivedFile(previous => previous ?? file);
+          if (!isLive(current) || receivedFileRef.current) return false;
+          receivedFileRef.current = file;
+          setReceivedFile(file);
+          return true;
         },
         onConnectionStatus: status => {
           if (!isLive(current)) return;

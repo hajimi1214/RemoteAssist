@@ -1179,6 +1179,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [fileOffer,setFileOffer]=useState<ManualFileOffer|null>(null);
   const [fileProgress,setFileProgress]=useState<ManualFileProgress[]>([]);
   const [receivedFile,setReceivedFile]=useState<ManualReceivedFile|null>(null);
+  const receivedFileRef=useRef<ManualReceivedFile|null>(null);
   const latestClipboardRequestIdRef=useRef<number|null>(null);
   const latestClipboardProposalIdRef=useRef<number|null>(null);
   const clipboardRequestTimerRef=useRef<number|undefined>(undefined);
@@ -1653,7 +1654,16 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (["declined", "cancelled", "expired", "failed", "completed"].includes(progress.status))
             setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
         }),
-        onFileReceived: file => forCurrentGeneration(() => setReceivedFile(current => current ?? file)),
+        onFileReceived: file => {
+          let retained=false;
+          const current=forCurrentGeneration(()=>{
+            if(receivedFileRef.current)return;
+            receivedFileRef.current=file;
+            setReceivedFile(file);
+            retained=true;
+          });
+          return current&&retained;
+        },
       };
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], callbacks,{qualityMode,loadIceServers:()=>{
         const forceRefresh=!initialIceServerLoad;
@@ -1865,7 +1875,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   function declineManualFile(requestId: number) { return peerRef.current?.declineFileTransfer(requestId) ?? false; }
   function cancelManualFile(requestId: number, requester: ManualFileRole) { return peerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
   function clearReceivedManualFile(requestId: number) {
-    if (receivedFile?.requestId === requestId) setReceivedFile(null);
+    if (receivedFileRef.current?.requestId !== requestId) return;
+    receivedFileRef.current=null;
+    setReceivedFile(null);
   }
   function sendGameMouse(action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>}):boolean {
     const current=sessionRef.current;

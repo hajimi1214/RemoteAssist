@@ -72,7 +72,7 @@ export interface PeerCallbacks {
   onFileTransferSupport?: (supported: boolean) => void;
   onFileOffer?: (offer: ManualFileOffer) => void;
   onFileTransferProgress?: (progress: ManualFileProgress) => void;
-  onFileReceived?: (file: ManualReceivedFile) => void;
+  onFileReceived?: (file: ManualReceivedFile) => boolean | void;
   onGameSupport?: (supported: boolean) => void;
   onDisplaySwitchSupport?: (supported: boolean) => void;
   onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;

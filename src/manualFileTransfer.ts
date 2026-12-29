@@ -30,7 +30,7 @@ export interface ManualReceivedFile extends ManualFileOffer {
 export interface ManualFileTransferCallbacks {
   onOffer?: (offer: ManualFileOffer) => void;
   onProgress?: (progress: ManualFileProgress) => void;
-  onReceived?: (file: ManualReceivedFile) => void;
+  onReceived?: (file: ManualReceivedFile) => boolean | void;
 }
 
 type FileControlType = "file_offer" | "file_accept" | "file_decline" | "file_cancel" | "file_finish" | "file_complete";
@@ -350,13 +350,24 @@ export class ManualFileTransfer {
       this.failIncoming(transfer);
       return false;
     }
-    this.incoming = undefined;
     const received: ManualReceivedFile = { ...transfer.offer, blob: new Blob(transfer.chunks, { type: transfer.offer.mimeType }) };
-    this.notifyProgress(transfer.offer, "incoming", "completed", transfer.transferredBytes);
-    try {
-      this.callbacks.onReceived?.(received);
-    } catch {
+    const onReceived = this.callbacks.onReceived;
+    if (!onReceived) {
+      this.failIncoming(transfer);
+      return false;
     }
+    let retained = true;
+    try {
+      retained = onReceived(received) !== false;
+    } catch {
+      retained = false;
+    }
+    if (!retained) {
+      this.failIncoming(transfer);
+      return false;
+    }
+    this.incoming = undefined;
+    this.notifyProgress(transfer.offer, "incoming", "completed", transfer.transferredBytes);
     this.queueControl({ type: "file_complete", requester: received.requester, requestId });
     return true;
   }

@@ -85,7 +85,7 @@ test("offers require the session and peer role, explicit consent, and complete b
   const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: progress => senderProgress.push(progress) });
   const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", {
     onOffer: offer => offers.push(offer),
-    onReceived: file => received.push(file),
+    onReceived: file => { received.push(file); },
   });
 
   const requestId = sender.sendFile(fakeFile("hello.txt", 5, "text/plain"));
@@ -236,8 +236,8 @@ test("requester role separates colliding IDs in simultaneous opposite-direction 
   const controllerChannel = new FakeDataChannel();
   const hostReceived: ManualReceivedFile[] = [];
   const controllerReceived: ManualReceivedFile[] = [];
-  const host = new ManualFileTransfer(hostChannel.asChannel(), "file-session", "host", { onReceived: file => hostReceived.push(file) });
-  const controller = new ManualFileTransfer(controllerChannel.asChannel(), "file-session", "controller", { onReceived: file => controllerReceived.push(file) });
+  const host = new ManualFileTransfer(hostChannel.asChannel(), "file-session", "host", { onReceived: file => { hostReceived.push(file); } });
+  const controller = new ManualFileTransfer(controllerChannel.asChannel(), "file-session", "controller", { onReceived: file => { controllerReceived.push(file); } });
 
   const hostRequestId = host.sendFile(fakeFile("host.txt", 1, "text/plain", 0x48));
   const controllerRequestId = controller.sendFile(fakeFile("controller.txt", 1, "text/plain", 0x43));
@@ -289,6 +289,60 @@ test("direction-scoped cancel does not cancel a local outgoing transfer with the
   controller.close();
 });
 
+test("application refusal fails the receive instead of acknowledging an unretained Blob", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  let receivedCount = 0;
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
+    onProgress: item => progress.push(item),
+    onReceived: () => { receivedCount++; return false; },
+  });
+  assert.equal(transfer.handleMessage(offerMessage(1, { size: 1 })), true);
+  assert.equal(transfer.accept(1), true);
+  assert.equal(transfer.handleMessage(new ArrayBuffer(1)), true);
+  assert.equal(transfer.handleMessage(protocolMessage("file_finish", "host", 1)), false);
+  assert.equal(receivedCount, 1);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.ok(messageOfType(channel, "file_cancel"));
+  assert.equal(messageOfType(channel, "file_complete"), undefined);
+  assert.equal(transfer.handleMessage(offerMessage(2, { size: 1 })), true, "the rejected receive releases its active slot");
+  transfer.close();
+});
+
+test("application receive-handler exceptions fail and release the incoming transfer", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
+    onProgress: item => progress.push(item),
+    onReceived: () => { throw new Error("retention failed"); },
+  });
+  assert.equal(transfer.handleMessage(offerMessage(1, { size: 1 })), true);
+  assert.equal(transfer.accept(1), true);
+  assert.equal(transfer.handleMessage(new ArrayBuffer(1)), true);
+  assert.equal(transfer.handleMessage(protocolMessage("file_finish", "host", 1)), false);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.ok(messageOfType(channel, "file_cancel"));
+  assert.equal(messageOfType(channel, "file_complete"), undefined);
+  assert.equal(transfer.handleMessage(offerMessage(2, { size: 1 })), true);
+  transfer.close();
+});
+
+test("missing receive handler does not acknowledge an unretained file", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
+    onProgress: item => progress.push(item),
+  });
+  assert.equal(transfer.handleMessage(offerMessage(1, { size: 1 })), true);
+  assert.equal(transfer.accept(1), true);
+  assert.equal(transfer.handleMessage(new ArrayBuffer(1)), true);
+  assert.equal(transfer.handleMessage(protocolMessage("file_finish", "host", 1)), false);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.ok(messageOfType(channel, "file_cancel"));
+  assert.equal(messageOfType(channel, "file_complete"), undefined);
+  transfer.close();
+});
+
 test("sending polls backpressure and never queues more than 64 KiB", async () => {
   const channel = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES - 4_096);
   const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "host");
@@ -313,7 +367,10 @@ test("coalesces intermediate sending progress and preserves exact terminal bytes
   const senderProgress: ManualFileProgress[] = [];
   const receiverProgress: ManualFileProgress[] = [];
   const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: progress => senderProgress.push(progress) });
-  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onProgress: progress => receiverProgress.push(progress) });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", {
+    onProgress: progress => receiverProgress.push(progress),
+    onReceived: () => {},
+  });
 
   const requestId = sender.sendFile(fakeFile("large.bin", fileSize));
   assert.equal(requestId, 1);
@@ -381,7 +438,7 @@ test("rejects malformed chunks and short finish without delivering a partial Blo
   const received: ManualReceivedFile[] = [];
   const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
     onProgress: item => progress.push(item),
-    onReceived: file => received.push(file),
+    onReceived: file => { received.push(file); },
   });
 
   assert.equal(transfer.handleMessage(offerMessage(1, { size: MANUAL_FILE_CHUNK_BYTES + 1 })), true);
