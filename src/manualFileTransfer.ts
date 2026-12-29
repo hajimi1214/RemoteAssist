@@ -534,7 +534,7 @@ export class ManualFileTransfer {
           else return;
           continue;
         }
-        await this.delayForBackpressure();
+        await this.delayForBackpressure(this.channel, serialized.bytes);
       }
     } finally {
       this.flushingControlMessages = false;
@@ -548,7 +548,7 @@ export class ManualFileTransfer {
         continue;
       }
       if (this.hasBufferRoom(bytes, channel)) return true;
-      await this.delayForBackpressure();
+      await this.delayForBackpressure(channel, bytes);
     }
     return false;
   }
@@ -569,8 +569,28 @@ export class ManualFileTransfer {
     }
   }
 
-  private delayForBackpressure(): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, BACKPRESSURE_POLL_INTERVAL_MS));
+  private delayForBackpressure(channel: RTCDataChannel, bytes: number): Promise<void> {
+    const canAwaitBulkEvent = channel === this.bulkChannel &&
+      typeof channel.addEventListener === "function" && typeof channel.removeEventListener === "function";
+    if (!canAwaitBulkEvent) return new Promise(resolve => setTimeout(resolve, BACKPRESSURE_POLL_INTERVAL_MS));
+    const target = Math.max(0, MANUAL_FILE_BUFFER_LIMIT_BYTES - bytes);
+    channel.bufferedAmountLowThreshold = target;
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        channel.removeEventListener("bufferedamountlow", onLow);
+        clearTimeout(timer);
+        resolve();
+      };
+      const onLow = () => {
+        if (channel.bufferedAmount <= target) finish();
+      };
+      const timer = setTimeout(finish, BACKPRESSURE_POLL_INTERVAL_MS);
+      channel.addEventListener("bufferedamountlow", onLow);
+      if (channel.bufferedAmount <= target) finish();
+    });
   }
 
   private notifyOffer(offer: ManualFileOffer): void {

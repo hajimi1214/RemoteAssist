@@ -18,6 +18,8 @@ class FakeDataChannel {
   bufferedAmount: number;
   maxBufferedAmount: number;
   readonly sent: SentData[] = [];
+  bufferedAmountLowThreshold = 0;
+  private readonly listeners = new Map<string, Set<() => void>>();
 
   constructor(initialBufferedAmount = 0) {
     this.bufferedAmount = initialBufferedAmount;
@@ -30,6 +32,20 @@ class FakeDataChannel {
     this.maxBufferedAmount = Math.max(this.maxBufferedAmount, this.bufferedAmount);
     if (typeof data === "string" || data instanceof ArrayBuffer) this.sent.push(data);
     else throw new TypeError("unexpected fake data channel payload");
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    let listeners = this.listeners.get(type);
+    if (!listeners) { listeners = new Set(); this.listeners.set(type, listeners); }
+    listeners.add(listener);
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emit(type: string): void {
+    for (const listener of this.listeners.get(type) ?? []) listener();
   }
 
   asChannel(): RTCDataChannel {
@@ -196,6 +212,27 @@ test("an ICE-style suspension pauses an accepted transfer and resume continues i
   sender.resume();
   await waitFor(() => senderChannel.sent.some(data => data instanceof ArrayBuffer));
   assert.equal(senderChannel.sent.filter(data => data instanceof ArrayBuffer)[0]?.byteLength, MANUAL_FILE_CHUNK_BYTES);
+  sender.close();
+  receiver.close();
+});
+
+test("bulk transfer wakes on bufferedamountlow instead of waiting for the polling interval", async () => {
+  const senderChannel = new FakeDataChannel();
+  const bulk = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES);
+  const receiverChannel = new FakeDataChannel();
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", {}, bulk.asChannel());
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onReceived: () => true });
+  const requestId = sender.sendFile(fakeFile("event-driven.bin", 5));
+  assert.equal(requestId, 1);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderChannel, "file_offer"))), true);
+  assert.equal(receiver.accept(requestId), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(bulk.sent.length, 0);
+  bulk.bufferedAmount = 0;
+  bulk.emit("bufferedamountlow");
+  await waitFor(() => bulk.sent.some(data => data instanceof ArrayBuffer));
+  assert.equal((bulk.sent.find(data => data instanceof ArrayBuffer) as ArrayBuffer).byteLength, 5);
   sender.close();
   receiver.close();
 });
