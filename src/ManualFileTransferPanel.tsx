@@ -283,6 +283,7 @@ export function ManualFileTransfer({
       const noticeMatches = transferNotice?.requestId === current.requestId && transferNotice.requester === current.requester;
       return <section key={`${current.requester}-${current.requestId}`} className="field-hint" aria-label="文件传输状态" aria-live="polite">
         <h4>文件传输：{current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
+        {current.direction === "incoming" && current.status === "failed" && <p className="field-hint" role="alert">文件未能完整接收，未确认传输完成；请检查连接后，让发送方在队列中手动重试。</p>}
         <p>方向：{current.direction === "outgoing" ? `发送给${recipientLabel}` : "接收"}；请求方：{roleLabel(current.requester)}</p>
         <p>{formatByteCount(transferredBytes)} / {formatByteCount(totalBytes)}</p>
         {totalBytes > 0 && <progress max={totalBytes} value={transferredBytes} aria-label="文件传输进度" />}
