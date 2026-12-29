@@ -2749,6 +2749,27 @@ test("foreground return keeps remote input gated until the current video stream 
   });
 });
 
+test("late hidden frame callbacks cannot reopen input during transport recovery",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-hidden-recovery-frame"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(10,1),true);
+      controller.setPresentationVisible(false);
+      assert.equal(controller.observePresentedVideoFrame(11,1),false,"a late presented-frame callback cannot count while hidden");
+      assert.equal(controller.observePlaybackFrameCount(11,1),false,"a hidden playback fallback cannot count as fresh progress");
+      assert.equal(controller.observeFirstFramePresented(),false,"the generic first-frame callback remains gated while hidden");
+      await (controller as unknown as {onTransportResumed:()=>Promise<void>}).onTransportResumed();
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,
+        "transport resume cannot reopen input until the focused view presents a fresh frame");
+    }finally{controller.close();}
+  });
+});
+
 test("a congested control channel preserves one bounded release_all barrier during a video stall",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

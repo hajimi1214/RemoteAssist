@@ -1590,6 +1590,7 @@ export class ControllerPeer extends SessionPeer {
 
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
     if(this.closed||!Number.isSafeInteger(frameCount)||frameCount<1||!Number.isSafeInteger(streamRevision)||streamRevision<0)return false;
+    if(!this.presentationVisible)return false;
     if(this.presentedStreamRevision!==streamRevision)return false;
     const track=this.remoteVideoTrack;
     if(!track)return false;
@@ -1608,6 +1609,7 @@ export class ControllerPeer extends SessionPeer {
 
   observePlaybackFrameCount(displayedFrames:number,streamRevision:number):boolean {
     if(this.closed||!Number.isSafeInteger(displayedFrames)||displayedFrames<0||!Number.isSafeInteger(streamRevision)||streamRevision<0||this.presentedStreamRevision!==streamRevision)return false;
+    if(!this.presentationVisible)return false;
     const track=this.remoteVideoTrack;
     if(!track)return false;
     if(track.readyState!=="live"||track.muted){this.setRemoteVideoAvailability(track,false);return false;}
@@ -1641,7 +1643,7 @@ export class ControllerPeer extends SessionPeer {
 
   observeFirstFramePresented():boolean {
     const track=this.remoteVideoTrack;
-    if(!this.transportReady||!track||!this.hasRequiredPresentedFrame())return false;
+    if(!this.presentationVisible||!this.transportReady||!track||!this.hasRequiredPresentedFrame())return false;
     if(track.readyState!=="live"||track.muted){this.setRemoteVideoAvailability(track,false);return false;}
     this.clearPendingKeyFrameRequest();
     this.setRemoteVideoAvailability(track,true,true);
@@ -2483,7 +2485,7 @@ export class ControllerPeer extends SessionPeer {
     this.pointer.resume();
     this.relativePointer.resume();
     this.sendInput({type:"release_all",sessionToken:this.sessionToken,ts:Date.now()});
-    if(this.remoteVideoTrack&&this.hasRequiredVideoProgress())
+    if(this.presentationVisible&&this.remoteVideoTrack&&this.hasRequiredVideoProgress())
       this.setRemoteVideoAvailability(this.remoteVideoTrack,true,true);
     this.maybeAcknowledgeDisplaySwitch();
     if(this.desiredQuality&&this.qualitySupported){
