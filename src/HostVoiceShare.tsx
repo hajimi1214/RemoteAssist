@@ -39,8 +39,14 @@ export function HostVoiceShare() {
   const peerRef = useRef(peer);
   peerRef.current = peer;
   const generation = useRef(0);
+  const voiceTrackCleanup = useRef<(() => void) | null>(null);
   const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
+
+  function clearVoiceTrackListener() {
+    voiceTrackCleanup.current?.();
+    voiceTrackCleanup.current = null;
+  }
 
   useEffect(() => {
     generation.current++;
@@ -48,6 +54,7 @@ export function HostVoiceShare() {
     setMessage(peer ? "麦克风语音分享默认关闭。" : "");
     return () => {
       generation.current++;
+      clearVoiceTrackListener();
       void peer?.stopVoiceShare().catch(() => undefined);
     };
   }, [peer]);
@@ -73,6 +80,17 @@ export function HostVoiceShare() {
         await peer.stopVoiceShare().catch(() => undefined);
         return;
       }
+      const onEnded = () => {
+        if (generation.current !== operation || peerRef.current !== peer) return;
+        clearVoiceTrackListener();
+        void peer.stopVoiceShare().catch(() => undefined).finally(() => {
+          if (generation.current !== operation || peerRef.current !== peer) return;
+          setState("error");
+          setMessage("麦克风设备已断开；语音分享已停止。请检查设备后手动重试，不会自动重试。");
+        });
+      };
+      track.addEventListener("ended", onEnded, { once: true });
+      voiceTrackCleanup.current = () => track.removeEventListener("ended", onEnded);
       setState("on");
       setMessage("正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
     } catch (error) {
@@ -88,6 +106,7 @@ export function HostVoiceShare() {
     if (!peer || state === "stopping") return;
     const operation = ++generation.current;
     setState("stopping");
+    clearVoiceTrackListener();
     try {
       await peer.stopVoiceShare();
       if (generation.current !== operation || peerRef.current !== peer) return;
