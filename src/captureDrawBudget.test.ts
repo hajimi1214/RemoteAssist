@@ -109,3 +109,15 @@ test("idle draw timing expires a stale pressured budget after five seconds",()=>
   assert.equal(policy.observe(undefined,5_501),DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET,
     "lack of fresh draw evidence cannot leave the GPU budget permanently reduced");
 });
+
+test("out-of-order draw timing cannot advance pressure or recovery evidence", () => {
+  const policy = new CaptureDrawBudgetPolicy();
+  policy.observe(sample(9, 12), 0);
+  assert.equal(policy.observe(sample(8, 10), 500), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  assert.equal(policy.observe(sample(2, 3), 1_000), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  assert.equal(policy.observe(sample(2, 3), 500), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  for (const time of [3_000, 5_000, 7_000, 9_000, 11_000]) {
+    assert.equal(policy.observe(sample(2, 3), time), PRESSURED_CAPTURE_DAMAGE_DRAW_BUDGET);
+  }
+  assert.equal(policy.observe(sample(2, 3), 13_000), DEFAULT_CAPTURE_DAMAGE_DRAW_BUDGET);
+});
