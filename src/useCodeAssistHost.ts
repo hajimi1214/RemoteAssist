@@ -75,6 +75,7 @@ type RunningAssist = {
   recoveryDeadline?: number;
   recoveryAttempted?: boolean;
   recoveryPromise?: Promise<void>;
+  recoveryAbortController?: AbortController;
   recoverySocketAttached?: boolean;
   peerConnected: boolean;
   stopped: boolean;
@@ -243,6 +244,8 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
+    current.recoveryAbortController?.abort();
+    current.recoveryAbortController = undefined;
     if (mounted.current) {
       setClipboardProposal(null);
       setClipboardProposalNotice("");
@@ -391,6 +394,8 @@ export function useCodeAssistHost(
       return Promise.resolve();
     }
     setControllerName("协助者连接暂时中断，正在恢复");
+    const recoveryAbortController = new AbortController();
+    current.recoveryAbortController = recoveryAbortController;
 
     const recovery = (async () => {
       if (!await peer.waitForSignalingSuspension()) throw new Error("code_assist_input_release_failed");
@@ -410,8 +415,8 @@ export function useCodeAssistHost(
           current.recoverySocketAttached = true;
           bindSocket(current, replacement, false);
           return true;
-        });
-      });
+        }, recoveryAbortController.signal);
+      }, 100, 1_000, () => isLive(current) && !switchRequested.current, recoveryAbortController.signal);
 
       if (!isLive(current) || switchRequested.current || Date.now() >= deadline || current.socket.readyState !== WebSocket.OPEN) {
         throw new Error("code_assist_resume_expired");
@@ -429,6 +434,7 @@ export function useCodeAssistHost(
       void stop("Connection recovery failed", serviceClosed ? serviceClosedNotice : connectionLostNotice).catch(() => undefined);
     }).finally(() => {
       if (current.recoveryPromise === recovery) current.recoveryPromise = undefined;
+      if (current.recoveryAbortController === recoveryAbortController) current.recoveryAbortController = undefined;
       current.recoverySocketAttached = false;
     });
     return recovery;

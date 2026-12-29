@@ -42,6 +42,7 @@ type RunningSession = {
   recoveryDeadline?: number;
   recoveryAttempted?: boolean;
   recoveryPromise?: Promise<void>;
+  recoveryAbortController?: AbortController;
   recoverySocketAttached?: boolean;
   socketGeneration: number;
   stopped: boolean;
@@ -165,6 +166,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
+      session?.recoveryAbortController?.abort();
+      if (session) session.recoveryAbortController = undefined;
       void session?.gate?.suspend().catch(() => undefined);
       if (session?.peer) unregisterHostVoicePeer(session.peer);
       return stopDirectHostSession(session, {
@@ -261,6 +264,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         return Promise.resolve();
       }
       setState(previous => ({ ...previous, error: "信令连接暂时中断，正在尝试恢复…" }));
+      const recoveryAbortController = new AbortController();
+      session.recoveryAbortController = recoveryAbortController;
       const attempt = (async () => {
         if (!await peer.waitForSignalingSuspension()) throw new Error("direct_host_input_release_failed");
         if (!live(session) || Date.now() >= deadline) throw new Error("direct_host_resume_expired");
@@ -277,8 +282,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             bindSocket(session, peer, socket);
             session.recoverySocketAttached = true;
             return true;
-          });
-        });
+          }, recoveryAbortController.signal);
+        }, 100, 1_000, () => live(session), recoveryAbortController.signal);
         const resumedSocket = session.socket;
         if (!live(session) || Date.now() >= deadline || resumedSocket.readyState !== WebSocket.OPEN) {
           throw new Error("direct_host_resume_expired");
@@ -295,6 +300,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         fail(session, message);
       }).finally(() => {
         if (session.recoveryPromise === attempt) session.recoveryPromise = undefined;
+        if (session.recoveryAbortController === recoveryAbortController) session.recoveryAbortController = undefined;
         session.recoverySocketAttached = false;
       });
       return attempt;
