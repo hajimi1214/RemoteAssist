@@ -27,6 +27,9 @@ test("oversized system-audio packets provide a manual recovery explanation", () 
 test("system audio worklet resets a partial packet cursor when dropping queued audio", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
+    mixedLeft: number;
+    mixedRight: number;
+    mixFrame(samples: Float32Array, base: number): void;
     process(inputs: unknown[], outputs: Float32Array[][]): boolean;
   }) | undefined;
   class FakeAudioWorkletProcessor {
@@ -86,6 +89,10 @@ test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", (
   assert.ok(registeredProcessor);
   const processor = new registeredProcessor();
   processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 6, channelMask: 0x3f } });
+  const firstFrame = Float32Array.from([0.05, 0.1, 0.15, 0.2, 0.25, 0.3]);
+  assert.equal(processor.mixFrame(firstFrame, 0), undefined);
+  assert.ok(Math.abs(processor.mixedLeft - 0.4328427) < 0.0001);
+  assert.ok(Math.abs(processor.mixedRight - 0.5181981) < 0.0001);
   processor.port.onmessage?.({
     data: { type: "samples", samples: Float32Array.from([
       0.05, 0.1, 0.15, 0.2, 0.25, 0.3,
