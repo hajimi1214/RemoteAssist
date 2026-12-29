@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "UpgradeRoles", "Stop", "Backup", "Restore", "ReconcileRoles", "ClientAddress", "CopyClientAddress")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "UpgradeRoles", "Stop", "Backup", "Restore", "ReconcileRoles", "CheckDns", "ClientAddress", "CopyClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",

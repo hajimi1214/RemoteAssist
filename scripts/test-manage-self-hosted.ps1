@@ -509,6 +509,12 @@ try {
     Assert-ManageFixture ($dnsWithoutExpectedAddresses.RemainingResponses -eq 0) "DNS preflight without expected addresses did not consume its menu inputs."
     Write-Host "PASS empty expected-address input does not override the DNS checker's default behavior"
 
+    $directDnsPreflight = Invoke-ManageFixture -Responses @($domain, $expectedAddresses) -Action "CheckDns"
+    Assert-ManageFixture ($null -eq $directDnsPreflight.Failure) "Direct -Action CheckDns was rejected unexpectedly: $($directDnsPreflight.Failure.Exception.Message)"
+    Assert-ManageFixture ($directDnsPreflight.Calls.Count -eq 1 -and $directDnsPreflight.Calls[0].script -ceq "check-public-server-dns") "Direct -Action CheckDns did not delegate exactly once to the read-only DNS checker."
+    Assert-ManageFixture ($directDnsPreflight.RemainingResponses -eq 0) "Direct -Action CheckDns consumed unexpected input."
+    Write-Host "PASS direct CheckDns action is accepted by the script parameter contract"
+
     $failedDnsPreflight = Invoke-ManageFixture @("12", $domain, $expectedAddresses, "0") "Menu" "" "check-public-server-dns"
     Assert-ManageFixture ($null -eq $failedDnsPreflight.Failure) "A failed DNS preflight should return to the menu and allow exit: $($failedDnsPreflight.Failure.Exception.Message)"
     Assert-ManageFixture ($failedDnsPreflight.Calls.Count -eq 1 -and $failedDnsPreflight.Calls[0].script -ceq "check-public-server-dns") "A failed DNS preflight was retried or invoked a non-DNS command."
