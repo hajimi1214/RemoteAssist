@@ -93,6 +93,15 @@ test("health advice surfaces capture pipeline pressure without claiming end-to-e
   assert.equal(gpu.title,"GPU 图像更新耗时偏高");assert.match(gpu.detail,/不代表硬件视频编码/);
   assert.equal(connectionHealth({...base,captureTiming:{samples:19,replyP95Ms:30}}).severity,"normal");
 });
+test("health advice surfaces repeated capture request failures without claiming a root cause",()=>{
+  const advice=connectionHealth({direction:"send",route:"P2P",fps:30,bitrateKbps:2_000,captureTiming:{samples:20,replyP95Ms:4,renderSubmitP95Ms:4,capture:{windowMs:5_000,requests:60,pixelFrames:50,fullFrames:2,deltaFrames:48,cursorPackets:2,emptyResponses:3,failedRequests:5,deltaRectangles:60}}});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"电脑端取帧请求持续失败");
+  assert.match(advice.detail,/5\/60/);
+  assert.match(advice.detail,/可能包含已重试/);
+  assert.match(advice.detail,/手动结束并重新连接/);
+  assert.equal(connectionHealth({direction:"send",route:"P2P",fps:30,bitrateKbps:2_000,captureTiming:{samples:20,replyP95Ms:4,renderSubmitP95Ms:4,capture:{windowMs:5_000,requests:60,pixelFrames:58,fullFrames:2,deltaFrames:56,cursorPackets:1,emptyResponses:1,failedRequests:2,deltaRectangles:60}}}).severity,"normal");
+});
 test("receive health surfaces sustained presentation below the authenticated sender target",()=>{
   const advice=connectionHealth({direction:"receive",route:"P2P",remoteTargetFps:60,presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:35}});
   assert.equal(advice.severity,"warning");

@@ -7,6 +7,7 @@ const CAPTURE_REPLY_WARNING_THRESHOLD_MS=25;
 const RENDER_SUBMIT_WARNING_THRESHOLD_MS=16;
 const GPU_IMAGE_WARNING_THRESHOLD_MS=8;
 const DROPPED_FRAME_WARNING_THRESHOLD_PERCENT=10;
+const CAPTURE_FAILURE_WARNING_COUNT=3;
 
 export function shouldOfferQueueEconomyAction(sample:VideoTelemetry|null,connected:boolean,qualityControlSupported:boolean,currentMode:QualityMode):boolean {
   if(!sample||sample.direction!=="receive"||!connected||!qualityControlSupported||currentMode==="economy")return false;
@@ -40,6 +41,10 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   if(receive&&presentationTail&&presentationTail.samples>=10&&presentationTail.intervalP95Ms>=100)return{severity:"warning",title:"画面呈现 P95 间隔偏高",detail:"WebView 最近至少 5% 的呈现间隔达到或超过 100 ms；这更像接收端解码、绘制或设备调度压力，不等同于网络丢包。请结合冻结次数、解码耗时和 GPU 负载判断。"};
   if(receive&&presentationTail&&((presentationTail.intervalP99Ms??0)>=200||(presentationTail.intervalMaxMs??0)>=500))return{severity:"warning",title:"画面呈现出现长尾停顿",detail:"WebView 最近的少数呈现间隔明显变长；自动画质可能已暂时降档。可观察画面是否恢复，并检查接收设备的解码与 GPU 负载。"};
   const captureTiming=sample.captureTiming;
+  const captureRuntime=captureTiming?.capture;
+  if(captureRuntime&&captureRuntime.requests>=20&&captureRuntime.failedRequests>=CAPTURE_FAILURE_WARNING_COUNT){
+    return{severity:"warning",title:"电脑端取帧请求持续失败",detail:"最近采集窗口有 "+captureRuntime.failedRequests+"/"+captureRuntime.requests+" 次取帧请求失败；其中可能包含已重试的瞬态采集或 IPC 错误。若后续仍增加，请手动结束并重新连接，或检查桌面捕获权限与主机状态。"};
+  }
   if(captureTiming&&captureTiming.samples>=20){
     const replyP95=safe(captureTiming.replyP95Ms);
     if(replyP95!=null&&replyP95>=CAPTURE_REPLY_WARNING_THRESHOLD_MS)return{severity:"warning",title:"电脑取帧响应偏高",detail:`最近取帧响应 P95 约 ${Math.round(replyP95)} ms；这包含电脑端等待、复制与 IPC，可能增加首帧或持续画面延迟。请结合帧率与实际操作感受判断。`};
