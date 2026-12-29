@@ -2881,6 +2881,33 @@ test("control backpressure keeps reliable remote input fail-closed",async()=>{
   });
 });
 
+test("native input backlog ends the host session with an explicit reconnect reason",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const hostToken="host-session-token";
+    const host=new HostPeer("session",hostToken,new FakeSocket() as unknown as WebSocket,[],{
+      onFailure:reason=>failures.push(reason),
+    },{
+      inputSessionToken:hostToken,
+      loadIceServers:async()=>[],
+      createPeerConnection:configuration=>{Object.assign(pc.configuration,configuration);return pc as unknown as RTCPeerConnection;},
+    });
+    const gate=new InputEventGate(hostToken,()=>true,1_000,()=>new Promise<never>(()=>{}));
+    try{
+      await host.start(hostStreamWithTrack().stream,gate);
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-input-backlog\r\n"}});
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const event=(sequence:number)=>({type:"key_down",sessionToken:hostToken,ts:Date.now(),sequence,payload:{key:"a",code:"Burst"+sequence}});
+      for(let sequence=0;sequence<257;sequence++)input.onmessage?.({data:JSON.stringify(event(sequence))} as MessageEvent);
+      await settle();
+      assert.deepEqual(failures,["input_congested"],"a native IPC backlog maps to the existing safe-stop/reconnect failure");
+      assert.equal(pc.closed,true);
+    }finally{host.close();}
+  });
+});
+
 test("controller reserves event budget for reliable input edges and restores pointer pacing",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

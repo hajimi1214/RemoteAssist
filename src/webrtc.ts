@@ -1239,7 +1239,7 @@ export class HostPeer extends SessionPeer {
     const reason=typeof error==="string"?error:error instanceof Error?error.message:"";
     // Delayed unordered motion is expected at sequence barriers, not an input failure.
     if(reason==="stale_pointer_event")return;
-    if(["input_not_authorized","input_authorization_lost","invalid_session_token","send_input_failed"].includes(reason)){this.fail(reason==="send_input_failed"?"input_delivery_failed":"input_authorization_lost");return;}
+    if(["input_not_authorized","input_authorization_lost","invalid_session_token","send_input_failed","input_delivery_backlogged"].includes(reason)){this.fail(reason==="send_input_failed"?"input_delivery_failed":reason==="input_delivery_backlogged"?"input_congested":"input_authorization_lost");return;}
     this.rejectedInputs++;
     if(performance.now()-this.lastInputWarning<1000)return;
     this.lastInputWarning=performance.now();
