@@ -56,6 +56,12 @@ type ClipboardTextSender = {
 const CLIPBOARD_REQUEST_WAITING_STATUS = "文本已发送，等待对方处理。";
 const CLIPBOARD_REQUEST_TIMEOUT_STATUS = "对方暂未确认复制或拒绝；请确认连接后再次点击“发送文本”重试。不会自动重发。";
 
+function directHostInputStatusMessage(reason: "limited" | "rejected" | "paused"): string {
+  if (reason === "paused") return "控制端输入暂时暂停，连接恢复后再继续；请勿重复操作。";
+  if (reason === "limited") return "控制端输入频率较高，移动事件正在合并；稳定后会恢复。";
+  return "部分控制输入未送达；请让控制端检查连接后手动重试。";
+}
+
 function clipboardStatusMessage(status: { delivered: boolean; decision?: ClipboardTextDecision }, recipient: string) {
   if (status.decision === "copied") return `${recipient}已确认文本复制到其本机剪贴板。`;
   if (status.decision === "declined") return `${recipient}拒绝了文本提案，未复制到剪贴板。`;
@@ -433,6 +439,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             setReceivedFile(file);
             return true;
           },
+          onInputStatus: sample => {
+            if (!live(session)) return;
+            setState(previous => ({ ...previous, error: directHostInputStatusMessage(sample.reason) }));
+          },
           onConnectionStatus: status => {
             if (!live(session)) return;
             if (status !== "connected") {
@@ -446,7 +456,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             }
             setState(previous => ({
               ...previous,
-              error: status === "recovering" ? "连接暂时中断，正在尝试恢复…" : previous.error === "连接暂时中断，正在尝试恢复…" ? "" : previous.error,
+              error: status === "connected" ? "" : status === "recovering" ? "连接暂时中断，正在尝试恢复…" : previous.error === "连接暂时中断，正在尝试恢复…" ? "" : previous.error,
             }));
           },
           onFailure: () => fail(session, "连接已中断，可重新进入设备。")
