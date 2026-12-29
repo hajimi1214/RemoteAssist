@@ -142,7 +142,7 @@ fn decode_samples(
     let byte_count = frame_count
         .checked_mul(format.block_align)
         .filter(|count| *count <= MAX_AUDIO_PACKET_BYTES)
-        .ok_or("system_audio_stream_failed")?;
+        .ok_or("system_audio_packet_too_large")?;
     let sample_bytes = match format.sample {
         SampleKind::Pcm8 => 1,
         SampleKind::Pcm16 => 2,
@@ -152,7 +152,7 @@ fn decode_samples(
     let sample_count = frame_count
         .checked_mul(usize::from(format.channels))
         .filter(|count| *count <= MAX_AUDIO_SAMPLES_PER_PACKET)
-        .ok_or("system_audio_stream_failed")?;
+        .ok_or("system_audio_packet_too_large")?;
     if format.channels == 0
         || format.channels > 8
         || format.block_align < usize::from(format.channels) * sample_bytes
@@ -344,7 +344,7 @@ fn capture_default_render_loopback(
                 .ok()
                 .and_then(|count| count.checked_mul(format.block_align))
                 .filter(|count| *count <= MAX_AUDIO_PACKET_BYTES)
-                .ok_or("system_audio_stream_failed");
+                .ok_or("system_audio_packet_too_large");
             match byte_count {
                 Ok(_) if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 => {
                     decode_samples(&[], frames, format, true)
@@ -490,7 +490,7 @@ mod tests {
 
         assert_eq!(
             decode_samples(&packet, frames, format, false),
-            Err("system_audio_stream_failed")
+            Err("system_audio_packet_too_large")
         );
     }
 }

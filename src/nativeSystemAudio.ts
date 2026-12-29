@@ -19,6 +19,15 @@ export function normalizedSystemAudioGain(percent: number) {
   return Math.max(0, Math.min(2, normalizedPercent / 100));
 }
 
+export function systemAudioFailureMessage(code: string) {
+  if (code === "native_system_audio_unsupported") return "当前 WebView 不支持本机系统声音轨道；没有开启捕获。可改用麦克风或手动选择窗口/屏幕音频。";
+  if (code === "system_audio_format_unsupported" || code === "native_system_audio_format_unsupported") return "当前默认播放设备的音频格式暂不支持；没有发送系统声音。请手动切换输出设备后重试。";
+  if (code === "system_audio_device_unavailable") return "当前没有可用的默认播放设备；请连接或选择系统播放设备后手动重试。";
+  if (code === "system_audio_busy") return "已有本机系统声音捕获仍在清理；请稍后手动重试。";
+  if (code === "system_audio_packet_too_large") return "播放设备返回的单个音频数据包超过安全上限；系统声音捕获已停止。请手动重试或更换播放设备。";
+  return "无法捕获本机系统声音；没有自动切换设备或重试。请确认播放设备后手动重试。";
+}
+
 export const nativeSystemAudioProcessorSource = [
   'class RemoteAssistLoopbackProcessor extends AudioWorkletProcessor {',
   '  constructor() {',

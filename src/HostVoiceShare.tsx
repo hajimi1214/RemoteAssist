@@ -4,7 +4,7 @@ import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAud
 import { browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
 import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 import { takeDisplayAudioTrack } from "./displayAudioSource";
-import { startNativeSystemAudio, type NativeSystemAudioSession } from "./nativeSystemAudio";
+import { startNativeSystemAudio, systemAudioFailureMessage, type NativeSystemAudioSession } from "./nativeSystemAudio";
 import { nativeDesktop } from "./platform";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
@@ -75,11 +75,7 @@ function displayAudioFailure(error: unknown) {
 
 function systemAudioFailure(error: unknown) {
   const code = error instanceof Error ? error.message : "";
-  if (code === "native_system_audio_unsupported") return "当前 WebView 不支持本机系统声音轨道；没有开启捕获。可改用麦克风或手动选择窗口/屏幕音频。";
-  if (code === "system_audio_format_unsupported" || code === "native_system_audio_format_unsupported") return "当前默认播放设备的音频格式暂不支持；没有发送系统声音。请手动切换输出设备后重试。";
-  if (code === "system_audio_device_unavailable") return "当前没有可用的默认播放设备；请连接或选择系统播放设备后手动重试。";
-  if (code === "system_audio_busy") return "已有本机系统声音捕获仍在清理；请稍后手动重试。";
-  return "无法捕获本机系统声音；没有自动切换设备或重试。请确认播放设备后手动重试。";
+  return systemAudioFailureMessage(code);
 }
 
 function outputDeviceFailure(error: unknown) {

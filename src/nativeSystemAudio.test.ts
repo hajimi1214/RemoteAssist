@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { nativeSystemAudioProcessorSource, normalizedSystemAudioGain } from "./nativeSystemAudio.ts";
+import { nativeSystemAudioProcessorSource, normalizedSystemAudioGain, systemAudioFailureMessage } from "./nativeSystemAudio.ts";
 
 test("system-audio send gain remains within the user-visible range", () => {
   assert.equal(normalizedSystemAudioGain(0), 0);
   assert.equal(normalizedSystemAudioGain(100), 1);
   assert.equal(normalizedSystemAudioGain(200), 2);
   assert.equal(normalizedSystemAudioGain(Number.NaN), 1);
+});
+
+test("oversized system-audio packets provide a manual recovery explanation", () => {
+  assert.match(systemAudioFailureMessage("system_audio_packet_too_large"), /手动重试或更换播放设备/);
 });
 
 test("system audio worklet resets a partial packet cursor when dropping queued audio", () => {
