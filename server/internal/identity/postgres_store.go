@@ -129,6 +129,16 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, tokenHash string
 	}
 	defer tx.Rollback()
 
+	if replacement.DeviceID != "" {
+		var deviceID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL FOR UPDATE`, replacement.DeviceID, replacement.UserID).Scan(&deviceID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrRevoked
+			}
+			return mapSQLError(err)
+		}
+	}
+
 	var current RefreshToken
 	row := tx.QueryRowContext(ctx, `SELECT id, user_id, device_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE`, tokenHash)
 	if err := scanRefreshToken(row, &current); err != nil {
@@ -149,15 +159,6 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, tokenHash string
 	}
 	if disabledAt.Valid {
 		return ErrUnauthorized
-	}
-	if replacement.DeviceID != "" {
-		var deviceID string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL FOR SHARE`, replacement.DeviceID, replacement.UserID).Scan(&deviceID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrRevoked
-			}
-			return mapSQLError(err)
-		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE token_hash=$2`, when, tokenHash); err != nil {
 		return mapSQLError(err)
