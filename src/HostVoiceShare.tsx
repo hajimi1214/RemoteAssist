@@ -101,10 +101,12 @@ export function HostVoiceShare() {
   peerRef.current = peer;
   const generation = useRef(0);
   const voiceTrackCleanup = useRef<(() => void) | null>(null);
+  const systemVolumeControl = useRef<NativeSystemAudioSession["setGainPercent"] | null>(null);
   const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
   const [audioSource, setAudioSource] = useState<"microphone" | "display" | "system" | null>(null);
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display" | "system">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
+  const [systemVolumePercent, setSystemVolumePercent] = useState(100);
   const [microphoneInputs, setMicrophoneInputs] = useState<AudioInputChoice[]>([]);
   const [selectedMicrophoneId, setSelectedMicrophoneId] = useState(() =>
     readPreferredMicrophoneId(browserMicrophonePreferenceStorage()),
@@ -118,6 +120,12 @@ export function HostVoiceShare() {
   function clearVoiceTrackListener() {
     voiceTrackCleanup.current?.();
     voiceTrackCleanup.current = null;
+  }
+
+  function disposeSystemSession(session: NativeSystemAudioSession | undefined) {
+    if (!session) return;
+    if (systemVolumeControl.current === session.setGainPercent) systemVolumeControl.current = null;
+    void session.stop();
   }
 
   async function refreshMicrophoneInputs() {
@@ -386,12 +394,14 @@ export function HostVoiceShare() {
         targetPeer,
         muted ? "已分享本机默认播放设备的系统声音，但仍保持静音。" : "正在分享本机默认播放设备的系统声音；可能包含通知音，不会录制到文件。",
         muted,
-        () => { void systemSession?.stop(); },
+        () => disposeSystemSession(systemSession),
       );
       if (!installed) {
         await systemSession.stop();
         return;
       }
+      systemVolumeControl.current = systemSession.setGainPercent;
+      systemSession.setGainPercent(systemVolumePercent);
       targetPeer.setVoiceSource("system");
       if (generation.current === operation && peerRef.current === targetPeer) {
         setAudioSource("system");
@@ -438,13 +448,15 @@ export function HostVoiceShare() {
         targetPeer,
         preserveMuted ? "已切换到本机系统声音；仍保持静音。" : "正在分享本机默认播放设备的系统声音；可能包含通知音，不会录制到文件。",
         preserveMuted,
-        () => { void systemSession?.stop(); },
+        () => disposeSystemSession(systemSession),
       );
       if (!installed) {
         await systemSession.stop();
         return;
       }
       systemTrackInstalled = true;
+      systemVolumeControl.current = systemSession.setGainPercent;
+      systemSession.setGainPercent(systemVolumePercent);
       targetPeer.setVoiceSource("system");
       if (generation.current === operation && peerRef.current === targetPeer) {
         setAudioSource("system");
@@ -516,6 +528,14 @@ export function HostVoiceShare() {
     </label>
     <button type="button" className="secondary-action" disabled={refreshingMicrophones || state === "requesting" || state === "stopping" || switchingMicrophone} onClick={() => void refreshMicrophoneInputs()}>{refreshingMicrophones ? "正在刷新麦克风…" : "刷新麦克风列表"}</button>
     <small>{microphoneListMessage} 当前输入：{activeMicrophoneLabel}。{audioSource === "display" ? "可以手动切换回所选麦克风；应用不会自动切换音频来源。" : "选择不同设备后可手动切换；应用不会自动切换麦克风。"}</small>
+    {audioSource === "system" && (state === "on" || state === "muted") && <label className="field-hint">系统声音发送音量：{systemVolumePercent}%
+      <input type="range" min={0} max={200} step={5} value={systemVolumePercent} disabled={switchingMicrophone} onChange={event => {
+        const next = Number(event.currentTarget.value);
+        setSystemVolumePercent(next);
+        systemVolumeControl.current?.(next);
+      }} />
+    </label>}
+    {audioSource === "system" && (state === "on" || state === "muted") && <small>0% 只会降低发送音量；静音会停止声音发送，停止分享才会停止本机捕获。</small>}
     {(audioSource === "microphone" || audioSource === "display" || audioSource === "system") && (state === "on" || state === "muted") && <div className="relay-preflight-actions">
       <button type="button" className="secondary-action" disabled={switchingMicrophone || (audioSource === "microphone" && selectedMicrophoneId === activeMicrophoneId)} onClick={() => void switchMicrophone()}>{switchingMicrophone ? "正在切换麦克风…" : "切换到所选麦克风"}</button>
       <button type="button" className="secondary-action" disabled={switchingMicrophone} onClick={() => void switchDisplayAudio()}>{switchingMicrophone ? "正在选择窗口/屏幕…" : "切换到窗口/屏幕音频（实验）"}</button>

@@ -8,10 +8,16 @@ export type NativeSystemAudioMessage =
 
 export interface NativeSystemAudioSession {
   track: MediaStreamTrack;
+  setGainPercent(percent: number): void;
   stop(): Promise<void>;
 }
 
 const STARTUP_TIMEOUT_MS = 5_000;
+
+export function normalizedSystemAudioGain(percent: number) {
+  const normalizedPercent = Number.isFinite(percent) ? percent : 100;
+  return Math.max(0, Math.min(2, normalizedPercent / 100));
+}
 
 export const nativeSystemAudioProcessorSource = [
   'class RemoteAssistLoopbackProcessor extends AudioWorkletProcessor {',
@@ -144,6 +150,7 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
 
   const context = new AudioContext();
   let node: AudioWorkletNode | undefined;
+  let gainNode: GainNode | undefined;
   let captureId: string | undefined;
   let stopped = false;
   let stopPromise: Promise<void> | undefined;
@@ -166,6 +173,7 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
     channel.onmessage = () => undefined;
     try { node?.port.close(); } catch { }
     try { node?.disconnect(); } catch { }
+    try { gainNode?.disconnect(); } catch { }
     if (track.readyState === "live") track.stop();
     try { destination.disconnect(); } catch { }
     if (context.state !== "closed") await context.close().catch(() => undefined);
@@ -222,13 +230,23 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
       numberOfOutputs: 1,
       outputChannelCount: [2],
     });
-    node.connect(destination);
+    gainNode = context.createGain();
+    gainNode.gain.value = 1;
+    node.connect(gainNode);
+    gainNode.connect(destination);
     await context.resume();
     captureId = await invoke<string>("start_system_audio_capture", { onAudio: channel });
     startupTimer = setTimeout(() => rejectStarted(new Error("native_system_audio_start_timeout")), STARTUP_TIMEOUT_MS);
     await started;
     if (startupTimer !== undefined) clearTimeout(startupTimer);
-    return { track, stop: sessionStop };
+    return {
+      track,
+      stop: sessionStop,
+      setGainPercent: percent => {
+        if (stopped || !gainNode) return;
+        gainNode.gain.setTargetAtTime(normalizedSystemAudioGain(percent), context.currentTime, 0.025);
+      },
+    };
   } catch (error) {
     await sessionStop();
     throw error;

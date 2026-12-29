@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { nativeSystemAudioProcessorSource } from "./nativeSystemAudio.ts";
+import { nativeSystemAudioProcessorSource, normalizedSystemAudioGain } from "./nativeSystemAudio.ts";
+
+test("system-audio send gain remains within the user-visible range", () => {
+  assert.equal(normalizedSystemAudioGain(0), 0);
+  assert.equal(normalizedSystemAudioGain(100), 1);
+  assert.equal(normalizedSystemAudioGain(200), 2);
+  assert.equal(normalizedSystemAudioGain(Number.NaN), 1);
+});
 
 test("system audio worklet resets a partial packet cursor when dropping queued audio", () => {
   let registeredProcessor: (new () => {
