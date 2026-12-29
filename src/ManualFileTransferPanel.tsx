@@ -92,6 +92,12 @@ export function ManualFileTransfer({
   }, [activeOutgoingRequestId, progress]);
 
   useEffect(() => {
+    if (!transferNotice) return;
+    const current = progress.find(item => item.requestId === transferNotice.requestId && item.requester === transferNotice.requester);
+    if (!current || ["completed", "declined", "cancelled", "expired", "failed"].includes(current.status)) setTransferNotice(null);
+  }, [progress, transferNotice]);
+
+  useEffect(() => {
     if (previousSessionKey.current === sessionKey) return;
     previousSessionKey.current = sessionKey;
     if (activeOutgoingRequestId !== undefined) {
