@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 export type HostDisplayPickerDisplay = {
   id: string;
@@ -32,23 +32,24 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const [selectingId, setSelectingId] = useState<string | null>(null);
   const [listError, setListError] = useState("");
   const [selectionError, setSelectionError] = useState("");
+  const listRequest = useRef(0);
 
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
 
+    const request = ++listRequest.current;
     setLoading(true);
-    setDisplays(null);
-    setCurrentDisplay(null);
     setListError("");
     setSelectionError("");
     try {
       const result = await listDisplays();
+      if (request !== listRequest.current) return;
       setDisplays(result.displays);
       setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);
     } catch {
-      setListError("无法读取本机显示器列表。请检查权限后重试。");
+      if (request === listRequest.current) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
   }
 
