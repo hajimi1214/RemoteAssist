@@ -35,7 +35,11 @@ export class EncoderEfficiencyPolicy {
     this.expireStaleCap(observedAtMs);
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0 || gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
+      if (gapMs <= 0) {
+        this.candidate = undefined;
+        return this.cap;
+      }
+      if (gapMs > MAX_EVIDENCE_GAP_MS) this.candidate = undefined;
     }
     this.lastObservedAtMs = observedAtMs;
 

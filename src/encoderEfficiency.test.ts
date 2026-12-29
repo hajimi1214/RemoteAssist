@@ -16,7 +16,8 @@ test("missing or invalid efficiency observations do not manufacture a cap or rec
   assert.equal(policy.observe({ powerEfficient: false }, 0), undefined);
   assert.equal(policy.observe(undefined, 1_500), undefined);
   assert.equal(policy.observe({ powerEfficient: false }, 1_500), undefined);
-  assert.equal(policy.observe({ powerEfficient: false }, 3_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: false }, 3_000), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 4_500), "Balanced");
   assert.equal(policy.observe({ powerEfficient: true }, Number.NaN), "Balanced");
   assert.equal(policy.observe({ powerEfficient: true }, 4_500), "Balanced");
 });
@@ -60,6 +61,18 @@ test("invalid browser target ratios never manufacture an encoder cap", () => {
     assert.equal(policy.observe({ targetRatio }, 0), undefined);
   }
   assert.equal(policy.qualityCap, undefined);
+});
+
+test("out-of-order efficiency samples cannot advance cap or recovery evidence", () => {
+  const policy = new EncoderEfficiencyPolicy();
+  assert.equal(policy.observe({ powerEfficient: false }, 0), undefined);
+  assert.equal(policy.observe({ powerEfficient: false }, 1_500), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 3_000), "Balanced");
+  assert.equal(policy.observe({ powerEfficient: true }, 2_000), "Balanced");
+  for (const time of [4_500, 6_000, 7_500, 9_000, 10_500, 12_500]) {
+    assert.equal(policy.observe({ powerEfficient: true }, time), "Balanced");
+  }
+  assert.equal(policy.observe({ powerEfficient: true }, 14_500), undefined);
 });
 
 test("stale encoder evidence releases a quality cap after five seconds", () => {
