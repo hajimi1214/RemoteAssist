@@ -372,6 +372,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
   const [outputDeviceLabel, setOutputDeviceLabel] = useState("系统默认输出");
   const [outputDeviceMessage, setOutputDeviceMessage] = useState("对端声音默认使用系统输出；切换设备需要你手动选择。");
   const [selectingOutput, setSelectingOutput] = useState(false);
+  const outputDeviceIdRef = useRef("");
   const outputSelectionGeneration = useRef(0);
 
   useEffect(() => {
@@ -407,10 +408,15 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
         setState("muted");
       }
     };
+    const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
+    const onDeviceChange = () => {
+      if (outputDeviceIdRef.current) setOutputDeviceMessage("系统音频设备列表发生变化；如无声音，请手动重新选择输出。不会自动切换。");
+    };
     track.addEventListener("ended", onEnded);
     track.addEventListener("mute", onMute);
     track.addEventListener("unmute", onUnmute);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     return () => {
       outputSelectionGeneration.current++;
       playbackAttemptGateRef.current?.invalidate();
@@ -418,6 +424,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
       track.removeEventListener("mute", onMute);
       track.removeEventListener("unmute", onUnmute);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
       playback.dispose();
       if (playbackRef.current === playback) playbackRef.current = null;
     };
@@ -462,6 +469,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
       }
       if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
       const label = selected.label.trim() || "所选输出设备";
+      outputDeviceIdRef.current = selected.deviceId;
       setOutputDeviceLabel(label);
       setOutputDeviceMessage("只更改此对端音频的输出，不会自动开始播放。");
     } catch (error) {
