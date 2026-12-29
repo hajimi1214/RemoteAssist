@@ -44,9 +44,10 @@ export function normalizeHostDisplayPickerList(value: unknown): HostDisplayPicke
   return {displays,selectedId:record.selectedId};
 }
 
-export function normalizeHostDisplayPickerSelection(value: unknown): HostDisplayPickerSelection | undefined {
+export function normalizeHostDisplayPickerSelection(value: unknown, expectedId?: string): HostDisplayPickerSelection | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
+  if (expectedId !== undefined && record.id !== expectedId) return undefined;
   const inputEpoch = record.inputEpoch;
   if (!Number.isSafeInteger(inputEpoch) || (inputEpoch as number) < 1 || (inputEpoch as number) > 0xffff_ffff) return undefined;
   const list = normalizeHostDisplayPickerList({ displays: [record], selectedId: record.id });

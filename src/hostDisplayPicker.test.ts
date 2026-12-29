@@ -43,4 +43,5 @@ test("normalizes a selected display and bounds its input epoch", () => {
     assert.equal(normalizeHostDisplayPickerSelection({ ...display(), inputEpoch }), undefined);
   }
   assert.equal(normalizeHostDisplayPickerSelection({ ...display({ id: " DISPLAY1" }), inputEpoch: 7 }), undefined);
+  assert.equal(normalizeHostDisplayPickerSelection({ ...display({ id: "DISPLAY2" }), inputEpoch: 7 }, "DISPLAY1"), undefined);
 });

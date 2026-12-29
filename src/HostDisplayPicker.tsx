@@ -57,7 +57,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     setSelectingId(display.id);
     setSelectionError("");
     try {
-      const selected = normalizeHostDisplayPickerSelection(await selectDisplay(display.id));
+      const selected = normalizeHostDisplayPickerSelection(await selectDisplay(display.id), display.id);
       if (!selected) throw new Error("invalid_display_selection");
       if (mounted.current && request === requestEpoch.current) setCurrentDisplay(selected);
     } catch {
