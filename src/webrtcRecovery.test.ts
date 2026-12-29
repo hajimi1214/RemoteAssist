@@ -354,9 +354,11 @@ test("controller accepts authenticated voice source metadata without starting pl
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:true})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display",muted:"yes"})} as MessageEvent);
       (controller as unknown as { onTransportSuspended: () => void }).onTransportSuspended();
+      assert.equal(sources.at(-1),null,"transport suspension hides the prior remote source and forces its playback component to clean up");
+      assert.equal(muteStates.at(-1),false,"suspension clears stale remote mute metadata");
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"display"})} as MessageEvent);
       input!.onmessage?.({data:JSON.stringify({type:"voice_source",sessionToken:validToken,source:"none"})} as MessageEvent);
-      assert.deepEqual(sources,["display","display",null]);
+      assert.deepEqual(sources,["display",null,"display",null]);
       assert.deepEqual(muteStates,[true,false],"only authenticated boolean mute state changes are observed");
     }finally{controller.close();}
   });

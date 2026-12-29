@@ -2333,7 +2333,10 @@ export class ControllerPeer extends SessionPeer {
     if(this.pingTimer!=null)window.clearInterval(this.pingTimer);
     this.pingTimer=undefined;
     this.heartbeat=undefined;
+    this.callbacks.onRemoteAudioSource?.(null);
+    this.callbacks.onRemoteAudioMuted?.(false);
     this.remoteVoiceSource=undefined;
+    this.remoteVoiceMuted=false;
     this.lastKeyFrameRequestAt=undefined;
     this.lastManualKeyFrameRequestAt=undefined;
     this.latestCaptureTiming=undefined;
