@@ -21,10 +21,12 @@ class FakeChannel {
   onerror: (() => void) | null = null;
   onbufferedamountlow: (() => void) | null = null;
   onSend?: (value:string | ArrayBuffer) => void;
+  throwOnSend = false;
   readonly sent: Record<string, unknown>[] = [];
   readonly sentBinary: ArrayBuffer[] = [];
   constructor(label: string) { this.label = label; }
   send(value: string | ArrayBuffer) {
+    if(this.throwOnSend)throw new Error("synthetic data channel send failure");
     if (typeof value === "string") this.sent.push(JSON.parse(value));
     else this.sentBinary.push(value.slice(0));
     this.onSend?.(value);
@@ -3169,6 +3171,33 @@ test("controller sends relative game motion through reliable input after pointer
       if(performanceNow)Object.defineProperty(performance,"now",performanceNow);
       else Reflect.deleteProperty(performance,"now");
     }
+  });
+});
+
+test("controller falls back to reliable input when the unordered pointer send throws",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-pointer-send-fallback"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      controller.observePresentedVideoFrame(1,1);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken:"controller-token",probeId:1,qualityControlVersion:1,gameInputVersion:1,qualityMode:"auto",qualityProfileApplied:true,ts:Date.now()})} as MessageEvent);
+      await settle();
+      pointer.throwOnSend=true;
+      const move={type:"mouse_relative" as const,sessionToken:"controller-token",ts:Date.now(),payload:{dx:7,dy:-4}};
+      assert.equal(controller.sendInput(move),true);
+      assert.equal(pointer.sent.length,0,"the throwing unordered channel does not retain the movement");
+      assert.equal(input.sent.filter(message=>message.type==="mouse_relative").length,1,"the same live session delivers the move over ordered input");
+      assert.deepEqual(input.sent.at(-1)?.payload,{dx:7,dy:-4});
+      assert.deepEqual(failures,[]);
+    }finally{controller.close();}
   });
 });
 

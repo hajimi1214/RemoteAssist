@@ -2208,7 +2208,12 @@ export class ControllerPeer extends SessionPeer {
         return false;
       }
       try{pointerChannel.send(JSON.stringify({...event,sequence:++this.inputSequence}));return true;}
-      catch{this.fail("input_channel_failed");return false;}
+      catch{
+        if(this.pointerChannel===pointerChannel)this.pointerChannel=undefined;
+        this.pointerRateLimitBackoff.clearBackpressure("pointer");
+        this.applyPointerPacing();
+        return this.deliverInput(event);
+      }
     }else{
       if((event.type==="mouse_move"||event.type==="mouse_relative")&&this.inputChannel.bufferedAmount>MAX_POINTER_BUFFER){
         this.pointerRateLimitBackoff.noteBackpressure("input");
