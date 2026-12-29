@@ -10,10 +10,23 @@ import (
 )
 
 var errInjectedRefreshRotation = errors.New("injected refresh rotation failure")
+var errInjectedRefreshUserLookup = errors.New("injected refresh user lookup failure")
 
 type refreshRotationFailureStore struct {
 	Store
 	fail bool
+}
+
+type refreshUserFailureStore struct {
+	Store
+	err error
+}
+
+func (s *refreshUserFailureStore) GetUserByID(ctx context.Context, id string) (User, error) {
+	if s.err != nil {
+		return User{}, s.err
+	}
+	return s.Store.GetUserByID(ctx, id)
 }
 
 func (s *refreshRotationFailureStore) RotateRefreshToken(ctx context.Context, tokenHash string, replacement RefreshToken, when time.Time) error {
@@ -53,6 +66,33 @@ func TestRefreshKeepsOldTokenWhenRotationWriteFails(t *testing.T) {
 	}
 	if _, err := service.Refresh(ctx, auth.RefreshToken); err != ErrUnauthorized {
 		t.Fatalf("old token remained reusable after successful rotation: %v", err)
+	}
+}
+
+func TestRefreshKeepsOldTokenWhenUserLookupFails(t *testing.T) {
+	ctx := context.Background()
+	base := NewMemoryStore()
+	store := &refreshUserFailureStore{Store: base}
+	service, err := NewService(store, ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+		AccessTTL:     time.Minute,
+		RefreshTTL:    time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := service.Register(ctx, "lookup-user", "lookup-user@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.err = errInjectedRefreshUserLookup
+	if _, err := service.Refresh(ctx, auth.RefreshToken); !errors.Is(err, errInjectedRefreshUserLookup) {
+		t.Fatalf("user lookup failure returned %v, want injected failure", err)
+	}
+	store.err = nil
+	if _, err := service.Refresh(ctx, auth.RefreshToken); err != nil {
+		t.Fatalf("old token was consumed after user lookup failure: %v", err)
 	}
 }
 

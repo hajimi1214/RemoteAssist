@@ -106,7 +106,14 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult,
 		return AuthResult{}, ErrUnauthorized
 	}
 	user, err := s.store.GetUserByID(ctx, stored.UserID)
-	if err != nil || user.DisabledAt != nil {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			_, _ = s.store.ConsumeRefreshToken(ctx, hash, now)
+			return AuthResult{}, ErrUnauthorized
+		}
+		return AuthResult{}, err
+	}
+	if user.DisabledAt != nil {
 		_, _ = s.store.ConsumeRefreshToken(ctx, hash, now)
 		return AuthResult{}, ErrUnauthorized
 	}

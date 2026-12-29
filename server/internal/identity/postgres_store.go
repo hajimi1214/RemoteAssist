@@ -162,7 +162,7 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, tokenHash string
 	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE token_hash=$2`, when, tokenHash); err != nil {
 		return mapSQLError(err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7)`,
 		replacement.ID, replacement.UserID, replacement.DeviceID, replacement.TokenHash, replacement.ExpiresAt, replacement.RevokedAt, replacement.CreatedAt)
 	if err != nil {
 		return mapSQLError(err)
