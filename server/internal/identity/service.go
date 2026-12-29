@@ -94,18 +94,33 @@ func (s *Service) Login(ctx context.Context, login, password string) (AuthResult
 
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthResult, error) {
 	hash := HashRefreshToken(refreshToken, s.cfg.RefreshSecret)
-	stored, err := s.store.ConsumeRefreshToken(ctx, hash, s.cfg.Now())
+	stored, err := s.store.GetRefreshTokenByHash(ctx, hash)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrRevoked) {
 		return AuthResult{}, ErrUnauthorized
 	}
 	if err != nil {
 		return AuthResult{}, err
 	}
-	user, err := s.store.GetUserByID(ctx, stored.UserID)
-	if err != nil || user.DisabledAt != nil {
+	now := s.cfg.Now()
+	if stored.RevokedAt != nil || !now.Before(stored.ExpiresAt) {
 		return AuthResult{}, ErrUnauthorized
 	}
-	return s.issueTokens(ctx, user, stored.DeviceID)
+	user, err := s.store.GetUserByID(ctx, stored.UserID)
+	if err != nil || user.DisabledAt != nil {
+		_, _ = s.store.ConsumeRefreshToken(ctx, hash, now)
+		return AuthResult{}, ErrUnauthorized
+	}
+	result, replacement, err := s.prepareTokens(user, stored.DeviceID, now)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	if err := s.store.RotateRefreshToken(ctx, hash, replacement, now); err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrRevoked) || errors.Is(err, ErrUnauthorized) {
+			return AuthResult{}, ErrUnauthorized
+		}
+		return AuthResult{}, err
+	}
+	return result, nil
 }
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
@@ -278,13 +293,24 @@ func (s *Service) LiveDevicePair(ctx context.Context, userID, hostDeviceID, cont
 
 func (s *Service) issueTokens(ctx context.Context, user User, deviceID string) (AuthResult, error) {
 	now := s.cfg.Now()
-	access, err := NewAccessToken(user, s.cfg.AccessSecret, s.cfg.AccessTTL, now)
+	result, stored, err := s.prepareTokens(user, deviceID, now)
 	if err != nil {
 		return AuthResult{}, err
 	}
+	if err := s.store.CreateRefreshToken(ctx, stored); err != nil {
+		return AuthResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) prepareTokens(user User, deviceID string, now time.Time) (AuthResult, RefreshToken, error) {
+	access, err := NewAccessToken(user, s.cfg.AccessSecret, s.cfg.AccessTTL, now)
+	if err != nil {
+		return AuthResult{}, RefreshToken{}, err
+	}
 	refresh, err := NewRefreshToken()
 	if err != nil {
-		return AuthResult{}, err
+		return AuthResult{}, RefreshToken{}, err
 	}
 	stored := RefreshToken{
 		ID:        newID("rft"),
@@ -294,10 +320,7 @@ func (s *Service) issueTokens(ctx context.Context, user User, deviceID string) (
 		ExpiresAt: now.Add(s.cfg.RefreshTTL),
 		CreatedAt: now,
 	}
-	if err := s.store.CreateRefreshToken(ctx, stored); err != nil {
-		return AuthResult{}, err
-	}
-	return AuthResult{User: user, AccessToken: access, RefreshToken: refresh, ExpiresAt: now.Add(s.cfg.AccessTTL).Format(time.RFC3339)}, nil
+	return AuthResult{User: user, AccessToken: access, RefreshToken: refresh, ExpiresAt: now.Add(s.cfg.AccessTTL).Format(time.RFC3339)}, stored, nil
 }
 
 func (s *Service) audit(ctx context.Context, userID, deviceID, typ, metadata string) error {

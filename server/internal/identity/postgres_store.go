@@ -122,6 +122,54 @@ func (s *PostgresStore) GetRefreshTokenByHash(ctx context.Context, tokenHash str
 	return token, nil
 }
 
+func (s *PostgresStore) RotateRefreshToken(ctx context.Context, tokenHash string, replacement RefreshToken, when time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var current RefreshToken
+	row := tx.QueryRowContext(ctx, `SELECT id, user_id, device_id, token_hash, expires_at, revoked_at, created_at FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE`, tokenHash)
+	if err := scanRefreshToken(row, &current); err != nil {
+		return mapSQLError(err)
+	}
+	if current.RevokedAt != nil || !when.Before(current.ExpiresAt) {
+		return ErrNotFound
+	}
+	if replacement.UserID != current.UserID || replacement.DeviceID != current.DeviceID {
+		return ErrConflict
+	}
+	if replacement.TokenHash == "" || replacement.TokenHash == tokenHash {
+		return ErrConflict
+	}
+	var disabledAt sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT disabled_at FROM users WHERE id=$1 FOR SHARE`, current.UserID).Scan(&disabledAt); err != nil {
+		return mapSQLError(err)
+	}
+	if disabledAt.Valid {
+		return ErrUnauthorized
+	}
+	if replacement.DeviceID != "" {
+		var deviceID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM devices WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL FOR SHARE`, replacement.DeviceID, replacement.UserID).Scan(&deviceID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrRevoked
+			}
+			return mapSQLError(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at=$1 WHERE token_hash=$2`, when, tokenHash); err != nil {
+		return mapSQLError(err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		replacement.ID, replacement.UserID, replacement.DeviceID, replacement.TokenHash, replacement.ExpiresAt, replacement.RevokedAt, replacement.CreatedAt)
+	if err != nil {
+		return mapSQLError(err)
+	}
+	return tx.Commit()
+}
+
 func (s *PostgresStore) ConsumeRefreshToken(ctx context.Context, tokenHash string, when time.Time) (RefreshToken, error) {
 	row := s.db.QueryRowContext(ctx, `
 UPDATE refresh_tokens

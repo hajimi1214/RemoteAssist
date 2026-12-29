@@ -2,11 +2,59 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+var errInjectedRefreshRotation = errors.New("injected refresh rotation failure")
+
+type refreshRotationFailureStore struct {
+	Store
+	fail bool
+}
+
+func (s *refreshRotationFailureStore) RotateRefreshToken(ctx context.Context, tokenHash string, replacement RefreshToken, when time.Time) error {
+	if s.fail {
+		return errInjectedRefreshRotation
+	}
+	return s.Store.RotateRefreshToken(ctx, tokenHash, replacement, when)
+}
+
+func TestRefreshKeepsOldTokenWhenRotationWriteFails(t *testing.T) {
+	ctx := context.Background()
+	store := &refreshRotationFailureStore{Store: NewMemoryStore()}
+	service, err := NewService(store, ServiceConfig{
+		AccessSecret:  "01234567890123456789012345678901",
+		RefreshSecret: "abcdefghijklmnopqrstuvwxyz123456",
+		AccessTTL:     time.Minute,
+		RefreshTTL:    time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := service.Register(ctx, "rotation-user", "rotation-user@example.com", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.fail = true
+	if _, err := service.Refresh(ctx, auth.RefreshToken); !errors.Is(err, errInjectedRefreshRotation) {
+		t.Fatalf("failed rotation returned %v, want injected failure", err)
+	}
+	store.fail = false
+	rotated, err := service.Refresh(ctx, auth.RefreshToken)
+	if err != nil {
+		t.Fatalf("old token was not reusable after failed rotation: %v", err)
+	}
+	if rotated.RefreshToken == auth.RefreshToken {
+		t.Fatal("successful refresh did not rotate the refresh token")
+	}
+	if _, err := service.Refresh(ctx, auth.RefreshToken); err != ErrUnauthorized {
+		t.Fatalf("old token remained reusable after successful rotation: %v", err)
+	}
+}
 
 func TestUpdateDeviceNoteUsesUnicodeCodePointLimit(t *testing.T) {
 	ctx := context.Background()

@@ -100,6 +100,34 @@ func (s *MemoryStore) GetRefreshTokenByHash(_ context.Context, tokenHash string)
 	return token, nil
 }
 
+func (s *MemoryStore) RotateRefreshToken(_ context.Context, tokenHash string, replacement RefreshToken, when time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.refreshTokens[tokenHash]
+	if !ok || current.RevokedAt != nil || !when.Before(current.ExpiresAt) {
+		return ErrNotFound
+	}
+	if replacement.UserID != current.UserID || replacement.DeviceID != current.DeviceID {
+		return ErrConflict
+	}
+	if replacement.TokenHash == "" || replacement.TokenHash == tokenHash {
+		return ErrConflict
+	}
+	if _, exists := s.refreshTokens[replacement.TokenHash]; exists {
+		return ErrConflict
+	}
+	if replacement.DeviceID != "" {
+		device, ok := s.devices[replacement.DeviceID]
+		if !ok || device.UserID != replacement.UserID || device.RevokedAt != nil {
+			return ErrRevoked
+		}
+	}
+	current.RevokedAt = &when
+	s.refreshTokens[tokenHash] = current
+	s.refreshTokens[replacement.TokenHash] = replacement
+	return nil
+}
+
 func (s *MemoryStore) ConsumeRefreshToken(_ context.Context, tokenHash string, when time.Time) (RefreshToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

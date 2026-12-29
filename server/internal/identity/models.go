@@ -72,6 +72,7 @@ type Store interface {
 	GetUserByID(ctx context.Context, id string) (User, error)
 	CreateRefreshToken(ctx context.Context, token RefreshToken) error
 	GetRefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error)
+	RotateRefreshToken(ctx context.Context, tokenHash string, replacement RefreshToken, when time.Time) error
 	ConsumeRefreshToken(ctx context.Context, tokenHash string, when time.Time) (RefreshToken, error)
 	RevokeRefreshToken(ctx context.Context, tokenHash string, when time.Time) error
 	RevokeDeviceAndTokens(ctx context.Context, userID, deviceID string, when time.Time) error
