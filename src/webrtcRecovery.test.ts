@@ -2352,14 +2352,15 @@ test("controller clears an ended current video track and ignores stale ended tra
       pc.ontrack?.({track:latest.track,receiver:fakeVideoReceiver(pc.stats),streams:[latestStream]} as unknown as RTCTrackEvent);
       controller.setPresentationStreamRevision(3);
       assert.equal(streams.at(-1),latestStream,"the replacement stream is attached while its first frame is pending");
-      assert.equal(input.sent.at(-1)?.type,"release_all","replacing an active track releases any held input");
+      assert.ok(input.sent.some(message=>message.type==="release_all"),"replacing an active track releases any held input");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a replacement track closes the old input gate");
       controller.observePresentedVideoFrame(1,3);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"fresh presentation from the replacement stream reopens input");
       previous.end();
       current.end();
       assert.equal(streams.length,3,"obsolete tracks cannot clear the latest replacement stream");
-      assert.deepEqual(input.sent.map(message=>message.type),["ping","release_all","key_down"],"obsolete track endings do not release current input");
+      assert.deepEqual(input.sent.map(message=>message.type),["ping","release_all","ping","key_down"],"a replacement track requests a keyframe without letting obsolete track endings release current input");
+      assert.equal(input.sent[2]?.requestKeyFrame,true,"an already-connected replacement requests a fresh synchronization keyframe");
       (latest.track as unknown as {readyState:MediaStreamTrackState}).readyState="ended";
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"an ended track blocks input before the ended event is delivered");
       assert.equal(input.sent.at(-2)?.type,"ping");

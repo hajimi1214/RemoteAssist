@@ -1810,7 +1810,7 @@ export class ControllerPeer extends SessionPeer {
     this.resetReceiveMediaPolicies();
     this.callbacks.onTelemetry?.(null);
   }
-  private watchRemoteVideoTrack(track:MediaStreamTrack){
+  private watchRemoteVideoTrack(track:MediaStreamTrack,requestRecoveryKeyFrame=false){
     this.clearPendingKeyFrameRequest();
     this.remoteVideoAwaitingFreshFrame=true;
     if(track.readyState==="ended"){
@@ -1818,7 +1818,13 @@ export class ControllerPeer extends SessionPeer {
       return;
     }
     this.setRemoteVideoAvailability(track,false);
-    if(!track.muted)this.setRemoteVideoAvailability(track,true);
+    if(!track.muted){
+      this.setRemoteVideoAvailability(track,true);
+      if(requestRecoveryKeyFrame){
+        this.lastKeyFrameRequestAt=undefined;
+        this.requestKeyFrameForReceiveStall();
+      }
+    }
     if(typeof track.addEventListener!=="function")return;
     track.addEventListener("ended",()=>this.endRemoteVideoTrack(track),{once:true});
     track.addEventListener("mute",()=>this.setRemoteVideoAvailability(track,false));
@@ -1898,6 +1904,7 @@ export class ControllerPeer extends SessionPeer {
           this.videoReceiver=ev.receiver;
           const stream=ev.streams[0];
           if(stream){
+            const hadRemoteVideoTrack=this.remoteVideoTrack!==undefined;
             const trackChanged=this.remoteVideoTrack!==ev.track;
             const telemetryClearedByGate=trackChanged&&!this.remoteVideoUnavailable;
             const streamChanged=this.remoteVideoStream!==stream;
@@ -1906,7 +1913,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoTrack=ev.track;
             this.remoteStreamlessTrack=undefined;
             if(duplicate)return;
-            if(trackChanged)this.watchRemoteVideoTrack(ev.track);
+            if(trackChanged)this.watchRemoteVideoTrack(ev.track,hadRemoteVideoTrack&&this.everConnected);
             if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
@@ -1917,6 +1924,7 @@ export class ControllerPeer extends SessionPeer {
             }
             this.callbacks.onRemoteStream?.(stream);
           }else{
+            const hadRemoteVideoTrack=this.remoteVideoTrack!==undefined;
             if(this.remoteStreamlessTrack===ev.track)return;
             const trackChanged=this.remoteVideoTrack!==ev.track;
             const telemetryClearedByGate=trackChanged&&!this.remoteVideoUnavailable;
@@ -1925,7 +1933,7 @@ export class ControllerPeer extends SessionPeer {
             const streamless=new MediaStream([ev.track]);
             this.remoteVideoStream=streamless;
             this.remoteVideoTrack=ev.track;
-            if(trackChanged)this.watchRemoteVideoTrack(ev.track);
+            if(trackChanged)this.watchRemoteVideoTrack(ev.track,hadRemoteVideoTrack&&this.everConnected);
             if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
