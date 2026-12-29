@@ -486,6 +486,21 @@ test("reportStall starts one recoverable timer for external freeze reports", () 
   watcher.stop();
 });
 
+test("a failed stall timer surfaces recovery instead of leaving the view pending", () => {
+  const video = createVideo();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), {
+    setTimeout() { throw new Error("timer unavailable"); },
+    clearTimeout() { throw new Error("timer cleanup unavailable"); },
+  });
+
+  assert.doesNotThrow(() => watcher.reportStall());
+  assert.equal(watcher.getState(), "recoverable");
+  assert.deepEqual(states, ["pending", "recoverable"]);
+  assert.doesNotThrow(() => watcher.reportResume());
+  assert.doesNotThrow(() => watcher.stop());
+});
+
 test("track resume cancels a pending freeze without claiming a frame was presented", () => {
   const video = createVideo({ withFrameCallback: false });
   const timers = createManualScheduler();

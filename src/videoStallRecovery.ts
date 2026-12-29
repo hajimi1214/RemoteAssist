@@ -163,11 +163,7 @@ export function watchPostFirstFrameVideoStall(
 
   const clearStall = () => {
     if (!hasStallTimer && state === "clear") return;
-    if (hasStallTimer) {
-      scheduler.clearTimeout(stallTimerHandle);
-      stallTimerHandle = undefined;
-      hasStallTimer = false;
-    }
+    clearStallTimer();
     stallGeneration++;
     setState("clear");
   };
@@ -176,14 +172,22 @@ export function watchPostFirstFrameVideoStall(
     if (stopped || (state !== "clear" && state !== "resuming")) return;
     const generation = ++stallGeneration;
     state = "pending";
-    stallTimerHandle = scheduler.setTimeout(() => {
-      if (stopped || generation !== stallGeneration || state !== "pending") return;
+    let timerFailed = false;
+    try {
+      stallTimerHandle = scheduler.setTimeout(() => {
+        if (stopped || generation !== stallGeneration || state !== "pending") return;
+        stallTimerHandle = undefined;
+        hasStallTimer = false;
+        setState("recoverable");
+      }, VIDEO_STALL_RECOVERY_DELAY_MS);
+      hasStallTimer = true;
+    } catch {
       stallTimerHandle = undefined;
       hasStallTimer = false;
-      setState("recoverable");
-    }, VIDEO_STALL_RECOVERY_DELAY_MS);
-    hasStallTimer = true;
+      timerFailed = true;
+    }
     notify("pending");
+    if (timerFailed) setState("recoverable");
   };
 
   const onTimeUpdate: EventListener = () => {
@@ -228,9 +232,7 @@ export function watchPostFirstFrameVideoStall(
   };
   const reportResume = () => {
     if (stopped || state === "clear") return;
-    if (hasStallTimer) scheduler.clearTimeout(stallTimerHandle);
-    hasStallTimer = false;
-    stallTimerHandle = undefined;
+    clearStallTimer();
     stallGeneration++;
     frameCallbackGeneration++;
     if (frameCallbackHandle !== undefined) cancelFrameCallback(frameCallbackHandle);
@@ -243,9 +245,7 @@ export function watchPostFirstFrameVideoStall(
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    if (hasStallTimer) scheduler.clearTimeout(stallTimerHandle);
-    hasStallTimer = false;
-    stallTimerHandle = undefined;
+    clearStallTimer();
     stallGeneration++;
     video.removeEventListener("waiting", onStall);
     video.removeEventListener("stalled", onStall);
@@ -254,6 +254,13 @@ export function watchPostFirstFrameVideoStall(
     frameCallbackHandle = undefined;
     state = "clear";
   };
+
+  function clearStallTimer() {
+    if (!hasStallTimer) return;
+    try { scheduler.clearTimeout(stallTimerHandle); } catch { }
+    hasStallTimer = false;
+    stallTimerHandle = undefined;
+  }
 
   video.addEventListener("waiting", onStall);
   video.addEventListener("stalled", onStall);
