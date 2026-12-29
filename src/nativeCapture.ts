@@ -230,6 +230,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         raw = await invoke<ArrayBuffer>("next_desktop_frame", {
           sessionToken: token,
           timeoutMs: startupCaptureAcquireTimeoutMs(fps, startupAttempts),
+          forceFull: forceFullFrame,
         });
       } catch (error) {
         runtimeStats.failedRequests++;
@@ -243,7 +244,18 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         continue;
       }
       startupAttempts++;
-      const submitted=render(raw);
+      let submitted=false;
+      try {
+        submitted=render(raw);
+      } catch (error) {
+        if(!shouldResyncCaptureFrame(error)||!resyncBudget.consumeAttempt())throw error;
+        runtimeStats.failedRequests++;
+        forceFullFrame=true;
+        const retryWaitMs=startupCaptureRetryWaitMs(performance.now()-requestStartedAt);
+        if (!stopped && retryWaitMs>0 && performance.now() < firstDeadline)
+          await new Promise<void>(resolve=>setTimeout(resolve,retryWaitMs));
+        continue;
+      }
       const retryWaitMs=startupCaptureRetryWaitMs(performance.now()-requestStartedAt);
       if(!submitted&&!width&&!stopped&&retryWaitMs>0&&performance.now()<firstDeadline)
         await new Promise<void>(resolve=>setTimeout(resolve,retryWaitMs));
