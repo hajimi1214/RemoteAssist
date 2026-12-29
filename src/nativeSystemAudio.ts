@@ -2,7 +2,6 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
 export type NativeSystemAudioMessage =
   | { type: "started"; sampleRate: number; channels: number; channelMask: number }
-  | { type: "samples"; sampleRate: number; channels: number; samples: number[] }
   | { type: "stopped" }
   | { type: "failed"; code: string };
 
@@ -17,6 +16,11 @@ const STARTUP_TIMEOUT_MS = 5_000;
 export function normalizedSystemAudioGain(percent: number) {
   const normalizedPercent = Number.isFinite(percent) ? percent : 100;
   return Math.max(0, Math.min(2, normalizedPercent / 100));
+}
+
+export function floatSamplesFromRawSystemAudioPacket(packet: ArrayBuffer): Float32Array | null {
+  if (packet.byteLength === 0 || packet.byteLength % Float32Array.BYTES_PER_ELEMENT !== 0) return null;
+  return new Float32Array(packet);
 }
 
 export function systemAudioFailureMessage(code: string) {
@@ -167,7 +171,7 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
   let resolveStarted!: () => void;
   let rejectStarted!: (error: Error) => void;
   const started = new Promise<void>((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject; });
-  const channel = new Channel<NativeSystemAudioMessage>();
+  const channel = new Channel<NativeSystemAudioMessage | ArrayBuffer>();
   const destination = context.createMediaStreamDestination();
   const track = destination.stream.getAudioTracks()[0];
   if (!track) {
@@ -199,6 +203,13 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
 
   channel.onmessage = message => {
     if (stopped) return;
+    if (message instanceof ArrayBuffer) {
+      if (!node) return;
+      const samples = floatSamplesFromRawSystemAudioPacket(message);
+      if (!samples) return;
+      node.port.postMessage({ type: "samples", samples }, [message]);
+      return;
+    }
     if (message.type === "started") {
       if (!Number.isSafeInteger(message.sampleRate) || message.sampleRate < 8_000 || message.sampleRate > 192_000 ||
           !Number.isSafeInteger(message.channels) || message.channels < 1 || message.channels > 8 ||
@@ -209,13 +220,6 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
       }
       node?.port.postMessage({ type: "format", sampleRate: message.sampleRate, channels: message.channels, channelMask: message.channelMask });
       resolveStarted();
-      return;
-    }
-    if (message.type === "samples") {
-      if (!node || !Number.isSafeInteger(message.channels) || message.channels < 1 || message.channels > 8 ||
-          message.samples.length % message.channels !== 0) return;
-      const samples = Float32Array.from(message.samples);
-      node.port.postMessage({ type: "samples", samples }, [samples.buffer]);
       return;
     }
     if (message.type === "failed") {

@@ -928,7 +928,7 @@ struct AppState {
 
 #[tauri::command]
 fn start_system_audio_capture(
-    on_audio: tauri::ipc::Channel<system_audio::SystemAudioMessage>,
+    on_audio: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     state.system_audio.start(on_audio).map_err(str::to_string)

@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use uuid::Uuid;
 
 const MAX_AUDIO_PACKET_BYTES: usize = 256 * 1024;
@@ -21,15 +21,28 @@ pub enum SystemAudioMessage {
         channels: u16,
         channel_mask: u32,
     },
-    Samples {
-        sample_rate: u32,
-        channels: u16,
-        samples: Vec<f32>,
-    },
     Stopped,
     Failed {
         code: &'static str,
     },
+}
+
+fn send_system_audio_message(
+    channel: &Channel<InvokeResponseBody>,
+    message: SystemAudioMessage,
+) -> Result<(), &'static str> {
+    let payload = serde_json::to_string(&message).map_err(|_| "system_audio_unavailable")?;
+    channel
+        .send(InvokeResponseBody::Json(payload))
+        .map_err(|_| "system_audio_cancelled")
+}
+
+fn samples_to_little_endian_bytes(samples: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(samples.len() * std::mem::size_of::<f32>());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
 }
 
 struct ActiveCapture {
@@ -45,7 +58,7 @@ pub struct SystemAudioCaptureManager {
 
 impl SystemAudioCaptureManager {
     #[cfg(windows)]
-    pub fn start(&self, channel: Channel<SystemAudioMessage>) -> Result<String, &'static str> {
+    pub fn start(&self, channel: Channel<InvokeResponseBody>) -> Result<String, &'static str> {
         let mut active = self.active.lock().map_err(|_| "system_audio_unavailable")?;
         if let Some(capture) = active.as_ref() {
             if capture.worker.is_finished() {
@@ -69,7 +82,10 @@ impl SystemAudioCaptureManager {
                 if let Err(code) =
                     capture_default_render_loopback(thread_stop, thread_channel.clone())
                 {
-                    let _ = thread_channel.send(SystemAudioMessage::Failed { code });
+                    let _ = send_system_audio_message(
+                        &thread_channel,
+                        SystemAudioMessage::Failed { code },
+                    );
                 }
             })
             .map_err(|_| "system_audio_unavailable")?;
@@ -82,7 +98,7 @@ impl SystemAudioCaptureManager {
     }
 
     #[cfg(not(windows))]
-    pub fn start(&self, _channel: Channel<SystemAudioMessage>) -> Result<String, &'static str> {
+    pub fn start(&self, _channel: Channel<InvokeResponseBody>) -> Result<String, &'static str> {
         Err("windows_host_required")
     }
 
@@ -208,7 +224,7 @@ fn decode_samples(
 #[cfg(windows)]
 fn capture_default_render_loopback(
     stop: Arc<AtomicBool>,
-    channel: Channel<SystemAudioMessage>,
+    channel: Channel<InvokeResponseBody>,
 ) -> Result<(), &'static str> {
     use std::ptr;
     use std::time::Duration;
@@ -313,13 +329,15 @@ fn capture_default_render_loopback(
     let capture: IAudioCaptureClient =
         unsafe { client.GetService() }.map_err(|_| "system_audio_unavailable")?;
     unsafe { client.Start() }.map_err(|_| "system_audio_unavailable")?;
-    if channel
-        .send(SystemAudioMessage::Started {
+    if send_system_audio_message(
+        &channel,
+        SystemAudioMessage::Started {
             sample_rate: format.sample_rate,
             channels: format.channels,
             channel_mask: format.channel_mask,
-        })
-        .is_err()
+        },
+    )
+    .is_err()
     {
         let _ = unsafe { client.Stop() };
         return Err("system_audio_cancelled");
@@ -362,25 +380,23 @@ fn capture_default_render_loopback(
         released.map_err(|_| "system_audio_stream_failed")?;
         let samples = decoded?;
         if channel
-            .send(SystemAudioMessage::Samples {
-                sample_rate: format.sample_rate,
-                channels: format.channels,
-                samples,
-            })
+            .send(InvokeResponseBody::Raw(samples_to_little_endian_bytes(
+                &samples,
+            )))
             .is_err()
         {
             break;
         }
     }
     let _ = unsafe { client.Stop() };
-    let _ = channel.send(SystemAudioMessage::Stopped);
+    let _ = send_system_audio_message(&channel, SystemAudioMessage::Stopped);
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn capture_default_render_loopback(
     _stop: Arc<AtomicBool>,
-    _channel: Channel<SystemAudioMessage>,
+    _channel: Channel<InvokeResponseBody>,
 ) -> Result<(), &'static str> {
     Err("windows_host_required")
 }
@@ -398,7 +414,18 @@ fn pcm_sample_kind(bits: u16) -> Option<SampleKind> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_samples, MixFormat, SampleKind, MAX_AUDIO_SAMPLES_PER_PACKET};
+    use super::{
+        decode_samples, samples_to_little_endian_bytes, MixFormat, SampleKind,
+        MAX_AUDIO_SAMPLES_PER_PACKET,
+    };
+
+    #[test]
+    fn raw_pcm_channel_bytes_are_little_endian_f32() {
+        assert_eq!(
+            samples_to_little_endian_bytes(&[1.0, -1.0]),
+            vec![0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x80, 0xbf]
+        );
+    }
 
     #[test]
     fn decodes_float_and_integer_pcm_into_finite_normalized_samples() {

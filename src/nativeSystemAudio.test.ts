@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { nativeSystemAudioProcessorSource, normalizedSystemAudioGain, systemAudioFailureMessage } from "./nativeSystemAudio.ts";
+import { floatSamplesFromRawSystemAudioPacket, nativeSystemAudioProcessorSource, normalizedSystemAudioGain, systemAudioFailureMessage } from "./nativeSystemAudio.ts";
+
+test("raw system-audio packets become zero-copy float views", () => {
+  const packet = new Float32Array([0.25, -0.5, 1]).buffer;
+  const samples = floatSamplesFromRawSystemAudioPacket(packet);
+
+  assert.ok(samples);
+  assert.equal(samples.buffer, packet);
+  assert.deepEqual([...samples], [0.25, -0.5, 1]);
+  assert.equal(floatSamplesFromRawSystemAudioPacket(new ArrayBuffer(3)), null);
+});
 
 test("system-audio send gain remains within the user-visible range", () => {
   assert.equal(normalizedSystemAudioGain(0), 0);
