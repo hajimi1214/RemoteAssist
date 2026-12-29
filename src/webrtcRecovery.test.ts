@@ -506,6 +506,26 @@ test("a transient queued ICE candidate rejection is retried without dropping the
   });
 });
 
+test("a transient live ICE candidate rejection is retried without failing signaling",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const candidate:RTCIceCandidateInit={candidate:"candidate:1 1 udp 1 192.0.2.1 5006 typ host ufrag host-live-transient",sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-live-transient"};
+    pc.transientRejectedIceCandidate=candidate.candidate;
+    const failures:string[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onFailure:reason=>failures.push(reason)}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-live-transient"));
+      const candidateHandling=controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate});
+      await settle();
+      fireTimeouts(10);
+      await candidateHandling;
+      assert.deepEqual(pc.attemptedIceCandidates.map(item=>item.candidate),[candidate.candidate,candidate.candidate]);
+      assert.deepEqual(pc.iceCandidates.map(item=>item.candidate),[candidate.candidate]);
+      assert.deepEqual(failures,[]);
+    }finally{controller.close();}
+  });
+});
+
 test("one rejected live ICE candidate does not fail the signaling session",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
