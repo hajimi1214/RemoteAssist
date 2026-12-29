@@ -52,6 +52,8 @@ class FakePeerConnection {
   readonly iceCandidates: RTCIceCandidateInit[] = [];
   readonly attemptedIceCandidates: RTCIceCandidateInit[] = [];
   rejectedIceCandidate: string | undefined;
+  transientRejectedIceCandidate: string | undefined;
+  transientIceRejectionCount = 0;
   readonly stats = new Map<string, Record<string, unknown>>();
   readonly transceivers: Array<{ kind: string; direction?: RTCRtpTransceiverDirection }> = [];
   readonly voiceEvents: string[] = [];
@@ -157,6 +159,11 @@ class FakePeerConnection {
   async addIceCandidate(candidate: RTCIceCandidateInit) {
     this.attemptedIceCandidates.push(candidate);
     if(candidate.candidate===this.rejectedIceCandidate)throw new Error("synthetic ICE candidate rejection");
+    if(candidate.candidate===this.transientRejectedIceCandidate&&this.transientIceRejectionCount++<1){
+      const error=new Error("synthetic transient ICE candidate rejection");
+      Object.defineProperty(error,"name",{value:"InvalidStateError"});
+      throw error;
+    }
     this.iceCandidates.push(candidate);
   }
   async getStats() { if (this.failStats) throw new Error("synthetic stats failure"); return this.stats as unknown as RTCStatsReport; }
@@ -476,6 +483,25 @@ test("one rejected queued ICE candidate does not prevent later candidates from b
       assert.deepEqual(pc.attemptedIceCandidates.map(item=>item.candidate),[rejected,candidate(5002).candidate]);
       assert.deepEqual(pc.iceCandidates.map(item=>item.candidate),[candidate(5002).candidate]);
       assert.equal(pc.answerCount,1,"the offer still completes after one invalid candidate");
+    }finally{controller.close();}
+  });
+});
+
+test("a transient queued ICE candidate rejection is retried without dropping the candidate",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const candidate:RTCIceCandidateInit={candidate:"candidate:1 1 udp 1 192.0.2.1 5005 typ host ufrag host-transient-candidate",sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-transient-candidate"};
+    pc.transientRejectedIceCandidate=candidate.candidate;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal({type:"ice",sessionId:"session",ts:Date.now(),payload:candidate});
+      const offerHandling=controller.handleSignal(offer("session","host-transient-candidate"));
+      await settle();
+      fireTimeouts(10);
+      await offerHandling;
+      assert.deepEqual(pc.attemptedIceCandidates.map(item=>item.candidate),[candidate.candidate,candidate.candidate]);
+      assert.deepEqual(pc.iceCandidates.map(item=>item.candidate),[candidate.candidate]);
+      assert.equal(pc.answerCount,1);
     }finally{controller.close();}
   });
 });
