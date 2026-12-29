@@ -378,4 +378,16 @@ jobs:
       - name: Test LAN HTTPS endpoint preflight
         run: pwsh -NoProfile -File scripts/test-check-lan-endpoint.ps1
         shell: pwsh
+      - name: Collect deployment validation diagnostics after failure
+        shell: pwsh
+        if: ${{ always() }}
+        run: .\scripts\collect-deployment-validation-diagnostics.ps1 -OutputPath "$env:RUNNER_TEMP\remoteassist-deployment-validation-diagnostics.txt"
+      - name: Upload deployment validation diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-deployment-validation-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/remoteassist-deployment-validation-diagnostics.txt
+          if-no-files-found: error
+          retention-days: 14
 
