@@ -52,6 +52,8 @@ export function HostVoiceShare() {
   const generation = useRef(0);
   const voiceTrackCleanup = useRef<(() => void) | null>(null);
   const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
+  const [audioSource, setAudioSource] = useState<"microphone" | "display" | null>(null);
+  const [requestedSource, setRequestedSource] = useState<"microphone" | "display">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
 
   function clearVoiceTrackListener() {
@@ -62,6 +64,8 @@ export function HostVoiceShare() {
   useEffect(() => {
     generation.current++;
     setState("off");
+    setAudioSource(null);
+    setRequestedSource("microphone");
     setMessage(peer ? "麦克风语音分享默认关闭。" : "");
     return () => {
       generation.current++;
@@ -100,6 +104,8 @@ export function HostVoiceShare() {
   async function start() {
     if (!peer || state === "requesting" || state === "stopping") return;
     const operation = ++generation.current;
+    setRequestedSource("microphone");
+    setAudioSource(null);
     setState("requesting");
     setMessage("等待系统麦克风权限…");
     let stream: MediaStream | undefined;
@@ -110,6 +116,7 @@ export function HostVoiceShare() {
       if (!track) throw new Error("microphone_track_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
       await installVoiceTrack(track, operation, peer, "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+      if (generation.current === operation && peerRef.current === peer) setAudioSource("microphone");
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
       if (generation.current === operation && peerRef.current === peer) {
@@ -122,6 +129,8 @@ export function HostVoiceShare() {
   async function startDisplayAudio() {
     if (!peer || state === "requesting" || state === "stopping") return;
     const operation = ++generation.current;
+    setRequestedSource("display");
+    setAudioSource(null);
     setState("requesting");
     setMessage("等待你选择窗口或屏幕，并在选择器中决定是否共享音频…");
     let stream: MediaStream | undefined;
@@ -133,6 +142,7 @@ export function HostVoiceShare() {
       if (!track) throw new Error("display_audio_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
       await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+      if (generation.current === operation && peerRef.current === peer) setAudioSource("display");
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
       if (generation.current === operation && peerRef.current === peer) {
@@ -151,11 +161,13 @@ export function HostVoiceShare() {
       await peer.stopVoiceShare();
       if (generation.current !== operation || peerRef.current !== peer) return;
       setState("off");
-      setMessage("麦克风语音已停止。");
+      setAudioSource(null);
+      setRequestedSource("microphone");
+      setMessage("音频分享已停止。");
     } catch {
       if (generation.current !== operation || peerRef.current !== peer) return;
       setState("error");
-      setMessage("麦克风轨道已本地停止，但发送器未能确认置空；请结束并手动重新连接。不会自动重试。");
+      setMessage("音频轨道已本地停止，但发送器未能确认置空；请结束并手动重新连接。不会自动重试。");
     }
   }
 
@@ -168,16 +180,19 @@ export function HostVoiceShare() {
       return;
     }
     setState(muted ? "muted" : "on");
-    setMessage(muted ? "麦克风已静音；点击取消静音即可恢复发送。" : "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+    const sourceLabel = audioSource === "display" ? "所选音频" : "麦克风";
+    setMessage(muted ? `${sourceLabel}已静音；点击取消静音即可恢复发送。` : audioSource === "display" ? "正在分享所选窗口/屏幕音频；不等同 WASAPI 系统音频。" : "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
   }
 
   if (!peer) return null;
-  return <section className="panel host-voice-share" aria-label="主机麦克风语音分享">
-    <div className="panel-heading"><h2>麦克风 voice chat</h2><span role="status">{state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
+  const sourceLabel = (audioSource ?? requestedSource) === "display" ? "所选窗口/屏幕音频" : "麦克风";
+  const retryLabel = requestedSource === "display" ? "手动重试开启所选音频" : "手动重试开启麦克风";
+  return <section className="panel host-voice-share" aria-label="主机音频分享">
+    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     {state === "on" || state === "muted"
-      ? <><button type="button" className="secondary-action" aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? "取消麦克风静音" : "静音麦克风"}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止麦克风分享</button></>
-      : <div className="relay-preflight-actions"><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void start()}>{state === "requesting" ? "等待麦克风权限…" : state === "error" ? "手动重试开启麦克风" : "开启麦克风语音"}</button><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void startDisplayAudio()}>选择窗口/屏幕音频（实验）</button></div>}
+      ? <><button type="button" className="secondary-action" aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? `取消${sourceLabel}静音` : `静音${sourceLabel}`}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止音频分享</button></>
+      : <div className="relay-preflight-actions"><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void (state === "error" && requestedSource === "display" ? startDisplayAudio() : start())}>{state === "requesting" ? requestedSource === "display" ? "等待窗口/屏幕选择…" : "等待麦克风权限…" : state === "error" ? retryLabel : "开启麦克风语音"}</button><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void startDisplayAudio()}>选择窗口/屏幕音频（实验）</button></div>}
     <small>仅分享用户点击后获准的音频轨道；实验音频要求每次手动选择窗口或屏幕，可能没有音频，不录音，也不承诺 WASAPI 系统/游戏音频。</small>
   </section>;
 }
