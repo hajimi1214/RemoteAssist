@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
+import { appendManualQueueEntries } from "./manualFileQueue";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -120,9 +121,11 @@ export function ManualFileTransfer({
   }
 
   function selectFiles(nextFiles: File[]) {
-    setSelectedFiles(nextFiles.slice(0, MAX_QUEUED_FILE_COUNT).map(file => ({ id: nextQueuedFileId.current++, file })));
-    setSendNotice(nextFiles.length > MAX_QUEUED_FILE_COUNT
-      ? `一次最多选择 ${MAX_QUEUED_FILE_COUNT} 个文件，超出部分未加入队列。`
+    const incomingEntries = nextFiles.map(file => ({ id: nextQueuedFileId.current++, file }));
+    const result = appendManualQueueEntries(selectedFiles, incomingEntries, MAX_QUEUED_FILE_COUNT);
+    setSelectedFiles(previous => appendManualQueueEntries(previous, incomingEntries, MAX_QUEUED_FILE_COUNT).entries);
+    setSendNotice(result.rejectedCount > 0
+      ? `队列最多 ${MAX_QUEUED_FILE_COUNT} 个文件，本次加入 ${result.acceptedCount} 个，${result.rejectedCount} 个未加入。`
       : "");
   }
 
