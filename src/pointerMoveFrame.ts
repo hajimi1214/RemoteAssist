@@ -1,4 +1,16 @@
 type FrameScheduler = (callback: () => void) => number;
+type PointerMoveLike = { clientX: number; clientY: number; button: number; sessionKey?: string };
+
+function sameFrameValue<T>(first: T, second: T): boolean {
+  if (Object.is(first, second)) return true;
+  if (!first || !second || typeof first !== "object" || typeof second !== "object") return false;
+  const left = first as Partial<PointerMoveLike>;
+  const right = second as Partial<PointerMoveLike>;
+  return typeof left.clientX === "number" && typeof left.clientY === "number" && typeof left.button === "number" &&
+    typeof right.clientX === "number" && typeof right.clientY === "number" && typeof right.button === "number" &&
+    left.clientX === right.clientX && left.clientY === right.clientY && left.button === right.button &&
+    left.sessionKey === right.sessionKey;
+}
 
 function schedulePointerFrame(callback: () => void): number {
   if (typeof globalThis.requestAnimationFrame === "function") return globalThis.requestAnimationFrame(callback);
@@ -16,6 +28,8 @@ export class LatestFrame<T> {
   private frameId: number | undefined;
   private generation = 0;
   private closed = false;
+  private lastSent?: T;
+  private hasLastSent = false;
 
   constructor(
     private readonly send: (value: T) => void,
@@ -25,8 +39,12 @@ export class LatestFrame<T> {
 
   push(value: T): void {
     if (this.closed) return;
+    if ((this.hasLastSent && sameFrameValue(this.lastSent as T, value)) ||
+      (this.pending !== undefined && sameFrameValue(this.pending.value, value))) return;
     if (this.frameId === undefined && this.pending === undefined) {
       this.send(value);
+      this.lastSent = value;
+      this.hasLastSent = true;
       this.scheduleFrame();
       return;
     }
@@ -55,6 +73,8 @@ export class LatestFrame<T> {
   discard(): void {
     this.cancelScheduledFrame();
     this.pending = undefined;
+    this.lastSent = undefined;
+    this.hasLastSent = false;
   }
 
   close(): void {
@@ -65,7 +85,11 @@ export class LatestFrame<T> {
   private deliver(): void {
     const pending = this.pending;
     this.pending = undefined;
-    if (pending) this.send(pending.value);
+    if (pending) {
+      this.send(pending.value);
+      this.lastSent = pending.value;
+      this.hasLastSent = true;
+    }
   }
 
   private cancelScheduledFrame(): void {

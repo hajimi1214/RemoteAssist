@@ -49,6 +49,28 @@ test("the default pointer coalescer sends the first move immediately and flushes
   assert.deepEqual(sent, [1, 2]);
 });
 
+test("duplicate pointer coordinates are not sent again across frame windows", () => {
+  const scheduler = createScheduler();
+  const sent: Array<{ clientX: number; clientY: number; button: number; sessionKey?: string }> = [];
+  const queue = new LatestFrame(value => sent.push(value), scheduler.schedule, scheduler.cancel);
+  const move = { clientX: 10, clientY: 20, button: 0, sessionKey: "session:1" };
+
+  queue.push(move);
+  queue.push({ ...move });
+  assert.deepEqual(sent, [move]);
+  assert.equal(scheduler.pending().length, 1);
+  scheduler.run(scheduler.pending()[0]!);
+  queue.push({ ...move });
+  assert.deepEqual(sent, [move]);
+
+  queue.push({ ...move, sessionKey: "session:2" });
+  assert.deepEqual(sent, [move, { ...move, sessionKey: "session:2" }]);
+
+  queue.discard();
+  queue.push({ ...move, sessionKey: "session:2" });
+  assert.deepEqual(sent, [move, { ...move, sessionKey: "session:2" }, { ...move, sessionKey: "session:2" }]);
+});
+
 test("the browser default coalesces pointer bursts to one animation frame", () => {
   const originalRequest = globalThis.requestAnimationFrame;
   const originalCancel = globalThis.cancelAnimationFrame;
