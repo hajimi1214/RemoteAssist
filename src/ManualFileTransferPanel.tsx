@@ -24,6 +24,7 @@ export type ManualFileTransferReceived = ManualReceivedFile;
 
 export type ManualFileTransferProps = {
   supported: boolean;
+  canAccept?: boolean;
   sessionKey?: string;
   recipientLabel: string;
   onSend: (file: File) => number | undefined;
@@ -43,6 +44,7 @@ type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: st
 
 export function ManualFileTransfer({
   supported = false,
+  canAccept = true,
   sessionKey,
   recipientLabel,
   onSend,
@@ -160,7 +162,7 @@ export function ManualFileTransfer({
   }
 
   function decideOffer(decision: "accept" | "decline") {
-    if (!offer || (decision === "accept" && (!supported || !offerWithinLimit))) return;
+    if (!offer || (decision === "accept" && (!supported || !canAccept || !offerWithinLimit))) return;
     try {
       const resolved = decision === "accept" ? onAccept(offer.requestId) : onDecline(offer.requestId);
       setOfferNotice({
@@ -264,8 +266,9 @@ export function ManualFileTransfer({
       <p>类型：{offer.mimeType || "未知"}；大小：{formatByteCount(offer.size)}</p>
       {!offerWithinLimit && <p className="field-hint" role="alert">文件大小无效或超过 32 MiB 上限，不能接受；可以明确拒绝。</p>}
       {!supported && <p className="field-hint" role="status">当前连接尚不支持文件传输；接受不可用。</p>}
+      {!canAccept && <p className="field-hint" role="status">已有一个未移除的接收文件；请先保存或移除它，再接受下一份。</p>}
       <div className="hero-actions">
-        <button type="button" className="secondary-action" disabled={!supported || !offerWithinLimit || (offerNotice?.requestId === offer.requestId && offerNotice.resolved)} onClick={() => decideOffer("accept")}>接受文件</button>
+        <button type="button" className="secondary-action" disabled={!supported || !canAccept || !offerWithinLimit || (offerNotice?.requestId === offer.requestId && offerNotice.resolved)} onClick={() => decideOffer("accept")}>接受文件</button>
         <button type="button" className="secondary-action" disabled={offerNotice?.requestId === offer.requestId && offerNotice.resolved} onClick={() => decideOffer("decline")}>拒绝文件</button>
       </div>
       {offerNotice?.requestId === offer.requestId && <p className="field-hint" role={offerNotice.resolved ? "status" : "alert"} aria-live="polite">{offerNotice.message}</p>}

@@ -163,7 +163,6 @@ export function useCodeAssistHost(
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress([]);
-    setReceivedFile(null);
   }
 
   function sendFile(file: File) {
@@ -529,7 +528,7 @@ export function useCodeAssistHost(
             setFileOffer(currentOffer => currentOffer?.requestId === progress.requestId && currentOffer.requester === progress.requester ? null : currentOffer);
         },
         onFileReceived: file => {
-          if (isLive(current)) setReceivedFile(file);
+          if (isLive(current)) setReceivedFile(previous => previous ?? file);
         },
         onConnectionStatus: status => {
           if (!isLive(current)) return;

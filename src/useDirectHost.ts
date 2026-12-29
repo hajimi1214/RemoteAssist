@@ -421,7 +421,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
               setFileOffer(current => current?.requestId === progress.requestId && current.requester === progress.requester ? null : current);
           },
           onFileReceived: file => {
-            if (live(session)) setReceivedFile(file);
+            if (live(session)) setReceivedFile(current => current ?? file);
           },
           onConnectionStatus: status => {
             if (!live(session)) return;
@@ -578,7 +578,6 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress([]);
-    setReceivedFile(null);
   }
 
   function sendFile(file: File) {
