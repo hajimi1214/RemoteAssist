@@ -709,6 +709,35 @@ test("controller sends an explicitly requested clipboard proposal and receives t
   });
 });
 
+test("controller keeps file chunks on input until bulk capability is authenticated", async () => {
+  await withBrowserGlobals(async () => {
+    const token = "controller-file-session";
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const controller = new ControllerPeer("session", token, new FakeSocket() as unknown as WebSocket, [], {
+      onFileReceived: () => true,
+    }, { createPeerConnection: () => pc as unknown as RTCPeerConnection });
+    try {
+      await controller.handleSignal(offer("session", "legacy-file-channel"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      const input = pc.channels.find(channel => channel.label === "input")!;
+      const bulk = pc.channels.find(channel => channel.label === "file-transfer")!;
+      input.onmessage?.({ data: JSON.stringify({ type: "pong", sessionToken: token, probeId: 1, fileTransferVersion: 1, qualityControlVersion: 1, qualityMode: "auto", qualityProfileApplied: true }) } as MessageEvent);
+      const file = { name: "legacy.bin", type: "application/octet-stream", size: 5, slice: () => new Blob([new Uint8Array([1, 2, 3, 4, 5])]) } as unknown as File;
+      const requestId = controller.sendFile(file);
+      assert.ok(Number.isSafeInteger(requestId));
+      input.onmessage?.({ data: JSON.stringify({ type: "file_accept", sessionToken: token, requester: "controller", requestId }) } as MessageEvent);
+      await until(() => input.sentBinary.length > 0);
+      assert.equal(bulk.sentBinary.length, 0, "an unadvertised bulk channel is not used");
+      assert.ok(input.sentBinary.length > 0, "legacy peers receive chunks on the reliable input channel");
+    } finally {
+      controller.close();
+    }
+  });
+});
+
 test("host orders supported H.264 ahead of fallback codecs before creating its first offer", async () => {
   await withBrowserGlobals(async () => {
     const codec = (mimeType: string, sdpFmtpLine?: string) => ({ mimeType, clockRate: 90_000, sdpFmtpLine });
