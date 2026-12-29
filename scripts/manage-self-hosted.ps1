@@ -7,6 +7,7 @@ param(
   [string]$HealthCheckUrl = "",
   [string]$Domain = "",
   [string[]]$ExpectedAddress = @(),
+  [string]$DnsServer = "",
   [scriptblock]$CommandInvoker,
   [scriptblock]$InputProvider,
   [scriptblock]$ClipboardWriter
@@ -18,6 +19,7 @@ $script:ManageMenuMode = $false
 $script:ManageLastDiagnosisComplete = $false
 $script:ManageDomainProvided = $PSBoundParameters.ContainsKey("Domain")
 $script:ManageExpectedAddressProvided = $PSBoundParameters.ContainsKey("ExpectedAddress")
+$script:ManageDnsServerProvided = $PSBoundParameters.ContainsKey("DnsServer")
 
 function Resolve-ManagePath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -374,6 +376,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Write-Host "This read-only check shows a snapshot from the system DNS resolver. It does not verify public reachability, TCP, TLS, or certificate readiness."
       $arguments = @{ Domain = $domain }
       if ($expectedAddresses.Count -gt 0) { $arguments.ExpectedAddress = [string[]]$expectedAddresses }
+      if ($script:ManageDnsServerProvided -and ![string]::IsNullOrWhiteSpace($DnsServer)) { $arguments.DnsServer = $DnsServer }
       Invoke-ManageSelfHostedScript "check-public-server-dns" $arguments
     }
     "Restart" {

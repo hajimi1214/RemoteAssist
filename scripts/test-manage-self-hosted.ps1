@@ -28,7 +28,7 @@ function Read-ManageFixtureCalls([string]$Path) {
   })
 }
 
-function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "", [string]$FailSecondScriptName = "", [string]$FailOnceScriptName = "", [hashtable]$FailOnceScripts = @{}, [string]$Domain = "", [string[]]$ExpectedAddress = @()) {
+function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [string]$HealthCheckUrl = "", [string]$FailScriptName = "", [scriptblock]$ClipboardWriter, [System.Collections.Generic.List[string]]$ClipboardValues, [switch]$EmitSafeDiagnosticOutput, [string]$FailureMessage = "", [string]$FailSecondScriptName = "", [string]$FailOnceScriptName = "", [hashtable]$FailOnceScripts = @{}, [string]$Domain = "", [string[]]$ExpectedAddress = @(), [string]$DnsServer = "") {
   [System.IO.File]::WriteAllText($callLog, "", [System.Text.UTF8Encoding]::new($false))
   $responseQueue = [System.Collections.Queue]::new()
   $prompts = [System.Collections.Generic.List[string]]::new()
@@ -70,6 +70,7 @@ function Invoke-ManageFixture([string[]]$Responses, [string]$Action = "Menu", [s
   if (![string]::IsNullOrWhiteSpace($HealthCheckUrl)) { $entryArguments.HealthCheckUrl = $HealthCheckUrl }
   if (![string]::IsNullOrWhiteSpace($Domain)) { $entryArguments.Domain = $Domain }
   if ($PSBoundParameters.ContainsKey("ExpectedAddress")) { $entryArguments.ExpectedAddress = $ExpectedAddress }
+  if (![string]::IsNullOrWhiteSpace($DnsServer)) { $entryArguments.DnsServer = $DnsServer }
   if ($null -ne $ClipboardWriter) { $entryArguments.ClipboardWriter = $ClipboardWriter }
   try {
     $output = @(& $entryPoint @entryArguments *>&1)
@@ -511,12 +512,13 @@ try {
     Assert-ManageFixture ($dnsWithoutExpectedAddresses.RemainingResponses -eq 0) "DNS preflight without expected addresses did not consume its menu inputs."
     Write-Host "PASS empty expected-address input does not override the DNS checker's default behavior"
 
-    $directDnsPreflight = Invoke-ManageFixture -Responses @() -Action "CheckDns" -Domain $domain -ExpectedAddress @("203.0.113.8", "2001:db8::8")
+    $directDnsPreflight = Invoke-ManageFixture -Responses @() -Action "CheckDns" -Domain $domain -ExpectedAddress @("203.0.113.8", "2001:db8::8") -DnsServer "1.1.1.1"
     Assert-ManageFixture ($null -eq $directDnsPreflight.Failure) "Direct -Action CheckDns was rejected unexpectedly: $($directDnsPreflight.Failure.Exception.Message)"
     Assert-ManageFixture ($directDnsPreflight.Calls.Count -eq 1 -and $directDnsPreflight.Calls[0].script -ceq "check-public-server-dns") "Direct -Action CheckDns did not delegate exactly once to the read-only DNS checker."
     Assert-ManageFixture ($directDnsPreflight.Prompts.Count -eq 0) "Direct -Action CheckDns unexpectedly prompted when domain and expected addresses were supplied."
     Assert-ManageFixture ($directDnsPreflight.Calls[0].arguments.Domain -ceq $domain) "Direct -Action CheckDns changed the explicit domain."
     Assert-ManageFixture ((@($directDnsPreflight.Calls[0].arguments.ExpectedAddress) -join ",") -ceq "203.0.113.8,2001:db8::8") "Direct -Action CheckDns changed the explicit expected addresses."
+    Assert-ManageFixture ($directDnsPreflight.Calls[0].arguments.DnsServer -ceq "1.1.1.1") "Direct -Action CheckDns did not forward the explicit DNS resolver."
     Assert-ManageFixture ($directDnsPreflight.RemainingResponses -eq 0) "Direct -Action CheckDns consumed unexpected input."
     Write-Host "PASS direct CheckDns action accepts explicit domain and expected addresses without prompting"
 
