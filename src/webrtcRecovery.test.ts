@@ -679,6 +679,7 @@ test("controller sends an explicitly requested clipboard proposal and receives t
       await until(()=>hostFileOffers.length===1);
       hostPc.emitState("disconnected");
       assert.equal(host.acceptFileTransfer(controllerFileId as number),true);
+      hostPc.emitState("connected");
       await until(()=>hostReceivedFiles.length===1);
       assert.deepEqual(new Uint8Array(await hostReceivedFiles[0].arrayBuffer()),controllerBytes,"recovery-state delivery retains every ordered file chunk");
       assert.equal(hostPc.closed,false);

@@ -129,6 +129,29 @@ test("offers require the session and peer role, explicit consent, and complete b
   receiver.close();
 });
 
+test("an ICE-style suspension pauses an accepted transfer and resume continues its chunks", async () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host");
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onReceived: () => true });
+
+  const requestId = sender.sendFile(fakeFile("paused.txt", MANUAL_FILE_CHUNK_BYTES + 1));
+  assert.equal(requestId, 1);
+  const offer = messageOfType(senderChannel, "file_offer");
+  assert.equal(receiver.handleMessage(JSON.stringify(offer)), true);
+  sender.suspend();
+  assert.equal(receiver.accept(requestId as number), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false, "suspension does not send file chunks");
+
+  sender.resume();
+  await waitFor(() => senderChannel.sent.some(data => data instanceof ArrayBuffer));
+  assert.equal(senderChannel.sent.filter(data => data instanceof ArrayBuffer)[0]?.byteLength, MANUAL_FILE_CHUNK_BYTES);
+  sender.close();
+  receiver.close();
+});
+
 test("an unanswered outgoing offer expires and releases the single-transfer slot", () => {
   const oldTimer = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
   const oldClearTimer = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");

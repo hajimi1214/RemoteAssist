@@ -129,6 +129,7 @@ function byteLength(data: string | ArrayBuffer): number {
 export class ManualFileTransfer {
   private readonly peerRole: ManualFileRole;
   private closed = false;
+  private suspended = false;
   private nextRequestId = 1;
   private outgoing?: OutgoingTransfer;
   private incoming?: IncomingTransfer;
@@ -228,7 +229,7 @@ export class ManualFileTransfer {
   }
 
   sendFile(file: File): number | undefined {
-    if (this.closed || this.outgoing || this.channel.readyState !== "open" || !validFileMetadata(file)) return undefined;
+    if (this.closed || this.suspended || this.outgoing || this.channel.readyState !== "open" || !validFileMetadata(file)) return undefined;
     const requestId = this.allocateRequestId();
     const offer: ManualFileOffer = { requestId, requester: this.role, name: file.name, mimeType: file.type, size: file.size };
     const transfer: OutgoingTransfer = { file, offer, transferredBytes: 0, accepted: false, awaitingCompletion: false };
@@ -242,10 +243,23 @@ export class ManualFileTransfer {
     return requestId;
   }
 
+  suspend(): void {
+    this.suspended = true;
+  }
+
+  resume(): void {
+    if (this.closed || !this.suspended) return;
+    this.suspended = false;
+    void this.flushControlMessages();
+  }
+
   accept(requestId: number): boolean {
     const transfer = this.incoming;
     if (this.closed || !validRequestId(requestId) || !transfer || transfer.offer.requestId !== requestId || transfer.accepted) return false;
-    if (!this.sendControl({ type: "file_accept", requester: transfer.offer.requester, requestId })) return false;
+    const sent = this.suspended
+      ? this.queueControl({ type: "file_accept", requester: transfer.offer.requester, requestId })
+      : this.sendControl({ type: "file_accept", requester: transfer.offer.requester, requestId });
+    if (!sent) return false;
     this.clearOfferExpiry(transfer.offerTimer);
     transfer.offerTimer = undefined;
     transfer.accepted = true;
@@ -256,7 +270,10 @@ export class ManualFileTransfer {
   decline(requestId: number): boolean {
     const transfer = this.incoming;
     if (this.closed || !validRequestId(requestId) || !transfer || transfer.offer.requestId !== requestId || transfer.accepted) return false;
-    if (!this.sendControl({ type: "file_decline", requester: transfer.offer.requester, requestId })) return false;
+    const sent = this.suspended
+      ? this.queueControl({ type: "file_decline", requester: transfer.offer.requester, requestId })
+      : this.sendControl({ type: "file_decline", requester: transfer.offer.requester, requestId });
+    if (!sent) return false;
     this.clearOfferExpiry(transfer.offerTimer);
     transfer.offerTimer = undefined;
     this.incoming = undefined;
@@ -290,6 +307,7 @@ export class ManualFileTransfer {
 
   close(): void {
     this.closed = true;
+    this.suspended = false;
     if (this.outgoing?.completionTimer !== undefined) clearTimeout(this.outgoing.completionTimer);
     this.clearOfferExpiry(this.outgoing?.offerTimer);
     this.clearOfferExpiry(this.incoming?.offerTimer);
@@ -461,20 +479,21 @@ export class ManualFileTransfer {
     return serialized !== undefined && this.sendData(serialized.text, serialized.bytes);
   }
 
-  private queueControl(payload: FileControlPayload): void {
+  private queueControl(payload: FileControlPayload): boolean {
     const serialized = this.serializeControl(payload);
-    if (!serialized) return;
+    if (!serialized) return false;
     const key = `${payload.type}:${payload.requester}:${payload.requestId}`;
-    if (!this.queuedControlMessages.has(key) && this.queuedControlMessages.size >= 32) return;
+    if (!this.queuedControlMessages.has(key) && this.queuedControlMessages.size >= 32) return false;
     this.queuedControlMessages.set(key, serialized);
     void this.flushControlMessages();
+    return true;
   }
 
   private async flushControlMessages(): Promise<void> {
     if (this.flushingControlMessages) return;
     this.flushingControlMessages = true;
     try {
-      while (!this.closed && this.channel.readyState === "open" && this.queuedControlMessages.size > 0) {
+      while (!this.closed && !this.suspended && this.channel.readyState === "open" && this.queuedControlMessages.size > 0) {
         const [key, serialized] = this.queuedControlMessages.entries().next().value as [string, SerializedControl];
         if (this.hasBufferRoom(serialized.bytes)) {
           if (this.sendData(serialized.text, serialized.bytes)) this.queuedControlMessages.delete(key);
@@ -490,6 +509,10 @@ export class ManualFileTransfer {
 
   private async waitForBufferRoom(bytes: number, isCurrent: () => boolean): Promise<boolean> {
     while (!this.closed && isCurrent() && this.channel.readyState === "open") {
+      if (this.suspended) {
+        await this.delayForBackpressure();
+        continue;
+      }
       if (this.hasBufferRoom(bytes)) return true;
       await this.delayForBackpressure();
     }
@@ -502,7 +525,7 @@ export class ManualFileTransfer {
   }
 
   private sendData(data: string | ArrayBuffer, bytes = byteLength(data)): boolean {
-    if (this.closed || this.channel.readyState !== "open" || !this.hasBufferRoom(bytes)) return false;
+    if (this.closed || this.suspended || this.channel.readyState !== "open" || !this.hasBufferRoom(bytes)) return false;
     try {
       if (typeof data === "string") this.channel.send(data);
       else this.channel.send(data);

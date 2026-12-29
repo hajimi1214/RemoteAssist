@@ -989,6 +989,7 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override async onTransportSuspended(){
+    this.manualFileTransfer?.suspend();
     this.qualityGeneration++;
     if(this.qualityTimer!=null)window.clearTimeout(this.qualityTimer);
     this.qualityTimer=undefined;
@@ -1083,6 +1084,7 @@ export class HostPeer extends SessionPeer {
     if(this.inputChannel?.readyState==="open"&&this.inputSessionToken){
       this.sendControl({type:"voice_source",sessionToken:this.inputSessionToken,source:this.voiceSource??"none"});
     }
+    this.manualFileTransfer?.resume();
     void this.applyVideoProfile();
     this.startQualityMonitor();
     this.startHeartbeatMonitor();
@@ -2284,6 +2286,7 @@ export class ControllerPeer extends SessionPeer {
     super.close();
   }
   protected override onTransportSuspended(){
+    this.manualFileTransfer?.suspend();
     this.clearPendingKeyFrameRequest();
     this.pendingPresentationProbe=false;
     this.pendingPresentationStallHint=false;
@@ -2334,6 +2337,7 @@ export class ControllerPeer extends SessionPeer {
   protected override onTransportResumed(){
     this.remoteRestartGeneration=undefined;
     this.remoteRestartAnswerApplied=false;
+    this.manualFileTransfer?.resume();
     this.pointer.discard();
     this.relativePointer.discard();
     this.pointer.resume();
