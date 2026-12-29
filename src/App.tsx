@@ -1102,7 +1102,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const videoStallRecoveryRef=useRef<VideoStallFailureKind>(null);
   const videoStallRecoveryTimerRef=useRef<ReturnType<typeof window.setTimeout>|undefined>(undefined);
   const videoPlaybackRetryFrameTimerRef=useRef<ReturnType<typeof window.setTimeout>|undefined>(undefined);
-  const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden);
+  const [documentVisible,setDocumentVisible]=useState(()=>!document.hidden && document.hasFocus());
   const videoPlaybackRetryGateRef=useRef<VideoPlaybackRetryGate|null>(null);
   if(!videoPlaybackRetryGateRef.current)videoPlaybackRetryGateRef.current=new VideoPlaybackRetryGate();
   const wheelDeltaAccumulatorRef=useRef<WheelDeltaAccumulator|null>(null);
@@ -2117,8 +2117,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }, [documentVisible, session?.id, remoteStreamRevision]);
 
   useEffect(() => {
-    const onVisibility = () => {
-      const visible=!document.hidden && document.hasFocus();
+    const applyPresentationVisibility = (visible:boolean) => {
       setDocumentVisible(visible);
       peerRef.current?.setPresentationVisible(visible);
       if(!visible){
@@ -2138,13 +2137,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           watchFirstPresentedFrame(video,stream as MediaStream,activeSession.id);
       }
     };
-    const onWindowBlur = () => {
-      releaseInputs();
-      peerRef.current?.setPresentationVisible(false);
-    };
-    const onWindowFocus = () => {
-      peerRef.current?.setPresentationVisible(!document.hidden && document.hasFocus());
-    };
+    const onVisibility = () => applyPresentationVisibility(!document.hidden && document.hasFocus());
+    const onWindowBlur = () => applyPresentationVisibility(false);
+    const onWindowFocus = () => applyPresentationVisibility(!document.hidden && document.hasFocus());
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
     window.addEventListener("pagehide", onWindowBlur);
