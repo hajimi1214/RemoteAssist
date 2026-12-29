@@ -22,7 +22,7 @@ export class RemotePresentationRatePolicy {
       return false;
     }
     if (this.observedAtMs !== undefined && observedAtMs - this.observedAtMs > REMOTE_PRESENTATION_RATE_MAX_AGE_MS) {
-      this.presentationCeiling = undefined;
+      this.presentationCeiling = FOREGROUND_PROBE_CAPTURE_FPS;
       this.clearRecoveryCandidate();
     }
     this.observedAtMs = observedAtMs;

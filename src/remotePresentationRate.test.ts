@@ -71,6 +71,19 @@ test("receiver feedback expires and invalid samples cannot change the cap", () =
   assert.equal(policy.limit(90, 8_001), 62, "the third fresh sample restores receiver-paced capture");
 });
 
+test("a fresh high-rate sample after a feedback gap keeps the bounded probe", () => {
+  const policy = new RemotePresentationRatePolicy();
+  policy.observe(60, 0);
+  assert.equal(policy.limit(90, 1), 62);
+
+  assert.equal(policy.observe(60, 5_001), true);
+  assert.equal(policy.limit(90, 5_002), 30, "the first sample after stale feedback remains on the foreground probe");
+  policy.observe(60, 6_000);
+  assert.equal(policy.limit(90, 6_001), 30);
+  policy.observe(60, 7_000);
+  assert.equal(policy.limit(90, 7_001), 62, "three fresh samples are required to restore the prior cadence");
+});
+
 test("future timestamps and reset state cannot keep a stale capture cap", () => {
   const policy = new RemotePresentationRatePolicy();
   policy.observe(30, 2_000);
