@@ -106,3 +106,35 @@ test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", (
   assert.ok(Math.abs(left[0] - 0.4328427) < 0.0001);
   assert.ok(Math.abs(right[0] - 0.5181981) < 0.0001);
 });
+
+test("a new system-audio format drops queued samples from the previous layout", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 48_000,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 1, channelMask: 0 } });
+  processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from([0.9, 0.9]) } });
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 2, channelMask: 0 } });
+  processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from([0.2, 0.4, 0.2, 0.4]) } });
+  const left = new Float32Array(1);
+  const right = new Float32Array(1);
+  processor.process([], [[left, right]]);
+
+  assert.ok(Math.abs(left[0] - 0.2) < 0.0001);
+  assert.ok(Math.abs(right[0] - 0.4) < 0.0001);
+});
