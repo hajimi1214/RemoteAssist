@@ -66,6 +66,16 @@ test("receive health surfaces long-tail presentation stalls",()=>{
   assert.equal(advice.title,"画面呈现出现长尾停顿");
   assert.match(advice.detail,/自动画质/);
 });
+test("health advice surfaces capture pipeline pressure without claiming end-to-end latency",()=>{
+  const base={direction:"send" as const,route:"P2P" as const,fps:60,bitrateKbps:8_000};
+  const reply=connectionHealth({...base,captureTiming:{samples:20,replyP95Ms:30,renderSubmitP95Ms:4}});
+  assert.equal(reply.title,"电脑取帧响应偏高");assert.match(reply.detail,/等待、复制与 IPC/);
+  const render=connectionHealth({...base,captureTiming:{samples:20,replyP95Ms:4,renderSubmitP95Ms:20}});
+  assert.equal(render.title,"绘制提交耗时偏高");assert.match(render.detail,/不等于显示扫描/);
+  const gpu=connectionHealth({...base,captureTiming:{samples:20,replyP95Ms:4,renderSubmitP95Ms:4,gpuImageTiming:{samples:20,p50Ms:4,p95Ms:10}}});
+  assert.equal(gpu.title,"GPU 图像更新耗时偏高");assert.match(gpu.detail,/不代表硬件视频编码/);
+  assert.equal(connectionHealth({...base,captureTiming:{samples:19,replyP95Ms:30}}).severity,"normal");
+});
 test("receive health surfaces sustained presentation below the authenticated sender target",()=>{
   const advice=connectionHealth({direction:"receive",route:"P2P",remoteTargetFps:60,presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:35}});
   assert.equal(advice.severity,"warning");

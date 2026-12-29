@@ -3,6 +3,9 @@ import type { QualityMode } from "./qualityMode.ts";
 
 export interface HealthAdvice { severity:"pending"|"normal"|"warning"; title:string; detail:string }
 const REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS=50;
+const CAPTURE_REPLY_WARNING_THRESHOLD_MS=25;
+const RENDER_SUBMIT_WARNING_THRESHOLD_MS=16;
+const GPU_IMAGE_WARNING_THRESHOLD_MS=8;
 
 export function shouldOfferQueueEconomyAction(sample:VideoTelemetry|null,connected:boolean,qualityControlSupported:boolean,currentMode:QualityMode):boolean {
   if(!sample||sample.direction!=="receive"||!connected||!qualityControlSupported||currentMode==="economy")return false;
@@ -28,6 +31,15 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   const remoteTargetFps=safe(sample.remoteTargetFps);
   if(receive&&presentationTail&&presentationTail.samples>=10&&remoteTargetFps!=null&&remoteTargetFps>=5&&remoteTargetFps<=120&&presentationTail.fps<remoteTargetFps*.6)return{severity:"warning",title:"接收呈现帧率低于发送目标",detail:"WebView 当前呈现帧率明显低于电脑端发送目标；自动画质可能正在降档，也可能存在接收端解码或 GPU 压力。请结合冻结、解码耗时和实际操作感受判断。"};
   if(receive&&presentationTail&&((presentationTail.intervalP99Ms??0)>=200||(presentationTail.intervalMaxMs??0)>=500))return{severity:"warning",title:"画面呈现出现长尾停顿",detail:"WebView 最近的少数呈现间隔明显变长；自动画质可能已暂时降档。可观察画面是否恢复，并检查接收设备的解码与 GPU 负载。"};
+  const captureTiming=sample.captureTiming;
+  if(captureTiming&&captureTiming.samples>=20){
+    const replyP95=safe(captureTiming.replyP95Ms);
+    if(replyP95!=null&&replyP95>=CAPTURE_REPLY_WARNING_THRESHOLD_MS)return{severity:"warning",title:"电脑取帧响应偏高",detail:`最近取帧响应 P95 约 ${Math.round(replyP95)} ms；这包含电脑端等待、复制与 IPC，可能增加首帧或持续画面延迟。请结合帧率与实际操作感受判断。`};
+    const renderSubmitP95=safe(captureTiming.renderSubmitP95Ms);
+    if(renderSubmitP95!=null&&renderSubmitP95>=RENDER_SUBMIT_WARNING_THRESHOLD_MS)return{severity:"warning",title:"绘制提交耗时偏高",detail:`最近绘制命令提交 P95 约 ${Math.round(renderSubmitP95)} ms；可能存在 WebView/GPU 绘制压力。该统计不等于显示扫描或端到端输入延迟。`};
+    const gpuP95=safe(captureTiming.gpuImageTiming?.p95Ms);
+    if(gpuP95!=null&&gpuP95>=GPU_IMAGE_WARNING_THRESHOLD_MS)return{severity:"warning",title:"GPU 图像更新耗时偏高",detail:`最近 GPU 图像更新 P95 约 ${Math.round(gpuP95)} ms；这是可选的 WebGL 计时信号，不代表硬件视频编码或实际显示耗时。`};
+  }
   const remoteSendQueueMs=safe(sample.remoteSendQueueMs);
   if((!receive&&(sample.sendQueueMs??0)>REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS)||(receive&&(sample.jitterBufferMs??0)>120)||(receive&&remoteSendQueueMs!=null&&remoteSendQueueMs>REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS)){
     if(receive){
