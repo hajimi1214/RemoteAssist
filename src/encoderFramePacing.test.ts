@@ -100,11 +100,12 @@ test("invalid, missing, stale and out-of-order evidence cannot alter active pres
   assert.equal(policy.observe(undefined, 0), undefined);
   assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 1_000), undefined);
   assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 900), undefined);
-  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 2_000), 48);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 2_000), undefined);
+  assert.equal(policy.observe({ targetFps: 60, encodeMs: 20 }, 3_000), 48);
   assert.equal(policy.observe({ targetFps: 0, encodeMs: 20 }, 3_000), 48);
   assert.equal(policy.observe(undefined, 4_000), 48);
   assert.equal(policy.limit(60, 6_500), 48);
-  assert.equal(policy.limit(60, 7_001), 60, "expired encoder evidence releases the stale cap");
+  assert.equal(policy.limit(60, 8_001), 60, "expired encoder evidence releases the stale cap");
 });
 
 test("a fresh sample expires an old frame-rate ceiling before starting a new window", () => {

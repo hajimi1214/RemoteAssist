@@ -43,7 +43,10 @@ export class EncoderFramePacingPolicy {
     }
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0) return this.ceiling;
+      if (gapMs <= 0) {
+        this.candidate = undefined;
+        return this.ceiling;
+      }
       if (gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
     }
     this.expireStalePressure(observedAtMs);
