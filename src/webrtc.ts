@@ -1568,6 +1568,7 @@ export class ControllerPeer extends SessionPeer {
       if(this.telemetryTimer!=null)window.clearTimeout(this.telemetryTimer);
       this.telemetryTimer=undefined;
       this.callbacks.onTelemetry?.(null);
+      this.callbacks.onLatency?.(null);
     }
     if(visible&&this.desiredQuality==="auto"&&this.qualitySupported&&
       (this.appliedAutomaticReceiveQuality==="economy"||this.pendingAutomaticReceiveQuality?.mode==="economy")){

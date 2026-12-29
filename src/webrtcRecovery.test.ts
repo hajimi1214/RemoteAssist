@@ -3980,15 +3980,19 @@ test("hiding presentation clears stale receiver telemetry until foreground sampl
       "video",{id:"video",type:"inbound-rtp",kind:"video",timestamp:1_000,bytesReceived:10_000,framesDecoded:30,packetsReceived:40,freezeCount:0},
     ]]);
     const samples:Array<VideoTelemetry|null>=[];
-    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const latencies:Array<number|null>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample),onLatency:sample=>latencies.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     try{
       await controller.handleSignal(offer("session","host-hidden-telemetry"));
       pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver:fakeVideoReceiver(stats),streams:[]} as unknown as RTCTrackEvent);
       pc.emitState("connected");
       fireTimeouts(2_000);await settle();
       assert.ok(samples.some(sample=>sample!==null),"foreground sampling produces telemetry before hiding");
+      const latencyNotifications=latencies.length;
       controller.setPresentationVisible(false);
       assert.equal(samples.at(-1),null,"hidden presentation clears the last sample instead of retaining stale pressure");
+      assert.equal(latencies.length,latencyNotifications+1,"hidden presentation invalidates the previous RTT sample");
+      assert.equal(latencies.at(-1),null,"hidden presentation reports no stale RTT");
     }finally{controller.close();}
   });
 });
