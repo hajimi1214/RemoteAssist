@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { normalizeHostDisplayPickerList } from "./hostDisplayPickerModel";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
@@ -21,39 +21,47 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const [selectingId, setSelectingId] = useState<string | null>(null);
   const [listError, setListError] = useState("");
   const [selectionError, setSelectionError] = useState("");
-  const listRequest = useRef(0);
+  const requestEpoch = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => () => {
+    mounted.current = false;
+    requestEpoch.current++;
+  }, []);
 
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
 
-    const request = ++listRequest.current;
+    const request = ++requestEpoch.current;
     setLoading(true);
     setListError("");
     setSelectionError("");
     try {
       const result = normalizeHostDisplayPickerList(await listDisplays());
       if (!result) throw new Error("invalid_display_list");
-      if (request !== listRequest.current) return;
+      if (!mounted.current || request !== requestEpoch.current) return;
       setDisplays(result.displays);
       setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);
     } catch {
-      if (request === listRequest.current) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
+      if (mounted.current && request === requestEpoch.current) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
     } finally {
-      if (request === listRequest.current) setLoading(false);
+      if (mounted.current && request === requestEpoch.current) setLoading(false);
     }
   }
 
   async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
     if (!supported || selectingId !== null || loading) return;
 
+    const request = ++requestEpoch.current;
     setSelectingId(display.id);
     setSelectionError("");
     try {
-      setCurrentDisplay(await selectDisplay(display.id));
+      const selected = await selectDisplay(display.id);
+      if (mounted.current && request === requestEpoch.current) setCurrentDisplay(selected);
     } catch {
-      setSelectionError("切换或远端画面确认失败；为避免输入落到未确认的显示器，控制已停止。请重新进入设备；不会自动重连。");
+      if (mounted.current && request === requestEpoch.current) setSelectionError("切换或远端画面确认失败；为避免输入落到未确认的显示器，控制已停止。请重新进入设备；不会自动重连。");
     } finally {
-      setSelectingId(null);
+      if (mounted.current && request === requestEpoch.current) setSelectingId(null);
     }
   }
 
