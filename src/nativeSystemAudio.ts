@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
 export type NativeSystemAudioMessage =
-  | { type: "started"; sampleRate: number; channels: number }
+  | { type: "started"; sampleRate: number; channels: number; channelMask: number }
   | { type: "samples"; sampleRate: number; channels: number; samples: number[] }
   | { type: "stopped" }
   | { type: "failed"; code: string };
@@ -18,6 +18,8 @@ export const nativeSystemAudioProcessorSource = [
   '  constructor() {',
   '    super();',
   '    this.inputChannels = 2;',
+  '    this.inputChannelMask = 0;',
+  '    this.channelMix = [];',
   '    this.inputRate = 48000;',
   '    this.queue = [];',
   '    this.packetIndex = 0;',
@@ -32,6 +34,8 @@ export const nativeSystemAudioProcessorSource = [
   '    this.port.onmessage = event => {',
   '      if (event.data?.type === "format") {',
   '        this.inputChannels = event.data.channels;',
+  '        this.inputChannelMask = event.data.channelMask >>> 0;',
+  '        this.configureMix();',
   '        this.inputRate = event.data.sampleRate;',
   '        this.step = this.inputRate / sampleRate;',
   '        this.hasPair = false;',
@@ -46,6 +50,35 @@ export const nativeSystemAudioProcessorSource = [
   '      }',
   '    };',
   '  }',
+  '  configureMix() {',
+  '    const layout = [[1,1,0],[2,0,1],[4,0.70710678,0.70710678],[8,0.5,0.5],[16,0.70710678,0],[32,0,0.70710678],[64,0.70710678,0],[128,0,0.70710678],[256,0.5,0.5],[512,0.70710678,0],[1024,0,0.70710678],[2048,0.5,0.5],[4096,0.5,0],[8192,0.5,0.5],[16384,0,0.5],[32768,0.5,0],[65536,0.5,0.5],[131072,0,0.5]];',
+  '    if (this.inputChannels <= 2) {',
+  '      this.channelMix = this.inputChannels === 1 ? [[0,1,1]] : [[0,1,0],[1,0,1]];',
+  '      return;',
+  '    }',
+  '    let knownMask = 0;',
+  '    for (const speaker of layout) knownMask |= speaker[0];',
+  '    let bitCount = 0;',
+  '    for (let bits = this.inputChannelMask; bits; bits = (bits & (bits - 1)) >>> 0) bitCount++;',
+  '    if (!this.inputChannelMask || (this.inputChannelMask & ~knownMask) !== 0 || bitCount !== this.inputChannels) {',
+  '      const weight = 1 / this.inputChannels;',
+  '      this.channelMix = Array.from({length:this.inputChannels},(_,channel)=>[channel,weight,weight]);',
+  '      return;',
+  '    }',
+  '    let channel = 0;',
+  '    this.channelMix = [];',
+  '    for (const [speaker,left,right] of layout) if (this.inputChannelMask & speaker) this.channelMix.push([channel++,left,right]);',
+  '  }',
+  '  mixFrame(samples, base) {',
+  '    let left = 0;',
+  '    let right = 0;',
+  '    for (const [channel,leftWeight,rightWeight] of this.channelMix) {',
+  '      const value = samples[base + channel] ?? 0;',
+  '      left += value * leftWeight;',
+  '      right += value * rightWeight;',
+  '    }',
+  '    return [Math.max(-1,Math.min(1,left)),Math.max(-1,Math.min(1,right))];',
+  '  }',
   '  advanceFrame() {',
   '    while (this.packetIndex < this.queue.length && this.packetOffset >= this.queue[this.packetIndex].frames) {',
   '      this.packetIndex++;',
@@ -59,8 +92,7 @@ export const nativeSystemAudioProcessorSource = [
   '    }',
   '    const packet = this.queue[this.packetIndex];',
   '    const base = this.packetOffset * this.inputChannels;',
-  '    const left = packet.samples[base] ?? 0;',
-  '    const right = this.inputChannels > 1 ? packet.samples[base + 1] ?? left : left;',
+  '    const [left,right] = this.mixFrame(packet.samples,base);',
   '    this.packetOffset++;',
   '    if (!this.hasPair) {',
   '      this.previousLeft = left;',
@@ -152,12 +184,13 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
     if (stopped) return;
     if (message.type === "started") {
       if (!Number.isSafeInteger(message.sampleRate) || message.sampleRate < 8_000 || message.sampleRate > 192_000 ||
-          !Number.isSafeInteger(message.channels) || message.channels < 1 || message.channels > 8) {
+          !Number.isSafeInteger(message.channels) || message.channels < 1 || message.channels > 8 ||
+          !Number.isSafeInteger(message.channelMask) || message.channelMask < 0 || message.channelMask > 0xffff_ffff) {
         rejectStarted(new Error("native_system_audio_format_unsupported"));
         void sessionStop();
         return;
       }
-      node?.port.postMessage({ type: "format", sampleRate: message.sampleRate, channels: message.channels });
+      node?.port.postMessage({ type: "format", sampleRate: message.sampleRate, channels: message.channels, channelMask: message.channelMask });
       resolveStarted();
       return;
     }

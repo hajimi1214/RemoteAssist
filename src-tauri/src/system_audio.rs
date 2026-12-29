@@ -18,6 +18,7 @@ pub enum SystemAudioMessage {
     Started {
         sample_rate: u32,
         channels: u16,
+        channel_mask: u32,
     },
     Samples {
         sample_rate: u32,
@@ -116,6 +117,7 @@ impl SystemAudioCaptureManager {
 struct MixFormat {
     sample_rate: u32,
     channels: u16,
+    channel_mask: u32,
     block_align: usize,
     sample: SampleKind,
 }
@@ -248,6 +250,16 @@ fn capture_default_render_loopback(
     }
     let base = unsafe { ptr::read_unaligned(mix_ptr) };
     let extensible = base.wFormatTag == WAVE_FORMAT_EXTENSIBLE && base.cbSize >= 22;
+    let channel_mask = if extensible {
+        unsafe {
+            ptr::read_unaligned(ptr::addr_of!(
+                (*mix_ptr.cast::<windows::Win32::Media::Audio::WAVEFORMATEXTENSIBLE>())
+                    .dwChannelMask
+            ))
+        }
+    } else {
+        0
+    };
     let sample_kind = if extensible {
         let subformat = unsafe {
             ptr::read_unaligned(ptr::addr_of!(
@@ -273,6 +285,7 @@ fn capture_default_render_loopback(
     let format = MixFormat {
         sample_rate: base.nSamplesPerSec,
         channels: base.nChannels,
+        channel_mask,
         block_align: usize::from(base.nBlockAlign),
         sample,
     };
@@ -302,6 +315,7 @@ fn capture_default_render_loopback(
         .send(SystemAudioMessage::Started {
             sample_rate: format.sample_rate,
             channels: format.channels,
+            channel_mask: format.channel_mask,
         })
         .is_err()
     {
@@ -389,6 +403,7 @@ mod tests {
         let float_format = MixFormat {
             sample_rate: 48_000,
             channels: 1,
+            channel_mask: 0,
             block_align: 4,
             sample: SampleKind::Float32,
         };
@@ -404,6 +419,7 @@ mod tests {
         let pcm16_format = MixFormat {
             sample_rate: 48_000,
             channels: 2,
+            channel_mask: 0,
             block_align: 4,
             sample: SampleKind::Pcm16,
         };
@@ -421,6 +437,7 @@ mod tests {
         let format = MixFormat {
             sample_rate: 48_000,
             channels: 1,
+            channel_mask: 0,
             block_align: 3,
             sample: SampleKind::Pcm24,
         };
@@ -436,6 +453,7 @@ mod tests {
         let truncated = MixFormat {
             sample_rate: 48_000,
             channels: 2,
+            channel_mask: 0,
             block_align: 4,
             sample: SampleKind::Pcm16,
         };
@@ -446,6 +464,7 @@ mod tests {
         let too_many_channels = MixFormat {
             sample_rate: 48_000,
             channels: 9,
+            channel_mask: 0,
             block_align: 18,
             sample: SampleKind::Pcm16,
         };

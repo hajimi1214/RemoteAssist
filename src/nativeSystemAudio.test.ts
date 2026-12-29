@@ -27,7 +27,7 @@ test("system audio worklet resets a partial packet cursor when dropping queued a
   const sendPacket = (samples: number[]) => processor.port.onmessage?.({
     data: { type: "samples", samples: Float32Array.from(samples) },
   });
-  sendPacket([0, 1, 2, 3]);
+  sendPacket([0, 0.1, 0.2, 0.3]);
   const render = () => {
     const left = new Float32Array(1);
     const right = new Float32Array(1);
@@ -36,10 +36,45 @@ test("system audio worklet resets a partial packet cursor when dropping queued a
   };
 
   assert.equal(render(), 0);
-  sendPacket([10, 11, 12, 13]);
-  sendPacket([20, 21, 22, 23]);
-  sendPacket([30, 31, 32, 33]);
-  sendPacket([40, 41, 42, 43]);
+  sendPacket([0.4, 0.5, 0.6, 0.7]);
+  sendPacket([0.2, 0.3, 0.4, 0.5]);
+  sendPacket([0.1, 0.2, 0.3, 0.4]);
+  sendPacket([0.3, 0.4, 0.5, 0.6]);
 
-  assert.equal(render(), 10, "the first retained packet starts at its first sample, not the discarded packet offset");
+  assert.ok(Math.abs(render() - 0.4) < 0.00001, "the first retained packet starts at its first sample, not the discarded packet offset");
+});
+
+test("system audio worklet downmixes a standard 5.1 speaker layout to stereo", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 48_000,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 48_000, channels: 6, channelMask: 0x3f } });
+  processor.port.onmessage?.({
+    data: { type: "samples", samples: Float32Array.from([
+      0.05, 0.1, 0.15, 0.2, 0.25, 0.3,
+      0.2, 0.1, 0, 0.3, 0.1, 0.05,
+    ]) },
+  });
+  const left = new Float32Array(1);
+  const right = new Float32Array(1);
+  processor.process([], [[left, right]]);
+
+  assert.ok(Math.abs(left[0] - 0.4328427) < 0.0001);
+  assert.ok(Math.abs(right[0] - 0.5181981) < 0.0001);
 });
