@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
+import { listAudioInputChoices, microphoneConstraints, type AudioInputChoice } from "./microphoneDevices";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -46,10 +47,12 @@ export function unregisterHostVoicePeer(peer: HostPeer) {
   for (const listener of hostVoiceListeners) listener();
 }
 
-function microphoneFailure(error: unknown) {
+function microphoneFailure(error: unknown, hasSelectedDevice: boolean) {
   const name = error instanceof Error ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError")
     return "麦克风权限未获准或当前 WebView 不允许使用。请检查系统/WebView 权限后手动重试；应用不会自动批准权限或重试。";
+  if (hasSelectedDevice && (name === "NotFoundError" || name === "OverconstrainedError"))
+    return "所选麦克风当前不可用；请刷新输入设备列表或手动选择系统默认麦克风后重试。";
   if (name === "InvalidModificationError")
     return "浏览器拒绝在已协商的音频通道中启用此麦克风；未发起重协商。请结束会话并手动重新连接后再试。";
   return "无法开启麦克风语音分享。请检查麦克风设备与权限后手动重试。";
@@ -76,10 +79,41 @@ export function HostVoiceShare() {
   const [audioSource, setAudioSource] = useState<"microphone" | "display" | null>(null);
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
+  const [microphoneInputs, setMicrophoneInputs] = useState<AudioInputChoice[]>([]);
+  const [selectedMicrophoneId, setSelectedMicrophoneId] = useState("");
+  const [microphoneListMessage, setMicrophoneListMessage] = useState("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
+  const [refreshingMicrophones, setRefreshingMicrophones] = useState(false);
+  const microphoneRefreshGeneration = useRef(0);
 
   function clearVoiceTrackListener() {
     voiceTrackCleanup.current?.();
     voiceTrackCleanup.current = null;
+  }
+
+  async function refreshMicrophoneInputs() {
+    const operation = ++microphoneRefreshGeneration.current;
+    const currentPeer = peerRef.current;
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      setRefreshingMicrophones(false);
+      setMicrophoneListMessage("当前运行环境不支持枚举麦克风；仍可尝试系统默认设备。");
+      return;
+    }
+    setRefreshingMicrophones(true);
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (microphoneRefreshGeneration.current !== operation || peerRef.current !== currentPeer) return;
+      const choices = listAudioInputChoices(devices);
+      setMicrophoneInputs(choices);
+      setMicrophoneListMessage(choices.length > 0
+        ? `发现 ${choices.length} 个可选麦克风；设备名可能受系统权限影响。`
+        : "未发现可列出的麦克风；可尝试系统默认设备或检查系统权限。");
+    } catch {
+      if (microphoneRefreshGeneration.current === operation && peerRef.current === currentPeer)
+        setMicrophoneListMessage("无法读取麦克风列表；可尝试系统默认设备或手动重试刷新。");
+    } finally {
+      if (microphoneRefreshGeneration.current === operation && peerRef.current === currentPeer)
+        setRefreshingMicrophones(false);
+    }
   }
 
   useEffect(() => {
@@ -87,9 +121,14 @@ export function HostVoiceShare() {
     setState("off");
     setAudioSource(null);
     setRequestedSource("microphone");
+    setMicrophoneInputs([]);
+    setSelectedMicrophoneId("");
+    setMicrophoneListMessage("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
+    setRefreshingMicrophones(false);
     setMessage(peer ? "麦克风语音分享默认关闭。" : "");
     return () => {
       generation.current++;
+      microphoneRefreshGeneration.current++;
       clearVoiceTrackListener();
       void peer?.stopVoiceShare().catch(() => undefined);
     };
@@ -129,11 +168,11 @@ export function HostVoiceShare() {
     setRequestedSource("microphone");
     setAudioSource(null);
     setState("requesting");
-    setMessage("等待系统麦克风权限…");
+    setMessage(selectedMicrophoneId ? "等待所选麦克风的系统权限…" : "等待系统默认麦克风权限…");
     let stream: MediaStream | undefined;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("microphone_unavailable");
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints(selectedMicrophoneId));
       const track = stream.getAudioTracks()[0];
       if (!track) throw new Error("microphone_track_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
@@ -141,11 +180,12 @@ export function HostVoiceShare() {
       if (!installed) return;
       peer.setVoiceSource("microphone");
       if (generation.current === operation && peerRef.current === peer) setAudioSource("microphone");
+      void refreshMicrophoneInputs();
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
       if (generation.current === operation && peerRef.current === peer) {
         setState("error");
-        setMessage(microphoneFailure(error));
+        setMessage(microphoneFailure(error, Boolean(selectedMicrophoneId)));
       }
     }
   }
@@ -218,6 +258,15 @@ export function HostVoiceShare() {
   return <section className="panel host-voice-share" aria-label="主机音频分享">
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
+    <label className="field-hint">麦克风输入设备
+      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || state === "on" || state === "muted"} onChange={event => setSelectedMicrophoneId(event.currentTarget.value)}>
+        <option value="">系统默认麦克风</option>
+        {selectedMicrophoneId && !microphoneInputs.some(device => device.deviceId === selectedMicrophoneId) && <option value={selectedMicrophoneId} disabled>上次选择的设备当前未列出</option>}
+        {microphoneInputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
+      </select>
+    </label>
+    <button type="button" className="secondary-action" disabled={refreshingMicrophones || state === "requesting" || state === "stopping"} onClick={() => void refreshMicrophoneInputs()}>{refreshingMicrophones ? "正在刷新麦克风…" : "刷新麦克风列表"}</button>
+    <small>{microphoneListMessage} 当前正在分享时，先停止音频分享，再选择设备并重新开启；应用不会自动切换麦克风。</small>
     {state === "on" || state === "muted"
       ? <><button type="button" className="secondary-action" aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? `取消${sourceLabel}静音` : `静音${sourceLabel}`}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止音频分享</button></>
       : <div className="relay-preflight-actions"><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void (state === "error" && requestedSource === "display" ? startDisplayAudio() : start())}>{state === "requesting" ? requestedSource === "display" ? "等待窗口/屏幕选择…" : "等待麦克风权限…" : state === "error" ? retryLabel : "开启麦克风语音"}</button><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void startDisplayAudio()}>选择窗口/屏幕音频（实验）</button></div>}
