@@ -100,7 +100,7 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
 }
 
 export function shouldOfferConnectionDiagnostics(reason: string): boolean {
-  return ["negotiation_timeout", "negotiation_failed", "media_network_failed"].includes(reason);
+  return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed"].includes(reason);
 }
 
 export function transportFailure(reason:string):string {
@@ -111,6 +111,7 @@ export function transportFailure(reason:string):string {
     input_authorization_lost:"本机远程控制会话已失效，已停止操作。请重新连接设备。",
     negotiation_failed:"画面协商未完成，请检查服务与网络后重试。",
     media_network_failed:"媒体网络连接失败，远程输入已停止。请检查双方网络及自建服务端的 STUN/TURN 配置后重试；这不表示某一项配置一定有误。",
+    display_switch_failed:"共享显示器切换未完成，已安全停止控制。请检查主机显示器和网络后手动重新连接；不会自动切换或重连。",
     connection_lost:"网络连接已中断，远程输入已停止。",
     signaling_unavailable:"信令连接已断开，协助已停止。"
   };

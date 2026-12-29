@@ -142,6 +142,10 @@ test("failed media negotiation suggests checking both networks and self-hosted S
   assert.doesNotMatch(message, /media_network_failed/);
 });
 
+test("display cutover failure explains the safe stop and requires manual reconnection", () => {
+  assert.equal(transportFailure("display_switch_failed"), "共享显示器切换未完成，已安全停止控制。请检查主机显示器和网络后手动重新连接；不会自动切换或重连。");
+});
+
 test("ordinary connection loss keeps its existing interruption message", () => {
   assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });

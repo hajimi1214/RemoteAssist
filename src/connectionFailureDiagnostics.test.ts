@@ -190,8 +190,8 @@ function button(tree: ElementNode, label: string) {
   return elements(tree).find(element => element.type === "button" && text(element.props.children) === label);
 }
 
-test("only the three supported network and negotiation failures offer diagnostics", () => {
-  for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed"]) {
+test("supported transport and display-cutover failures offer diagnostics", () => {
+  for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed"]) {
     assert.equal(shouldOfferConnectionDiagnostics(reason), true, reason);
   }
   for (const reason of ["", "unknown", "input_authorization_lost", "input_congested", "rejected", "expired", "Session ended", "negotiation_failed-extra"]) {
@@ -200,7 +200,7 @@ test("only the three supported network and negotiation failures offer diagnostic
 });
 
 for (const oneTimeCode of [true, false]) {
-  for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed"]) {
+  for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed"]) {
     test(`${oneTimeCode ? "one-time code" : "same-account"} ${reason} opens connection diagnostics without reconnecting`, async () => {
       const harness = createHarness(oneTimeCode);
       const active = await harness.mount();
