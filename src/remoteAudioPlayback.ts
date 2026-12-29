@@ -2,6 +2,7 @@ export type RemoteAudioStream = Pick<MediaStream, "getAudioTracks">;
 
 export type RemoteAudioElement = Pick<HTMLAudioElement, "muted" | "srcObject" | "play" | "pause"> & {
   setSinkId?: (sinkId: string) => Promise<void>;
+  sinkId?: string;
 };
 
 export class RemoteAudioPlaybackAttemptGate {
@@ -51,9 +52,14 @@ export class RemoteAudioPlayback {
     const stream = this.stream;
     if (!stream || typeof this.element.setSinkId !== "function") return false;
     const generation = ++this.outputGeneration;
+    const previousSinkId = this.element.sinkId;
     try {
       await this.element.setSinkId(sinkId);
-      return generation === this.outputGeneration && stream === this.stream;
+      if (generation === this.outputGeneration && stream === this.stream) return true;
+      if (previousSinkId !== undefined && this.element.sinkId === sinkId) {
+        try { await this.element.setSinkId(previousSinkId); } catch {}
+      }
+      return false;
     } catch {
       return false;
     }

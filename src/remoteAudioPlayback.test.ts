@@ -233,6 +233,26 @@ test("output device selection failure preserves the current sink", async () => {
   assert.equal(element.muted, true);
 });
 
+test("stale output selection rolls back after the audio stream is replaced", async () => {
+  const element = new FakeAudioElement();
+  let releaseSelection!: () => void;
+  let calls = 0;
+  element.setSinkId = async sinkId => {
+    calls++;
+    if (calls === 1) await new Promise<void>(resolve => { releaseSelection = resolve; });
+    element.sinkId = sinkId;
+  };
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+  const pending = playback.setOutputDevice("headset-1");
+  playback.attach(audioStream().stream);
+  releaseSelection();
+
+  assert.equal(await pending, false);
+  assert.equal(element.sinkId, "default", "a stale selection cannot retarget the replacement stream");
+  assert.equal(calls, 2, "the stale completion restores the prior sink once");
+});
+
 test("audio UI attempt invalidation prevents an older playback promise from replacing newer track state", () => {
   const gate = new RemoteAudioPlaybackAttemptGate();
   const first = gate.begin();
