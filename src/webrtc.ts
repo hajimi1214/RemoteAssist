@@ -1915,6 +1915,7 @@ export class ControllerPeer extends SessionPeer {
             if(duplicate)return;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track,hadRemoteVideoTrack&&this.everConnected);
             if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
+            if(streamChanged&&!trackChanged)this.setRemoteVideoAvailability(ev.track,false);
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1923,6 +1924,10 @@ export class ControllerPeer extends SessionPeer {
               if(!telemetryClearedByGate)this.callbacks.onTelemetry?.(null);
             }
             this.callbacks.onRemoteStream?.(stream);
+            if(streamChanged&&!trackChanged&&hadRemoteVideoTrack&&this.everConnected){
+              this.lastKeyFrameRequestAt=undefined;
+              this.requestKeyFrameForReceiveStall();
+            }
           }else{
             const hadRemoteVideoTrack=this.remoteVideoTrack!==undefined;
             if(this.remoteStreamlessTrack===ev.track)return;
@@ -1935,6 +1940,7 @@ export class ControllerPeer extends SessionPeer {
             this.remoteVideoTrack=ev.track;
             if(trackChanged)this.watchRemoteVideoTrack(ev.track,hadRemoteVideoTrack&&this.everConnected);
             if(this.remoteVideoUnavailable&&this.remoteVideoTrack!==ev.track)return;
+            if(streamChanged&&!trackChanged)this.setRemoteVideoAvailability(ev.track,false);
             if(trackChanged||streamChanged){
               this.latestPresentationFps=undefined;
               this.latestPresentationFpsAt=0;
@@ -1943,6 +1949,10 @@ export class ControllerPeer extends SessionPeer {
               if(!telemetryClearedByGate)this.callbacks.onTelemetry?.(null);
             }
             this.callbacks.onRemoteStream?.(streamless);
+            if(streamChanged&&!trackChanged&&hadRemoteVideoTrack&&this.everConnected){
+              this.lastKeyFrameRequestAt=undefined;
+              this.requestKeyFrameForReceiveStall();
+            }
           }
         }
       };

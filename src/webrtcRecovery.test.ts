@@ -2383,9 +2383,12 @@ test("controller clears an ended current video track and ignores stale ended tra
       controller.observePresentedVideoFrame(1,4);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"a new live video track restores normal input");
       const reattachedStream={id:"reattached-stream"} as unknown as MediaStream;
+      input.sent.length=0;
       pc.ontrack?.({track:recovered.track,receiver:fakeVideoReceiver(pc.stats),streams:[reattachedStream]} as unknown as RTCTrackEvent);
       controller.setPresentationStreamRevision(5);
       assert.equal(streams.at(-1),reattachedStream,"a new stream revision for the same track is attached");
+      assert.deepEqual(input.sent.map(message=>message.type),["ping","release_all","ping"],"a reused track still releases input before requesting a replacement keyframe");
+      assert.equal(input.sent[2]?.requestKeyFrame,true,"same-track stream replacement requests a fresh synchronization keyframe");
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"changing stream revision gates input even when the track is reused");
       controller.observePresentedVideoFrame(2,4);
       assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"a stale stream revision cannot reopen input");
