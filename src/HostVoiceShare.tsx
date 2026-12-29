@@ -39,7 +39,7 @@ export function HostVoiceShare() {
   const peerRef = useRef(peer);
   peerRef.current = peer;
   const generation = useRef(0);
-  const [state, setState] = useState<"off" | "requesting" | "on" | "stopping" | "error">("off");
+  const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
 
   useEffect(() => {
@@ -100,12 +100,24 @@ export function HostVoiceShare() {
     }
   }
 
+  function toggleMute() {
+    if (!peer || (state !== "on" && state !== "muted")) return;
+    const muted = state === "on";
+    if (!peer.setVoiceMuted(muted)) {
+      setState("error");
+      setMessage("麦克风轨道已不可用；请停止后手动重新开启。不会自动重试。");
+      return;
+    }
+    setState(muted ? "muted" : "on");
+    setMessage(muted ? "麦克风已静音；点击取消静音即可恢复发送。" : "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+  }
+
   if (!peer) return null;
   return <section className="panel host-voice-share" aria-label="主机麦克风语音分享">
-    <div className="panel-heading"><h2>麦克风 voice chat</h2><span role="status">{state === "on" ? "已开启" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
+    <div className="panel-heading"><h2>麦克风 voice chat</h2><span role="status">{state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
-    {state === "on"
-      ? <button type="button" className="secondary-action" onClick={() => void stop()}>停止麦克风分享</button>
+    {state === "on" || state === "muted"
+      ? <><button type="button" className="secondary-action" aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? "取消麦克风静音" : "静音麦克风"}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止麦克风分享</button></>
       : <button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void start()}>{state === "requesting" ? "等待麦克风权限…" : state === "error" ? "手动重试开启麦克风" : "开启麦克风语音"}</button>}
     <small>仅分享用户点击后获准的麦克风音轨；不录音，也不采集系统或游戏声音。</small>
   </section>;

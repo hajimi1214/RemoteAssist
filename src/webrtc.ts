@@ -642,6 +642,12 @@ export class HostPeer extends SessionPeer {
       throw error;
     }).finally(() => { this.voiceOperationsPending--; });
   }
+  setVoiceMuted(muted: boolean): boolean {
+    const track = this.voiceTrack;
+    if (!track || track.readyState !== "live") return false;
+    track.enabled = !muted;
+    return true;
+  }
   stopVoiceShare(): Promise<void> {
     if (this.voiceStopPromise) return this.voiceStopPromise;
     this.voiceOperationsPending++;

@@ -274,7 +274,7 @@ function hostStream(): MediaStream {
 }
 
 function hostAudioTrack(pc: FakePeerConnection) {
-  return { kind: "audio", readyState: "live", stop: () => pc.voiceEvents.push("track:stop") } as unknown as MediaStreamTrack;
+  return { kind: "audio", readyState: "live", enabled: true, stop: () => pc.voiceEvents.push("track:stop") } as unknown as MediaStreamTrack;
 }
 
 function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["handleSignal"]>[0] {
@@ -342,6 +342,25 @@ test("a microphone replacement failure stops the rejected track and permits a ma
       assert.deepEqual(pc.voiceEvents,["replace:audio","track:stop"]);
       await host.replaceVoiceTrack(hostAudioTrack(pc));
       assert.deepEqual(pc.voiceEvents,["replace:audio","track:stop","replace:audio"]);
+    }finally{await host.stopVoiceShare();host.close();}
+  });
+});
+
+test("host mute toggles the active microphone without renegotiating or releasing it",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    try{
+      const microphone=hostAudioTrack(pc);
+      await host.replaceVoiceTrack(microphone);
+      assert.equal(microphone.enabled,true);
+      assert.equal(host.setVoiceMuted(true),true);
+      assert.equal(microphone.enabled,false);
+      assert.equal(host.setVoiceMuted(false),true);
+      assert.equal(microphone.enabled,true);
+      assert.deepEqual(pc.voiceEvents,["replace:audio"]);
+      await host.stopVoiceShare();
+      assert.equal(host.setVoiceMuted(true),false);
     }finally{await host.stopVoiceShare();host.close();}
   });
 });
