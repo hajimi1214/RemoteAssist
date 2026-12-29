@@ -480,6 +480,31 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     }
   }
 
+  async function restoreDefaultOutput() {
+    const audioElement = audioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+    const playback = playbackRef.current;
+    if (selectingOutput || !playback || !audioElement || typeof audioElement.setSinkId !== "function") {
+      if (playback && (!audioElement || typeof audioElement.setSinkId !== "function"))
+        setOutputDeviceMessage("当前浏览器/WebView 不支持应用内选择音频输出；仍使用系统默认设备。");
+      return;
+    }
+    const attempt = ++outputSelectionGeneration.current;
+    setSelectingOutput(true);
+    try {
+      if (!await playback.setOutputDevice("")) {
+        if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
+          setOutputDeviceMessage("未能恢复系统默认输出；当前输出不变，可手动重试。");
+        return;
+      }
+      if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
+      outputDeviceIdRef.current = "";
+      setOutputDeviceLabel("系统默认输出");
+      setOutputDeviceMessage("已恢复系统默认输出；不会自动开始播放。");
+    } finally {
+      if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
+    }
+  }
+
   const playing = state === "playing";
   const sourceLabel = source === "display" ? "所选窗口/屏幕音频" : source === "microphone" ? "对端麦克风" : "对端音频";
   return <section className="panel remote-voice-playback" aria-label={sourceLabel}>
@@ -488,6 +513,7 @@ export function RemoteVoicePlayback({ track, source }: { track: MediaStreamTrack
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`}</p>
     <label className="field-hint"><span>{sourceLabel}音量 {Math.round(volume * 100)}%</span><input aria-label={`${sourceLabel}音量`} type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); persistRemoteAudioVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
     <button type="button" className="secondary-action" disabled={selectingOutput} onClick={() => void selectOutputDevice()}>{selectingOutput ? "等待输出设备选择…" : `选择音频输出（当前：${outputDeviceLabel}）`}</button>
+    <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceLabel === "系统默认输出"} onClick={() => void restoreDefaultOutput()}>恢复系统默认输出</button>
     <p className="field-hint" role="status" aria-live="polite">{outputDeviceMessage}</p>
     {playing
       ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>

@@ -168,6 +168,18 @@ test("output device selection routes audio without starting playback", async () 
   assert.equal(element.paused, true);
 });
 
+test("empty sink id explicitly restores the system default without starting playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  await playback.setOutputDevice("headset-1");
+  assert.equal(await playback.setOutputDevice(""), true);
+  assert.equal(element.sinkId, "");
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+});
+
 test("output device selection failure preserves the current sink", async () => {
   const element = new FakeAudioElement();
   element.rejectSinkSelection = true;

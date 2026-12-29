@@ -45,7 +45,7 @@ export class RemoteAudioPlayback {
 
   async setOutputDevice(sinkId: string): Promise<boolean> {
     const stream = this.stream;
-    if (!sinkId || !stream || typeof this.element.setSinkId !== "function") return false;
+    if (!stream || typeof this.element.setSinkId !== "function") return false;
     const generation = ++this.outputGeneration;
     try {
       await this.element.setSinkId(sinkId);
