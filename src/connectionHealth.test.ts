@@ -77,6 +77,12 @@ test("receive health surfaces long-tail presentation stalls",()=>{
   assert.equal(advice.title,"画面呈现出现长尾停顿");
   assert.match(advice.detail,/自动画质/);
 });
+test("receive health surfaces P95 presentation pressure before P99 is available",()=>{
+  const advice=connectionHealth({direction:"receive",route:"P2P",presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:120}});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"画面呈现 P95 间隔偏高");
+  assert.match(advice.detail,/不等同于网络丢包/);
+});
 test("health advice surfaces capture pipeline pressure without claiming end-to-end latency",()=>{
   const base={direction:"send" as const,route:"P2P" as const,fps:60,bitrateKbps:8_000};
   const reply=connectionHealth({...base,captureTiming:{samples:20,replyP95Ms:30,renderSubmitP95Ms:4}});

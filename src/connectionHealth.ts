@@ -37,6 +37,7 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
   const presentationTail=sample.presentation;
   const remoteTargetFps=safe(sample.remoteTargetFps);
   if(receive&&presentationTail&&presentationTail.samples>=10&&remoteTargetFps!=null&&remoteTargetFps>=5&&remoteTargetFps<=120&&presentationTail.fps<remoteTargetFps*.6)return{severity:"warning",title:"接收呈现帧率低于发送目标",detail:"WebView 当前呈现帧率明显低于电脑端发送目标；自动画质可能正在降档，也可能存在接收端解码或 GPU 压力。请结合冻结、解码耗时和实际操作感受判断。"};
+  if(receive&&presentationTail&&presentationTail.samples>=10&&presentationTail.intervalP95Ms>=100)return{severity:"warning",title:"画面呈现 P95 间隔偏高",detail:"WebView 最近至少 5% 的呈现间隔达到或超过 100 ms；这更像接收端解码、绘制或设备调度压力，不等同于网络丢包。请结合冻结次数、解码耗时和 GPU 负载判断。"};
   if(receive&&presentationTail&&((presentationTail.intervalP99Ms??0)>=200||(presentationTail.intervalMaxMs??0)>=500))return{severity:"warning",title:"画面呈现出现长尾停顿",detail:"WebView 最近的少数呈现间隔明显变长；自动画质可能已暂时降档。可观察画面是否恢复，并检查接收设备的解码与 GPU 负载。"};
   const captureTiming=sample.captureTiming;
   if(captureTiming&&captureTiming.samples>=20){
