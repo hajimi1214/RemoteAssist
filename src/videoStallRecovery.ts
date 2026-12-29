@@ -130,6 +130,7 @@ export interface VideoStallRecoveryScheduler {
 export interface VideoStallRecoveryWatcher {
   getState(): VideoStallRecoveryState;
   reportStall(): void;
+  reportProgress(): void;
   reportResume(): void;
   stop(): void;
 }
@@ -242,6 +243,18 @@ export function watchPostFirstFrameVideoStall(
     requestNextFrame();
   };
 
+  const reportProgress = () => {
+    if (stopped || state === "clear") return;
+    clearStallTimer();
+    stallGeneration++;
+    frameCallbackGeneration++;
+    if (frameCallbackHandle !== undefined) cancelFrameCallback(frameCallbackHandle);
+    frameCallbackHandle = undefined;
+    if (!useFrameCallbacks) lastCurrentTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
+    setState("clear");
+    requestNextFrame();
+  };
+
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -270,6 +283,7 @@ export function watchPostFirstFrameVideoStall(
   return {
     getState: () => state,
     reportStall,
+    reportProgress,
     reportResume,
     stop,
   };

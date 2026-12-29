@@ -599,6 +599,21 @@ test("timeupdate and currentTime progress are used only without frame callbacks"
   watcher.stop();
 });
 
+test("explicit playback progress clears a fallback stall without timeupdate", () => {
+  const video = createVideo({ withFrameCallback: false });
+  const timers = createManualScheduler();
+  const states: string[] = [];
+  const watcher = watchPostFirstFrameVideoStall(video.video, state => states.push(state), timers.scheduler);
+
+  video.emit("waiting");
+  timers.fire(timers.latestHandle());
+  assert.equal(watcher.getState(), "recoverable");
+  watcher.reportProgress();
+  assert.equal(watcher.getState(), "clear");
+  assert.deepEqual(states, ["pending", "recoverable", "clear"]);
+  watcher.stop();
+});
+
 test("presented-frame progress clears a recoverable stall and keeps watching", () => {
   const video = createVideo();
   const timers = createManualScheduler();

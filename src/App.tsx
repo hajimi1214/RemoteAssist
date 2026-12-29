@@ -2050,6 +2050,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       stopPlaybackFallback = watchVideoPlaybackProgress(video, displayedFrames => {
         if (stopped || !isCurrentVideoPresentation(observedStreamRevision, remoteStreamRevisionRef.current, observedStream, video.srcObject)) return;
         if (!peerRef.current?.observePlaybackFrameCount(displayedFrames, observedStreamRevision)) return;
+        videoStallWatcherRef.current?.reportProgress();
         const now = performance.now();
         publishPresentationSummary(presentation.add(now, displayedFrames), now);
         const currentSessionId = session?.id;
