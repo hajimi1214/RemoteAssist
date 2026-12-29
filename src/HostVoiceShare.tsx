@@ -34,6 +34,17 @@ function microphoneFailure(error: unknown) {
   return "无法开启麦克风语音分享。请检查麦克风设备与权限后手动重试。";
 }
 
+function displayAudioFailure(error: unknown) {
+  const name = error instanceof Error ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError")
+    return "未获准选择窗口或屏幕音频；请在浏览器/WebView 提示中手动允许后重试。应用不会自动批准或重试。";
+  if (name === "InvalidModificationError")
+    return "浏览器拒绝在已协商的音频通道中启用所选音频；未发起重协商。请结束会话并手动重新连接。";
+  if (error instanceof Error && error.message === "display_audio_unavailable")
+    return "当前浏览器/WebView 没有返回可用音频轨道；请重新点击并在选择器中启用共享音频。";
+  return "无法开启所选窗口或屏幕音频。请检查 WebView 支持和系统音频选项后手动重试。";
+}
+
 export function HostVoiceShare() {
   const peer = useSyncExternalStore(subscribeHostVoicePeer, getHostVoicePeer, getHostVoicePeer);
   const peerRef = useRef(peer);
@@ -59,6 +70,33 @@ export function HostVoiceShare() {
     };
   }, [peer]);
 
+  async function installVoiceTrack(track: MediaStreamTrack, operation: number, targetPeer: HostPeer, statusMessage: string) {
+    if (generation.current !== operation || peerRef.current !== targetPeer) {
+      track.stop();
+      return false;
+    }
+    await targetPeer.replaceVoiceTrack(track);
+    if (generation.current !== operation || peerRef.current !== targetPeer) {
+      await targetPeer.stopVoiceShare().catch(() => undefined);
+      return false;
+    }
+    clearVoiceTrackListener();
+    const onEnded = () => {
+      if (generation.current !== operation || peerRef.current !== targetPeer) return;
+      clearVoiceTrackListener();
+      void targetPeer.stopVoiceShare().catch(() => undefined).finally(() => {
+        if (generation.current !== operation || peerRef.current !== targetPeer) return;
+        setState("error");
+        setMessage("音频轨道已结束；分享已停止。请检查设备或选择器后手动重试，不会自动重试。");
+      });
+    };
+    track.addEventListener("ended", onEnded, { once: true });
+    voiceTrackCleanup.current = () => track.removeEventListener("ended", onEnded);
+    setState("on");
+    setMessage(statusMessage);
+    return true;
+  }
+
   async function start() {
     if (!peer || state === "requesting" || state === "stopping") return;
     const operation = ++generation.current;
@@ -71,33 +109,35 @@ export function HostVoiceShare() {
       const track = stream.getAudioTracks()[0];
       if (!track) throw new Error("microphone_track_unavailable");
       for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
-      if (generation.current !== operation || peerRef.current !== peer) {
-        track.stop();
-        return;
-      }
-      await peer.replaceVoiceTrack(track);
-      if (generation.current !== operation || peerRef.current !== peer) {
-        await peer.stopVoiceShare().catch(() => undefined);
-        return;
-      }
-      const onEnded = () => {
-        if (generation.current !== operation || peerRef.current !== peer) return;
-        clearVoiceTrackListener();
-        void peer.stopVoiceShare().catch(() => undefined).finally(() => {
-          if (generation.current !== operation || peerRef.current !== peer) return;
-          setState("error");
-          setMessage("麦克风设备已断开；语音分享已停止。请检查设备后手动重试，不会自动重试。");
-        });
-      };
-      track.addEventListener("ended", onEnded, { once: true });
-      voiceTrackCleanup.current = () => track.removeEventListener("ended", onEnded);
-      setState("on");
-      setMessage("正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
+      await installVoiceTrack(track, operation, peer, "正在分享此主机麦克风；这不是 WASAPI 系统/游戏音频。");
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
       if (generation.current === operation && peerRef.current === peer) {
         setState("error");
         setMessage(microphoneFailure(error));
+      }
+    }
+  }
+
+  async function startDisplayAudio() {
+    if (!peer || state === "requesting" || state === "stopping") return;
+    const operation = ++generation.current;
+    setState("requesting");
+    setMessage("等待你选择窗口或屏幕，并在选择器中决定是否共享音频…");
+    let stream: MediaStream | undefined;
+    try {
+      if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("display_audio_unavailable");
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      const track = stream.getAudioTracks()[0];
+      for (const videoTrack of stream.getVideoTracks()) videoTrack.stop();
+      if (!track) throw new Error("display_audio_unavailable");
+      for (const extraTrack of stream.getTracks()) if (extraTrack !== track) extraTrack.stop();
+      await installVoiceTrack(track, operation, peer, "正在分享你在选择器中明确选择的窗口/屏幕音频；浏览器可能只提供部分音频，不等同 WASAPI 系统音频。");
+    } catch (error) {
+      stream?.getTracks().forEach(track => track.stop());
+      if (generation.current === operation && peerRef.current === peer) {
+        setState("error");
+        setMessage(displayAudioFailure(error));
       }
     }
   }
@@ -137,8 +177,8 @@ export function HostVoiceShare() {
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     {state === "on" || state === "muted"
       ? <><button type="button" className="secondary-action" aria-pressed={state === "muted"} onClick={toggleMute}>{state === "muted" ? "取消麦克风静音" : "静音麦克风"}</button><button type="button" className="secondary-action" onClick={() => void stop()}>停止麦克风分享</button></>
-      : <button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void start()}>{state === "requesting" ? "等待麦克风权限…" : state === "error" ? "手动重试开启麦克风" : "开启麦克风语音"}</button>}
-    <small>仅分享用户点击后获准的麦克风音轨；不录音，也不采集系统或游戏声音。</small>
+      : <div className="relay-preflight-actions"><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void start()}>{state === "requesting" ? "等待麦克风权限…" : state === "error" ? "手动重试开启麦克风" : "开启麦克风语音"}</button><button type="button" className="secondary-action" disabled={state === "requesting" || state === "stopping"} onClick={() => void startDisplayAudio()}>选择窗口/屏幕音频（实验）</button></div>}
+    <small>仅分享用户点击后获准的音频轨道；实验音频要求每次手动选择窗口或屏幕，可能没有音频，不录音，也不承诺 WASAPI 系统/游戏音频。</small>
   </section>;
 }
 
