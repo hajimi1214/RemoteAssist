@@ -24,6 +24,7 @@ let ConnectionDiagnostics: (props: {
   version?: string;
   serviceProfile?: "local" | "lan" | "self-hosted";
   serviceVersion?: string | null;
+  onManualPlaybackRetry?: () => void;
 }) => React.JSX.Element | null;
 
 before(async () => {
@@ -50,6 +51,7 @@ function textContent(node: unknown): string {
 test("ConnectionDiagnostics exposes the same safe report when clipboard writing rejects", async () => {
   const states: unknown[] = [];
   const refs: Array<{ current: unknown }> = [];
+  let manualRetries = 0;
   const props = {
     sample: {
       direction: "send",
@@ -65,6 +67,7 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     version: "0.16.0-test",
     serviceProfile: "self-hosted" as const,
     serviceVersion: "safe-build_0.16.0",
+    onManualPlaybackRetry: () => { manualRetries++; },
   };
   let hookIndex = 0;
   const dispatcher: TestDispatcher = {
@@ -131,6 +134,12 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     assert.match(renderedRemoteDiagnostics,/电脑端活动发送目标上限/);
     assert.ok(renderedRemoteDiagnostics.includes("电脑端编码目标 / 活动上限"));
     assert.match(renderedRemoteDiagnostics,/62.5 %/);
+    const retryButton=fallbackElements.find(element=>element.type==="button"&&textContent(element).includes("手动请求新画面"));
+    assert.equal(retryButton,undefined,"send-side diagnostics do not expose a playback recovery action");
+    const remoteRetryButton=elements(remoteTree).find(element=>element.type==="button"&&textContent(element).includes("手动请求新画面"));
+    assert.ok(remoteRetryButton,"live receive diagnostics expose an explicit playback recovery action");
+    remoteRetryButton.props.onClick();
+    assert.equal(manualRetries,1,"playback recovery only starts after the explicit click");
 
     let selected = 0;
     fallback.props.onFocus({ currentTarget: { select: () => { selected++; } } });
