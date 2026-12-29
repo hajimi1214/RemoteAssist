@@ -2147,6 +2147,7 @@ export class ControllerPeer extends SessionPeer {
   }
   sendInput(event:RemoteInputEvent){
     if(event.type!=="mouse_move")this.clearReliablePointerTail();
+    if(event.type==="mouse_move"&&this.pointerChannel?.readyState!=="open")this.clearReliablePointerTail();
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(!this.canSendRemoteInput(event))return false;
     if(gameMouse(event) && !this.gameSupported)return false;
@@ -2255,12 +2256,23 @@ export class ControllerPeer extends SessionPeer {
     this.pendingReliablePointerTail=event;
     this.reliablePointerTailTimer=setTimeout(()=>{
       if(generation!==this.reliablePointerTailGeneration||this.pendingReliablePointerTail!==event)return;
-      this.pendingReliablePointerTail=undefined;
       this.reliablePointerTailTimer=undefined;
-      const channel=this.inputChannel;
-      if(this.closed||!this.transportReady||!channel||channel.readyState!=="open"||channel.bufferedAmount>MAX_INPUT_BUFFER||!this.canSendRemoteInput(event))return;
-      this.sendControl({...event,ts:Date.now(),sequence:++this.inputSequence});
+      this.flushReliablePointerTail();
     },POINTER_IDLE_RECONCILIATION_MS);
+  }
+  private flushReliablePointerTail():void{
+    const event=this.pendingReliablePointerTail;
+    if(!event)return;
+      const channel=this.inputChannel;
+    if(this.closed||!this.transportReady||!channel||channel.readyState!=="open"||!this.canSendRemoteInput(event)){
+      this.clearReliablePointerTail();
+      return;
+    }
+    if(channel.bufferedAmount>MAX_INPUT_BUFFER){
+      channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
+      return;
+    }
+    if(this.sendControl({...event,ts:Date.now(),sequence:++this.inputSequence}))this.clearReliablePointerTail();
   }
   private clearReliablePointerTail():void{
     this.reliablePointerTailGeneration++;
@@ -2274,6 +2286,8 @@ export class ControllerPeer extends SessionPeer {
     channel.onbufferedamountlow=()=>{if(!this.closed){
       if(source==="input"&&channel.bufferedAmount<=MAX_INPUT_BUFFER)this.releaseReserveSentDuringBackpressure=false;
       if(source==="input"){
+        this.flushReliablePointerTail();
+        if(this.pendingReliablePointerTail)return;
         this.flushPendingPresentationStallHint();
         if(this.pendingPresentationStallHint)return;
         this.flushPendingPresentationProbe();

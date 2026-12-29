@@ -3277,6 +3277,42 @@ test("controller reliably reconciles the latest absolute pointer after lossy mov
   });
 });
 
+test("controller retains the idle pointer correction until reliable input drains",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
+    let nowMs=0;
+    Object.defineProperty(performance,"now",{configurable:true,value:()=>nowMs});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-pointer-tail-backpressure"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const pointer=pc.channels.find(channel=>channel.label==="pointer")!;
+      const move={type:"mouse_move" as const,sessionToken:"controller-token",ts:Date.now(),payload:{x:9,y:4}};
+      assert.equal(controller.sendInput(move),true);
+      input.bufferedAmount=65*1024;
+      nowMs=1;
+      assert.equal(controller.sendInput({...move,payload:{x:10,y:4}}),true);
+      nowMs=101;
+      fireTimeouts(100);
+      assert.equal(input.sent.filter(message=>message.type==="mouse_move").length,0,"the reliable tail waits instead of disappearing while control is congested");
+      input.bufferedAmount=0;
+      input.onbufferedamountlow?.();
+      assert.deepEqual(input.sent.filter(message=>message.type==="mouse_move").map(message=>message.payload),[{x:10,y:4}]);
+      assert.deepEqual(input.sent.at(-1)?.payload,{x:10,y:4});
+      assert.equal(pointer.sent.length,2);
+    }finally{
+      controller.close();
+      if(performanceNow)Object.defineProperty(performance,"now",performanceNow);else Reflect.deleteProperty(performance,"now");
+    }
+  });
+});
+
 test("controller sends relative game motion through reliable input after pointer channel closes",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
