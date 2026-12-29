@@ -106,7 +106,7 @@ function Assert-StatusJsonError($Result, [string]$CaseName, [string]$ExpectedCod
   $document = Read-StatusFixtureJson $Result $CaseName
   Assert-StatusFixture ($Result.ExitCode -ne 0 -and $document.status -ceq "ERROR" -and $document.healthy -eq $false) "$CaseName did not return a nonzero sanitized ERROR document. exit=$($Result.ExitCode) stdout=$($Result.Stdout) stderr=$($Result.Stderr)"
   Assert-StatusFixture ($document.error -ceq $ExpectedCode) "$CaseName returned error '$($document.error)' instead of '$ExpectedCode'. stdout=$($Result.Stdout)"
-  Assert-StatusFixture ($document.services.Count -eq 0 -and $document.healthEndpoint.status -ceq "not_checked" -and $document.healthEndpoint.diagnostic -ceq "not_checked" -and $document.nextAction.code -and $document.nextAction.message) "$CaseName changed the stable error-document shape or omitted nextAction. stdout=$($Result.Stdout)"
+  Assert-StatusFixture ($document.services.Count -eq 0 -and $document.healthEndpoint.status -ceq "not_checked" -and $document.healthEndpoint.diagnostic -ceq "not_checked" -and $document.nextAction.code -and $document.nextAction.operation -and $document.nextAction.message -and $document.nextAction.requiresExplicitUserAction -eq $true) "$CaseName changed the stable error-document shape or omitted the explicit nextAction contract. stdout=$($Result.Stdout)"
   Assert-StatusFixture (!$Result.Transcript.Contains($secret) -and $Result.Transcript -notmatch "raw (engine|compose) diagnostic|validator diagnostic") "$CaseName exposed raw diagnostics or the synthetic secret. transcript=$($Result.Transcript)"
   return $document
 }
@@ -687,7 +687,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     ) | ConvertTo-Json -Compress -Depth 4
     $stoppedJsonResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allStoppedRuntimeJson -Json -RequireHealthy
     $stoppedJsonDocument = Read-StatusFixtureJson $stoppedJsonResult "all required services stopped JSON status"
-    Assert-StatusFixture ($stoppedJsonResult.ExitCode -ne 0 -and $stoppedJsonDocument.runtimeState -ceq "STOPPED" -and $stoppedJsonDocument.status -ceq "DEGRADED" -and $stoppedJsonDocument.healthy -eq $false -and $stoppedJsonDocument.nextAction.code -ceq "start_services") "All present, stopped runtime services must report STOPPED while retaining DEGRADED health, nonzero -RequireHealthy behavior, and a start action. stdout=$($stoppedJsonResult.Stdout); stderr=$($stoppedJsonResult.Stderr)"
+    Assert-StatusFixture ($stoppedJsonResult.ExitCode -ne 0 -and $stoppedJsonDocument.runtimeState -ceq "STOPPED" -and $stoppedJsonDocument.status -ceq "DEGRADED" -and $stoppedJsonDocument.healthy -eq $false -and $stoppedJsonDocument.nextAction.code -ceq "start_services" -and $stoppedJsonDocument.nextAction.operation -ceq "start" -and $stoppedJsonDocument.nextAction.requiresExplicitUserAction -eq $true) "All present, stopped runtime services must report STOPPED while retaining DEGRADED health, nonzero -RequireHealthy behavior, and an explicit start action. stdout=$($stoppedJsonResult.Stdout); stderr=$($stoppedJsonResult.Stderr)"
     $stoppedTextResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allStoppedRuntimeJson -RequireHealthy
     Assert-StatusFixture ($stoppedTextResult.ExitCode -ne 0 -and $stoppedTextResult.Transcript -match 'Runtime state: STOPPED' -and $stoppedTextResult.Transcript -match 'Deployment runtime services: DEGRADED') "Human-readable all-stopped status must show STOPPED independently of DEGRADED health and keep -RequireHealthy nonzero. output=$($stoppedTextResult.Transcript)"
     Write-Host "PASS all present stopped services report STOPPED without changing degraded health or required-health failure"
@@ -700,7 +700,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
     ) | ConvertTo-Json -Compress -Depth 4
     $oneRunningResult = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $oneRunningRuntimeJson -Json
     $oneRunningDocument = Read-StatusFixtureJson $oneRunningResult "one required service running JSON status"
-    Assert-StatusFixture ($oneRunningResult.ExitCode -eq 0 -and $oneRunningDocument.runtimeState -ceq "RUNNING" -and $oneRunningDocument.status -ceq "DEGRADED" -and $oneRunningDocument.healthy -eq $false -and $oneRunningDocument.nextAction.code -ceq "diagnose_deployment") "A required service running must report runtimeState=RUNNING, not STOPPED, while preserving DEGRADED health and a diagnosis action. stdout=$($oneRunningResult.Stdout)"
+    Assert-StatusFixture ($oneRunningResult.ExitCode -eq 0 -and $oneRunningDocument.runtimeState -ceq "RUNNING" -and $oneRunningDocument.status -ceq "DEGRADED" -and $oneRunningDocument.healthy -eq $false -and $oneRunningDocument.nextAction.code -ceq "diagnose_deployment" -and $oneRunningDocument.nextAction.operation -ceq "diagnose" -and $oneRunningDocument.nextAction.requiresExplicitUserAction -eq $true) "A required service running must report runtimeState=RUNNING, not STOPPED, while preserving DEGRADED health and an explicit diagnosis action. stdout=$($oneRunningResult.Stdout)"
     Write-Host "PASS at least one running required service reports RUNNING, not STOPPED"
 
     $missingRuntimeServiceJson = @(
@@ -1171,7 +1171,7 @@ $global:LASTEXITCODE = [int]$env:REMOTEASSIST_STATUS_SELF_HOSTED_VERIFY_EXIT
   $jsonHealthy = Invoke-StatusFixtureProcess -PowerShellExecutable $powerShellExecutable -ComposeJson $allHealthyJson -Json
   $jsonHealthyDocument = Read-StatusFixtureJson $jsonHealthy "healthy JSON status"
   Assert-StatusFixture ($jsonHealthy.ExitCode -eq 0) "Healthy JSON status exited nonzero: $($jsonHealthy.ExitCode); stderr=$($jsonHealthy.Stderr)"
-  Assert-StatusFixture ($jsonHealthyDocument.status -ceq "HEALTHY" -and $jsonHealthyDocument.healthy -eq $true -and $jsonHealthyDocument.nextAction.code -ceq "none") "Healthy JSON status did not report HEALTHY/healthy=true with no required next action. stdout=$($jsonHealthy.Stdout)"
+  Assert-StatusFixture ($jsonHealthyDocument.status -ceq "HEALTHY" -and $jsonHealthyDocument.healthy -eq $true -and $jsonHealthyDocument.nextAction.code -ceq "none" -and $jsonHealthyDocument.nextAction.operation -ceq "none" -and $jsonHealthyDocument.nextAction.requiresExplicitUserAction -eq $false) "Healthy JSON status did not report HEALTHY/healthy=true with no required next action. stdout=$($jsonHealthy.Stdout)"
   Assert-StatusFixture ($jsonHealthyDocument.healthEndpoint.status -ceq "not_checked") "JSON status without an endpoint did not report healthEndpoint.status=not_checked. stdout=$($jsonHealthy.Stdout)"
   $jsonExpectedServices = @("postgres", "signaling", "coturn", "caddy")
   foreach ($serviceName in $jsonExpectedServices) {

@@ -32,34 +32,43 @@ function Resolve-RepoPath([string]$Path, [string]$DefaultRelativePath) {
   return [System.IO.Path]::GetFullPath($Path)
 }
 
+function New-StatusNextAction([string]$Code, [string]$Operation, [string]$Message, [bool]$RequiresExplicitUserAction = $true) {
+  return [ordered]@{
+    code = $Code
+    operation = $Operation
+    requiresExplicitUserAction = $RequiresExplicitUserAction
+    message = $Message
+  }
+}
+
 function Get-StatusNextAction([string]$FailureCode, [string]$RuntimeState = "PARTIAL", [bool]$Healthy = $false, [object]$HealthEndpoint = $null) {
   if ($Healthy) {
-    return [ordered]@{ code = "none"; message = "No action required; the local deployment status is healthy." }
+    return New-StatusNextAction "none" "none" "No action required; the local deployment status is healthy." $false
   }
   switch ($FailureCode) {
-    "env_file_not_found" { return [ordered]@{ code = "configure_env"; message = "Create or select the deployment env file, then run configuration validation again." } }
-    "compose_file_not_found" { return [ordered]@{ code = "select_compose_file"; message = "Restore or select the Docker Compose file, then run configuration validation again." } }
-    "docker_cli_not_found" { return [ordered]@{ code = "install_docker_cli"; message = "Install Docker Desktop or the Docker CLI, then run Status again." } }
-    "docker_engine_unavailable" { return [ordered]@{ code = "start_docker_engine"; message = "Start Docker Desktop or check the active Docker context, then run Status again." } }
-    "docker_engine_query_timeout" { return [ordered]@{ code = "check_docker_engine"; message = "Docker Engine did not answer in time; check Docker Desktop or the active context, then run Status again." } }
-    "config_validation_failed" { return [ordered]@{ code = "fix_deployment_config"; message = "Fix the selected env and Compose files, then run configuration validation again." } }
-    "compose_status_query_timeout" { return [ordered]@{ code = "check_compose_status"; message = "Compose status did not answer in time; inspect Docker Engine and run read-only Diagnose before retrying." } }
-    "compose_status_query_failed" { return [ordered]@{ code = "check_compose_status"; message = "Compose status could not be read; run read-only Diagnose and inspect the selected project before retrying." } }
-    "compose_status_invalid_json" { return [ordered]@{ code = "check_compose_status"; message = "Compose returned an invalid status response; inspect Docker/Compose output with read-only Diagnose." } }
-    "compose_inspect_query_timeout" { return [ordered]@{ code = "check_compose_status"; message = "Compose container details did not answer in time; inspect Docker/Compose access with read-only Diagnose." } }
-    "invalid_project_name" { return [ordered]@{ code = "correct_project_name"; message = "Use a valid Compose project name, then run Status again." } }
-    "invalid_health_check_url" { return [ordered]@{ code = "correct_health_url"; message = "Use an allowed health-check URL, then run Status again." } }
+    "env_file_not_found" { return New-StatusNextAction "configure_env" "configure" "Create or select the deployment env file, then run configuration validation again." }
+    "compose_file_not_found" { return New-StatusNextAction "select_compose_file" "configure" "Restore or select the Docker Compose file, then run configuration validation again." }
+    "docker_cli_not_found" { return New-StatusNextAction "install_docker_cli" "install_docker" "Install Docker Desktop or the Docker CLI, then run Status again." }
+    "docker_engine_unavailable" { return New-StatusNextAction "start_docker_engine" "start_docker" "Start Docker Desktop or check the active Docker context, then run Status again." }
+    "docker_engine_query_timeout" { return New-StatusNextAction "check_docker_engine" "diagnose" "Docker Engine did not answer in time; check Docker Desktop or the active context, then run Status again." }
+    "config_validation_failed" { return New-StatusNextAction "fix_deployment_config" "validate_config" "Fix the selected env and Compose files, then run configuration validation again." }
+    "compose_status_query_timeout" { return New-StatusNextAction "check_compose_status" "diagnose" "Compose status did not answer in time; inspect Docker Engine and run read-only Diagnose before retrying." }
+    "compose_status_query_failed" { return New-StatusNextAction "check_compose_status" "diagnose" "Compose status could not be read; run read-only Diagnose and inspect the selected project before retrying." }
+    "compose_status_invalid_json" { return New-StatusNextAction "check_compose_status" "diagnose" "Compose returned an invalid status response; inspect Docker/Compose output with read-only Diagnose." }
+    "compose_inspect_query_timeout" { return New-StatusNextAction "check_compose_status" "diagnose" "Compose container details did not answer in time; inspect Docker/Compose access with read-only Diagnose." }
+    "invalid_project_name" { return New-StatusNextAction "correct_project_name" "configure" "Use a valid Compose project name, then run Status again." }
+    "invalid_health_check_url" { return New-StatusNextAction "correct_health_url" "configure" "Use an allowed health-check URL, then run Status again." }
   }
   if (!$Healthy -and $null -ne $HealthEndpoint -and [string]$HealthEndpoint.status -ceq "unhealthy") {
-    return [ordered]@{ code = "review_health_endpoint"; message = "Review DNS, HTTPS certificate trust, and service health; run read-only Diagnose before an explicit retry." }
+    return New-StatusNextAction "review_health_endpoint" "diagnose" "Review DNS, HTTPS certificate trust, and service health; run read-only Diagnose before an explicit retry."
   }
   if ($RuntimeState -ceq "STOPPED") {
-    return [ordered]@{ code = "start_services"; message = "Review the read-only status, then explicitly choose Start when the deployment is ready." }
+    return New-StatusNextAction "start_services" "start" "Review the read-only status, then explicitly choose Start when the deployment is ready."
   }
   if ($RuntimeState -eq "PARTIAL") {
-    return [ordered]@{ code = "diagnose_deployment"; message = "Run read-only Diagnose to inspect Status and Logs before explicitly retrying services." }
+    return New-StatusNextAction "diagnose_deployment" "diagnose" "Run read-only Diagnose to inspect Status and Logs before explicitly retrying services."
   }
-  return [ordered]@{ code = "diagnose_deployment"; message = "Review the status details and run read-only Diagnose before making deployment changes." }
+  return New-StatusNextAction "diagnose_deployment" "diagnose" "Review the status details and run read-only Diagnose before making deployment changes."
 }
 
 $healthCheckUri = $null
