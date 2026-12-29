@@ -57,7 +57,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   };
   const setTimeout = window.setTimeout;
   const clearTimeout = window.clearTimeout;
-  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  const document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({

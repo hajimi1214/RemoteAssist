@@ -47,7 +47,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const isCurrentVideoPresentation = () => true;
   class VideoPresentationWindow { add() { return undefined; } reset() {} }
   const window = { clearTimeout, setTimeout, addEventListener() {}, removeEventListener() {} };
-  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  const document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({

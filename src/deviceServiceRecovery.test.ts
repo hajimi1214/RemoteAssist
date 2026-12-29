@@ -121,7 +121,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
       return id;
     },
   };
-  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  const document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
 `;
 
 const server = await createServer({
