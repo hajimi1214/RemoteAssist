@@ -81,6 +81,35 @@ test("stale playback completion cannot reopen a replaced stream", async () => {
   assert.equal(element.paused, true);
 });
 
+test("a stale playback completion cannot pause a manually retried replacement stream", async () => {
+  const element = new FakeAudioElement();
+  const pendingResolvers: Array<() => void> = [];
+  element.play = () => {
+    element.playCount++;
+    element.paused = false;
+    return new Promise<void>(resolve => { pendingResolvers.push(resolve); });
+  };
+  const playback = new RemoteAudioPlayback(element);
+  const first = audioStream().stream;
+  const replacement = audioStream().stream;
+
+  playback.attach(first);
+  const staleAttempt = playback.enableFromUserAction();
+  playback.attach(replacement);
+  const currentAttempt = playback.enableFromUserAction();
+  assert.equal(element.playCount, 2);
+
+  pendingResolvers[1]?.();
+  assert.equal(await currentAttempt, true);
+  assert.equal(element.paused, false);
+  assert.equal(element.muted, false);
+
+  pendingResolvers[0]?.();
+  assert.equal(await staleAttempt, false);
+  assert.equal(element.paused, false, "the stale completion must not pause the replacement stream");
+  assert.equal(element.muted, false, "the stale completion must not mute the replacement stream");
+});
+
 test("play rejection remains muted and can be retried by the user", async () => {
   const element = new FakeAudioElement();
   element.rejectPlay = true;

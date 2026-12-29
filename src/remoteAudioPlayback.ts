@@ -32,12 +32,11 @@ export class RemoteAudioPlayback {
     try {
       await this.element.play();
       if (generation !== this.generation || stream !== this.stream) {
-        this.element.pause();
-        this.element.muted = true;
         return false;
       }
       return true;
     } catch {
+      if (generation !== this.generation || stream !== this.stream) return false;
       this.element.pause();
       this.element.muted = true;
       return false;
