@@ -8,6 +8,7 @@ RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面�
 
 1. 打开 [Windows CI 工作流](https://github.com/hajimi1214/RemoteAssist/actions/workflows/ci.yml)，选择 `windows-installer` 作业成功且 **`RemoteAssist-Start-Windows-x64` artifact 仍可见**的一次运行。下载并解压 GitHub artifact 后，先用随附 `.sha256` 文件校验其中的 `RemoteAssist-Start-Windows-x64.zip`，再完整解压此 ZIP。运行根目录的 `Start-RemoteAssist.cmd`，选择 **4** 核验包内文件和客户端哈希。CI artifact 保留 14 天；若 artifact 缺失或已过期，当前无法从该运行下载，请改用本地构建步骤。不要把未签名开发包当作正式 Release。
 2. 若要自托管，在首次使用菜单选择 **1** 打开服务管理，按菜单依次配置、校验并启动服务；Docker Engine 和域名、受信任 HTTPS 证书、TURN 网络条件需由你自行准备。已有可用 HTTPS 服务时可跳过部署。部署与验收边界见[服务端部署指南](docs/public-server-deployment.md)。可信局域网测试请按[双机 LAN HTTPS 手册](docs/lan-two-pc-runbook.md)，不能关闭证书校验改用 HTTP。
+   如果准备直接运行脚本，可先执行 `scripts\start-self-hosted.ps1 -PreflightOnly` 做只读预检；它只检查配置、Docker Engine、已有 signaling 状态和主机端口，不启动服务、不运行迁移，也不请求健康端点。
 3. 如果使用现有的管理员服务，直接采用管理员提供的 HTTPS 根地址，不需要在本机创建 `.env`，也不需要选择菜单 **5**。如果刚在此组合包内配置了自托管服务，返回首次使用菜单后选择 **5** 查看其配置地址。选择 **2** 启动便携客户端；安装是可选项，如需安装，在菜单 **4** 核验安装程序后再自行运行。客户端“设置 → 连接服务”中输入服务地址，先点“测试连接”，通过后再点“保存并重新载入”。两台 Windows 设备都必须使用同一个地址。
 4. 两端分别登录该服务上的账号；尚无账号时点“创建账号”并按提示注册。连接同一账号的设备时，从“我的设备”选择在线电脑；远程协助时，被协助者生成一次性操控码，协助者输入该码并连接。单机登录或健康检查不能替代第二台电脑的远程桌面验收。
 
