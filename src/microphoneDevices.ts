@@ -7,6 +7,12 @@ export const MICROPHONE_INPUT_PREFERENCE_KEY = "remoteassist.microphoneInputDevi
 
 type MicrophonePreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+export function browserMicrophonePreferenceStorage(): MicrophonePreferenceStorage | undefined {
+  try { return typeof window === "undefined" ? undefined : window.localStorage; } catch {
+    return undefined;
+  }
+}
+
 export function readPreferredMicrophoneId(storage?: MicrophonePreferenceStorage): string {
   try {
     const value = storage?.getItem(MICROPHONE_INPUT_PREFERENCE_KEY);

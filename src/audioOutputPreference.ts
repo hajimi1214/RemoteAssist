@@ -2,7 +2,13 @@ export const AUDIO_OUTPUT_PREFERENCE_KEY = "remoteassist.audioOutputDevice";
 
 export type AudioOutputPreference = { deviceId: string; label: string };
 
-type AudioOutputPreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type AudioOutputPreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function browserAudioOutputPreferenceStorage(): AudioOutputPreferenceStorage | undefined {
+  try { return typeof window === "undefined" ? undefined : window.localStorage; } catch {
+    return undefined;
+  }
+}
 
 export function readPreferredAudioOutput(storage?: AudioOutputPreferenceStorage): AudioOutputPreference | null {
   try {

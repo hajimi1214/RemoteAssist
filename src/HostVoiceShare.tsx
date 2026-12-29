@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
-import { listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
-import { clearPreferredAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
+import { browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
+import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -95,7 +95,7 @@ export function HostVoiceShare() {
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
   const [microphoneInputs, setMicrophoneInputs] = useState<AudioInputChoice[]>([]);
   const [selectedMicrophoneId, setSelectedMicrophoneId] = useState(() =>
-    readPreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage),
+    readPreferredMicrophoneId(browserMicrophonePreferenceStorage()),
   );
   const [activeMicrophoneId, setActiveMicrophoneId] = useState("");
   const [switchingMicrophone, setSwitchingMicrophone] = useState(false);
@@ -140,7 +140,7 @@ export function HostVoiceShare() {
     setAudioSource(null);
     setRequestedSource("microphone");
     setMicrophoneInputs([]);
-    setSelectedMicrophoneId(readPreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage));
+    setSelectedMicrophoneId(readPreferredMicrophoneId(browserMicrophonePreferenceStorage()));
     setActiveMicrophoneId("");
     setSwitchingMicrophone(false);
     setMicrophoneListMessage("可手动刷新输入设备；上次选择仅在本机记住，仍需点击开启才会请求权限。");
@@ -348,7 +348,7 @@ export function HostVoiceShare() {
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{switchingMicrophone ? "正在切换麦克风（当前轨道继续工作）" : state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     <label className="field-hint">麦克风输入设备
-      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => { const next = event.currentTarget.value; setSelectedMicrophoneId(next); writePreferredMicrophoneId(typeof window === "undefined" ? undefined : window.localStorage, next); }}>
+      <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => { const next = event.currentTarget.value; setSelectedMicrophoneId(next); writePreferredMicrophoneId(browserMicrophonePreferenceStorage(), next); }}>
         <option value="">系统默认麦克风</option>
         {selectedMicrophoneId && !microphoneInputs.some(device => device.deviceId === selectedMicrophoneId) && <option value={selectedMicrophoneId} disabled>上次选择的设备当前未列出</option>}
         {microphoneInputs.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
@@ -372,7 +372,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   if (!playbackAttemptGateRef.current) playbackAttemptGateRef.current = new RemoteAudioPlaybackAttemptGate();
   const [volume, setVolume] = useState(readRemoteAudioVolume);
   const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
-  const [preferredOutput, setPreferredOutput] = useState<AudioOutputPreference | null>(() => readPreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage));
+  const [preferredOutput, setPreferredOutput] = useState<AudioOutputPreference | null>(() => readPreferredAudioOutput(browserAudioOutputPreferenceStorage()));
   const [outputDeviceLabel, setOutputDeviceLabel] = useState(() => preferredOutput ? "上次选择：" + preferredOutput.label : "系统默认输出");
   const [outputDeviceMessage, setOutputDeviceMessage] = useState(() => preferredOutput ? "上次选择的输出不会自动切换；点击下方按钮后才会恢复。" : "对端声音默认使用系统输出；切换设备需要你手动选择。");
   const [selectingOutput, setSelectingOutput] = useState(false);
@@ -481,7 +481,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       setOutputDeviceLabel(label);
       const nextPreference = { deviceId: selected.deviceId, label };
       setPreferredOutput(nextPreference);
-      writePreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage, nextPreference);
+      writePreferredAudioOutput(browserAudioOutputPreferenceStorage(), nextPreference);
       setOutputDeviceMessage("只更改此对端音频的输出，不会自动开始播放。");
     } catch (error) {
       if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
@@ -532,7 +532,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       outputDeviceIdRef.current = "";
       setOutputDeviceLabel("系统默认输出");
       setPreferredOutput(null);
-      clearPreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage);
+      clearPreferredAudioOutput(browserAudioOutputPreferenceStorage());
       setOutputDeviceMessage("已恢复系统默认输出；不会自动开始播放。");
     } finally {
       if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
