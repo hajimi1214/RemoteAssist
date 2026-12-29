@@ -14,11 +14,13 @@ export async function retrySignalingResume<T>(
   attempt: (timeoutMs: number) => Promise<T>,
   retryDelayMs = 100,
   maxAttemptMs = 1_000,
+  shouldContinue: () => boolean = () => true,
 ): Promise<T> {
   const effectiveMaxAttemptMs = Number.isFinite(maxAttemptMs) && maxAttemptMs > 0 ? maxAttemptMs : 1;
   const effectiveRetryDelayMs = Number.isFinite(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : 0;
   if (!Number.isFinite(deadlineAt)) throw new Error("direct_host_resume_timeout");
   for (;;) {
+    if (!shouldContinue()) throw new Error("direct_host_resume_stale");
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error("direct_host_resume_timeout");
     try {
@@ -29,6 +31,7 @@ export async function retrySignalingResume<T>(
       if (!(error instanceof RetryableSignalingResumeError)) throw error;
       const nextRemaining = deadlineAt - Date.now();
       if (nextRemaining <= 0) throw new Error("direct_host_resume_timeout");
+      if (!shouldContinue()) throw new Error("direct_host_resume_stale");
       await new Promise(resolve => setTimeout(resolve, Math.min(effectiveRetryDelayMs, nextRemaining)));
     }
   }

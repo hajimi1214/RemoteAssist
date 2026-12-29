@@ -72,6 +72,17 @@ test("transient resume failures retry within one deadline and can succeed", asyn
   assert.ok(timeouts.every(timeoutMs => timeoutMs > 0 && timeoutMs <= 200));
 });
 
+test("resume retry stops before another dial when its session is no longer active", async () => {
+  let active = true;
+  let attempts = 0;
+  await assert.rejects(retrySignalingResume(Date.now() + 1_000, async () => {
+    attempts++;
+    active = false;
+    throw new RetryableSignalingResumeError();
+  }, 1, 200, () => active), { message: "direct_host_resume_stale" });
+  assert.equal(attempts, 1);
+});
+
 test("resume authorization rejection is terminal and does not dial again", async () => {
   let attempts = 0;
   await assert.rejects(retrySignalingResume(Date.now() + 1_000, async () => {

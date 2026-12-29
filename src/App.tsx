@@ -1725,7 +1725,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
                 }
                 return true;
               });
-            }).catch(error => forCurrentGeneration(() => {
+            }, 100, 1_000, () => ownsSocket() && generationRef.current === generation).catch(error => forCurrentGeneration(() => {
               if (error instanceof Error && error.message === "direct_host_resume_rejected") {
                 rejectAuthentication();
                 return;
