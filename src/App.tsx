@@ -2129,9 +2129,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           watchFirstPresentedFrame(video,stream as MediaStream,activeSession.id);
       }
     };
-    window.addEventListener("blur", releaseInputs);
+    const onWindowBlur = () => {
+      releaseInputs();
+      peerRef.current?.setPresentationVisible(false);
+    };
+    const onWindowFocus = () => {
+      peerRef.current?.setPresentationVisible(!document.hidden);
+    };
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    return () => { window.removeEventListener("blur", releaseInputs); document.removeEventListener("visibilitychange", onVisibility); };
+    return () => { window.removeEventListener("blur", onWindowBlur); window.removeEventListener("focus", onWindowFocus); document.removeEventListener("visibilitychange", onVisibility); };
   }, []);
 
   return (
