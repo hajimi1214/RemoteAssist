@@ -48,9 +48,32 @@ function Invoke-StartupDockerCommand([string[]]$Arguments) {
   if ($useBoundedDockerProcess) {
     return Invoke-BoundedDockerStatus $dockerPath $Arguments ($DockerTimeoutSeconds * 1000)
   }
-  $output = @(& $dockerPath @Arguments 2>$null | ForEach-Object { [string]$_ }) -join "`n"
+  $combinedOutput = @(& $dockerPath @Arguments 2>&1 | ForEach-Object { [string]$_ })
   $exitCode = $LASTEXITCODE
-  return [pscustomobject]@{ TimedOut = $false; ExitCode = $exitCode; Output = $output }
+  $output = [string]::Join("`n", [string[]]$combinedOutput)
+  return [pscustomobject]@{ TimedOut = $false; ExitCode = $exitCode; Output = if ($exitCode -eq 0) { $output } else { "" }; Error = if ($exitCode -ne 0) { $output } else { "" } }
+}
+
+function Get-StartupDockerFailureCategory([object]$Result) {
+  $diagnostic = [string]$Result.Error
+  if ($diagnostic -match "(?i)(permission denied|access is denied|not authorized)") { return "permission_denied" }
+  if ($diagnostic -match "(?i)(context .*not found|unknown context|current context)") { return "context_unavailable" }
+  if ($diagnostic -match "(?i)(cannot connect|connection refused|is the docker daemon running|docker desktop|open //./pipe|no such host)") { return "daemon_unavailable" }
+  if ($diagnostic -match "(?i)(tls|certificate|x509|proxy|network is unreachable)") { return "network_or_tls" }
+  return "unknown"
+}
+
+function Get-StartupDockerFailureHint([string]$Operation, [object]$Result, [string]$FallbackCode) {
+  $category = Get-StartupDockerFailureCategory $Result
+  $exitCode = if ($null -eq $Result.ExitCode) { "unknown" } else { [string]$Result.ExitCode }
+  $action = switch ($category) {
+    "permission_denied" { "Check that this Windows user can access Docker Desktop, then retry."; break }
+    "context_unavailable" { "Select a running Docker context with docker context use, then retry."; break }
+    "network_or_tls" { "Check the Docker proxy, certificate and network settings, then retry."; break }
+    "daemon_unavailable" { "Start Docker Desktop or check the active Docker context, then retry."; break }
+    default { "Inspect the Docker CLI/daemon diagnostics and active context, then retry." }
+  }
+  return "$Operation failed (exit $exitCode; $FallbackCode; category=$category). $action"
 }
 
 $verifier = Join-Path $PSScriptRoot "verify-deploy-config.ps1"
@@ -70,7 +93,7 @@ if ($engineResult.TimedOut) {
   throw "Docker Engine preflight timed out (docker_engine_query_timeout). Start Docker Desktop or check the active Docker context, then retry."
 }
 if ($engineResult.ExitCode -ne 0) {
-  throw "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
+  throw (Get-StartupDockerFailureHint "Docker Engine preflight" $engineResult "docker_engine_query_failed")
 }
 
 $composeBase = @(
@@ -90,7 +113,8 @@ if ($signalingStatusResult.TimedOut) {
 }
 $signalingStatusExitCode = $signalingStatusResult.ExitCode
 if ($signalingStatusExitCode -ne 0) {
-  throw "Could not determine whether signaling is already running (exit $signalingStatusExitCode). No services were changed; check the selected Compose deployment status and retry."
+  $signalingStatusCategory = Get-StartupDockerFailureCategory $signalingStatusResult
+  throw "Could not determine whether signaling is already running (exit $signalingStatusExitCode; category=$signalingStatusCategory). No services were changed; check the selected Compose deployment status and retry."
 }
 $runningSignaling = @([string]$signalingStatusResult.Output -split "`r?`n" | ForEach-Object { $_ })
 $runningSignaling = @($runningSignaling | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
@@ -255,7 +279,7 @@ foreach ($phase in $phases) {
   }
   if (![string]::IsNullOrWhiteSpace([string]$phaseResult.Output)) { Write-Output ([string]$phaseResult.Output) }
   $exitCode = $phaseResult.ExitCode
-  if ($exitCode -ne 0) { Stop-StartupFailure "$($phase.Name) failed (exit $exitCode); later startup steps were not run." }
+  if ($exitCode -ne 0) { Stop-StartupFailure "$($phase.Name) failed (exit $exitCode; category=$(Get-StartupDockerFailureCategory $phaseResult)); later startup steps were not run." }
 
   if ($phase.Name -ceq "PostgreSQL startup") {
     Write-Host "Checking PostgreSQL migration and runtime roles..."
@@ -277,7 +301,8 @@ foreach ($phase in $phases) {
     $roleCheckOutput = @($roleCheckText -split "`r?`n")
     $roleCheckExitCode = $roleCheckResult.ExitCode
     if ($roleCheckExitCode -ne 0) {
-      Stop-StartupFailure "PostgreSQL role preflight could not complete; this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
+      $roleCheckCategory = Get-StartupDockerFailureCategory $roleCheckResult
+      Stop-StartupFailure "PostgreSQL role preflight could not complete (category=$roleCheckCategory); this preflight made no database changes. Check database readiness and bootstrap credentials, then retry."
     }
     if ($roleCheckOutput.Count -ne 1) {
       Stop-StartupFailure "PostgreSQL role preflight returned an unexpected result; this preflight made no database changes."

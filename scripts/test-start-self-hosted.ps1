@@ -716,8 +716,8 @@ try {
   Assert-StartFixture (@($engineFailure.Calls | Where-Object kind -CEQ "docker" | Where-Object { (Get-StartFixturePhase @($_.arguments)) -ne "engine" }).Count -eq 0) "The wrapper ran a Compose phase after Docker Engine failed."
   Assert-StartFixture (@($engineFailure.Calls | Where-Object kind -CEQ "verify").Count -eq 1) "The Engine failure case did not validate deployment configuration before probing Docker."
   $engineFailureTranscript = [string]::Join("`n", [string[]]$engineFailure.Output) + [string]$engineFailure.Failure.Exception.Message
-  $engineUnavailableHint = "Docker Engine is unavailable. Start Docker Desktop or check the active Docker context, then retry."
-  Assert-StartFixture ($engineFailureTranscript.Contains($engineUnavailableHint)) "The unavailable Engine diagnostic did not provide the fixed recovery hint."
+  $engineUnavailableHint = "Docker Engine preflight failed (exit 1; docker_engine_query_failed; category=unknown). Inspect the Docker CLI/daemon diagnostics and active context, then retry."
+  Assert-StartFixture ($engineFailureTranscript.Contains($engineUnavailableHint)) "The unavailable Engine diagnostic did not provide a categorized recovery hint."
   Assert-StartFixture (!$engineFailureTranscript.Contains("synthetic Docker Engine failure") -and !$engineFailureTranscript.Contains($syntheticSecret)) "The Engine failure diagnostic exposed raw Docker output or a synthetic secret."
   Write-Host "PASS unavailable Docker Engine fails closed with a fixed redacted hint before Compose startup"
 
