@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, SignalingClient } from "./signaling";
 import { HostPeer, type PeerCallbacks } from "./webrtc";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
@@ -99,6 +99,7 @@ export function useCodeAssistHost(
   const startFlight = useRef<Promise<void> | null>(null);
   const switchRequested = useRef(false);
   const serverSwitchStopInFlight = useRef(false);
+  const stopRef = useRef<(reason?: string, notice?: string) => Promise<void>>(async () => {});
   const running = useRef<RunningAssist | null>(null);
   const pendingCleanup = useRef<Promise<void> | null>(null);
   const [code, setCode] = useState<CodeSession | null>(null);
@@ -292,6 +293,8 @@ export function useCodeAssistHost(
     void signaling.disconnect(current.code.id, current.code.hostToken).catch(() => undefined);
     return cleanup;
   }
+
+  stopRef.current = stop;
 
   function isLive(current: RunningAssist) {
     return running.current === current && !current.stopped;
@@ -630,13 +633,13 @@ export function useCodeAssistHost(
     finally { if (startFlight.current === work) startFlight.current = null; }
   }
 
-  async function stopForServerSwitch() {
+  const stopForServerSwitch = useCallback(async () => {
     switchRequested.current = true;
     serverSwitchStopInFlight.current = true;
     try {
       await startFlight.current?.catch(() => undefined);
       const current = running.current;
-      if (current) await stop("Server switching").catch(() => undefined);
+      if (current) await stopRef.current("Server switching").catch(() => undefined);
       await pendingCleanup.current?.catch(() => undefined);
 
       const stopped = running.current;
@@ -655,7 +658,7 @@ export function useCodeAssistHost(
     } finally {
       serverSwitchStopInFlight.current = false;
     }
-  }
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
