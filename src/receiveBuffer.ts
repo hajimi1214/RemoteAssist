@@ -85,7 +85,11 @@ export class ReceiveBufferPolicy {
 
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.resetCandidates();
+      if (gapMs <= 0) {
+        this.resetCandidates();
+        return;
+      }
+      if (gapMs > MAX_SAMPLE_GAP_MS) this.resetCandidates();
     }
     this.lastObservedAtMs = observedAtMs;
 
@@ -197,7 +201,11 @@ export class ReceiveQualityPolicy {
     const expiredReduction = this.expireStaleReduction(observedAtMs);
     if (this.lastObservedAtMs !== undefined) {
       const gapMs = observedAtMs - this.lastObservedAtMs;
-      if (gapMs <= 0 || gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
+      if (gapMs <= 0) {
+        this.candidate = undefined;
+        return;
+      }
+      if (gapMs > MAX_SAMPLE_GAP_MS) this.candidate = undefined;
     }
     this.lastObservedAtMs = observedAtMs;
 

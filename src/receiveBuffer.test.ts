@@ -461,6 +461,30 @@ test("long observation gaps restart rather than complete a pressure streak", () 
   assert.equal(policy.target(false), 30);
 });
 
+test("out-of-order receive-buffer samples are discarded before changing pressure evidence", () => {
+  const policy = new ReceiveBufferPolicy();
+  policy.observe({ packetLossPercent: 3 }, 0);
+  policy.observe({ packetLossPercent: 3 }, 2_000);
+  policy.observe({ packetLossPercent: 3 }, 1_000);
+  policy.observe({ packetLossPercent: 3 }, 4_000);
+  policy.observe({ packetLossPercent: 3 }, 6_000);
+  assert.equal(policy.target(false), 15, "a stale sample cannot complete the pressure window");
+  policy.observe({ packetLossPercent: 3 }, 8_000);
+  assert.equal(policy.target(false), 30);
+});
+
+test("out-of-order receive-quality samples restart recovery evidence without changing the active tier", () => {
+  const policy = new ReceiveQualityPolicy();
+  const pressured = { freezeDelta: 1, decodeMs: 20, droppedFramePercent: 0 };
+  assert.equal(policy.observe(pressured, 0), undefined);
+  assert.equal(policy.observe(pressured, 2_000), "economy");
+  const healthy = { freezeDelta: 0, decodeMs: 20, droppedFramePercent: 0 };
+  for (const time of [4_000, 6_000, 8_000]) assert.equal(policy.observe(healthy, time), undefined);
+  assert.equal(policy.observe(healthy, 7_000), undefined);
+  for (const time of [10_000, 12_000, 14_000, 16_000, 18_000]) assert.equal(policy.observe(healthy, time), undefined);
+  assert.equal(policy.observe(healthy, 20_000), "auto");
+});
+
 test("reset clears both active degradation and pending pressure history", () => {
   const policy = new ReceiveBufferPolicy();
   policy.observe({packetLossPercent: 3}, 0);
