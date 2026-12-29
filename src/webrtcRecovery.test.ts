@@ -1708,6 +1708,32 @@ test("host starts one ICE-restart offer, sends its SDP before matching candidate
   });
 });
 
+test("host re-announces the current voice source after ICE recovery", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    const { host, input } = await startedHost(pc, socket);
+    try {
+      await host.replaceVoiceTrack(hostAudioTrack(pc));
+      assert.equal(host.setVoiceSource("microphone"), true);
+      input.sent.length = 0;
+
+      pc.emitState("disconnected");
+      await until(() => pc.offerOptions.some(options => options?.iceRestart === true));
+      pc.connectionState = "connected";
+      await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-voice-restart\r\n" } });
+      pc.emitState("connected");
+      await settle();
+
+      assert.ok(input.sent.some(message => message.type === "voice_source" && message.source === "microphone"),
+        "recovery re-synchronizes the active voice source without requiring a new user action");
+    } finally {
+      await host.stopVoiceShare();
+      host.close();
+    }
+  });
+});
+
 test("controller answers a second ICE-restart offer on its existing peer and resumes only after connection transition", async () => {
   await withBrowserGlobals(async () => {
     const pc = new FakePeerConnection({ iceServers: [] });

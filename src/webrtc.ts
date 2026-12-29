@@ -1080,6 +1080,9 @@ export class HostPeer extends SessionPeer {
     this.lastHeartbeat=performance.now();
     this.capturePausedForTransport=false;
     this.presentationRecoveryPendingAt=undefined;
+    if(this.inputChannel?.readyState==="open"&&this.inputSessionToken){
+      this.sendControl({type:"voice_source",sessionToken:this.inputSessionToken,source:this.voiceSource??"none"});
+    }
     void this.applyVideoProfile();
     this.startQualityMonitor();
     this.startHeartbeatMonitor();
