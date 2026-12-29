@@ -107,6 +107,23 @@ test("stale playback completion cannot reopen a replaced stream", async () => {
   assert.equal(element.paused, true);
 });
 
+test("playback completion after the track ends remains muted and paused", async () => {
+  const element = new FakeAudioElement();
+  let resolvePlay!: () => void;
+  element.play = () => new Promise<void>(resolve => { resolvePlay = resolve; });
+  const playback = new RemoteAudioPlayback(element);
+  const { stream, track } = audioStream();
+  playback.attach(stream);
+
+  const starting = playback.enableFromUserAction();
+  (track as { readyState: MediaStreamTrackState }).readyState = "ended";
+  resolvePlay();
+
+  assert.equal(await starting, false);
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+});
+
 test("a stale playback completion cannot pause a manually retried replacement stream", async () => {
   const element = new FakeAudioElement();
   const pendingResolvers: Array<() => void> = [];

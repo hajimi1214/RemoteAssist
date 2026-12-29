@@ -73,7 +73,9 @@ export class RemoteAudioPlayback {
     this.element.muted = false;
     try {
       await this.element.play();
-      if (generation !== this.generation || stream !== this.stream) {
+      if (generation !== this.generation || stream !== this.stream || !stream.getAudioTracks().some(track => track.readyState === "live")) {
+        this.element.pause();
+        this.element.muted = true;
         return false;
       }
       this.userEnabled = true;
