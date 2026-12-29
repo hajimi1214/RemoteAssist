@@ -3801,6 +3801,10 @@ test("controller includes only fresh presented FPS in authenticated keepalive fe
       await settle();
       controller.observePresentation({samples:60,presentedFrames:61,fps:60.4,intervalP95Ms:16.7,intervalP99Ms:17,intervalMaxMs:20});
       assert.equal(input.sent.at(-1)?.presentationTargetFps,60,"a fresh presentation sample is sent immediately against the last confirmed sender target");
+      const presentationPing=input.sent.at(-1)!;
+      assert.equal(presentationPing.presentationIntervalP95Ms,16.7);
+      assert.equal(presentationPing.presentationIntervalP99Ms,17);
+      assert.equal(presentationPing.presentationIntervalMaxMs,20);
       (controller as unknown as {startLatencyProbe:()=>void}).startLatencyProbe();
       const freshPing=input.sent.at(-1)!;
       assert.equal(freshPing.type,"ping");

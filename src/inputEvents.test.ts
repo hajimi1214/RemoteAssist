@@ -89,7 +89,8 @@ test("presentation visibility, stall and keyframe recovery are restricted to aut
   await gate.accept({...ping,requestKeyFrame:true});
   await gate.accept({...ping,presentationStall:true});
   await gate.accept({...ping,presentationIntervalP95Ms:120});
-  assert.deepEqual(commands,["renew_input_lease","renew_input_lease","renew_input_lease","renew_input_lease"]);
+  await gate.accept({...ping,presentationIntervalP99Ms:220,presentationIntervalMaxMs:520});
+  assert.deepEqual(commands,["renew_input_lease","renew_input_lease","renew_input_lease","renew_input_lease","renew_input_lease"]);
   await assert.rejects(gate.accept({...ping,presentationVisible:"hidden" as never}),/invalid_presentation_visibility/);
   await assert.rejects(gate.accept({...ping,requestKeyFrame:"yes" as never}),/invalid_keyframe_request/);
   await assert.rejects(gate.accept({...ping,type:"key_down",requestKeyFrame:true}),/invalid_keyframe_request/);
@@ -98,6 +99,9 @@ test("presentation visibility, stall and keyframe recovery are restricted to aut
   await assert.rejects(gate.accept({...ping,presentationIntervalP95Ms:NaN}),/invalid_presentation_interval/);
   await assert.rejects(gate.accept({...ping,presentationIntervalP95Ms:60_001}),/invalid_presentation_interval/);
   await assert.rejects(gate.accept({...ping,type:"key_down",presentationIntervalP95Ms:120}),/invalid_presentation_interval/);
+  await assert.rejects(gate.accept({...ping,presentationIntervalP99Ms:Number.NaN}),/invalid_presentation_interval/);
+  await assert.rejects(gate.accept({...ping,presentationIntervalMaxMs:60_001}),/invalid_presentation_interval/);
+  await assert.rejects(gate.accept({...ping,type:"key_down",presentationIntervalMaxMs:120}),/invalid_presentation_interval/);
 });
 
 test("input rate limits recover after a backwards wall-clock adjustment",async()=>{

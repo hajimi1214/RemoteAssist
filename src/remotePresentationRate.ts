@@ -15,7 +15,8 @@ export class RemotePresentationRatePolicy {
   private recoveryCandidate?: number;
   private recoverySamples = 0;
 
-  observe(fps: unknown, observedAtMs: number, presentationIntervalP95Ms?: unknown): boolean {
+  observe(fps: unknown, observedAtMs: number, presentationIntervalP95Ms?: unknown,
+    presentationIntervalP99Ms?: unknown, presentationIntervalMaxMs?: unknown): boolean {
     if (!this.presentationVisible || typeof fps !== "number" || !Number.isFinite(fps) || fps < MIN_REMOTE_PRESENTATION_FPS || fps > MAX_REMOTE_PRESENTATION_FPS ||
       !Number.isFinite(observedAtMs) || observedAtMs < 0 ||
       (this.observedAtMs !== undefined && observedAtMs <= this.observedAtMs)) {
@@ -29,7 +30,14 @@ export class RemotePresentationRatePolicy {
     this.observedAtMs = observedAtMs;
     const validPresentationInterval = typeof presentationIntervalP95Ms === "number" && Number.isFinite(presentationIntervalP95Ms) &&
       presentationIntervalP95Ms >= 0 && presentationIntervalP95Ms <= MAX_PRESENTATION_INTERVAL_MS;
-    const intervalPressure = validPresentationInterval && presentationIntervalP95Ms >= Math.max(100, 2_000 / fps);
+    const validPresentationP99 = typeof presentationIntervalP99Ms === "number" && Number.isFinite(presentationIntervalP99Ms) &&
+      presentationIntervalP99Ms >= 0 && presentationIntervalP99Ms <= MAX_PRESENTATION_INTERVAL_MS;
+    const validPresentationMax = typeof presentationIntervalMaxMs === "number" && Number.isFinite(presentationIntervalMaxMs) &&
+      presentationIntervalMaxMs >= 0 && presentationIntervalMaxMs <= MAX_PRESENTATION_INTERVAL_MS;
+    const intervalPressure =
+      (validPresentationInterval && presentationIntervalP95Ms >= Math.max(100, 2_000 / fps)) ||
+      (validPresentationP99 && presentationIntervalP99Ms >= Math.max(200, 3_000 / fps)) ||
+      (validPresentationMax && presentationIntervalMaxMs >= Math.max(500, 5_000 / fps));
     const effectiveFps = intervalPressure ? Math.max(MIN_REMOTE_PRESENTATION_FPS, Math.floor(fps / 2)) : fps;
     const measuredCeiling = Math.max(MIN_ADAPTIVE_CAPTURE_FPS, Math.floor(effectiveFps + PRESENTATION_RATE_HEADROOM));
     if (this.presentationCeiling === undefined || measuredCeiling < this.presentationCeiling) {

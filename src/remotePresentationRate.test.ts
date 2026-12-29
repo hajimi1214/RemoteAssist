@@ -95,6 +95,16 @@ test("long presentation-tail intervals lower capture before average FPS falls", 
   assert.equal(policy.limit(90, 6_001), 62, "fresh healthy intervals restore the receiver cadence");
 });
 
+test("P99 and maximum presentation tails lower capture when P95 hides a stall", () => {
+  const p99 = new RemotePresentationRatePolicy();
+  assert.equal(p99.observe(60, 0, undefined, 220), true);
+  assert.equal(p99.limit(90, 1), 32, "a long P99 tail lowers the sender ceiling");
+
+  const maximum = new RemotePresentationRatePolicy();
+  assert.equal(maximum.observe(60, 0, undefined, undefined, 520), true);
+  assert.equal(maximum.limit(90, 1), 32, "a long maximum frame interval lowers the sender ceiling");
+});
+
 test("future timestamps and reset state cannot keep a stale capture cap", () => {
   const policy = new RemotePresentationRatePolicy();
   policy.observe(30, 2_000);
