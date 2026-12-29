@@ -2138,8 +2138,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     };
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("pagehide", onWindowBlur);
+    window.addEventListener("pageshow", onWindowFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    return () => { window.removeEventListener("blur", onWindowBlur); window.removeEventListener("focus", onWindowFocus); document.removeEventListener("visibilitychange", onVisibility); };
+    return () => { window.removeEventListener("blur", onWindowBlur); window.removeEventListener("focus", onWindowFocus); window.removeEventListener("pagehide", onWindowBlur); window.removeEventListener("pageshow", onWindowFocus); document.removeEventListener("visibilitychange", onVisibility); };
   }, []);
 
   return (
