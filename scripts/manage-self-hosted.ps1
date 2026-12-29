@@ -5,6 +5,8 @@ param(
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
   [string]$HealthCheckUrl = "",
+  [string]$Domain = "",
+  [string[]]$ExpectedAddress = @(),
   [scriptblock]$CommandInvoker,
   [scriptblock]$InputProvider,
   [scriptblock]$ClipboardWriter
@@ -14,6 +16,8 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $script:ManageMenuMode = $false
 $script:ManageLastDiagnosisComplete = $false
+$script:ManageDomainProvided = $PSBoundParameters.ContainsKey("Domain")
+$script:ManageExpectedAddressProvided = $PSBoundParameters.ContainsKey("ExpectedAddress")
 
 function Resolve-ManagePath([string]$Path, [string]$DefaultRelativePath) {
   if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -361,13 +365,15 @@ function Invoke-ManageAction([string]$SelectedAction) {
       Write-Host "Role recovery result: PASS. The existing provisioner completed its transactional role/ownership/grant checks for the confirmed target. This does not verify migrations or signaling health. Follow docs/database.md before explicitly starting services; this menu did not start or stop any service."
     }
     "CheckDns" {
-      $domain = Read-ManageInput "Public DNS hostname"
-      $expectedAddressInput = Read-ManageInput "Optional expected A/AAAA addresses (comma-separated; press Enter to skip)"
+      $domain = if ($Action -eq "Menu" -or !$script:ManageDomainProvided) { Read-ManageInput "Public DNS hostname" } else { $Domain }
+      $expectedAddresses = @($ExpectedAddress)
+      if ($Action -eq "Menu" -or !$script:ManageExpectedAddressProvided) {
+        $expectedAddressInput = Read-ManageInput "Optional expected A/AAAA addresses (comma-separated; press Enter to skip)"
+        $expectedAddresses = if ([string]::IsNullOrWhiteSpace($expectedAddressInput)) { @() } else { @($expectedAddressInput -split ',' | ForEach-Object { $_.Trim() }) }
+      }
       Write-Host "This read-only check shows a snapshot from the system DNS resolver. It does not verify public reachability, TCP, TLS, or certificate readiness."
       $arguments = @{ Domain = $domain }
-      if (![string]::IsNullOrWhiteSpace($expectedAddressInput)) {
-        $arguments.ExpectedAddress = [string[]]@($expectedAddressInput -split ',' | ForEach-Object { $_.Trim() })
-      }
+      if ($expectedAddresses.Count -gt 0) { $arguments.ExpectedAddress = [string[]]$expectedAddresses }
       Invoke-ManageSelfHostedScript "check-public-server-dns" $arguments
     }
     "Restart" {
