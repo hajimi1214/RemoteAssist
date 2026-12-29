@@ -59,6 +59,7 @@ export function createDiagnosticReport(
     `对端电脑编码器目标 / 活动上限：${number(sample.remoteEncoderTargetRatioPercent, "%")}`,
     `RTT：${number(sample.rttMs, "ms")}`,
     `连接发起至首帧呈现：${number(sample.connectToFirstPresentedFrameMs, "ms", 0)}`,
+    `首帧检测方式：${sample.firstFrameTimingFallback ? "播放进度回退检测（耗时未测量）" : "WebView 首帧回调"}`,
     `丢包：${number(sample.packetLossPercent, "%")}`,
     `远端反馈丢包：${number(sample.remotePacketLossPercent, "%")}`,
     `对端报告视频抖动：${number(sample.remoteJitterMs, "ms")}`,

@@ -42,6 +42,7 @@ test("diagnostic export includes measured media, capture and presentation fields
   assert.ok(report.includes("对端电脑编码器目标：200 kbps"));
   assert.ok(report.includes("对端电脑编码器目标 / 活动上限：83.3 %"));
   assert.match(report, /连接发起至首帧呈现：742 ms/);
+  assert.match(report, /首帧检测方式：WebView 首帧回调/);
   assert.match(report, /D3D11VideoDecoder/);
   assert.match(report, /浏览器报告解码器能效：是（不是硬件解码保证）/);
   assert.match(report, /全帧 2 · 增量 108/);

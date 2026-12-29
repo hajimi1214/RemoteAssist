@@ -1393,6 +1393,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         });
         if (next !== firstFrameTimingRef.current) {
           firstFrameTimingRef.current = next;
+          setTelemetry(previous => previous ? { ...previous, firstFrameTimingFallback: true } : previous);
           clearFirstFrameCallback();
         }
       });
@@ -1413,7 +1414,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       });
       if (next !== firstFrameTimingRef.current) {
         firstFrameTimingRef.current = next;
-        setTelemetry(previous => previous ? { ...previous, connectToFirstPresentedFrameMs: next.elapsedMs } : previous);
+          setTelemetry(previous => previous ? { ...previous, connectToFirstPresentedFrameMs: next.elapsedMs, firstFrameTimingFallback: false } : previous);
         clearFirstFrameCallback();
         return;
       }
@@ -1604,7 +1605,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           const presentation=performance.now()-presentationAtRef.current<=2_000?presentationRef.current:undefined;
           const timing=firstFrameTimingRef.current;
           const connectToFirstPresentedFrameMs=timing.sessionId===sessionRef.current?.id?timing.elapsedMs:undefined;
-          setTelemetry({ ...sample, ...(presentation?{presentation}:{}), ...(connectToFirstPresentedFrameMs==null?{}:{connectToFirstPresentedFrameMs}) });
+          const firstFrameTimingFallback=timing.sessionId===sessionRef.current?.id&&timing.fallbackObserved===true;
+          setTelemetry({ ...sample, ...(presentation?{presentation}:{}), ...(connectToFirstPresentedFrameMs==null?{}:{connectToFirstPresentedFrameMs}), ...(firstFrameTimingFallback?{firstFrameTimingFallback:true}:{}) });
           recorder.current?.route(sample.route);
         }),
         onFailure: reason => forCurrentGeneration(() => {

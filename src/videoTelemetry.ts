@@ -42,6 +42,8 @@ export interface VideoTelemetry {
   sendQueueMs?: number;
   /** Time from the controller's connect request to the first presented video frame. */
   connectToFirstPresentedFrameMs?: number;
+  /** The first frame was observed through playback-progress fallback, not a frame callback. */
+  firstFrameTimingFallback?: boolean;
   /** Configured upper bounds, distinct from observed FPS/throughput. */
   targetFps?: number;
   targetBitrateKbps?: number;
