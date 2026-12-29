@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
 import { listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
+import { clearPreferredAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -371,8 +372,9 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   if (!playbackAttemptGateRef.current) playbackAttemptGateRef.current = new RemoteAudioPlaybackAttemptGate();
   const [volume, setVolume] = useState(readRemoteAudioVolume);
   const [state, setState] = useState<"muted" | "starting" | "playing" | "error" | "ended">("muted");
-  const [outputDeviceLabel, setOutputDeviceLabel] = useState("系统默认输出");
-  const [outputDeviceMessage, setOutputDeviceMessage] = useState("对端声音默认使用系统输出；切换设备需要你手动选择。");
+  const [preferredOutput, setPreferredOutput] = useState<AudioOutputPreference | null>(() => readPreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage));
+  const [outputDeviceLabel, setOutputDeviceLabel] = useState(() => preferredOutput ? "上次选择：" + preferredOutput.label : "系统默认输出");
+  const [outputDeviceMessage, setOutputDeviceMessage] = useState(() => preferredOutput ? "上次选择的输出不会自动切换；点击下方按钮后才会恢复。" : "对端声音默认使用系统输出；切换设备需要你手动选择。");
   const [selectingOutput, setSelectingOutput] = useState(false);
   const outputDeviceIdRef = useRef("");
   const outputSelectionGeneration = useRef(0);
@@ -477,10 +479,34 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       const label = selected.label.trim() || "所选输出设备";
       outputDeviceIdRef.current = selected.deviceId;
       setOutputDeviceLabel(label);
+      const nextPreference = { deviceId: selected.deviceId, label };
+      setPreferredOutput(nextPreference);
+      writePreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage, nextPreference);
       setOutputDeviceMessage("只更改此对端音频的输出，不会自动开始播放。");
     } catch (error) {
       if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
         setOutputDeviceMessage(outputDeviceFailure(error));
+    } finally {
+      if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
+    }
+  }
+
+  async function restorePreferredOutput() {
+    const preference = preferredOutput;
+    const playback = playbackRef.current;
+    if (!preference || selectingOutput || !playback) return;
+    const attempt = ++outputSelectionGeneration.current;
+    setSelectingOutput(true);
+    try {
+      if (!await playback.setOutputDevice(preference.deviceId)) {
+        if (attempt === outputSelectionGeneration.current && playbackRef.current === playback)
+          setOutputDeviceMessage("未能恢复上次输出；当前输出不变，可重新选择设备。不会自动重试。");
+        return;
+      }
+      if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
+      outputDeviceIdRef.current = preference.deviceId;
+      setOutputDeviceLabel(preference.label);
+      setOutputDeviceMessage("已按你的点击恢复上次输出；不会自动开始播放。");
     } finally {
       if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
     }
@@ -505,6 +531,8 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
       outputDeviceIdRef.current = "";
       setOutputDeviceLabel("系统默认输出");
+      setPreferredOutput(null);
+      clearPreferredAudioOutput(typeof window === "undefined" ? undefined : window.localStorage);
       setOutputDeviceMessage("已恢复系统默认输出；不会自动开始播放。");
     } finally {
       if (attempt === outputSelectionGeneration.current) setSelectingOutput(false);
@@ -520,6 +548,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{remoteMuteMessage ?? (state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`)}</p>
     <label className="field-hint"><span>{sourceLabel}音量 {Math.round(volume * 100)}%</span><input aria-label={`${sourceLabel}音量`} type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); persistRemoteAudioVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
     <button type="button" className="secondary-action" disabled={selectingOutput} onClick={() => void selectOutputDevice()}>{selectingOutput ? "等待输出设备选择…" : `选择音频输出（当前：${outputDeviceLabel}）`}</button>
+    {preferredOutput && <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceIdRef.current === preferredOutput.deviceId} onClick={() => void restorePreferredOutput()}>{selectingOutput ? "正在恢复输出…" : "手动恢复上次输出（" + preferredOutput.label + "）"}</button>}
     <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceLabel === "系统默认输出"} onClick={() => void restoreDefaultOutput()}>恢复系统默认输出</button>
     <p className="field-hint" role="status" aria-live="polite">{outputDeviceMessage}</p>
     {playing
