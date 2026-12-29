@@ -25,6 +25,8 @@ let ConnectionDiagnostics: (props: {
   serviceProfile?: "local" | "lan" | "self-hosted";
   serviceVersion?: string | null;
   onManualPlaybackRetry?: () => void;
+  manualPlaybackRetryAvailable?: boolean;
+  manualPlaybackRetryPending?: boolean;
 }) => React.JSX.Element | null;
 
 before(async () => {
@@ -68,6 +70,7 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     serviceProfile: "self-hosted" as const,
     serviceVersion: "safe-build_0.16.0",
     onManualPlaybackRetry: () => { manualRetries++; },
+    manualPlaybackRetryAvailable: true,
   };
   let hookIndex = 0;
   const dispatcher: TestDispatcher = {
@@ -140,6 +143,8 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     assert.ok(remoteRetryButton,"live receive diagnostics expose an explicit playback recovery action");
     remoteRetryButton.props.onClick();
     assert.equal(manualRetries,1,"playback recovery only starts after the explicit click");
+    const hiddenRetryTree=renderComponent({...props,manualPlaybackRetryAvailable:false});
+    assert.equal(elements(hiddenRetryTree).some(element=>element.type==="button"&&textContent(element).includes("手动请求新画面")),false,"healthy diagnostics hide the recovery action");
 
     let selected = 0;
     fallback.props.onFocus({ currentTarget: { select: () => { selected++; } } });
