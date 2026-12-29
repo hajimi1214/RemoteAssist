@@ -75,6 +75,8 @@ function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, 
       setClipboardReadNotice("本机剪贴板为空，草稿已清空；未发送任何内容。");
     } else if (result.status === "unavailable") {
       setClipboardReadNotice("当前环境不支持读取剪贴板；可以手动粘贴到文本框。未发送任何内容。");
+    } else if (result.status === "too_large") {
+      setClipboardReadNotice(`本机剪贴板文本超过 ${MAX_CLIPBOARD_TRANSFER_BYTES} UTF-8 字节上限，未填入草稿、未发送。请先复制较短片段。`);
     } else {
       setClipboardReadNotice("未能读取本机剪贴板；请检查系统权限或手动粘贴。未发送任何内容。");
     }

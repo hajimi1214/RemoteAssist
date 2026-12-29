@@ -25,3 +25,11 @@ test("contains clipboard permission and implementation failures", async () => {
 
   assert.deepEqual(rejected, { status: "failed", text: "" });
 });
+
+test("rejects over-limit clipboard text before placing it in the draft", async () => {
+  const oversized = await readManualClipboardText(async () => "a".repeat(4_097));
+  const multibyte = await readManualClipboardText(async () => "你".repeat(1_366));
+
+  assert.deepEqual(oversized, { status: "too_large", text: "" });
+  assert.deepEqual(multibyte, { status: "too_large", text: "" });
+});
