@@ -1677,7 +1677,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         initialIceServerLoad=false;
         return loadIceServersWithinNegotiationWindow(iceServerPreload,NEGOTIATION_TIMEOUT_MS,forceRefresh);
       }});
-      peer.setPresentationVisible(!document.hidden);
+      peer.setPresentationVisible(!document.hidden && document.hasFocus());
       peerRef.current = peer;
       let activeSocket: WebSocket | null = null;
       let socketGeneration = 0;
@@ -2109,7 +2109,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   useEffect(() => {
     const onVisibility = () => {
-      const visible=!document.hidden;
+      const visible=!document.hidden && document.hasFocus();
       setDocumentVisible(visible);
       peerRef.current?.setPresentationVisible(visible);
       if(!visible){
