@@ -84,6 +84,17 @@ test("a fresh high-rate sample after a feedback gap keeps the bounded probe", ()
   assert.equal(policy.limit(90, 7_001), 62, "three fresh samples are required to restore the prior cadence");
 });
 
+test("long presentation-tail intervals lower capture before average FPS falls", () => {
+  const policy = new RemotePresentationRatePolicy();
+  assert.equal(policy.observe(60, 0, 120), true);
+  assert.equal(policy.limit(90, 1), 32, "a long P95 tail halves the receiver-aware capture ceiling");
+  assert.equal(policy.observe(60, 2_000, 16.7), true);
+  assert.equal(policy.limit(90, 2_001), 32, "recovery remains hysteretic after the tail clears");
+  policy.observe(60, 4_000, 16.7);
+  policy.observe(60, 6_000, 16.7);
+  assert.equal(policy.limit(90, 6_001), 62, "fresh healthy intervals restore the receiver cadence");
+});
+
 test("future timestamps and reset state cannot keep a stale capture cap", () => {
   const policy = new RemotePresentationRatePolicy();
   policy.observe(30, 2_000);

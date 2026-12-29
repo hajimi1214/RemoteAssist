@@ -754,6 +754,23 @@ test("host follows fresh controller presentation feedback when setting sender an
   });
 });
 
+test("host lowers capture pacing when authenticated presentation tails stay long",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps),true);
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"quality_mode",sessionToken:started.token,ts:Date.now(),payload:{mode:"game",automatic:false}})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),90);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,presentationFps:60,presentationTargetFps:90,presentationIntervalP95Ms:120})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),32,"a long authenticated presentation tail halves the sender pacing before average FPS drops");
+      assert.equal(pc.appliedVideoFramerates.at(-1),32);
+    }finally{started.host.close();}
+  });
+});
+
 test("host honors a low presentation hint attached to a recovery keyframe without a target",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

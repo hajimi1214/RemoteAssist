@@ -30,6 +30,7 @@ export interface RemoteInputEvent {
   presentationVisible?: boolean;
   requestKeyFrame?: boolean;
   presentationStall?: boolean;
+  presentationIntervalP95Ms?: number;
   payload?: Record<string, unknown>;
 }
 
@@ -357,6 +358,10 @@ function validatePayload(event: RemoteInputEvent): void {
   }
   if (event.presentationStall !== undefined && (event.type !== "ping" || typeof event.presentationStall !== "boolean")) {
     throw new Error("invalid_presentation_stall");
+  }
+  if (event.presentationIntervalP95Ms !== undefined && (event.type !== "ping" || typeof event.presentationIntervalP95Ms !== "number" ||
+      !Number.isFinite(event.presentationIntervalP95Ms) || event.presentationIntervalP95Ms < 0 || event.presentationIntervalP95Ms > 60_000)) {
+    throw new Error("invalid_presentation_interval");
   }
   if (event.type === "quality_mode" && !isQualityMode(payload.mode)) throw new Error("invalid_quality_mode");
   if (event.type === "text_input" && (typeof payload.text !== "string" || !validRemoteText(payload.text))) throw new Error("invalid_text_payload");

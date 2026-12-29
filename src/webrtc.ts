@@ -917,7 +917,8 @@ export class HostPeer extends SessionPeer {
             const untargetedRecoveryHint=this.presentationRecoveryPendingAt!==undefined&&
               this.lastHeartbeat-this.presentationRecoveryPendingAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS;
             if(visibilityChanged||
-              (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint||untargetedRecoveryHint)&&this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat)))
+              (msg.presentationVisible!==false&&(msg.presentationTargetFps===this.appliedMaxFramerate||recoveryPresentationHint||untargetedRecoveryHint)&&
+                this.remotePresentationRate.observe(msg.presentationFps,this.lastHeartbeat,msg.presentationIntervalP95Ms)))
               void this.applyVideoProfile();
             const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
             const senderEncoding=this.latestSenderEncoding&&performance.now()-this.latestSenderEncoding.observedAt<=5_000
@@ -1609,7 +1610,7 @@ export class ControllerPeer extends SessionPeer {
       const targetFps=this.latestRemoteSenderEncoding?.targetFps;
       if(this.transportReady&&this.inputChannel?.readyState==="open"&&this.heartbeat&&targetFps!=null&&now-this.lastPresentationFeedbackAt>=500){
         this.lastPresentationFeedbackAt=now;
-        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,presentationFps:summary.fps,presentationTargetFps:targetFps});
+        this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId:this.heartbeat.probe(now),clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,presentationFps:summary.fps,presentationTargetFps:targetFps,presentationIntervalP95Ms:summary.intervalP95Ms});
       }
     }
     if(this.desiredQuality!=="auto"||!this.qualitySupported)return;
