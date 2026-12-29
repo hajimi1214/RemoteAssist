@@ -143,6 +143,10 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     assert.ok(remoteRetryButton,"live receive diagnostics expose an explicit playback recovery action");
     remoteRetryButton.props.onClick();
     assert.equal(manualRetries,1,"playback recovery only starts after the explicit click");
+    const pendingRetryTree=renderComponent({...props,sample:{...props.sample,direction:"receive"} as unknown as VideoTelemetry,manualPlaybackRetryAvailable:true,manualPlaybackRetryPending:true});
+    const pendingRetryButton=elements(pendingRetryTree).find(element=>element.type==="button"&&textContent(element).includes("等待新画面"));
+    assert.ok(pendingRetryButton,"an active recovery exposes its waiting state");
+    assert.equal(pendingRetryButton.props.disabled,true,"an active recovery blocks duplicate clicks");
     const hiddenRetryTree=renderComponent({...props,manualPlaybackRetryAvailable:false});
     assert.equal(elements(hiddenRetryTree).some(element=>element.type==="button"&&textContent(element).includes("手动请求新画面")),false,"healthy diagnostics hide the recovery action");
 
