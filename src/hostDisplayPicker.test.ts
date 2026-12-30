@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
+const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
 
 const display = (overrides: Record<string, unknown> = {}) => ({
   id: "\\.\DISPLAY1",
@@ -52,4 +54,12 @@ test("display switch limit keeps the current shared screen usable and asks for a
   assert.match(message,/手动重新连接/);
   assert.doesNotMatch(message,/控制已停止/);
   assert.match(hostDisplaySelectionFailureMessage(new Error("display_switch_failed")),/控制已停止/);
+});
+
+test("last display choice is a visible suggestion and only changes after a click", () => {
+  assert.match(pickerSource, /上次手动选择；需手动点击切换/);
+  assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
+  assert.match(pickerSource, /onClick=\{\(\) => void selectDisplayFromClick\(display\)\}/);
+  assert.match(pickerSource, /writeLastHostDisplayId\(browserHostDisplayPreferenceStorage\(\), selected\.id\)/);
+  assert.equal((pickerSource.match(/selectDisplay\(display\.id\)/g) ?? []).length, 1);
 });

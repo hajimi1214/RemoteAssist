@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel";
+import { browserHostDisplayPreferenceStorage, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
 export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
@@ -19,6 +20,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectingId, setSelectingId] = useState<string | null>(null);
+  const [lastSelectedId, setLastSelectedId] = useState(() => readLastHostDisplayId(browserHostDisplayPreferenceStorage()));
   const [listError, setListError] = useState("");
   const [selectionError, setSelectionError] = useState("");
   const requestEpoch = useRef(0);
@@ -62,7 +64,11 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     try {
       const selected = normalizeHostDisplayPickerSelection(await selectDisplay(display.id), display.id);
       if (!selected) throw new Error("invalid_display_selection");
-      if (mounted.current && request === requestEpoch.current) setCurrentDisplay(selected);
+      if (mounted.current && request === requestEpoch.current) {
+        setCurrentDisplay(selected);
+        setLastSelectedId(selected.id);
+        writeLastHostDisplayId(browserHostDisplayPreferenceStorage(), selected.id);
+      }
     } catch (error) {
       if (mounted.current && request === requestEpoch.current) setSelectionError(hostDisplaySelectionFailureMessage(error));
     } finally {
@@ -90,17 +96,18 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     {displays && displays.length > 0 && <div className="relay-preflight-actions" role="group" aria-label="可共享显示器">
       {displays.map(display => {
         const selected = currentDisplay?.id === display.id;
+        const wasLastSelected = lastSelectedId === display.id && !selected;
         const label = displayLabel(display);
         return <button
           key={display.id}
           type="button"
           className="secondary-action"
           disabled={!supported || loading || selectionPending}
-          aria-label={`${label}${selected ? "，当前共享显示器" : ""}`}
+          aria-label={label + (selected ? "，当前共享显示器" : wasLastSelected ? "，上次手动选择；需手动点击切换" : "")}
           aria-pressed={selected}
           onClick={() => void selectDisplayFromClick(display)}
         >
-          {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : ""}
+          {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : wasLastSelected ? " · 上次手动选择" : ""}
         </button>;
       })}
     </div>}
