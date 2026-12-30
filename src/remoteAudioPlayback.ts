@@ -25,6 +25,7 @@ export class RemoteAudioPlayback {
   private stream: RemoteAudioStream | null = null;
   private generation = 0;
   private outputGeneration = 0;
+  private outputTail: Promise<void> = Promise.resolve();
   private userEnabled = false;
   private mutedByRemote = false;
 
@@ -52,17 +53,22 @@ export class RemoteAudioPlayback {
     const stream = this.stream;
     if (!stream || typeof this.element.setSinkId !== "function") return false;
     const generation = ++this.outputGeneration;
-    const previousSinkId = this.element.sinkId;
-    try {
-      await this.element.setSinkId(sinkId);
+    const operation = this.outputTail.catch(() => undefined).then(async () => {
+      if (generation !== this.outputGeneration || stream !== this.stream) return false;
+      const previousSinkId = this.element.sinkId;
+      try {
+        await this.element.setSinkId!(sinkId);
+      } catch {
+        return false;
+      }
       if (generation === this.outputGeneration && stream === this.stream) return true;
-      if (previousSinkId !== undefined && this.element.sinkId === sinkId) {
-        try { await this.element.setSinkId(previousSinkId); } catch {}
+      if (stream !== this.stream && previousSinkId !== undefined && this.element.sinkId === sinkId) {
+        try { await this.element.setSinkId!(previousSinkId); } catch {}
       }
       return false;
-    } catch {
-      return false;
-    }
+    });
+    this.outputTail = operation.then(() => undefined, () => undefined);
+    return operation;
   }
 
   async enableFromUserAction(): Promise<boolean> {

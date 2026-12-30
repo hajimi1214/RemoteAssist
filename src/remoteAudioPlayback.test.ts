@@ -253,21 +253,59 @@ test("output device selection failure preserves the current sink", async () => {
 test("stale output selection rolls back after the audio stream is replaced", async () => {
   const element = new FakeAudioElement();
   let releaseSelection!: () => void;
+  let signalSelectionStarted!: () => void;
+  const selectionStarted=new Promise<void>(resolve=>{signalSelectionStarted=resolve;});
   let calls = 0;
   element.setSinkId = async sinkId => {
     calls++;
-    if (calls === 1) await new Promise<void>(resolve => { releaseSelection = resolve; });
+    if (calls === 1) {
+      signalSelectionStarted();
+      await new Promise<void>(resolve => { releaseSelection = resolve; });
+    }
     element.sinkId = sinkId;
   };
   const playback = new RemoteAudioPlayback(element);
   playback.attach(audioStream().stream);
   const pending = playback.setOutputDevice("headset-1");
+  await selectionStarted;
   playback.attach(audioStream().stream);
   releaseSelection();
 
   assert.equal(await pending, false);
   assert.equal(element.sinkId, "default", "a stale selection cannot retarget the replacement stream");
   assert.equal(calls, 2, "the stale completion restores the prior sink once");
+});
+
+test("concurrent output selections apply the latest requested device last", async () => {
+  const element = new FakeAudioElement();
+  const pending: Array<{ sinkId: string; resolve: () => void }> = [];
+  let signalFirstStarted!: () => void;
+  let signalLatestStarted!: () => void;
+  const firstStarted=new Promise<void>(resolve=>{signalFirstStarted=resolve;});
+  const latestStarted=new Promise<void>(resolve=>{signalLatestStarted=resolve;});
+  element.setSinkId = async sinkId => {
+    await new Promise<void>(resolve => {
+      pending.push({ sinkId, resolve });
+      if(sinkId==="headset-1")signalFirstStarted();
+      if(sinkId==="headset-2")signalLatestStarted();
+    });
+    element.sinkId = sinkId;
+  };
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  const first = playback.setOutputDevice("headset-1");
+  await firstStarted;
+  const latest = playback.setOutputDevice("headset-2");
+  assert.deepEqual(pending.map(request => request.sinkId), ["headset-1"], "the later sink waits behind the active browser selection");
+
+  pending[0]!.resolve();
+  assert.equal(await first, false, "the earlier choice reports that it was superseded");
+  await latestStarted;
+  assert.deepEqual(pending.map(request => request.sinkId), ["headset-1", "headset-2"]);
+  pending[1]!.resolve();
+  assert.equal(await latest, true);
+  assert.equal(element.sinkId, "headset-2", "an older async selection cannot overwrite the user's latest choice");
 });
 
 test("audio UI attempt invalidation prevents an older playback promise from replacing newer track state", () => {
