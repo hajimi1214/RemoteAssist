@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
 function noticeHarness() {
@@ -78,4 +78,11 @@ test("the connection-end input release notice requires a manual reconnect",()=>{
   assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/远程输入已释放/);
   assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/手动重新连接/);
   assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/不会自动重连/);
+});
+
+test("the same ended session announces once and a new session can announce again",()=>{
+  assert.equal(shouldAnnounceInputReleaseNotice("session-1",null,"Connection lost"),true);
+  assert.equal(shouldAnnounceInputReleaseNotice("session-1","session-1","Connection lost"),false);
+  assert.equal(shouldAnnounceInputReleaseNotice("session-2",null,"Connection lost"),true);
+  assert.equal(shouldAnnounceInputReleaseNotice("session-1",null,"Closed"),false);
 });

@@ -23,7 +23,7 @@ import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTr
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
-import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
 import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
@@ -1113,6 +1113,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
   const [inputReleaseNotice,setInputReleaseNotice]=useState("");
+  const inputReleaseNoticeSessionRef=useRef<string|null>(null);
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
   if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
   const [videoStallRecovery,setVideoStallRecovery]=useState<VideoStallFailureKind>(null);
@@ -1508,7 +1509,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     activityOwner.current = connectionOwner;
     const forCurrentGeneration = (callback: () => void) =>
       runIfCurrentGeneration(generationRef.current, generation, callback);
-    setBusy(true); setError(""); setInputReleaseNotice(""); setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
+    setBusy(true); setError(""); setInputReleaseNotice(""); inputReleaseNoticeSessionRef.current=null; setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
@@ -1628,6 +1629,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             window.clearTimeout(readyTimer.current);
             inputNoticeLifetimeRef.current?.clear();
             setInputReleaseNotice("");
+            inputReleaseNoticeSessionRef.current=null;
             recorder.current?.connected();
           }
           if (status === "recovering") {
@@ -2013,7 +2015,10 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (current && !inputAlreadyReleased) {
       try { releaseInputs(); } catch { /* Continue teardown if the peer can no longer send input. */ }
     }
-    if (current && reason !== "Closed") setInputReleaseNotice(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE);
+    if (current && shouldAnnounceInputReleaseNotice(current.id,inputReleaseNoticeSessionRef.current,reason)) {
+      inputReleaseNoticeSessionRef.current=current.id;
+      setInputReleaseNotice(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE);
+    }
     gameRelativeFrameRef.current?.reset();
     const ws = wsRef.current;
     if (current && ws?.readyState === WebSocket.OPEN) {
