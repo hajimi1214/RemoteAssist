@@ -20,7 +20,8 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { ManualFileTransfer } from "./ManualFileTransferPanel";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
-  import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+  import { recoveryOperationLiveRegion } from "./recoveryOperationStatus.ts";
+  import { InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
@@ -30,13 +31,14 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { VIDEO_PLAYBACK_RETRY_FRAME_TIMEOUT_MS, VideoPlaybackRetryGate, canDismissVideoStallRecovery, canRecoverFromPresentedVideoFrame, restartVideoPlayback, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
   import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
+  import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
   const signaling = { joinCodeSession: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args),
     connectDevice: (...args) => globalThis[Symbol.for("remoteassist.assistJoinRecovery.test")].current.join(...args) };
   const loadWebRtcModule = async () => ({ ControllerPeer: class {} });
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
-  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
+  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics", RecoveryCenter = "recovery-center";
   class WheelDeltaAccumulator { reset() {} sample() { return undefined; } }
   class RelativeMouseFrameQueue { constructor(send) { this.send = send; } push(dx, dy) { return this.send(dx, dy); } flush() { return true; } reset() {} }
   const shouldOfferQueueEconomyAction = () => false;
