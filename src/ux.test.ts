@@ -175,6 +175,13 @@ test("signaling overload offers a diagnostic path without promising automatic re
   assert.doesNotMatch(message, /自动恢复|保证恢复|正在恢复/);
 });
 
+test("signaling send congestion offers a diagnostic path without auto-reconnect", () => {
+  const message = transportFailure("signaling_congested");
+
+  assert.equal(message, "信令发送队列过大，协商已安全停止。可查看诊断信息并检查网络后手动重新连接；不会自动重连。");
+  assert.doesNotMatch(message, /自动恢复|保证恢复|正在恢复/);
+});
+
 test("ordinary connection loss keeps its existing interruption message", () => {
   assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });
