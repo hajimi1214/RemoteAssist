@@ -25,7 +25,11 @@ $installer = Join-Path $root ("src-tauri\target\release\bundle\nsis\RemoteAssist
 
 Push-Location $root
 try {
+  $portableLastWriteTimeUtcBeforeBuild = $null
   $installerLastWriteTimeUtcBeforeBuild = $null
+  if (Test-Path -LiteralPath $portable -PathType Leaf) {
+    $portableLastWriteTimeUtcBeforeBuild = (Get-Item -LiteralPath $portable).LastWriteTimeUtc
+  }
   if (Test-Path -LiteralPath $installer -PathType Leaf) {
     $installerLastWriteTimeUtcBeforeBuild = (Get-Item -LiteralPath $installer).LastWriteTimeUtc
   }
@@ -33,6 +37,9 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Windows package build failed (exit $LASTEXITCODE)." }
   if (!(Test-Path -LiteralPath $portable) -or !(Test-Path -LiteralPath $installer)) {
     throw "Windows package build did not produce both expected artifacts."
+  }
+  if ($null -ne $portableLastWriteTimeUtcBeforeBuild -and (Get-Item -LiteralPath $portable).LastWriteTimeUtc -le $portableLastWriteTimeUtcBeforeBuild) {
+    throw "Windows package build did not refresh the existing portable executable."
   }
   if ($null -ne $installerLastWriteTimeUtcBeforeBuild -and (Get-Item -LiteralPath $installer).LastWriteTimeUtc -le $installerLastWriteTimeUtcBeforeBuild) {
     throw "Windows package build did not refresh the existing NSIS installer."

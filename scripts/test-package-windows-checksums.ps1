@@ -44,7 +44,9 @@ try {
       $global:LASTEXITCODE = 17
       return
     }
-    [System.IO.File]::WriteAllText($env:REMOTEASSIST_PACKAGE_TEST_PORTABLE_PATH, $env:REMOTEASSIST_PACKAGE_TEST_PORTABLE_CONTENT, [System.Text.Encoding]::ASCII)
+    if ($env:REMOTEASSIST_PACKAGE_TEST_MODE -ne "stale-portable") {
+      [System.IO.File]::WriteAllText($env:REMOTEASSIST_PACKAGE_TEST_PORTABLE_PATH, $env:REMOTEASSIST_PACKAGE_TEST_PORTABLE_CONTENT, [System.Text.Encoding]::ASCII)
+    }
     if ($env:REMOTEASSIST_PACKAGE_TEST_MODE -ne "missing-installer" -and $env:REMOTEASSIST_PACKAGE_TEST_MODE -ne "stale-installer") {
       [System.IO.File]::WriteAllText($env:REMOTEASSIST_PACKAGE_TEST_INSTALLER_PATH, $env:REMOTEASSIST_PACKAGE_TEST_INSTALLER_CONTENT, [System.Text.Encoding]::ASCII)
     }
@@ -94,6 +96,28 @@ try {
   if ((Get-Content -LiteralPath "$portablePath.sha256" -Raw) -cne $portableSidecarBeforeStaleInstaller) { throw "A stale NSIS installer modified the portable sidecar." }
   if ((Get-Content -LiteralPath "$installerPath.sha256" -Raw) -cne $installerSidecarBeforeStaleInstaller) { throw "A stale NSIS installer refreshed the installer sidecar." }
   Write-Host "PASS a stale existing NSIS installer is rejected without changing either sidecar"
+
+  $portableHashBeforeStalePortable = $portableHash
+  $installerHashBeforeStalePortable = $installerHash
+  $portableSidecarBeforeStalePortable = Get-Content -LiteralPath "$portablePath.sha256" -Raw
+  $installerSidecarBeforeStalePortable = Get-Content -LiteralPath "$installerPath.sha256" -Raw
+  [Environment]::SetEnvironmentVariable("REMOTEASSIST_PACKAGE_TEST_MODE", "stale-portable", "Process")
+  [Environment]::SetEnvironmentVariable("REMOTEASSIST_PACKAGE_TEST_INSTALLER_CONTENT", "synthetic installer build with stale portable", "Process")
+  $stalePortableFailureSeen = $false
+  try {
+    & $packageScript *> $null
+  } catch {
+    if ($_.Exception.Message -notmatch "did not refresh the existing portable executable") { throw }
+    $stalePortableFailureSeen = $true
+  }
+  if (!$stalePortableFailureSeen) { throw "An existing portable artifact that was not rebuilt was not rejected." }
+  $portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($portableHash -cne $portableHashBeforeStalePortable) { throw "The stale portable mock unexpectedly changed the portable artifact." }
+  if ($installerHash -ceq $installerHashBeforeStalePortable) { throw "The stale portable mock did not produce a new NSIS artifact." }
+  if ((Get-Content -LiteralPath "$portablePath.sha256" -Raw) -cne $portableSidecarBeforeStalePortable) { throw "A stale portable artifact modified the portable sidecar." }
+  if ((Get-Content -LiteralPath "$installerPath.sha256" -Raw) -cne $installerSidecarBeforeStalePortable) { throw "A stale portable artifact refreshed the installer sidecar." }
+  Write-Host "PASS a stale existing portable executable is rejected without changing either sidecar"
   if ($StaleInstallerOnly) { return }
 
   $portableSidecarBeforeMissingArtifact = Get-Content -LiteralPath "$portablePath.sha256" -Raw
