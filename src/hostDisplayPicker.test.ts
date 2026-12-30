@@ -110,5 +110,6 @@ test("direct host end notice is cleared by a new session and has an explicit cle
   assert.match(appSource, /if\(wasActive\)setDirectHostEndedNotice\(true\)/);
   assert.match(appSource, /else if\(!wasActive\)\{\s*setDirectHostEndedNotice\(false\)/);
   assert.match(appSource, /connectionEnded=\{directHostEndedNotice\}/);
-  assert.match(appSource, /onClearConnectionEndNotice=\{\(\)=>setDirectHostEndedNotice\(false\)\}/);
+  assert.match(appSource, /onClearConnectionEndNotice=\{clearDirectHostEndedNotice\}/);
+  assert.ok(appSource.includes('requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".direct-host-indicator button")?.focus())'));
 });
