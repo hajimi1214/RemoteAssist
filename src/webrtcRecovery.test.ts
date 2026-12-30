@@ -2589,6 +2589,44 @@ test("controller ignores in-flight receive stats from an earlier transport after
   });
 });
 
+test("controller times out a hanging receive stats read and schedules the next sample",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    let statsCalls=0;
+    let resolveFirstStats!:(stats:RTCStatsReport)=>void;
+    const receiver={
+      getStats:()=>{
+        statsCalls++;
+        if(statsCalls===1)return new Promise<RTCStatsReport>(resolve=>{resolveFirstStats=resolve;});
+        return Promise.resolve(new Map() as unknown as RTCStatsReport);
+      },
+    } as unknown as RTCRtpReceiver;
+    const samples:(VideoTelemetry|null)[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-stats-timeout"));
+      pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver,streams:[]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,1,"the first receive sample starts after the media interval");
+      fireTimeouts(1_000);
+      await settle();
+      assert.equal(samples.filter(sample=>sample!==null).length,1,"a timed-out receiver read falls back to a complete peer stats sample");
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,2,"a timed-out stats read does not stop future telemetry sampling");
+      const resumedSamples=samples.length;
+      resolveFirstStats(new Map() as unknown as RTCStatsReport);
+      await settle();
+      assert.equal(samples.length,resumedSamples,"a late completion from the timed-out read cannot publish telemetry");
+    }finally{controller.close();}
+  });
+});
+
 test("controller ignores late stats from a replaced receiver until the current receiver decodes a frame",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});

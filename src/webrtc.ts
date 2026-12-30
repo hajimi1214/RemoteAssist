@@ -31,6 +31,29 @@ import { RemoteJitterBitratePolicy } from "./remoteJitterPacing.ts";
 import { RemotePacketLossBitratePolicy } from "./remotePacketLossPacing.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
+const STATS_READ_TIMEOUT_MS=1_000;
+
+function readStatsWithTimeout(read:()=>Promise<RTCStatsReport>):Promise<RTCStatsReport>{
+  return new Promise((resolve,reject)=>{
+    let settled=false;
+    const timeout=window.setTimeout(()=>{
+      if(settled)return;
+      settled=true;
+      reject(new Error("stats_timeout"));
+    },STATS_READ_TIMEOUT_MS);
+    Promise.resolve().then(read).then(value=>{
+      if(settled)return;
+      settled=true;
+      window.clearTimeout(timeout);
+      resolve(value);
+    },error=>{
+      if(settled)return;
+      settled=true;
+      window.clearTimeout(timeout);
+      reject(error);
+    });
+  });
+}
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -1405,7 +1428,7 @@ export class HostPeer extends SessionPeer {
     const sample=async()=>{
       if(this.closed||generation!==this.qualityGeneration||!this.transportReady||!this.pc||this.pc.connectionState!=="connected"||!this.videoSender)return;
       try {
-        const stats=await this.pc.getStats();
+        const stats=await readStatsWithTimeout(()=>this.pc!.getStats());
         if(this.closed||generation!==this.qualityGeneration||!this.transportReady||this.pc.connectionState!=="connected")return;
         const route=connectionRouteDetails(stats);
         this.callbacks.onRelayStatus?.(route.route);
@@ -2699,12 +2722,12 @@ export class ControllerPeer extends SessionPeer {
       try{
         let stats:RTCStatsReport;
         if(receiver&&typeof receiver.getStats==="function"){
-          try{stats=await receiver.getStats();receiverScopedStats=true;}
+          try{stats=await readStatsWithTimeout(()=>receiver.getStats());receiverScopedStats=true;}
           catch{
             if(track)this.setRemoteVideoAvailability(track,false);
-            stats=await pc.getStats();
+            stats=await readStatsWithTimeout(()=>pc.getStats());
           }
-        }else stats=await pc.getStats();
+        }else stats=await readStatsWithTimeout(()=>pc.getStats());
         if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
         if(receiver&&(receiver!==this.videoReceiver||track!==this.remoteVideoTrack))return;
         if(!receiverScopedStats)this.statsSampler.reset();
