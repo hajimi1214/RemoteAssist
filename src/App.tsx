@@ -429,6 +429,7 @@ export function App() {
   function captureSessionDiagnosticSnapshot(sample: VideoTelemetry | null, connectionStatus: string, frameReady: boolean, failureNotice: string, recovery: SessionDiagnosticSnapshot["recovery"]) {
     const currentAuth = authRef.current;
     if (!currentAuth) return;
+    clearSessionRecoveryNotice();
     setSessionDiagnosticSnapshot({
       userId: currentAuth.user.id,
       serviceAddress: signaling.serviceURL(),

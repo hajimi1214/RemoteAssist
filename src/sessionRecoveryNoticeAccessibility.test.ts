@@ -40,3 +40,10 @@ test("late session callbacks cannot restore a notice after the control session l
   assert.match(handler, /expectedEpoch !== sessionRecoveryEpochRef\.current/);
   assert.match(handler, /sessionRecoveryEpochRef\.current \+= 1/);
 });
+
+test("opening a fresh diagnostic snapshot clears the page-level recovery notice", () => {
+  const start = source.indexOf("function captureSessionDiagnosticSnapshot");
+  const end = source.indexOf("function sessionRecoveryMessage", start);
+  assert.ok(start >= 0 && end > start, "find the diagnostic snapshot handler");
+  assert.match(source.slice(start, end), /clearSessionRecoveryNotice\(\)/);
+});
