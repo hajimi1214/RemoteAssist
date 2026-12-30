@@ -16,7 +16,7 @@ User records now carry a constrained user/admin role. Registration always create
 
 The operator seed tool reads a password from stdin and writes only an Argon2id hash. The ignored .local/admin-seed.json is accepted only with a literal loopback listening address and in-memory identity storage. A conflicting existing username/email is never silently promoted or reset. The operator-local fixture can accept the user's requested short password without weakening public registration.
 
-Server mode in scripts/dev.ps1 automatically loads that existing seed. A restart recreates the seeded administrator with a new ID; other memory-backed accounts, device registrations and refresh sessions are lost. Per-account saved summaries may not follow the new ID. The README documents separate foreground server and desktop terminals. Production administrator provisioning is not implemented; the seed intentionally refuses a public bind or PostgreSQL configuration.
+Server mode in scripts/dev.ps1 automatically loads that existing seed. A restart recreates the seeded administrator with a new ID; other memory-backed accounts, device registrations and refresh sessions are lost. Per-account saved summaries may not follow the new ID. The README documents separate foreground server and desktop terminals. Persistent deployments now have an explicit `server/cmd/provision-admin` command and self-hosted menu option that promote only an existing enabled account after a private PostgreSQL superuser check and exact confirmation; there is still no account-management console. The local seed intentionally refuses a public bind or PostgreSQL configuration.
 
 Both migration directories contain the same 002_user_roles.sql. Existing database accounts default to user. A live PostgreSQL migration was not available for this validation.
 
@@ -38,7 +38,7 @@ PASS:
 
 NOT VERIFIED:
 
-- Live PostgreSQL migration, production administrator setup or cloud deployment.
+- Live PostgreSQL migration, live execution of production administrator provisioning, or cloud deployment.
 - Running all three newly edited launcher modes end-to-end; existing direct development processes remained active.
 - Public TURN, two-machine capture/control, other DPI combinations and secondary displays. Earlier real-browser WebRTC loopback evidence does not establish those results.
 
