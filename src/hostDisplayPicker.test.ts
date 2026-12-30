@@ -72,6 +72,11 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /preferenceStateChangeRef\.current\?\.\(displayPreferencePending\)/);
   assert.match(pickerSource, /const displayPreferencePending = displays !== null/);
   assert.match(pickerSource, /clearPreferenceEpochRef\.current === clearPreferenceEpoch/);
+  const clearEpochStart = pickerSource.indexOf("if (clearPreferenceEpochRef.current === clearPreferenceEpoch) return;");
+  const clearEpochEnd = pickerSource.indexOf("}, [clearPreferenceEpoch]);", clearEpochStart);
+  assert.ok(clearEpochStart >= 0 && clearEpochEnd > clearEpochStart);
+  assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /requestEpoch\.current\+\+/);
+  assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /setSelectionError\(""\)/);
   assert.match(pickerSource, /setLastSelectedId\(""\)/);
   assert.match(pickerSource, /displaySwitchFailureChangeRef\.current\?\.\(displaySwitchFailurePending\)/);
   assert.match(pickerSource, /const displaySwitchFailurePending = selectionError\.length > 0/);
