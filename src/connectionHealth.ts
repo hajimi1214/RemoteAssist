@@ -3,6 +3,8 @@ import type { QualityMode } from "./qualityMode.ts";
 
 export interface HealthAdvice { severity:"pending"|"normal"|"warning"; title:string; detail:string }
 const REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS=50;
+const RECEIVE_JITTER_ECONOMY_THRESHOLD_MS=20;
+const RECEIVE_BUFFER_ECONOMY_THRESHOLD_MS=120;
 const CAPTURE_REPLY_WARNING_THRESHOLD_MS=25;
 const RENDER_SUBMIT_WARNING_THRESHOLD_MS=16;
 const GPU_IMAGE_WARNING_THRESHOLD_MS=8;
@@ -12,7 +14,11 @@ const CAPTURE_FAILURE_WARNING_COUNT=3;
 export function shouldOfferQueueEconomyAction(sample:VideoTelemetry|null,connected:boolean,qualityControlSupported:boolean,currentMode:QualityMode):boolean {
   if(!sample||sample.direction!=="receive"||!connected||!qualityControlSupported||currentMode==="economy")return false;
   const remoteSendQueueMs=safe(sample.remoteSendQueueMs);
-  return remoteSendQueueMs!==undefined&&remoteSendQueueMs>REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS;
+  const jitterMs=safe(sample.jitterMs);
+  const jitterBufferMs=safe(sample.jitterBufferMs);
+  return (remoteSendQueueMs!==undefined&&remoteSendQueueMs>REMOTE_SEND_QUEUE_WARNING_THRESHOLD_MS) ||
+    (jitterMs!==undefined&&jitterMs>=RECEIVE_JITTER_ECONOMY_THRESHOLD_MS) ||
+    (jitterBufferMs!==undefined&&jitterBufferMs>RECEIVE_BUFFER_ECONOMY_THRESHOLD_MS);
 }
 
 export function connectionHealth(sample:VideoTelemetry):HealthAdvice {

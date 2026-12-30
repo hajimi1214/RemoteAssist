@@ -41,6 +41,9 @@ test("queue economy action requires a connected quality-capable controller above
   assert.equal(shouldOfferQueueEconomyAction(sample,true,true,"economy"),false);
   assert.equal(shouldOfferQueueEconomyAction({...sample,direction:"send"},true,true,"auto"),false);
   assert.equal(shouldOfferQueueEconomyAction(null,true,true,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction({...sample,remoteSendQueueMs:undefined,jitterMs:20},true,true,"auto"),true);
+  assert.equal(shouldOfferQueueEconomyAction({...sample,remoteSendQueueMs:undefined,jitterMs:19,jitterBufferMs:120},true,true,"auto"),false);
+  assert.equal(shouldOfferQueueEconomyAction({...sample,remoteSendQueueMs:undefined,jitterBufferMs:121},true,true,"auto"),true);
 });
 test("missing, invalid and sender-side remote queue samples do not create controller advice",()=>{
   const controllerSample={direction:"receive" as const,route:"P2P" as const,fps:30,bitrateKbps:800};
