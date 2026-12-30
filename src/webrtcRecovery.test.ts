@@ -1831,6 +1831,30 @@ test("host re-announces the current voice source after ICE recovery", async () =
   });
 });
 
+test("an established host retries one ICE restart after WebRTC enters failed state", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const socket = new FakeSocket();
+    const failures: string[] = [];
+    const { host } = await startedHost(pc, socket, failures);
+    try {
+      pc.emitState("failed");
+      await until(() => pc.offerOptions.some(options => options?.iceRestart === true));
+      assert.equal(pc.offerOptions.filter(options => options?.iceRestart === true).length, 1,
+        "failed transport starts one bounded ICE restart instead of ending the established session immediately");
+      assert.equal(failures.length, 0);
+      pc.connectionState = "connected";
+      await host.handleSignal({ type: "answer", sessionId: "session", ts: Date.now(), payload: { type: "answer", sdp: "v=0\r\na=ice-ufrag:controller-failed-restart\r\n" } });
+      pc.emitState("connected");
+      await settle();
+      assert.equal(pc.closed, false);
+      assert.deepEqual(failures, []);
+    } finally {
+      host.close();
+    }
+  });
+});
+
 test("controller answers a second ICE-restart offer on its existing peer and resumes only after connection transition", async () => {
   await withBrowserGlobals(async () => {
     const pc = new FakePeerConnection({ iceServers: [] });

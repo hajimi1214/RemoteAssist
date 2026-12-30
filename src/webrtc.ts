@@ -484,7 +484,11 @@ abstract class SessionPeer {
     this.pc.onconnectionstatechange=()=>{
       if(this.closed)return;
       const state=this.pc!.connectionState;
-      if(state==="failed"){this.fail("media_network_failed");return;}
+      if(state==="failed"){
+        if(this.everConnected)this.enterRecoveryWindow(true);
+        else this.fail("media_network_failed");
+        return;
+      }
       if(state==="disconnected"){
         this.enterRecoveryWindow();
         return;
