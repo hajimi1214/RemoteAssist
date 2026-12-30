@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "UpgradeRoles", "Stop", "Backup", "Restore", "ReconcileRoles", "CheckDns", "ClientAddress", "CopyClientAddress")]
+  [ValidateSet("Menu", "Configure", "Validate", "Start", "StartSelected", "Status", "Resources", "Logs", "Diagnose", "Restart", "Upgrade", "UpgradeRoles", "Stop", "Backup", "Restore", "ReconcileRoles", "ProvisionAdmin", "CheckDns", "ClientAddress", "CopyClientAddress")]
   [string]$Action = "Menu",
   [string]$EnvFile = "",
   [string]$ComposeFile = "",
@@ -384,6 +384,24 @@ function Invoke-ManageAction([string]$SelectedAction) {
       }
       Write-Host "Role recovery result: PASS. The existing provisioner completed its transactional role/ownership/grant checks for the confirmed target. This does not verify migrations or signaling health. Follow docs/database.md before explicitly starting services; this menu did not start or stop any service."
     }
+    "ProvisionAdmin" {
+      $username = Read-ManageInput "Existing account username to promote"
+      if ([string]::IsNullOrWhiteSpace($username)) {
+        Write-Host "Username is required; no administrator change was run."
+        return
+      }
+      $confirmation = Read-ManageInput "Type PROMOTE_ADMIN to promote this existing account"
+      if (![string]::Equals($confirmation, "PROMOTE_ADMIN", [System.StringComparison]::Ordinal)) {
+        Write-Host "Administrator provisioning cancelled; no account was changed."
+        return
+      }
+      if ([string]::IsNullOrWhiteSpace($env:ADMIN_DATABASE_URL)) {
+        Write-Host "ADMIN_DATABASE_URL is not set in this process; no account was changed. Set it to a private bootstrap PostgreSQL URL and choose this option again."
+        return
+      }
+      Invoke-ManageSelfHostedScript "provision-admin" @{ Username = $username; Confirm = $confirmation }
+      Write-Host "Administrator provisioning completed. No password, device, session, service, or client-address setting was changed."
+    }
     "CheckDns" {
       $domain = if ($Action -eq "Menu" -or !$script:ManageDomainProvided) { Read-ManageInput "Public DNS hostname" } else { $Domain }
       $expectedAddresses = @($ExpectedAddress)
@@ -558,6 +576,8 @@ function Invoke-ManageMenuAction([string]$SelectedAction) {
       Write-Host "Client address is unavailable. Check the selected environment file and PUBLIC_BASE_URL; the configured value was not displayed."
     } elseif ($SelectedAction -ceq "CopyClientAddress") {
       Write-Host "Client address could not be copied. Check the selected environment file, PUBLIC_BASE_URL, and clipboard availability."
+    } elseif ($SelectedAction -ceq "ProvisionAdmin") {
+      Write-Host "Administrator provisioning did not complete. Review the command result and choose option 18 again only after correcting the cause; no automatic retry was performed."
     } else {
       Write-Host "The selected action failed. No automatic retry was performed; choose another menu action."
     }
@@ -593,6 +613,7 @@ while ($true) {
   Write-Host "15. Show the client HTTPS address (read-only)"
   Write-Host "16. Copy the client HTTPS address"
   Write-Host "17. Reconcile PostgreSQL roles only (restore recovery)"
+  Write-Host "18. Promote an existing account to administrator (explicit confirmation)"
   Write-Host "0. Exit"
 
   switch ((Read-ManageInput "Select an action").Trim()) {
@@ -613,7 +634,8 @@ while ($true) {
     "15" { Invoke-ManageMenuAction "ClientAddress" }
     "16" { Invoke-ManageMenuAction "CopyClientAddress" }
     "17" { Invoke-ManageMenuAction "ReconcileRoles" }
+    "18" { Invoke-ManageMenuAction "ProvisionAdmin" }
     "0" { return }
-    default { Write-Host "Choose a number from 0 through 17." }
+    default { Write-Host "Choose a number from 0 through 18." }
   }
 }

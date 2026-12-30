@@ -24,6 +24,8 @@ The menu offers **Configure**, **Validate**, **Start**, **Start selected service
 .\scripts\manage-self-hosted.ps1 -EnvFile .\tenants\staging\.env -ComposeFile .\tenants\staging\docker-compose.yml
 ```
 
+Option 18 requires `ADMIN_DATABASE_URL` to already be set in the current process, asks for an existing username and exact `PROMOTE_ADMIN` confirmation, and invokes the explicit administrator provisioning command without printing the private URL or changing services. Public registration remains a regular `user`; the command never creates an account or changes its password.
+
 On Windows, **Validate** checks that `.env` is restricted to the current user before calling Docker Compose. **Start** revalidates configuration, orders database initialization and migrations, then waits for container health checks; use it after Docker Desktop reports a running Engine. A healthy container reports service health only. It does not prove that another computer can sign in, establish a P2P path, allocate a TURN relay, or send media.
 
 After configuring the deployment, choose **15. Show the client HTTPS address**, or run `scripts/manage-self-hosted.ps1 -Action ClientAddress`. It reads only the selected environment file, validates `PUBLIC_BASE_URL`, and displays the HTTPS origin to enter on both clients plus the `/healthz` URL for health checks. Invalid values are not displayed. This action does not call Docker or the network, so it does not prove reachability or certificate trust. In the combined Windows kit, select **0. Exit** to return to the first-use menu before choosing the client launch option.

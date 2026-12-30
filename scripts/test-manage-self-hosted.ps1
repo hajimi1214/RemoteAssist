@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$ReconcileRolesOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly, [switch]$StartRoleUpgradeRecoveryOnly)
+param([switch]$HttpsStatusOnly, [switch]$RestartOnly, [switch]$UpgradeOnly, [switch]$StartSelectedOnly, [switch]$StartSelectedFailureOnly, [switch]$MenuFailureOnly, [switch]$BackupOnly, [switch]$RestoreOnly, [switch]$DnsPreflightOnly, [switch]$BackupFreshnessOnly, [switch]$ResourcesOnly, [switch]$StartHealthUrlOnly, [switch]$StartFailureOnly, [switch]$DiagnoseOnly, [switch]$ReconcileRolesOnly, [switch]$ProvisionAdminOnly, [switch]$CopyClientAddressOnly, [switch]$ConfigureNextStepOnly, [switch]$ValidateNextStepOnly, [switch]$StartSuccessNextStepOnly, [switch]$StartRoleUpgradeRecoveryOnly)
 
 $ErrorActionPreference = "Stop"
 $entryPoint = Join-Path $PSScriptRoot "manage-self-hosted.ps1"
@@ -16,6 +16,7 @@ $callLog = Join-Path $fixtureRoot "delegated-calls.jsonl"
 $secretMarker = "SYNTHETIC_MANAGE_ENV_SECRET_46d8"
 
 $priorCallLog = [Environment]::GetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", "Process")
+$priorAdminDatabaseUrl = [Environment]::GetEnvironmentVariable("ADMIN_DATABASE_URL", "Process")
 
 function Assert-ManageFixture([bool]$Condition, [string]$Message) {
   if (!$Condition) { throw $Message }
@@ -201,6 +202,29 @@ try {
     Assert-ManageFixture ($failedReconcileText.Contains("Role recovery result: NOT VERIFIED.") -and $failedReconcileText.Contains("explicitly choose option 17 to retry") -and !$failedReconcileText.Contains($secretMarker)) "A roles-only command failure did not show fixed safe retry guidance."
     Assert-ManageFixture ($failedReconcile.RemainingResponses -eq 0) "A failed roles-only command did not return to the menu for an explicit exit."
     Write-Host "PASS roles-only PostgreSQL recovery requires stopped-service and exact target confirmations"
+    return
+  }
+
+  if ($ProvisionAdminOnly) {
+    [Environment]::SetEnvironmentVariable("ADMIN_DATABASE_URL", "postgres://bootstrap@db.example.test/remoteassist?sslmode=require", "Process")
+    $provisioned = Invoke-ManageFixture @("18", "operator", "PROMOTE_ADMIN", "0")
+    Assert-ManageFixture ($null -eq $provisioned.Failure) "Administrator provisioning menu action failed unexpectedly: $($provisioned.Failure.Exception.Message)"
+    Assert-ManageFixture ($provisioned.Calls.Count -eq 1 -and $provisioned.Calls[0].script -ceq "provision-admin") "Administrator provisioning did not delegate exactly once to provision-admin. Calls=$($provisioned.Calls.script -join ',')"
+    Assert-ManageFixture ($provisioned.Calls[0].arguments.Username -ceq "operator" -and $provisioned.Calls[0].arguments.Confirm -ceq "PROMOTE_ADMIN") "Administrator provisioning did not pass the explicit username and confirmation."
+    Assert-ManageFixture ($provisioned.RemainingResponses -eq 0) "Administrator provisioning left an unhandled prompt."
+    $provisionedText = [string]::Join([Environment]::NewLine, [string[]]@($provisioned.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($provisionedText.Contains("Administrator provisioning completed") -and !$provisionedText.Contains("db.example.test")) "Administrator provisioning exposed the private URL or omitted its safe result."
+
+    [Environment]::SetEnvironmentVariable("ADMIN_DATABASE_URL", $null, "Process")
+    $missingUrl = Invoke-ManageFixture @("18", "operator", "PROMOTE_ADMIN", "0")
+    $missingUrlText = [string]::Join([Environment]::NewLine, [string[]]@($missingUrl.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($null -eq $missingUrl.Failure -and $missingUrl.Calls.Count -eq 0 -and $missingUrlText.Contains("ADMIN_DATABASE_URL is not set")) "Missing ADMIN_DATABASE_URL did not fail closed without invoking the command."
+    Assert-ManageFixture ($missingUrl.RemainingResponses -eq 0) "Missing ADMIN_DATABASE_URL left an unhandled prompt."
+
+    [Environment]::SetEnvironmentVariable("ADMIN_DATABASE_URL", "postgres://bootstrap@db.example.test/remoteassist?sslmode=require", "Process")
+    $cancelled = Invoke-ManageFixture @("18", "operator", "NO", "0")
+    Assert-ManageFixture ($null -eq $cancelled.Failure -and $cancelled.Calls.Count -eq 0 -and $cancelled.RemainingResponses -eq 0) "A non-exact administrator confirmation invoked the command."
+    Write-Host "PASS administrator provisioning menu requires environment credential, exact confirmation, and never exposes the URL"
     return
   }
 
@@ -857,5 +881,6 @@ try {
   }
 } finally {
   [Environment]::SetEnvironmentVariable("REMOTEASSIST_MANAGE_SELF_HOSTED_TEST_LOG", $priorCallLog, "Process")
+  [Environment]::SetEnvironmentVariable("ADMIN_DATABASE_URL", $priorAdminDatabaseUrl, "Process")
   if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
 }

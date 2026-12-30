@@ -115,6 +115,7 @@ try {
     "scripts\postgres-role-preflight.ps1",
     "scripts\reconcile-postgres-roles.ps1",
     "scripts\manage-self-hosted.ps1",
+    "scripts\provision-admin.ps1",
     "scripts\start-self-hosted.ps1",
     "scripts\start-selected-self-hosted.ps1",
     "scripts\restart-self-hosted.ps1",

@@ -89,6 +89,7 @@ try {
       "server/third_party/libpq/go.mod",
       "server/third_party/libpq/LICENSE.md",
       "scripts/manage-self-hosted.ps1",
+      "scripts/provision-admin.ps1",
       "scripts/new-self-hosted-env.ps1",
       "scripts/verify-deploy-config.ps1",
       "scripts/start-self-hosted.ps1",
