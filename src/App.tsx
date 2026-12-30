@@ -1038,7 +1038,7 @@ export function App() {
           <p className="field-hint" role="status">会话结束时：{sessionDiagnosticSnapshot.connectionStatus}；首帧：{sessionDiagnosticSnapshot.frameReady ? "已呈现" : "未呈现"}。这是结束前的最后快照，不是实时连接状态。</p>
           {sessionDiagnosticSnapshot.failureNotice && <p className="field-hint" role="alert">结束前提示：{sessionDiagnosticSnapshot.failureNotice}</p>}
           {sessionDiagnosticSnapshot.sample
-            ? <ConnectionDiagnostics sample={sessionDiagnosticSnapshot.sample} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>
+            ? <ConnectionDiagnostics sample={sessionDiagnosticSnapshot.sample} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} failureNotice={sessionDiagnosticSnapshot.failureNotice}/>
             : <p className="field-hint" role="status">本次会话尚未取得可用的 WebRTC 媒体统计；可继续查看下方服务诊断。</p>}
           <button type="button" className="secondary-action" onClick={returnFromSessionDiagnosticSnapshot}>{sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
         </section>}
