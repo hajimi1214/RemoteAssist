@@ -168,6 +168,13 @@ test("heartbeat timeout stops remote input and offers diagnostics before manual 
   assert.doesNotMatch(message, /自动恢复|保证恢复|正在恢复/);
 });
 
+test("signaling overload offers a diagnostic path without promising automatic recovery", () => {
+  const message = transportFailure("signaling_overload");
+
+  assert.equal(message, "信令消息积压过多，协商已安全停止。可查看诊断信息，再手动重新连接；不会自动重连。");
+  assert.doesNotMatch(message, /自动恢复|保证恢复|正在恢复/);
+});
+
 test("ordinary connection loss keeps its existing interruption message", () => {
   assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });
