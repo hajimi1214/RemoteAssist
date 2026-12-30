@@ -25,6 +25,10 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const [selectionError, setSelectionError] = useState("");
   const requestEpoch = useRef(0);
   const mounted = useRef(true);
+  const listDisplaysRef = useRef(listDisplays);
+  const selectDisplayRef = useRef(selectDisplay);
+  listDisplaysRef.current = listDisplays;
+  selectDisplayRef.current = selectDisplay;
 
   useEffect(() => {
     mounted.current = true;
@@ -34,23 +38,37 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     };
   }, []);
 
+  useEffect(() => {
+    requestEpoch.current++;
+    setDisplays(null);
+    setCurrentDisplay(null);
+    setLoading(false);
+    setSelectingId(null);
+    setListError("");
+    setSelectionError("");
+  }, [listDisplays, selectDisplay]);
+
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
 
     const request = ++requestEpoch.current;
+    const requestListDisplays = listDisplays;
+    const requestSelectDisplay = selectDisplay;
+    const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
+      listDisplaysRef.current === requestListDisplays && selectDisplayRef.current === requestSelectDisplay;
     setLoading(true);
     setListError("");
     setSelectionError("");
     try {
-      const result = normalizeHostDisplayPickerList(await listDisplays());
+      const result = normalizeHostDisplayPickerList(await requestListDisplays());
       if (!result) throw new Error("invalid_display_list");
-      if (!mounted.current || request !== requestEpoch.current) return;
+      if (!isCurrentRequest()) return;
       setDisplays(result.displays);
       setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);
     } catch {
-      if (mounted.current && request === requestEpoch.current) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
+      if (isCurrentRequest()) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
     } finally {
-      if (mounted.current && request === requestEpoch.current) setLoading(false);
+      if (isCurrentRequest()) setLoading(false);
     }
   }
 
@@ -59,20 +77,24 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     if (currentDisplay?.id === display.id) return;
 
     const request = ++requestEpoch.current;
+    const requestListDisplays = listDisplays;
+    const requestSelectDisplay = selectDisplay;
+    const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
+      listDisplaysRef.current === requestListDisplays && selectDisplayRef.current === requestSelectDisplay;
     setSelectingId(display.id);
     setSelectionError("");
     try {
-      const selected = normalizeHostDisplayPickerSelection(await selectDisplay(display.id), display.id);
+      const selected = normalizeHostDisplayPickerSelection(await requestSelectDisplay(display.id), display.id);
       if (!selected) throw new Error("invalid_display_selection");
-      if (mounted.current && request === requestEpoch.current) {
+      if (isCurrentRequest()) {
         setCurrentDisplay(selected);
         setLastSelectedId(selected.id);
         writeLastHostDisplayId(browserHostDisplayPreferenceStorage(), selected.id);
       }
     } catch (error) {
-      if (mounted.current && request === requestEpoch.current) setSelectionError(hostDisplaySelectionFailureMessage(error));
+      if (isCurrentRequest()) setSelectionError(hostDisplaySelectionFailureMessage(error));
     } finally {
-      if (mounted.current && request === requestEpoch.current) setSelectingId(null);
+      if (isCurrentRequest()) setSelectingId(null);
     }
   }
 

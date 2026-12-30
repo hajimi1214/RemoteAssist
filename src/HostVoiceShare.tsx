@@ -641,9 +641,12 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false, onRe
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
       mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
+      const isCurrentPlayback = playbackRef.current === playback;
       playback.dispose();
-      onRecoveryStateChange?.(false);
-      if (playbackRef.current === playback) playbackRef.current = null;
+      if (isCurrentPlayback) {
+        playbackRef.current = null;
+        onRecoveryStateChange?.(false);
+      }
     };
   }, [track, onRecoveryStateChange]);
 

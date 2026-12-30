@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthResult, Device, DirectPending, SignalingClient } from "./signaling";
 import type { HostPeer, PeerCallbacks } from "./webrtc";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
@@ -90,6 +90,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [clipboardResult, setClipboardResult] = useState("");
   const [fileTransferSupported, setFileTransferSupported] = useState(false);
   const [displayPickerSupported, setDisplayPickerSupported] = useState(false);
+  const [displaySessionGeneration, setDisplaySessionGeneration] = useState(0);
+  const displaySessionGenerationRef = useRef(0);
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
   const [fileResendRequest, setFileResendRequest] = useState<ManualFileOffer | null>(null);
@@ -322,6 +324,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       const session: RunningSession = { pending, requestId: crypto.randomUUID(), socket, socketGeneration: 0, stopped: false };
       current = session;
       displaySessionRef.current = session;
+      displaySessionGenerationRef.current++;
+      setDisplaySessionGeneration(displaySessionGenerationRef.current);
       activeRequestId.current = session.requestId;
       setRecovering(false);
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
@@ -635,20 +639,26 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     return clipboardPeerRef.current?.sendFile(file);
   }
 
-  function listDisplays(): Promise<HostDisplayPickerList> {
+  const listDisplays = useCallback(async (): Promise<HostDisplayPickerList> => {
+    const generation = displaySessionGeneration;
+    const session = displaySessionRef.current;
     const sessionToken = displaySessionTokenRef.current;
-    if (!nativeDesktop || !sessionToken) return Promise.reject(new Error("display_session_unavailable"));
-    return invoke<HostDisplayPickerList>("list_desktop_displays", { sessionToken });
-  }
+    const isLive = () => displaySessionGenerationRef.current === generation && !!session &&
+      displaySessionRef.current === session && !session.stopped;
+    if (!nativeDesktop || !session || session.stopped || !sessionToken) throw new Error("display_session_unavailable");
+    const result = await invoke<HostDisplayPickerList>("list_desktop_displays", { sessionToken });
+    if (!isLive()) throw new Error("display_session_unavailable");
+    return result;
+  }, [displaySessionGeneration]);
 
-  function selectDisplay(displayId: string): Promise<HostDisplayPickerSelection> {
+  const selectDisplay = useCallback(async (displayId: string): Promise<HostDisplayPickerSelection> => {
+    const generation = displaySessionGeneration;
     const session = displaySessionRef.current;
     const sessionToken = displaySessionTokenRef.current;
     const peer = session?.peer;
-    if (!nativeDesktop || !session || session.stopped || !peer || !sessionToken)
-      return Promise.reject(new Error("display_session_unavailable"));
-    const isLive = () => displaySessionRef.current === session && !session.stopped;
-    return switchHostDisplay({
+    if (!nativeDesktop || !session || session.stopped || !peer || !sessionToken) throw new Error("display_session_unavailable");
+    const isLive = () => displaySessionGenerationRef.current === generation && displaySessionRef.current === session && !session.stopped;
+    const result = await switchHostDisplay({
       peer,
       isLive,
       stopCapture: () => { session.capture?.stop(); session.capture = undefined; },
@@ -666,7 +676,9 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       },
       adoptCapture: capture => { session.capture = capture; },
     });
-  }
+    if (!isLive()) throw new Error("display_session_unavailable");
+    return result;
+  }, [displaySessionGeneration]);
 
   function acceptFileTransfer(requestId: number) { return clipboardPeerRef.current?.acceptFileTransfer(requestId) ?? false; }
   function declineFileTransfer(requestId: number) { return clipboardPeerRef.current?.declineFileTransfer(requestId) ?? false; }

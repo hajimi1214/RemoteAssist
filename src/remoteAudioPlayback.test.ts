@@ -274,6 +274,8 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   const lifecycle = component.slice(component.indexOf("const onVisibilityChange"), component.indexOf("const mediaDevices"));
   assert.doesNotMatch(lifecycle, /\.play\(/);
   assert.match(component, /onRecoveryStateChange\?\.\(false\)/, "track cleanup clears the parent recovery summary");
+  assert.match(component, /const isCurrentPlayback = playbackRef\.current === playback/);
+  assert.match(component, /if \(isCurrentPlayback\) \{[\s\S]*?onRecoveryStateChange\?\.\(false\)/, "stale cleanup cannot clear a newer track's status");
   assert.match(component, /\}, \[track, onRecoveryStateChange\]\)/, "track replacement rebinds recovery state to the current track");
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
   assert.match(playbackUi, /MANUAL_RECOVERY_SAFETY_COPY/);

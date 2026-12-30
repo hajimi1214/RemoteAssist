@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
 const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
+const hostHookSource = readFileSync(new URL("./useDirectHost.ts", import.meta.url), "utf8");
 
 const display = (overrides: Record<string, unknown> = {}) => ({
   id: "\\.\DISPLAY1",
@@ -61,5 +62,10 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
   assert.match(pickerSource, /onClick=\{\(\) => void selectDisplayFromClick\(display\)\}/);
   assert.match(pickerSource, /writeLastHostDisplayId\(browserHostDisplayPreferenceStorage\(\), selected\.id\)/);
-  assert.equal((pickerSource.match(/selectDisplay\(display\.id\)/g) ?? []).length, 1);
+  assert.match(pickerSource, /listDisplaysRef\.current === requestListDisplays/);
+  assert.match(pickerSource, /selectDisplayRef\.current === requestSelectDisplay/);
+  assert.match(pickerSource, /\[listDisplays, selectDisplay\]/);
+  assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);
+  assert.match(hostHookSource, /displaySessionGenerationRef\.current\+\+/);
+  assert.match(hostHookSource, /displaySessionGenerationRef\.current === generation/);
 });
