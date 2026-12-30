@@ -1996,6 +1996,28 @@ test("closing during asynchronous ICE restart prevents the late offer from being
   });
 });
 
+test("controller close releases held input before closing the data channel", async () => {
+  await withBrowserGlobals(async () => {
+    const pc = new FakePeerConnection({ iceServers: [] });
+    const failures: string[] = [];
+    const controller = new ControllerPeer("session", "controller-token", new FakeSocket() as unknown as WebSocket, [], {
+      onFailure: reason => failures.push(reason),
+    }, { createPeerConnection: () => pc as unknown as RTCPeerConnection });
+
+    await controller.handleSignal(offer("session", "host-close-release"));
+    pc.emitState("connected");
+    const input = pc.channels.find(channel => channel.label === "input")!;
+    const before = input.sent.length;
+
+    controller.close();
+    controller.close();
+
+    assert.deepEqual(failures, []);
+    assert.equal(input.sent.slice(before).filter(message => message.type === "release_all").length, 1);
+    assert.equal(input.readyState, "closed");
+  });
+});
+
 test("signaling recovery is limited to an established peer and its original deadline", async () => {
   await withBrowserGlobals(async fireTimeouts => {
     const failures: string[] = [];

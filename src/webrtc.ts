@@ -2520,7 +2520,7 @@ export class ControllerPeer extends SessionPeer {
       return this.sendReliable({...event,sequence:++this.inputSequence});
     }
   }
-  private sendReleaseAll(allowSuspended=false):boolean{
+  private sendReleaseAll(allowSuspended=false,reportFailure=true):boolean{
     const channel=this.inputChannel;
     if(this.closed||(!allowSuspended&&!this.transportReady)||channel?.readyState!=="open")return false;
     const congested=channel.bufferedAmount>MAX_INPUT_BUFFER;
@@ -2530,9 +2530,10 @@ export class ControllerPeer extends SessionPeer {
       this.releaseReserveSentDuringBackpressure=congested;
       if(congested)channel.bufferedAmountLowThreshold=MAX_INPUT_BUFFER;
       return true;
-    }catch{this.fail("input_channel_failed");return false;}
+    }catch{if(reportFailure)this.fail("input_channel_failed");return false;}
   }
   override close(){
+    this.sendReleaseAll(true,false);
     this.pendingClipboardTextRequests.clear();
     this.manualFileTransfer?.close();
     this.manualFileTransfer=undefined;
