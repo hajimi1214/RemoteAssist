@@ -62,6 +62,8 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /上次手动选择；需手动点击切换/);
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
   assert.match(pickerSource, /onClick=\{\(\) => void selectDisplayFromClick\(display\)\}/);
+  assert.match(pickerSource, /if \(currentDisplay\?\.id === display\.id\) \{\s*setSelectionError\(""\);\s*return;\s*\}/);
+  assert.match(pickerSource, /if \(currentDisplay\?\.id === display\.id\)[\s\S]*?setSelectionError\(""\)[\s\S]*?const request = \+\+requestEpoch\.current;/);
   assert.match(pickerSource, /writeLastHostDisplayId\(browserHostDisplayPreferenceStorage\(\), selected\.id\)/);
   assert.match(pickerSource, /清除上次显示器偏好/);
   assert.match(pickerSource, /clearLastDisplayPreference\(\)[\s\S]*?clearLastHostDisplayId/);

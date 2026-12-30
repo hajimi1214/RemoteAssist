@@ -123,7 +123,10 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
 
   async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
     if (!supported || selectingId !== null || loading) return;
-    if (currentDisplay?.id === display.id) return;
+    if (currentDisplay?.id === display.id) {
+      setSelectionError("");
+      return;
+    }
 
     const request = ++requestEpoch.current;
     const requestListDisplays = listDisplays;
