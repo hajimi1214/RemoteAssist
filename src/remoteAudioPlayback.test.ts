@@ -262,10 +262,29 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   assert.match(component, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/);
   assert.match(component, /window\.addEventListener\("pagehide", onPageHide\)/);
   assert.equal((component.match(/setTrackRecoveryPending\(playback\.suspendForManualRecovery\(\)\)/g) ?? []).length, 2);
+  const endedStart = component.indexOf("const onEnded = () => {");
+  const endedEnd = component.indexOf("const onMute = () =>", endedStart);
+  assert.ok(endedStart >= 0 && endedEnd > endedStart, "find the track-ended handler");
+  assert.match(component.slice(endedStart, endedEnd), /if \(playbackRef\.current !== playback\) return/);
+  assert.match(component, /\}, \[mutedByRemote, track\]\)/, "a replacement track reapplies the current remote mute state");
   assert.match(component, /const onUnmute = \(\) =>[\s\S]*?setState\("muted"\)/);
   const lifecycle = component.slice(component.indexOf("const onVisibilityChange"), component.indexOf("const mediaDevices"));
   assert.doesNotMatch(lifecycle, /\.play\(/);
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
+});
+
+test("a replacement stream reapplies remote mute and still requires an explicit local play", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+  playback.setMutedByRemote(true);
+  const replacement = audioStream().stream;
+
+  playback.attach(replacement);
+  playback.setMutedByRemote(true);
+  assert.equal(await playback.enableFromUserAction(), false);
+  assert.equal(element.playCount, 0);
+  assert.equal(element.muted, true);
 });
 
 test("remote mute immediately silences playback and remote unmute never starts unapproved playback", async () => {

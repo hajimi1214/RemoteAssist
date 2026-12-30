@@ -371,7 +371,7 @@ export function App() {
     setDiagnosticReturnPending(true);
     setManualRecoveryFallback(null);
     const nextView: View = destination === "assist-code" ? "Remote Assist" : "My Devices";
-    navigate(nextView);
+    navigate(nextView, "general", false, true);
     if (typeof window === "undefined") {
       showManualRecoveryFallback(destination);
       return;
@@ -412,7 +412,7 @@ export function App() {
     clearSessionRecoveryNotice();
     focusManualRecoveryEntry(sessionRecoveryEpochRef.current);
   }
-  function clearAccountData() { setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null);setRelayDiagnosticReturn(null);setSessionDiagnosticSnapshot(null);clearSessionRecoveryNotice(); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
+  function clearAccountData() { resetDiagnosticReturnAction();setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null);setRelayDiagnosticReturn(null);setSessionDiagnosticSnapshot(null);clearSessionRecoveryNotice(); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
     const initialAuth = authRef.current;
     if (!initialAuth) return null;
@@ -545,6 +545,7 @@ export function App() {
     } else setPendingDeviceReauthenticationSearch(null);
   }
   function openServiceSettings(candidateAddress?: string) {
+    resetDiagnosticReturnAction();
     pendingGuestServiceContinuationReason.current = "guest_service_settings";
     setServiceSettingsCandidateAddress(candidateAddress ?? null);
     setServerOpen(true);
@@ -622,10 +623,12 @@ export function App() {
     if(nativeWindow&&shouldRestore)void getCurrentWindow().setFullscreen(false).catch(()=>undefined);
   }
   function returnToDevices(searchTerm?: string, failureNotice = "") {
+    resetDiagnosticReturnAction();
     if (failureNotice) preserveSessionFailure(failureNotice, { kind: "device", searchQuery: searchTerm?.trim() ?? "" });
     leaveControlFullscreen();setAssistCode(null);setTargetDevice(null);setPendingDeviceSearch(searchTerm?.trim()||undefined);setView("My Devices");
   }
   function connectDevice(item:Device){
+    resetDiagnosticReturnAction();
     if(!auth){requestLogin("My Devices");return;}
     if(openingDevice.current)return;
     openingDevice.current=true;
@@ -785,7 +788,8 @@ export function App() {
       }
     }
   }
-  function navigate(next: View, initialSettingsSection: "general" | "connection" = "general", initialDiagnosticsExpanded = false) {
+  function navigate(next: View, initialSettingsSection: "general" | "connection" = "general", initialDiagnosticsExpanded = false, preserveManualRecoveryAttempt = false) {
+    if (!preserveManualRecoveryAttempt) resetDiagnosticReturnAction();
     if (next === viewRef.current) return;
     if (next !== "My Devices" && next !== "Remote Assist") clearSessionRecoveryNotice();
     if (next !== "My Devices") setPendingDeviceSearch(undefined);
@@ -1172,7 +1176,7 @@ export function App() {
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"assist-code"});leaveControlFullscreen();setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});setAssistCode(null);setPromptForNewAssistCode(true);navigate("Settings", "connection");}} onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)} onBack={failureNotice=>{preserveSessionFailure(failureNotice ?? "",{kind:"assist-code"});leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{clearSessionRecoveryNotice();resetDiagnosticReturnAction();setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{clearSessionRecoveryNotice();setPromptForNewAssistCode(false);void loadWebRtcModule().catch(()=>undefined);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{clearSessionRecoveryNotice();resetDiagnosticReturnAction();setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{resetDiagnosticReturnAction();clearSessionRecoveryNotice();setPromptForNewAssistCode(false);void loadWebRtcModule().catch(()=>undefined);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{leaveControlFullscreen();const query=targetDevice.note.trim()||targetDevice.deviceName.trim();captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"device",searchQuery:query});setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={failureNotice=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim(),failureNotice)}/> }
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}

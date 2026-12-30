@@ -109,3 +109,16 @@ test("failed diagnostic navigation exposes one fixed privacy-safe manual recover
   assert.match(notice, /onClick=\{\(\)=>retryManualRecoveryFallback/);
   assert.doesNotMatch(notice, /accessToken|serviceAddress|deviceId|设备名称|操控码：|onJoin|sendManualFile|connectDevice/);
 });
+
+test("new user navigation or connection actions invalidate old fallback work", () => {
+  assert.match(app, /function navigate\(next: View,[\s\S]*?preserveManualRecoveryAttempt = false\)\s*\{\s*if \(!preserveManualRecoveryAttempt\) resetDiagnosticReturnAction\(\)/);
+  assert.match(app, /navigate\(nextView, "general", false, true\)/, "the owned return attempt survives only its own route change");
+  const deviceConnectStart = app.indexOf("function connectDevice(item:Device)");
+  const deviceConnectEnd = app.indexOf("async function refreshDevices", deviceConnectStart);
+  assert.ok(deviceConnectStart >= 0 && deviceConnectEnd > deviceConnectStart);
+  assert.match(app.slice(deviceConnectStart, deviceConnectEnd), /resetDiagnosticReturnAction\(\)/);
+  const onJoinStart = app.indexOf("onJoin={code=>{");
+  const onJoinEnd = app.indexOf("onActivity={updateActivity}", onJoinStart);
+  assert.ok(onJoinStart >= 0 && onJoinEnd > onJoinStart);
+  assert.match(app.slice(onJoinStart, onJoinEnd), /resetDiagnosticReturnAction\(\)/);
+});

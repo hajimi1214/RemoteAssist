@@ -585,6 +585,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     setState(track.readyState === "live" ? "muted" : "ended");
     setTrackRecoveryPending(false);
     const onEnded = () => {
+      if (playbackRef.current !== playback) return;
       playbackAttemptGateRef.current?.invalidate();
       playback.disable();
       setTrackRecoveryPending(false);
@@ -640,7 +641,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
 
   useEffect(() => {
     playbackRef.current?.setMutedByRemote(mutedByRemote);
-  }, [mutedByRemote]);
+  }, [mutedByRemote, track]);
 
   async function enable() {
     const playback = playbackRef.current;
