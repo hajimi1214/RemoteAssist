@@ -55,3 +55,11 @@ test("recovery center stays absent when no recovery state exists", () => {
   const html = renderToStaticMarkup(createElement(RecoveryCenter, baseProps));
   assert.equal(html, "");
 });
+
+test("audio recovery is a status-only pointer to the single manual audio action", () => {
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, audioRecoveryPending: true }));
+  assert.match(html, /role="status" aria-live="polite" aria-atomic="true"/);
+  assert.match(html, /声音已安全暂停/);
+  assert.match(html, /音频面板使用唯一的“手动恢复对端声音”入口/);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 0, "RecoveryCenter does not duplicate the audio playback button");
+});

@@ -553,7 +553,7 @@ export function HostVoiceShare() {
   </section>;
 }
 
-export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { track: MediaStreamTrack; source?: VoiceSource | null; mutedByRemote?: boolean }) {
+export function RemoteVoicePlayback({ track, source, mutedByRemote = false, onRecoveryStateChange }: { track: MediaStreamTrack; source?: VoiceSource | null; mutedByRemote?: boolean; onRecoveryStateChange?: (pending: boolean) => void }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackActionRef = useRef<HTMLButtonElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
@@ -568,6 +568,11 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   const [selectingOutput, setSelectingOutput] = useState(false);
   const outputDeviceIdRef = useRef("");
   const outputSelectionGeneration = useRef(0);
+
+  function updateTrackRecoveryPending(pending: boolean) {
+    setTrackRecoveryPending(pending);
+    onRecoveryStateChange?.(pending);
+  }
 
   useEffect(() => {
     outputSelectionGeneration.current++;
@@ -585,18 +590,18 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     audio.volume = volume;
     playback.attach(new MediaStream([track]));
     setState(track.readyState === "live" ? "muted" : "ended");
-    setTrackRecoveryPending(false);
+    updateTrackRecoveryPending(false);
     const onEnded = () => {
       if (playbackRef.current !== playback) return;
       playbackAttemptGateRef.current?.invalidate();
       playback.disable();
-      setTrackRecoveryPending(false);
+      updateTrackRecoveryPending(false);
       setState("ended");
     };
     const onMute = () => {
       if (playbackRef.current !== playback) return;
       playbackAttemptGateRef.current?.invalidate();
-      setTrackRecoveryPending(playback.suspendForTrackMute());
+      updateTrackRecoveryPending(playback.suspendForTrackMute());
       setState("muted");
     };
     const onUnmute = () => {
@@ -607,14 +612,14 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     const onVisibilityChange = () => {
       if (document.hidden && playbackRef.current === playback) {
         playbackAttemptGateRef.current?.invalidate();
-        setTrackRecoveryPending(playback.suspendForManualRecovery());
+        updateTrackRecoveryPending(playback.suspendForManualRecovery());
         setState("muted");
       }
     };
     const onPageHide = () => {
       if (playbackRef.current !== playback) return;
       playbackAttemptGateRef.current?.invalidate();
-      setTrackRecoveryPending(playback.suspendForManualRecovery());
+      updateTrackRecoveryPending(playback.suspendForManualRecovery());
       setState("muted");
     };
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
@@ -637,9 +642,10 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       window.removeEventListener("pagehide", onPageHide);
       mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
       playback.dispose();
+      onRecoveryStateChange?.(false);
       if (playbackRef.current === playback) playbackRef.current = null;
     };
-  }, [track]);
+  }, [track, onRecoveryStateChange]);
 
   useEffect(() => {
     playbackRef.current?.setMutedByRemote(mutedByRemote);
@@ -661,12 +667,12 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     if (mutedByRemote || !playback || !playback.hasLiveAudioTrack() || !gate) return;
     const attempt = gate.tryBegin();
     if (attempt === null) return;
-    setTrackRecoveryPending(false);
+    updateTrackRecoveryPending(false);
     setState("starting");
     const enabled = await playback.enableFromUserAction();
     if (!gate.isCurrent(attempt) || playbackRef.current !== playback || !gate.complete(attempt)) return;
-    if (enabled) { setTrackRecoveryPending(false); setState("playing"); }
-    else { setTrackRecoveryPending(false); playback.disable(); setState("error"); }
+    if (enabled) { updateTrackRecoveryPending(false); setState("playing"); }
+    else { updateTrackRecoveryPending(false); playback.disable(); setState("error"); }
     focusPlaybackActionAfter(attempt, playback);
   }
 
@@ -676,7 +682,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     gate?.invalidate();
     const focusAttempt = gate?.begin();
     playback?.disable();
-    setTrackRecoveryPending(false);
+    updateTrackRecoveryPending(false);
     setState("muted");
     if (playback && focusAttempt !== undefined) focusPlaybackActionAfter(focusAttempt, playback);
   }

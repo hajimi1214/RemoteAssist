@@ -9,6 +9,7 @@ export type RecoveryCenterProps = {
   videoRetryPending: boolean;
   fileRecovery: RecoveryCenterFileSummary | null;
   connectionEnded?: boolean;
+  audioRecoveryPending?: boolean;
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
@@ -37,6 +38,7 @@ export function RecoveryCenter({
   videoRetryPending,
   fileRecovery,
   connectionEnded,
+  audioRecoveryPending = false,
   onRetryVideo,
   onClearVideo,
   onClearFile,
@@ -45,7 +47,7 @@ export function RecoveryCenter({
   const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
   const hasFileRecovery = sanitizedFileRecovery !== null &&
     (sanitizedFileRecovery.persisted || sanitizedFileRecovery.pendingCount > 0 || sanitizedFileRecovery.resendWaiting);
-  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery;
+  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || audioRecoveryPending;
   if (!hasRecoveryItems && connectionEnded !== true) return null;
 
   return <>
@@ -72,6 +74,10 @@ export function RecoveryCenter({
           {videoRecovery !== "track-ended" && videoRecovery !== "recovered" && <button type="button" className="secondary-action" disabled={videoRetryPending} aria-busy={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "手动重试播放"}</button>}
           <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
         </div>
+      </div>}
+      {audioRecoveryPending && <div {...recoveryOperationLiveRegion("cancelled")} className="field-hint">
+        <strong>对端音频</strong>
+        <p>声音已安全暂停；请在音频面板使用唯一的“手动恢复对端声音”入口，不会自动续播。</p>
       </div>}
       {hasFileRecovery && sanitizedFileRecovery && <div {...recoveryOperationLiveRegion(sanitizedFileRecovery.resendWaiting ? "pending" : "complete")} className="field-hint">
         <strong>文件传输恢复</strong>

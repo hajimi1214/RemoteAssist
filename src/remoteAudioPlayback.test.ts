@@ -4,6 +4,7 @@ import test from "node:test";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback.ts";
 
 const playbackUi = readFileSync(new URL("./HostVoiceShare.tsx", import.meta.url), "utf8");
+const appUi = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 class FakeAudioElement {
   muted = false;
@@ -261,15 +262,19 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   const component = playbackUi.slice(start, end);
   assert.match(component, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/);
   assert.match(component, /window\.addEventListener\("pagehide", onPageHide\)/);
-  assert.equal((component.match(/setTrackRecoveryPending\(playback\.suspendForManualRecovery\(\)\)/g) ?? []).length, 2);
+  assert.equal((component.match(/updateTrackRecoveryPending\(playback\.suspendForManualRecovery\(\)\)/g) ?? []).length, 2);
   const endedStart = component.indexOf("const onEnded = () => {");
   const endedEnd = component.indexOf("const onMute = () =>", endedStart);
   assert.ok(endedStart >= 0 && endedEnd > endedStart, "find the track-ended handler");
   assert.match(component.slice(endedStart, endedEnd), /if \(playbackRef\.current !== playback\) return/);
+  assert.match(component.slice(endedStart, endedEnd), /updateTrackRecoveryPending\(false\)/);
+  assert.match(component, /function disable\(\) \{[\s\S]*?updateTrackRecoveryPending\(false\)/, "manual stop clears the shared recovery status");
   assert.match(component, /\}, \[mutedByRemote, track\]\)/, "a replacement track reapplies the current remote mute state");
   assert.match(component, /const onUnmute = \(\) =>[\s\S]*?setState\("muted"\)/);
   const lifecycle = component.slice(component.indexOf("const onVisibilityChange"), component.indexOf("const mediaDevices"));
   assert.doesNotMatch(lifecycle, /\.play\(/);
+  assert.match(component, /onRecoveryStateChange\?\.\(false\)/, "track cleanup clears the parent recovery summary");
+  assert.match(component, /\}, \[track, onRecoveryStateChange\]\)/, "track replacement rebinds recovery state to the current track");
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
   assert.match(playbackUi, /MANUAL_RECOVERY_SAFETY_COPY/);
   assert.ok(playbackUi.includes('recoveryOperationLiveRegion(state === "error" ? "retryable" : state === "starting" ? "pending" : trackRecoveryPending ? "cancelled" : "complete")'));
@@ -436,7 +441,7 @@ test("playback UI accepts one pending user action and rejects its stale completi
 
 test("manual playback start clears old recovery copy and returns focus only to the current action", () => {
   const start = playbackUi.indexOf("const attempt = gate.tryBegin();");
-  const clearOldCopy = playbackUi.indexOf("setTrackRecoveryPending(false);", start);
+  const clearOldCopy = playbackUi.indexOf("updateTrackRecoveryPending(false);", start);
   const busyState = playbackUi.indexOf('setState("starting")', clearOldCopy);
   assert.ok(start >= 0 && clearOldCopy > start && busyState > clearOldCopy, "new playback clears the stale recovery prompt before pending state");
   assert.ok(playbackUi.includes("!gate.complete(attempt)"));
@@ -444,4 +449,10 @@ test("manual playback start clears old recovery copy and returns focus only to t
   assert.ok(playbackUi.includes("action?.isConnected && !action.disabled"));
   assert.ok(playbackUi.includes('state === "starting" ? "pending"'));
   assert.equal(playbackUi.split("ref={playbackActionRef}").length - 1, 2);
+});
+
+test("session setup and teardown clear the shared audio recovery status", () => {
+  assert.equal((appUi.match(/setRemoteAudioTrack\(null\);\s*setRemoteAudioRecoveryPending\(false\);/g) ?? []).length, 2);
+  assert.match(appUi, /onRecoveryStateChange={setRemoteAudioRecoveryPending}/);
+  assert.match(appUi, /audioRecoveryPending={remoteAudioRecoveryPending}/);
 });
