@@ -156,3 +156,8 @@ test("display cutover failure explains the safe stop and requires manual reconne
 test("ordinary connection loss keeps its existing interruption message", () => {
   assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });
+
+test("input channel failures explain safe stop and manual recovery", () => {
+  assert.match(transportFailure("input_channel_closed"), /控制输入通道意外关闭.*安全停止.*重新连接/);
+  assert.match(transportFailure("input_channel_failed"), /控制输入通道发生错误.*安全停止.*重试/);
+});

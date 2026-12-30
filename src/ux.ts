@@ -100,7 +100,8 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
 }
 
 export function shouldOfferConnectionDiagnostics(reason: string): boolean {
-  return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost"].includes(reason);
+  return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost",
+    "heartbeat_timeout", "signaling_unavailable", "input_channel_closed", "input_channel_failed"].includes(reason);
 }
 
 export function transportFailure(reason:string):string {
@@ -113,6 +114,8 @@ export function transportFailure(reason:string):string {
     media_network_failed:"媒体网络连接失败，远程输入已停止。请检查双方网络及自建服务端的 STUN/TURN 配置后重试；这不表示某一项配置一定有误。",
     display_switch_failed:"共享显示器切换未完成，已安全停止控制。请检查主机显示器和网络后手动重新连接；不会自动切换或重连。",
     connection_lost:"网络连接已中断，远程输入已停止。",
+    input_channel_closed:"控制输入通道意外关闭，已安全停止操作。请检查网络后重新连接。",
+    input_channel_failed:"控制输入通道发生错误，已安全停止操作。请检查连接后重试。",
     signaling_unavailable:"信令连接已断开，协助已停止。"
   };
   return messages[reason]??"通信通道不可用，已安全结束本次协助。请重新连接。";
