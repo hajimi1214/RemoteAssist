@@ -179,6 +179,8 @@ export function App() {
   const [sessionRecoveryNotice, setSessionRecoveryNotice] = useState<SessionRecoveryNotice | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
+  const targetDeviceRef=useRef<Device|null>(null); targetDeviceRef.current=targetDevice;
+  const assistCodeRef=useRef<string|null>(null); assistCodeRef.current=assistCode;
   const [serviceStatus, setServiceStatus] = useState("Disconnected");
   const [error, setError] = useState("");
   const [deviceRefreshError, setDeviceRefreshError] = useState("");
@@ -442,7 +444,8 @@ export function App() {
   }
   function preserveSessionFailure(failureNotice: string | undefined, recovery: SessionDiagnosticSnapshot["recovery"]) {
     const currentAuth = authRef.current;
-    if (!currentAuth || !failureNotice) return;
+    const sessionStillBound = recovery.kind === "assist-code" ? assistCodeRef.current !== null : targetDeviceRef.current !== null;
+    if (!currentAuth || !failureNotice || !sessionStillBound) return;
     setSessionRecoveryNotice({
       userId: currentAuth.user.id,
       serviceAddress: signaling.serviceURL(),
