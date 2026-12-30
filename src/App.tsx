@@ -179,6 +179,7 @@ export function App() {
   const [sessionRecoveryNotice, setSessionRecoveryNotice] = useState<SessionRecoveryNotice | null>(null);
   const sessionRecoveryNoticeRef = useRef<HTMLDivElement | null>(null);
   const diagnosticReturnNoticeRef = useRef<HTMLDivElement | null>(null);
+  const sessionDiagnosticSnapshotRef = useRef<HTMLElement | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
   const targetDeviceRef=useRef<Device|null>(null); targetDeviceRef.current=targetDevice;
@@ -249,6 +250,12 @@ export function App() {
     const focusTimer = window.setTimeout(() => diagnosticReturnNoticeRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [showDiagnosticReturnNotice]);
+
+  useEffect(() => {
+    if (!showSessionDiagnosticSnapshot || typeof window === "undefined") return;
+    const focusTimer = window.setTimeout(() => sessionDiagnosticSnapshotRef.current?.focus(), 0);
+    return () => window.clearTimeout(focusTimer);
+  }, [showSessionDiagnosticSnapshot]);
 
   useEffect(() => {
     const continuation = consumeLoginContinuation(currentServiceAddress);
@@ -1072,7 +1079,7 @@ export function App() {
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{leaveControlFullscreen();const query=targetDevice.note.trim()||targetDevice.deviceName.trim();captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"device",searchQuery:query});setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={failureNotice=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim(),failureNotice)}/> }
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
         {view === "Sessions" && signedIn && <SessionsPage records={journal.records} persist={journal.persist} storageError={journal.storageError} onPersistence={journal.setPersistence} onClear={journal.clear} onDelete={journal.remove} onRetryStorage={journal.retryStorage} onStart={()=>startRemoteAssist(navigate)} onDevices={searchTerm=>{setPendingDeviceSearch(searchTerm?.trim()||undefined);navigate("My Devices");}} />}
-        {showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot && <section className="panel session-diagnostic-snapshot" aria-label="最近一次远程连接诊断">
+        {showSessionDiagnosticSnapshot && sessionDiagnosticSnapshot && <section ref={sessionDiagnosticSnapshotRef} tabIndex={-1} className="panel session-diagnostic-snapshot" aria-label="最近一次远程连接诊断">
           <div className="panel-heading"><h2>本次连接诊断快照</h2><time dateTime={new Date(sessionDiagnosticSnapshot.capturedAt).toISOString()}>{new Date(sessionDiagnosticSnapshot.capturedAt).toLocaleString()}</time></div>
           <p className="field-hint" role="status">会话结束时：{sessionDiagnosticSnapshot.connectionStatus}；首帧：{sessionDiagnosticSnapshot.frameReady ? "已呈现" : "未呈现"}。这是结束前的最后快照，不是实时连接状态。</p>
           {sessionDiagnosticSnapshot.failureNotice && <p className="field-hint" role="alert">结束前提示：{sessionDiagnosticSnapshot.failureNotice}</p>}
