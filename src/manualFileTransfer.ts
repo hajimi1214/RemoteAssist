@@ -355,18 +355,23 @@ export class ManualFileTransfer {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
     this.suspended = false;
     const resolve = this.resolveResume;
     this.resolveResume = undefined;
     this.resumeSignal = undefined;
     resolve?.();
-    if (this.outgoing) this.clearCompletionTimer(this.outgoing);
-    if (this.outgoing) this.clearOfferExpiry(this.outgoing);
-    if (this.incoming) this.clearOfferExpiry(this.incoming);
+    const outgoing = this.outgoing;
+    const incoming = this.incoming;
+    if (outgoing) this.clearCompletionTimer(outgoing);
+    if (outgoing) this.clearOfferExpiry(outgoing);
+    if (incoming) this.clearOfferExpiry(incoming);
     this.outgoing = undefined;
     this.incoming = undefined;
     this.queuedControlMessages.clear();
+    if (outgoing) this.notifyProgress(outgoing.offer, "outgoing", "cancelled", outgoing.transferredBytes);
+    if (incoming) this.notifyProgress(incoming.offer, "incoming", "cancelled", incoming.transferredBytes);
   }
 
   private handleOffer(message: Record<string, unknown>): boolean {

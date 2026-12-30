@@ -353,6 +353,26 @@ test("closing a suspended transfer wakes the sender without sending another chun
   assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false);
 });
 
+test("closing a session reports active file transfers as cancelled exactly once", () => {
+  const outgoingProgress: ManualFileProgress[] = [];
+  const sender = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "host", {
+    onProgress: progress => outgoingProgress.push(progress),
+  });
+  assert.equal(sender.sendFile(fakeFile("closing.txt", 5)), 1);
+  sender.close();
+  sender.close();
+  assert.deepEqual(outgoingProgress.map(progress => progress.status), ["offered", "cancelled"]);
+
+  const incomingProgress: ManualFileProgress[] = [];
+  const receiver = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "controller", {
+    onProgress: progress => incomingProgress.push(progress),
+  });
+  assert.equal(receiver.handleMessage(offerMessage(1)), true);
+  receiver.close();
+  receiver.close();
+  assert.deepEqual(incomingProgress.map(progress => progress.status), ["offered", "cancelled"]);
+});
+
 test("the completion timeout pauses across suspension and ignores a stale callback after resume", async () => {
   const originalSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
   const originalClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
