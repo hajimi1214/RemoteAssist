@@ -85,6 +85,8 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /setLastSelectedId\(""\)/);
   assert.match(pickerSource, /displaySwitchFailureChangeRef\.current\?\.\(displaySwitchFailurePending\)/);
   assert.match(pickerSource, /displaySwitchPendingChangeRef\.current\?\.\(selectionPending\)/);
+  assert.match(pickerSource, /setLoading\(true\);[\s\S]*?displaySwitchFailureChangeRef\.current\?\.\(false\)/);
+  assert.match(pickerSource, /setSelectingId\(display\.id\);[\s\S]*?displaySwitchFailureChangeRef\.current\?\.\(false\);[\s\S]*?displaySwitchPendingChangeRef\.current\?\.\(true\)/);
   assert.match(pickerSource, /useEffect\(\(\) => \(\) => displaySwitchPendingChangeRef\.current\?\.\(false\), \[\]\)/);
   assert.match(pickerSource, /const displaySwitchFailurePending = selectionError\.length > 0/);
   assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);

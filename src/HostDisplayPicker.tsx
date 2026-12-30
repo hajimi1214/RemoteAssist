@@ -122,6 +122,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     setLoading(true);
     setListError("");
     setSelectionError("");
+    displaySwitchFailureChangeRef.current?.(false);
     try {
       const result = normalizeHostDisplayPickerList(await requestListDisplays());
       if (!result) throw new Error("invalid_display_list");
@@ -149,6 +150,8 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
       listDisplaysRef.current === requestListDisplays && selectDisplayRef.current === requestSelectDisplay;
     setSelectingId(display.id);
     setSelectionError("");
+    displaySwitchFailureChangeRef.current?.(false);
+    displaySwitchPendingChangeRef.current?.(true);
     try {
       const selected = normalizeHostDisplayPickerSelection(await requestSelectDisplay(display.id), display.id);
       if (!selected) throw new Error("invalid_display_selection");
