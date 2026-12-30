@@ -4,6 +4,7 @@ import {
   MANUAL_FILE_BUFFER_LIMIT_BYTES,
   MANUAL_FILE_CHUNK_BYTES,
   MANUAL_FILE_COMPLETION_TIMEOUT_MS,
+  MANUAL_FILE_OFFER_TIMEOUT_MS,
   MAX_MANUAL_FILE_BYTES,
   MAX_MANUAL_FILE_MIME_TYPE_CHARS,
   MAX_MANUAL_FILE_NAME_BYTES,
@@ -398,6 +399,76 @@ test("an unanswered outgoing offer expires and releases the single-transfer slot
     else delete (globalThis as unknown as Record<string, unknown>).setTimeout;
     if (oldClearTimer) Object.defineProperty(globalThis, "clearTimeout", oldClearTimer);
     else delete (globalThis as unknown as Record<string, unknown>).clearTimeout;
+  }
+});
+
+test("pending file offers preserve their remaining response time across suspension", () => {
+  const oldTimer = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  const oldClearTimer = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  const oldNow = Date.now;
+  const timers = new Map<number, { callback: () => void; delayMs: number }>();
+  const callbacks = new Map<number, () => void>();
+  let nextTimer = 0;
+  let now = 1_000;
+  Date.now = () => now;
+  Object.defineProperty(globalThis, "setTimeout", { configurable: true, value: ((callback: () => void, delayMs: number) => {
+    const id = ++nextTimer;
+    timers.set(id, { callback, delayMs });
+    callbacks.set(id, callback);
+    return id;
+  }) as typeof setTimeout });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, value: ((id: number) => { timers.delete(id); }) as typeof clearTimeout });
+  try {
+    const outgoingProgress: ManualFileProgress[] = [];
+    const sender = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "host", { onProgress: value => outgoingProgress.push(value) });
+    assert.equal(sender.sendFile(fakeFile("paused-outgoing.txt", 1)), 1);
+    const firstOutgoingTimer = nextTimer;
+    now += 10_000;
+    sender.suspend();
+    callbacks.get(firstOutgoingTimer)?.();
+    assert.equal(outgoingProgress.at(-1)?.status, "offered");
+    sender.resume();
+    const resumedOutgoingTimer = nextTimer;
+    assert.equal(timers.get(resumedOutgoingTimer)?.delayMs, MANUAL_FILE_OFFER_TIMEOUT_MS - 10_000);
+    callbacks.get(firstOutgoingTimer)?.();
+    assert.equal(outgoingProgress.at(-1)?.status, "offered", "a stale timer cannot expire the resumed outgoing offer");
+    callbacks.get(resumedOutgoingTimer)?.();
+    assert.equal(outgoingProgress.at(-1)?.status, "expired");
+    sender.close();
+
+    const incomingProgress: ManualFileProgress[] = [];
+    const receiver = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "controller", { onProgress: value => incomingProgress.push(value) });
+    assert.equal(receiver.handleMessage(offerMessage(12)), true);
+    const firstIncomingTimer = nextTimer;
+    now += 7_500;
+    receiver.suspend();
+    callbacks.get(firstIncomingTimer)?.();
+    assert.equal(incomingProgress.at(-1)?.status, "offered");
+    receiver.resume();
+    const resumedIncomingTimer = nextTimer;
+    assert.equal(timers.get(resumedIncomingTimer)?.delayMs, MANUAL_FILE_OFFER_TIMEOUT_MS - 7_500);
+    callbacks.get(firstIncomingTimer)?.();
+    assert.equal(incomingProgress.at(-1)?.status, "offered", "a stale timer cannot expire the resumed incoming offer");
+    callbacks.get(resumedIncomingTimer)?.();
+    assert.equal(incomingProgress.at(-1)?.status, "expired");
+    receiver.close();
+
+    const deadlineProgress: ManualFileProgress[] = [];
+    const deadlineSender = new ManualFileTransfer(new FakeDataChannel().asChannel(), "file-session", "host", { onProgress: value => deadlineProgress.push(value) });
+    assert.equal(deadlineSender.sendFile(fakeFile("deadline.txt", 1)), 1);
+    const deadlineTimer = nextTimer;
+    now += MANUAL_FILE_OFFER_TIMEOUT_MS;
+    deadlineSender.suspend();
+    callbacks.get(deadlineTimer)?.();
+    deadlineSender.resume();
+    assert.equal(deadlineProgress.at(-1)?.status, "expired", "an offer already at its deadline expires on resume instead of getting stuck");
+    deadlineSender.close();
+  } finally {
+    Date.now = oldNow;
+    if (oldTimer) Object.defineProperty(globalThis, "setTimeout", oldTimer);
+    else Reflect.deleteProperty(globalThis, "setTimeout");
+    if (oldClearTimer) Object.defineProperty(globalThis, "clearTimeout", oldClearTimer);
+    else Reflect.deleteProperty(globalThis, "clearTimeout");
   }
 });
 

@@ -53,7 +53,10 @@ interface OutgoingTransfer {
   offer: ManualFileOffer;
   transferredBytes: number;
   lastSendingProgressBytes?: number;
-  offerTimer?: number;
+  offerTimer?: ReturnType<typeof setTimeout>;
+  offerDeadline?: number;
+  offerRemainingMs: number;
+  offerGeneration: number;
   accepted: boolean;
   awaitingCompletion: boolean;
   completionTimer?: ReturnType<typeof setTimeout>;
@@ -65,7 +68,10 @@ interface IncomingTransfer {
   chunks: ArrayBuffer[];
   transferredBytes: number;
   lastSendingProgressBytes?: number;
-  offerTimer?: number;
+  offerTimer?: ReturnType<typeof setTimeout>;
+  offerDeadline?: number;
+  offerRemainingMs: number;
+  offerGeneration: number;
   accepted: boolean;
 }
 
@@ -163,22 +169,46 @@ export class ManualFileTransfer {
     this.bulkChannel = channel;
   }
 
-  private scheduleOfferExpiry(callback: () => void): number {
-    const timer = globalThis.setTimeout(callback, MANUAL_FILE_OFFER_TIMEOUT_MS) as unknown as number;
+  private scheduleOfferExpiry(transfer: OutgoingTransfer | IncomingTransfer, callback: () => void): void {
+    const generation = ++transfer.offerGeneration;
+    transfer.offerDeadline = Date.now() + transfer.offerRemainingMs;
+    const timer = globalThis.setTimeout(() => {
+      if (transfer.offerGeneration !== generation || this.suspended ||
+          (this.outgoing !== transfer && this.incoming !== transfer)) return;
+      transfer.offerTimer = undefined;
+      transfer.offerDeadline = undefined;
+      transfer.offerRemainingMs = 0;
+      callback();
+    }, transfer.offerRemainingMs);
+    transfer.offerTimer = timer;
     const unref = (timer as unknown as { unref?: () => void }).unref;
     if (typeof unref === "function") unref.call(timer);
-    return timer;
   }
 
-  private clearOfferExpiry(timer?: number): void {
-    if (timer !== undefined) globalThis.clearTimeout(timer);
+  private clearOfferExpiry(transfer: OutgoingTransfer | IncomingTransfer): void {
+    transfer.offerGeneration++;
+    if (transfer.offerDeadline !== undefined) {
+      transfer.offerRemainingMs = Math.max(0, transfer.offerDeadline - Date.now());
+      transfer.offerDeadline = undefined;
+    }
+    if (transfer.offerTimer !== undefined) globalThis.clearTimeout(transfer.offerTimer);
+    transfer.offerTimer = undefined;
+  }
+
+  private pauseOfferExpiry(transfer: OutgoingTransfer | IncomingTransfer): void {
+    if (transfer.offerTimer !== undefined) this.clearOfferExpiry(transfer);
+  }
+
+  private resumeOfferExpiry(transfer: OutgoingTransfer | IncomingTransfer, callback: () => void): void {
+    if (transfer.offerTimer !== undefined) return;
+    if (transfer.offerRemainingMs > 0) this.scheduleOfferExpiry(transfer, callback);
+    else callback();
   }
 
   private expireOutgoingOffer(transfer: OutgoingTransfer): void {
     if (this.outgoing !== transfer || transfer.accepted) return;
     this.outgoing = undefined;
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
     this.notifyProgress(transfer.offer, "outgoing", "expired", transfer.transferredBytes);
   }
@@ -186,8 +216,7 @@ export class ManualFileTransfer {
   private expireIncomingOffer(transfer: IncomingTransfer): void {
     if (this.incoming !== transfer || transfer.accepted) return;
     this.incoming = undefined;
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     this.queueControl({ type: "file_decline", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
     this.notifyProgress(transfer.offer, "incoming", "expired", transfer.transferredBytes);
   }
@@ -213,8 +242,7 @@ export class ManualFileTransfer {
     if (message.type === "file_accept") {
       const transfer = this.outgoing;
       if (message.requester !== this.role || !transfer || transfer.offer.requestId !== requestId || transfer.accepted) return false;
-      this.clearOfferExpiry(transfer.offerTimer);
-      transfer.offerTimer = undefined;
+      this.clearOfferExpiry(transfer);
       transfer.accepted = true;
       this.notifyProgress(transfer.offer, "outgoing", "accepted", transfer.transferredBytes);
       void this.sendFileChunks(transfer);
@@ -224,8 +252,7 @@ export class ManualFileTransfer {
     if (message.type === "file_decline") {
       const transfer = this.outgoing;
       if (message.requester !== this.role || !transfer || transfer.offer.requestId !== requestId || transfer.accepted) return false;
-      this.clearOfferExpiry(transfer.offerTimer);
-      transfer.offerTimer = undefined;
+      this.clearOfferExpiry(transfer);
       this.outgoing = undefined;
       this.notifyProgress(transfer.offer, "outgoing", "declined", transfer.transferredBytes);
       return true;
@@ -244,20 +271,22 @@ export class ManualFileTransfer {
     if (this.closed || this.suspended || this.outgoing || this.channel.readyState !== "open" || !validFileMetadata(file)) return undefined;
     const requestId = this.allocateRequestId();
     const offer: ManualFileOffer = { requestId, requester: this.role, name: file.name, mimeType: file.type, size: file.size };
-    const transfer: OutgoingTransfer = { file, offer, transferredBytes: 0, accepted: false, awaitingCompletion: false, completionGeneration: 0 };
+    const transfer: OutgoingTransfer = { file, offer, transferredBytes: 0, offerRemainingMs: MANUAL_FILE_OFFER_TIMEOUT_MS, offerGeneration: 0, accepted: false, awaitingCompletion: false, completionGeneration: 0 };
     this.outgoing = transfer;
     if (!this.sendControl({ type: "file_offer", requester: this.role, requestId, name: offer.name, mimeType: offer.mimeType, size: offer.size })) {
       this.outgoing = undefined;
       return undefined;
     }
     this.notifyProgress(offer, "outgoing", "offered", 0);
-    transfer.offerTimer = this.scheduleOfferExpiry(() => this.expireOutgoingOffer(transfer));
+    this.scheduleOfferExpiry(transfer, () => this.expireOutgoingOffer(transfer));
     return requestId;
   }
 
   suspend(): void {
     if (this.closed || this.suspended) return;
     this.suspended = true;
+    if (this.outgoing && !this.outgoing.accepted) this.pauseOfferExpiry(this.outgoing);
+    if (this.incoming && !this.incoming.accepted) this.pauseOfferExpiry(this.incoming);
     if (this.outgoing?.awaitingCompletion) this.clearCompletionTimer(this.outgoing);
     this.resumeSignal = new Promise(resolve => { this.resolveResume = resolve; });
   }
@@ -265,6 +294,10 @@ export class ManualFileTransfer {
   resume(): void {
     if (this.closed || !this.suspended) return;
     this.suspended = false;
+    const outgoing = this.outgoing;
+    if (outgoing && !outgoing.accepted) this.resumeOfferExpiry(outgoing, () => this.expireOutgoingOffer(outgoing));
+    const incoming = this.incoming;
+    if (incoming && !incoming.accepted) this.resumeOfferExpiry(incoming, () => this.expireIncomingOffer(incoming));
     if (this.outgoing?.awaitingCompletion) this.startCompletionTimer(this.outgoing);
     const resolve = this.resolveResume;
     this.resolveResume = undefined;
@@ -280,8 +313,7 @@ export class ManualFileTransfer {
       ? this.queueControl({ type: "file_accept", requester: transfer.offer.requester, requestId })
       : this.sendControl({ type: "file_accept", requester: transfer.offer.requester, requestId });
     if (!sent) return false;
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     transfer.accepted = true;
     this.notifyProgress(transfer.offer, "incoming", "accepted", transfer.transferredBytes);
     return true;
@@ -294,8 +326,7 @@ export class ManualFileTransfer {
       ? this.queueControl({ type: "file_decline", requester: transfer.offer.requester, requestId })
       : this.sendControl({ type: "file_decline", requester: transfer.offer.requester, requestId });
     if (!sent) return false;
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     this.incoming = undefined;
     this.notifyProgress(transfer.offer, "incoming", "declined", transfer.transferredBytes);
     return true;
@@ -306,8 +337,7 @@ export class ManualFileTransfer {
     const outgoing = this.outgoing;
     if (outgoing?.offer.requestId === requestId && (requester === undefined || requester === outgoing.offer.requester)) {
       this.clearCompletionTimer(outgoing);
-      this.clearOfferExpiry(outgoing.offerTimer);
-      outgoing.offerTimer = undefined;
+      this.clearOfferExpiry(outgoing);
       this.outgoing = undefined;
       this.queueControl({ type: "file_cancel", requester: outgoing.offer.requester, requestId });
       this.notifyProgress(outgoing.offer, "outgoing", "cancelled", outgoing.transferredBytes);
@@ -315,8 +345,7 @@ export class ManualFileTransfer {
     }
     const incoming = this.incoming;
     if (incoming?.offer.requestId === requestId && (requester === undefined || requester === incoming.offer.requester)) {
-      this.clearOfferExpiry(incoming.offerTimer);
-      incoming.offerTimer = undefined;
+      this.clearOfferExpiry(incoming);
       this.incoming = undefined;
       this.queueControl({ type: "file_cancel", requester: incoming.offer.requester, requestId });
       this.notifyProgress(incoming.offer, "incoming", "cancelled", incoming.transferredBytes);
@@ -333,8 +362,8 @@ export class ManualFileTransfer {
     this.resumeSignal = undefined;
     resolve?.();
     if (this.outgoing) this.clearCompletionTimer(this.outgoing);
-    this.clearOfferExpiry(this.outgoing?.offerTimer);
-    this.clearOfferExpiry(this.incoming?.offerTimer);
+    if (this.outgoing) this.clearOfferExpiry(this.outgoing);
+    if (this.incoming) this.clearOfferExpiry(this.incoming);
     this.outgoing = undefined;
     this.incoming = undefined;
     this.queuedControlMessages.clear();
@@ -347,9 +376,9 @@ export class ManualFileTransfer {
       this.queueControl({ type: "file_decline", requester: offer.requester, requestId: offer.requestId });
       return true;
     }
-    const transfer: IncomingTransfer = { offer, chunks: [], transferredBytes: 0, accepted: false };
+    const transfer: IncomingTransfer = { offer, chunks: [], transferredBytes: 0, offerRemainingMs: MANUAL_FILE_OFFER_TIMEOUT_MS, offerGeneration: 0, accepted: false };
     this.incoming = transfer;
-    transfer.offerTimer = this.scheduleOfferExpiry(() => this.expireIncomingOffer(transfer));
+    this.scheduleOfferExpiry(transfer, () => this.expireIncomingOffer(transfer));
     this.notifyOffer(offer);
     this.notifyProgress(offer, "incoming", "offered", 0);
     return true;
@@ -374,16 +403,14 @@ export class ManualFileTransfer {
     const outgoing = this.outgoing;
     if (requester === this.role && outgoing?.offer.requestId === requestId) {
       this.clearCompletionTimer(outgoing);
-      this.clearOfferExpiry(outgoing.offerTimer);
-      outgoing.offerTimer = undefined;
+      this.clearOfferExpiry(outgoing);
       this.outgoing = undefined;
       this.notifyProgress(outgoing.offer, "outgoing", reason ? "failed" : "cancelled", outgoing.transferredBytes, reason);
       return true;
     }
     const incoming = this.incoming;
     if (requester === this.peerRole && incoming?.offer.requestId === requestId) {
-      this.clearOfferExpiry(incoming.offerTimer);
-      incoming.offerTimer = undefined;
+      this.clearOfferExpiry(incoming);
       this.incoming = undefined;
       this.notifyProgress(incoming.offer, "incoming", "cancelled", incoming.transferredBytes);
       return true;
@@ -431,8 +458,7 @@ export class ManualFileTransfer {
 
   private failIncoming(transfer: IncomingTransfer, reason?: ManualFileFailureReason): void {
     if (this.incoming !== transfer) return;
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     this.incoming = undefined;
     this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId, reason });
     this.notifyProgress(transfer.offer, "incoming", "failed", transfer.transferredBytes);
@@ -500,8 +526,7 @@ export class ManualFileTransfer {
   private failOutgoing(transfer: OutgoingTransfer): void {
     if (this.outgoing !== transfer) return;
     this.clearCompletionTimer(transfer);
-    this.clearOfferExpiry(transfer.offerTimer);
-    transfer.offerTimer = undefined;
+    this.clearOfferExpiry(transfer);
     this.outgoing = undefined;
     this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
     this.notifyProgress(transfer.offer, "outgoing", "failed", transfer.transferredBytes);
