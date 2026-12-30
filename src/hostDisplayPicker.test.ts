@@ -104,3 +104,11 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /requestEpoch\.current\+\+/);
   assert.doesNotMatch(pickerSource.slice(pageHideStart, pageHideEnd), /setLastSelectedId|clearLastHostDisplayId/);
 });
+
+test("direct host end notice is cleared by a new session and has an explicit clear action", () => {
+  assert.match(appSource, /const directHostWasActiveRef=useRef\(directHost\.active\)/);
+  assert.match(appSource, /if\(wasActive\)setDirectHostEndedNotice\(true\)/);
+  assert.match(appSource, /else if\(!wasActive\)\{\s*setDirectHostEndedNotice\(false\)/);
+  assert.match(appSource, /connectionEnded=\{directHostEndedNotice\}/);
+  assert.match(appSource, /onClearConnectionEndNotice=\{\(\)=>setDirectHostEndedNotice\(false\)\}/);
+});
