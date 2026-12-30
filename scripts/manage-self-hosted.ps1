@@ -344,9 +344,16 @@ function Invoke-ManageAction([string]$SelectedAction) {
     }
     "CopyClientAddress" {
       $clientOrigin = Get-ManageClientAddress
-      if ($null -ne $ClipboardWriter) { & $ClipboardWriter $clientOrigin }
-      else { Set-Clipboard -Value $clientOrigin -ErrorAction Stop }
-      Write-Host "Client HTTPS address copied to clipboard. Paste this address into RemoteAssist."
+      try {
+        if ($null -ne $ClipboardWriter) { & $ClipboardWriter $clientOrigin }
+        else { Set-Clipboard -Value $clientOrigin -ErrorAction Stop }
+        Write-Host "Client HTTPS address copied to clipboard. Paste this address into RemoteAssist."
+      } catch {
+        Write-Host "Clipboard is unavailable. Copy this validated client HTTPS address manually:"
+        Write-Host $clientOrigin
+        Write-Host "Health check: $clientOrigin/healthz"
+        Write-Host "No deployment or service state was changed."
+      }
     }
     "Restore" {
       $inputFile = Read-ManageInput "Backup archive path (press Enter to use the latest archive under .local)"

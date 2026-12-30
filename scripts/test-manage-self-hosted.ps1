@@ -123,6 +123,16 @@ try {
       Assert-ManageFixture ($rejectedAddress.Calls.Count -eq 0 -and $rejectedAddress.RemainingResponses -eq 0) "An invalid copy invoked a deployment command or failed to return to the menu."
     }
 
+    $clipboardFailureWriter = { throw "Synthetic clipboard unavailable" }.GetNewClosure()
+    [System.IO.File]::WriteAllText($envFile, "PUBLIC_BASE_URL=$expectedClientAddress`n", [System.Text.UTF8Encoding]::new($false))
+    $clipboardFallback = Invoke-ManageFixture -Responses @("16", "0") -Action "Menu" -ClipboardWriter $clipboardFailureWriter -ClipboardValues $clipboardValues
+    $fallbackText = [string]::Join("`n", [string[]]@($clipboardFallback.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($null -eq $clipboardFallback.Failure) "Clipboard failure did not return to the menu cleanly: $($clipboardFallback.Failure.Exception.Message)"
+    Assert-ManageFixture ($fallbackText.Contains("Clipboard is unavailable. Copy this validated client HTTPS address manually:") -and $fallbackText.Contains($expectedClientAddress) -and $fallbackText.Contains("Health check: $expectedClientAddress/healthz")) "Clipboard failure did not provide the validated manual-copy fallback."
+    Assert-ManageFixture ($fallbackText.Contains("No deployment or service state was changed.")) "Clipboard failure fallback did not state its no-mutation boundary."
+    Assert-ManageFixture ($clipboardFallback.Calls.Count -eq 0 -and $clipboardFallback.RemainingResponses -eq 0) "Clipboard failure fallback invoked a deployment command or failed to return to the menu."
+    Write-Host "PASS clipboard failure provides a validated manual-copy address without changing deployment state"
+
     Remove-Item -LiteralPath $envFile -Force
     $missingAddress = Invoke-ManageFixture -Responses @("16", "0") -Action "Menu" -ClipboardWriter $clipboardWriter -ClipboardValues $clipboardValues
     $missingText = [string]::Join("`n", [string[]]@($missingAddress.Output | ForEach-Object { [string]$_ }))
