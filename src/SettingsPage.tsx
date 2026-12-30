@@ -16,6 +16,7 @@ import { createServiceDiagnosticReport } from "./serviceDiagnosticReport";
 import { serviceHealthCheckMessage, serviceHealthCheckSuccessMessage } from "./serviceHealthCheckMessage";
 import { claimServiceHealthAutoCheck, SERVICE_HEALTH_RESULT_TTL_MS, serviceHealthCheckStatus } from "./serviceHealthCheckStatus";
 import { testTurnRelay, TURN_RELAY_CHECK_TIMEOUT_MS, type TurnRelayCheckResult } from "./turnRelayCheck";
+import { browserAudioPreferenceResetStorage, clearAudioPreferences } from "./audioPreferenceReset";
 import type { View } from "./ux";
 
 type Section = "general" | "streaming" | "connection" | "account" | "about";
@@ -233,8 +234,12 @@ export function SettingsPage({ user, device, version, serviceStatus, preferences
     preferences.setTheme("system"); preferences.setLargeText(false); preferences.setReducedMotion(false);
     setQuality("auto"); writePreference("remoteassist.qualityMode", "auto");
     setTouchMode("direct"); writePreference("remoteassist.touchMode", "direct");
-    saveSensitivity(1); setConfirmReset(false);
-    setResetNotice("已恢复界面与远程体验默认值。服务地址、登录信息和会话记录保持不变。");
+    saveSensitivity(1);
+    const audioCleared = clearAudioPreferences(browserAudioPreferenceResetStorage());
+    setConfirmReset(false);
+    setResetNotice(audioCleared
+      ? "已恢复界面与远程体验默认值，包括本机音频偏好。服务地址、登录信息和会话记录保持不变。"
+      : "界面与远程体验默认值已恢复，但本机音频偏好未能清除。请检查存储权限后重试。服务地址、登录信息和会话记录保持不变。");
   }
 
   async function copyCurrentServiceAddress() {
