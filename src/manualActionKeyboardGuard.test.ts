@@ -14,6 +14,9 @@ test("manual reconnect is synchronously guarded against repeated keyboard activa
   assert.match(app, /ref=\{manualRecoveryActionRef\} type="button" aria-disabled=\{busy\} aria-busy=\{busy\} className="primary-action" onClick=\{\(\)=>void connect\(\)\}/);
   assert.match(app, /busy\?"正在连接…":"重新连接"/);
   assert.match(app, /busy&&<p role="status" aria-live="polite" aria-atomic="true">正在连接设备/);
+  assert.match(app, /busy\?"取消连接并返回":joinCode\?"返回远程协助":"返回我的设备"/);
+  assert.match(app, /连接尝试已取消；不会自动重试，请确认设备后手动重新连接。/);
+  assert.match(app, /连接尝试已取消；旧操控码不会自动重用，请手动输入新码。/);
 });
 
 test("manual resend claims a synchronous guard before sending and releases it on terminal paths", () => {
