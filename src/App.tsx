@@ -177,6 +177,7 @@ export function App() {
   const [relayDiagnosticReturn, setRelayDiagnosticReturn] = useState<{ userId: string; serviceAddress: string } | null>(null);
   const [sessionDiagnosticSnapshot, setSessionDiagnosticSnapshot] = useState<SessionDiagnosticSnapshot | null>(null);
   const [sessionRecoveryNotice, setSessionRecoveryNotice] = useState<SessionRecoveryNotice | null>(null);
+  const sessionRecoveryNoticeRef = useRef<HTMLDivElement | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
   const targetDeviceRef=useRef<Device|null>(null); targetDeviceRef.current=targetDevice;
@@ -236,6 +237,12 @@ export function App() {
     auth.user.id === sessionRecoveryNotice.userId && currentServiceAddress === sessionRecoveryNotice.serviceAddress;
 
   useEffect(() => {
+    if (!showSessionRecoveryNotice || typeof window === "undefined") return;
+    const focusTimer = window.setTimeout(() => sessionRecoveryNoticeRef.current?.focus(), 0);
+    return () => window.clearTimeout(focusTimer);
+  }, [showSessionRecoveryNotice, sessionRecoveryNotice]);
+
+  useEffect(() => {
     const continuation = consumeLoginContinuation(currentServiceAddress);
     if (continuation) {
       clearGuestServiceContinuation();
@@ -289,6 +296,10 @@ export function App() {
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
   function clearSessionRecoveryNotice() { sessionRecoveryEpochRef.current += 1; setSessionRecoveryNotice(null); }
+  function dismissSessionRecoveryNotice() {
+    clearSessionRecoveryNotice();
+    if (typeof window !== "undefined") window.setTimeout(() => headingRef.current?.focus({ preventScroll: true }), 0);
+  }
   function clearAccountData() { setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null);setRelayDiagnosticReturn(null);setSessionDiagnosticSnapshot(null);clearSessionRecoveryNotice(); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
     const initialAuth = authRef.current;
@@ -1035,7 +1046,7 @@ export function App() {
         {!signedIn && (credentialRestoreError || credentialRestoreRetrying) && <StatusMessage error>{credentialRestoreError ?? "正在重试读取本机保存的登录凭据…"}{credentialRestoreError && <button className="secondary-action" disabled={credentialRestoreRetrying} onClick={() => { void retryCredentialRestore(); }}>{credentialRestoreRetrying ? "正在读取…" : "重试读取凭据"}</button>}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
-        {showSessionRecoveryNotice && sessionRecoveryNotice && <div className="notice-banner session-recovery-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接恢复提示"><span>{sessionRecoveryNotice.message}</span><button type="button" className="link-button" onClick={clearSessionRecoveryNotice}>关闭提示</button></div>}
+        {showSessionRecoveryNotice && sessionRecoveryNotice && <div ref={sessionRecoveryNoticeRef} className="notice-banner session-recovery-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接恢复提示"><span>{sessionRecoveryNotice.message}</span><button type="button" className="link-button" onClick={dismissSessionRecoveryNotice}>关闭提示</button></div>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}{notice === LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={closeServerSettings}>{authLoaded?"继续登录":"正在恢复登录…"}</button>}{notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", true)}>{authLoaded?"重新登录并输入新码":"正在恢复登录…"}</button>}{notice === DEVICE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("My Devices", false, false, true)}>{authLoaded?"重新登录并查找设备":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
@@ -1120,6 +1131,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
   const [inputReleaseNotice,setInputReleaseNotice]=useState(false);
+  const manualRecoveryActionRef=useRef<HTMLButtonElement|null>(null);
   const inputReleaseNoticeSessionRef=useRef<string|null>(null);
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
   if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
@@ -2217,16 +2229,16 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onRetryVideo={()=>void retryStalledVideoPlayback()}
         onClearVideo={()=>{cancelPendingPlaybackRetry();updateVideoStallRecovery(null);}}
         onClearFile={()=>{setManualFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}
-        onClearConnectionEndNotice={()=>setInputReleaseNotice(false)}
+        onClearConnectionEndNotice={()=>{setInputReleaseNotice(false);if(typeof window!=="undefined")window.setTimeout(()=>manualRecoveryActionRef.current?.focus(),0);}}
       />
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
       <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={setManualFileRecoverySummary}/>
       {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&!busy&&(joinCode
-        ? <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
+        ? <div className="hero-actions"><button ref={manualRecoveryActionRef} type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
-          ? <div className="hero-actions"><button className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
-          : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
+          ? <div className="hero-actions"><button ref={manualRecoveryActionRef} className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
+          : <button ref={manualRecoveryActionRef} className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
       {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={()=>{setInputReleaseNotice(false);onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice);}}>打开连接诊断</button></div>}
       {busy&&<p role="status">正在连接设备…</p>}
       {showPeerReadyWaitNotice&&<p className="field-hint" role="status" aria-live="polite">{joinCode
