@@ -261,9 +261,16 @@ function Invoke-ManageAction([string]$SelectedAction) {
       if ($Action -eq "Menu") { $statusArguments.IncludeBackupFreshness = $true }
       if (![string]::IsNullOrWhiteSpace($selectedHealthCheckUrl)) { $statusArguments.HealthCheckUrl = $selectedHealthCheckUrl }
 
+      $configCollected = $false
       $statusCollected = $false
       $logsCollected = $false
       $dnsCollected = $true
+      try {
+        Invoke-ManageSelfHostedScript "verify-deploy-config" @{ EnvFile = $EnvFile; ComposeFile = $ComposeFile }
+        $configCollected = $true
+      } catch {
+        Write-Host "Deployment configuration preflight could not be completed. Continuing with read-only Status and Logs checks."
+      }
       try {
         Invoke-ManageSelfHostedScript "status-self-hosted" $statusArguments
         $statusCollected = $true
@@ -291,16 +298,16 @@ function Invoke-ManageAction([string]$SelectedAction) {
         }
       }
 
-      $diagnosisFailed = !$statusCollected -or !$logsCollected -or !$dnsCollected
+      $diagnosisFailed = !$configCollected -or !$statusCollected -or !$logsCollected -or !$dnsCollected
       $script:ManageLastDiagnosisComplete = !$diagnosisFailed
       if ($diagnosisFailed) {
-        Write-Host "Diagnosis collection: INCOMPLETE. One or both read-only checks did not complete."
+        Write-Host "Diagnosis collection: INCOMPLETE. One or more read-only checks did not complete."
         Write-Host "Next: check Docker Engine and the selected environment/Compose files, then run Diagnose again. No services were changed."
       } else {
         if ($script:ManageDomainProvided) {
-          Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; public DNS was also checked; this does not guarantee deployment health."
+          Write-Host "Diagnosis collection: COMPLETE. Configuration, Status and Logs were collected; public DNS was also checked; this does not guarantee deployment health."
         } else {
-          Write-Host "Diagnosis collection: COMPLETE. Status and Logs were collected; this does not guarantee deployment health."
+          Write-Host "Diagnosis collection: COMPLETE. Configuration, Status and Logs were collected; this does not guarantee deployment health."
         }
         Write-Host "Next: review the output, fix the reported cause, then explicitly choose Start or Start selected services to retry. Diagnose made no service changes."
       }
