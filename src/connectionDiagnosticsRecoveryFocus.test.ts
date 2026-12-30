@@ -57,7 +57,7 @@ test("clearing the connection-end status focuses the explicit manual recovery ac
   assert.match(dismiss, /action\.focus\(\{ preventScroll: true \}\)/);
   assert.equal((app.match(/ref=\{manualRecoveryActionRef\} type="button" disabled=\{busy\} aria-busy=\{busy\} className="primary-action"/g) ?? []).length, 2);
   assert.match(app, /busy\?"正在连接…":"重新连接"/);
-  assert.match(recoveryCenter, /role="status" aria-live="polite" aria-atomic="true"/);
+  assert.ok(recoveryCenter.includes('recoveryOperationLiveRegion("cancelled")'));
 });
 
 test("diagnostic return is epoch-bound and accepts only one native button activation", () => {
@@ -103,8 +103,8 @@ test("failed diagnostic navigation exposes one fixed privacy-safe manual recover
   const noticeEnd = app.indexOf("</div>}", noticeStart);
   assert.ok(noticeStart >= 0 && noticeEnd > noticeStart, "find the fallback notice");
   const notice = app.slice(app.lastIndexOf("<div", noticeStart), noticeEnd);
-  assert.match(notice, /role="alert" aria-live="assertive" aria-atomic="true" tabIndex=\{-1\}/);
-  assert.match(notice, /不会自动连接、重发或恢复旧操控码/);
+  assert.ok(notice.includes('recoveryOperationLiveRegion("retryable")'));
+  assert.ok(notice.includes("MANUAL_RECOVERY_SAFETY_COPY"));
   assert.equal((notice.match(/<button\b/g) ?? []).length, 1, "fallback retains one manual entry action");
   assert.match(notice, /onClick=\{\(\)=>retryManualRecoveryFallback/);
   assert.doesNotMatch(notice, /accessToken|serviceAddress|deviceId|设备名称|操控码：|onJoin|sendManualFile|connectDevice/);

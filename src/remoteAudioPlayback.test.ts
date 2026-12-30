@@ -271,6 +271,9 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   const lifecycle = component.slice(component.indexOf("const onVisibilityChange"), component.indexOf("const mediaDevices"));
   assert.doesNotMatch(lifecycle, /\.play\(/);
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
+  assert.match(playbackUi, /MANUAL_RECOVERY_SAFETY_COPY/);
+  assert.match(playbackUi, /recoveryOperationLiveRegion\(state === "error" \? "retryable" : trackRecoveryPending \? "cancelled" : "complete"\)/);
+  assert.match(playbackUi, /aria-busy=\{state === "starting"\} onClick=\{\(\) => void enable\(\)\}/);
 });
 
 test("a replacement stream reapplies remote mute and still requires an explicit local play", async () => {

@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE } from "./inputNoticeLifetime.ts";
+import { MANUAL_RECOVERY_SAFETY_COPY } from "./recoveryOperationStatus.ts";
 import type { RecoveryCenter as RecoveryCenterComponent } from "./RecoveryCenter.tsx";
 
 let server: ViteDevServer;
@@ -40,6 +41,9 @@ test("connection end notice precedes collapsible recovery items and is keyboard 
   assert.ok(notice.includes(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE));
   assert.ok(notice.includes("清除结束提示"));
   assert.ok(!recoveryItems.includes(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE));
+  assert.ok(recoveryItems.includes(MANUAL_RECOVERY_SAFETY_COPY));
+  assert.match(recoveryItems, /role="status" aria-live="polite" aria-atomic="true"/);
+  assert.match(recoveryItems, /type="button"[^>]*>手动重试播放/);
 });
 
 test("clearing the connection end notice removes the recovery center when nothing else remains", () => {

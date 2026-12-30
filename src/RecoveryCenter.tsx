@@ -1,6 +1,7 @@
 import type { VideoStallFailureKind } from "./videoStallRecovery";
 import { normalizeRecoveryCenterFileSummary, type RecoveryCenterFileSummary } from "./recoveryCenterModel";
 import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE } from "./inputNoticeLifetime.ts";
+import { MANUAL_RECOVERY_SAFETY_COPY, recoveryOperationLiveRegion } from "./recoveryOperationStatus";
 
 export type RecoveryCenterProps = {
   firstFrameWaiting: boolean;
@@ -48,31 +49,31 @@ export function RecoveryCenter({
   if (!hasRecoveryItems && connectionEnded !== true) return null;
 
   return <>
-    {connectionEnded === true && <p className="field-hint" role="status" aria-live="polite" aria-atomic="true" tabIndex={0}>
-      {INPUT_RELEASED_AFTER_DISCONNECT_NOTICE}
+    {connectionEnded === true && <p {...recoveryOperationLiveRegion("cancelled")} className="field-hint" tabIndex={0}>
+      {INPUT_RELEASED_AFTER_DISCONNECT_NOTICE} {MANUAL_RECOVERY_SAFETY_COPY}
     </p>}
     {connectionEnded === true && onClearConnectionEndNotice && <button type="button" className="link-button" onClick={onClearConnectionEndNotice}>清除结束提示</button>}
     {hasRecoveryItems && <details className="field-hint recovery-center" open>
     <summary>恢复中心（只显示脱敏状态）</summary>
-    <p>恢复中心不会保存或展示操控码、服务地址、文件名、文件内容或设备标识。连接结束后，这些恢复状态会失效；所有重试、播放、重发和重新连接都需要你手动点击。</p>
+    <p>{MANUAL_RECOVERY_SAFETY_COPY} 连接结束后，恢复状态会失效。</p>
     <div className="recovery-center-items">
-      {firstFrameWaiting && <div className="field-hint" role="status" aria-live="polite">
+      {firstFrameWaiting && <div {...recoveryOperationLiveRegion(videoRetryPending ? "pending" : "complete")} className="field-hint">
         <strong>首帧等待</strong>
         <p>连接已建立，但尚未收到新的远程画面。</p>
         <div className="hero-actions">
-          <button type="button" className="secondary-action" disabled={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "重新请求首帧"}</button>
+          <button type="button" className="secondary-action" disabled={videoRetryPending} aria-busy={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "重新请求首帧"}</button>
           <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
         </div>
       </div>}
-      {videoRecovery && <div className="field-hint" role="status" aria-live="polite">
+      {videoRecovery && <div {...recoveryOperationLiveRegion(videoRetryPending ? "pending" : "complete")} className="field-hint">
         <strong>视频恢复</strong>
         <p>{videoRecoveryLabel(videoRecovery)}</p>
         <div className="hero-actions">
-          {videoRecovery !== "track-ended" && videoRecovery !== "recovered" && <button type="button" className="secondary-action" disabled={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "手动重试播放"}</button>}
+          {videoRecovery !== "track-ended" && videoRecovery !== "recovered" && <button type="button" className="secondary-action" disabled={videoRetryPending} aria-busy={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "手动重试播放"}</button>}
           <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
         </div>
       </div>}
-      {hasFileRecovery && sanitizedFileRecovery && <div className="field-hint" role="status" aria-live="polite">
+      {hasFileRecovery && sanitizedFileRecovery && <div {...recoveryOperationLiveRegion(sanitizedFileRecovery.resendWaiting ? "pending" : "complete")} className="field-hint">
         <strong>文件传输恢复</strong>
         <p>{sanitizedFileRecovery.resendWaiting ? "正在等待对方重新发送；不会自动重发。" : "有 " + sanitizedFileRecovery.pendingCount + " 个未完成文件项，约 " + byteCount(sanitizedFileRecovery.totalBytes) + "。只恢复脱敏计数，旧文件内容和请求不会复用。"}</p>
         <p>请在下方文件传输区域重新选择、发送或清除提示；不会自动连接、重发或读取文件内容。</p>
