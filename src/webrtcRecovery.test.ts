@@ -2786,6 +2786,7 @@ test("controller starts recovery probing when the data channel opens after the p
       input.onopen?.();
       await settle();
       assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),true,"input-open transition starts the missing initial recovery probe");
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame!==true).length,1,"the delayed open starts one heartbeat probe instead of resetting it twice");
     }finally{controller.close();}
   });
 });

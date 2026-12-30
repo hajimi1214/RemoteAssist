@@ -2187,7 +2187,7 @@ export class ControllerPeer extends SessionPeer {
           this.updateFileBulkSupport(parsed.fileTransferBulkVersion);
           this.callbacks.onFileTransferSupport?.(this.fileTransferSupported);
         };
-        const open=()=>{this.inputOpened();if(!this.closed&&this.transportReady)this.startLatencyProbe();};
+        const open=()=>{this.inputOpened();};
         this.inputChannel.onopen=open;
         if(this.inputChannel.readyState==="open")open();
       };
