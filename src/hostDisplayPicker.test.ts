@@ -61,6 +61,7 @@ test("display switch limit keeps the current shared screen usable and asks for a
 test("last display choice is a visible suggestion and only changes after a click", () => {
   assert.match(pickerSource, /上次手动选择；需手动点击切换/);
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
+  assert.match(pickerSource, /id="host-display-picker-open"/);
   assert.match(pickerSource, /onClick=\{\(\) => void selectDisplayFromClick\(display\)\}/);
   assert.match(pickerSource, /if \(currentDisplay\?\.id === display\.id\) \{\s*setSelectionError\(""\);\s*return;\s*\}/);
   assert.match(pickerSource, /if \(currentDisplay\?\.id === display\.id\)[\s\S]*?setSelectionError\(""\)[\s\S]*?const request = \+\+requestEpoch\.current;/);
@@ -89,6 +90,7 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(appSource, /displayPreferencePending=\{directHost\.active && directHostDisplayPreferencePending\}/);
   assert.match(appSource, /clearPreferenceEpoch=\{directHostDisplayPreferenceClearEpoch\}/);
   assert.match(appSource, /onClearDisplayPreference=\{clearDirectHostDisplayPreference\}/);
+  assert.ok(appSource.includes('requestAnimationFrame(()=>document.getElementById("host-display-picker-open")?.focus())'));
   assert.match(appSource, /onDisplaySwitchFailureChange=\{setDirectHostDisplaySwitchFailurePending\}/);
   assert.match(appSource, /displaySwitchFailurePending=\{directHost\.active && directHostDisplaySwitchFailurePending\}/);
   const pageHideStart = pickerSource.indexOf("const onPageHide = () => {");

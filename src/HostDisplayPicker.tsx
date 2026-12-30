@@ -163,7 +163,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
       <p>只有点击“选择共享显示器”后才会读取列表；选择具体显示器后才会切换共享目标。</p>
     </div>
     <div className="relay-preflight-actions">
-      <button type="button" className="secondary-action" disabled={!supported || loading || selectionPending} onClick={() => void loadDisplays()}>
+      <button id="host-display-picker-open" type="button" className="secondary-action" disabled={!supported || loading || selectionPending} onClick={() => void loadDisplays()}>
         {loading ? "正在读取显示器…" : "选择共享显示器"}
       </button>
       {lastSelectedId && <button type="button" className="link-button" disabled={selectionPending} onClick={clearLastDisplayPreference}>清除上次显示器偏好</button>}

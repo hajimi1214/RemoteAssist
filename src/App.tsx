@@ -226,6 +226,7 @@ export function App() {
     clearLastHostDisplayId(browserHostDisplayPreferenceStorage());
     setDirectHostDisplayPreferencePending(false);
     setDirectHostDisplayPreferenceClearEpoch(previous=>previous+1);
+    requestAnimationFrame(()=>document.getElementById("host-display-picker-open")?.focus());
   },[]);
   useEffect(()=>{
     if(!directHost.active){
