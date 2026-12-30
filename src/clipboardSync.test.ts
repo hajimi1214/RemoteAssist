@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ClipboardSyncPoller } from "./clipboardSync.ts";
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 test("sync poller sends a changed non-empty clipboard only once", async () => {
   let clipboard = "first";
   const sent: string[] = [];
@@ -69,4 +79,57 @@ test("ignored remote text is not echoed back", async () => {
   await poller.pollNow();
   poller.stop();
   assert.deepEqual(sent, ["local"]);
+});
+
+test("a clipboard read from before background pause cannot send after resume", async () => {
+  const staleRead = deferred<string>();
+  const resumedRead = deferred<string>();
+  const reads = [staleRead.promise, resumedRead.promise];
+  const sent: string[] = [];
+  const statuses: string[] = [];
+  const poller = new ClipboardSyncPoller({
+    read: () => reads.shift() ?? Promise.resolve("unexpected"),
+    send: text => { sent.push(text); return sent.length; },
+    onStatus: status => statuses.push(status),
+  });
+
+  poller.start();
+  const stalePoll = poller.pollNow();
+  poller.stop();
+  poller.start();
+  const resumedPoll = poller.pollNow();
+  resumedRead.resolve("current clipboard");
+  await resumedPoll;
+  staleRead.resolve("clipboard from before pause");
+  await stalePoll;
+
+  assert.deepEqual(sent, ["current clipboard"]);
+  assert.deepEqual(statuses.filter(status => status === "synced"), ["synced"]);
+  poller.stop();
+});
+
+test("a stale clipboard read error does not replace resumed sync status", async () => {
+  const staleRead = deferred<string>();
+  const resumedRead = deferred<string>();
+  const reads = [staleRead.promise, resumedRead.promise];
+  const statuses: string[] = [];
+  const poller = new ClipboardSyncPoller({
+    read: () => reads.shift() ?? Promise.resolve("unexpected"),
+    send: () => 1,
+    onStatus: status => statuses.push(status),
+  });
+
+  poller.start();
+  const stalePoll = poller.pollNow();
+  poller.stop();
+  poller.start();
+  const resumedPoll = poller.pollNow();
+  resumedRead.resolve("current clipboard");
+  await resumedPoll;
+  staleRead.reject(new Error("stale read failure"));
+  await stalePoll;
+
+  assert.deepEqual(statuses.filter(status => status === "unavailable"), []);
+  assert.deepEqual(statuses.filter(status => status === "synced"), ["synced"]);
+  poller.stop();
 });

@@ -25,7 +25,8 @@ export class ClipboardSyncPoller {
   private readonly onStatus?: (status: ClipboardSyncStatus) => void;
   private active = false;
   private timer?: ReturnType<typeof setInterval>;
-  private inFlight?: Promise<void>;
+  private generation = 0;
+  private inFlight?: { generation: number; promise: Promise<void> };
   private lastObservedText?: string;
 
   constructor(options: ClipboardSyncPollerOptions) {
@@ -40,6 +41,7 @@ export class ClipboardSyncPoller {
   start(): void {
     if (this.active) return;
     this.active = true;
+    this.generation++;
     this.emit("reading");
     this.timer = setInterval(() => { void this.pollNow(); }, this.intervalMs);
     void this.pollNow();
@@ -47,8 +49,10 @@ export class ClipboardSyncPoller {
 
   stop(): void {
     this.active = false;
+    this.generation++;
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
+    this.inFlight = undefined;
     this.emit("idle");
   }
 
@@ -58,24 +62,25 @@ export class ClipboardSyncPoller {
 
   pollNow(): Promise<void> {
     if (!this.active) return Promise.resolve();
-    if (this.inFlight) return this.inFlight;
-    const task = this.pollOnce();
+    const generation = this.generation;
+    if (this.inFlight?.generation === generation) return this.inFlight.promise;
+    const task = this.pollOnce(generation);
     const tracked = task.finally(() => {
-      if (this.inFlight === tracked) this.inFlight = undefined;
+      if (this.inFlight?.promise === tracked) this.inFlight = undefined;
     });
-    this.inFlight = tracked;
+    this.inFlight = { generation, promise: tracked };
     return tracked;
   }
 
-  private async pollOnce(): Promise<void> {
+  private async pollOnce(generation: number): Promise<void> {
     let text: string;
     try {
       text = await this.read();
     } catch {
-      if (this.active) this.emit("unavailable");
+      if (this.active && generation === this.generation) this.emit("unavailable");
       return;
     }
-    if (!this.active) return;
+    if (!this.active || generation !== this.generation) return;
     if (text === this.lastObservedText) return;
     if (text.length === 0) {
       this.lastObservedText = text;
@@ -88,9 +93,11 @@ export class ClipboardSyncPoller {
       return;
     }
     if (this.send(text) === undefined) {
+      if (!this.active || generation !== this.generation) return;
       this.emit("waiting");
       return;
     }
+    if (!this.active || generation !== this.generation) return;
     this.lastObservedText = text;
     this.emit("synced");
   }
