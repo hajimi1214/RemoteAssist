@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { createServer } from "vite";
+import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE } from "./inputNoticeLifetime.ts";
 
 type ElementNode = { type: unknown; props: Record<string, any>; key?: unknown };
 const bridgeKey = Symbol.for("remoteassist.deviceServiceRecovery.test");
@@ -35,7 +36,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
   import { manualFileTransferConnectionState } from "./manualFileQueue.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
-  import { InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
+  import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
   import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
   const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
   const pendingGuestServiceContinuationReason = { current: null };
@@ -196,7 +197,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     joinCode: options.oneTimeCode ? "31415926" : undefined,
     serviceProfile: "self-hosted",
     serviceVersion: null,
-    onBack() { harness.events.push({ action: "navigation.onBack" }); }, onActivity() {}, onRecord() {},
+    onBack(notice: string) { harness.events.push({ action: "navigation.onBack", notice }); }, onActivity() {}, onRecord() {},
     onExitFullscreen() { harness.calls.push("exit-fullscreen"); harness.events.push({ action: "exit-fullscreen" }); },
     onOpenServiceSettings() { harness.calls.push("settings"); },
     onOpenConnectionDiagnostics() { harness.calls.push("diagnostics"); },
@@ -464,10 +465,17 @@ for (const httpDisconnectFails of [false, true]) {
     const harness = createHarness();
     harness.httpDisconnectFails = httpDisconnectFails;
     const tree = await harness.connectAndReady();
+    const oldPeer = harness.peer;
     const exit = button(tree, "返回我的设备");
     assert.ok(exit, "the mounted controller view exposes its normal exit button");
     exit.props.onClick();
     await new Promise(resolve => setTimeout(resolve, 0));
+
+    const back = harness.events.find(event => event.action === "navigation.onBack");
+    assert.ok(String(back?.notice).includes(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE), "the parent route keeps a visible input-release recovery notice");
+    oldPeer?.onState("failed");
+    assert.equal(harness.events.filter(event => event.action === "peer.sendInput").length, 1, "a late old-peer state does not send another release");
+    assert.equal(harness.events.filter(event => event.action === "navigation.onBack").length, 1, "a late old-peer state does not rewrite the return notice");
 
     const inputEvents = harness.events.filter(event => event.action === "peer.sendInput");
     assert.equal(inputEvents.length, 1, "exit releases held remote input exactly once");
@@ -502,10 +510,16 @@ test("synchronous peer failure during input release cannot reenter controller te
   const harness = createHarness();
   harness.failOnRelease = true;
   const tree = await harness.connectAndReady();
+  const oldPeer = harness.peer;
   const exit = button(tree, "返回我的设备");
   assert.ok(exit, "the mounted controller view exposes its normal exit button");
   exit.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
+
+  const back = harness.events.find(event => event.action === "navigation.onBack");
+  assert.ok(String(back?.notice).includes(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE));
+  oldPeer?.onState("failed");
+  assert.ok(String(back?.notice).includes(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE), "late peer status cannot overwrite the visible release notice");
 
   const count = (action: string) => harness.events.filter(event => event.action === action).length;
   assert.equal(count("peer.sendInput"), 1, "the reentrant failure cannot duplicate release_all");
