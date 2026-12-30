@@ -27,6 +27,16 @@ export function serializeManualFileRecovery(snapshot: ManualFileRecoverySnapshot
   return valid ? JSON.stringify(valid) : null;
 }
 
+export function clearManualFileRecovery(storage: Pick<Storage, "removeItem"> | null): boolean {
+  if (!storage) return true;
+  try {
+    storage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function parseManualFileRecovery(value: string | null): ManualFileRecoverySnapshot | null {
   if (!value || value.length > 512) return null;
   try {

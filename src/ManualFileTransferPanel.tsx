@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
-import { createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
+import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -91,11 +91,9 @@ export function ManualFileTransfer({
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
 
   function clearManualRecoverySnapshot(notice = "") {
-    try {
-      if (typeof window !== "undefined") window.sessionStorage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY);
-    } catch {}
+    const cleared = typeof window === "undefined" || clearManualFileRecovery(window.sessionStorage);
     setRecoverySnapshot(null);
-    setRecoveryClearNotice(notice);
+    setRecoveryClearNotice(cleared ? notice : "无法清除本机文件传输恢复提示；浏览器拒绝修改本地存储，请在隐私设置允许后再次手动清除。当前连接未受影响。");
   }
 
   useEffect(() => {
