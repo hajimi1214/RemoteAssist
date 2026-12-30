@@ -11,13 +11,14 @@ export type HostDisplayPickerProps = {
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
   onDisplayPreferenceStateChange?: (pending: boolean) => void;
   onDisplaySwitchFailureChange?: (failed: boolean) => void;
+  clearPreferenceEpoch?: number;
 };
 
 function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -31,10 +32,18 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   const selectDisplayRef = useRef(selectDisplay);
   const preferenceStateChangeRef = useRef(onDisplayPreferenceStateChange);
   const displaySwitchFailureChangeRef = useRef(onDisplaySwitchFailureChange);
+  const clearPreferenceEpochRef = useRef(clearPreferenceEpoch);
   listDisplaysRef.current = listDisplays;
   selectDisplayRef.current = selectDisplay;
   preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
   displaySwitchFailureChangeRef.current = onDisplaySwitchFailureChange;
+
+  useEffect(() => {
+    if (clearPreferenceEpochRef.current === clearPreferenceEpoch) return;
+    clearPreferenceEpochRef.current = clearPreferenceEpoch;
+    setLastSelectedId("");
+    preferenceStateChangeRef.current?.(false);
+  }, [clearPreferenceEpoch]);
 
   useEffect(() => {
     mounted.current = true;

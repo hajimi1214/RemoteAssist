@@ -15,6 +15,7 @@ export type RecoveryCenterProps = {
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
+  onClearDisplayPreference?: () => void;
   onClearConnectionEndNotice?: () => void;
 };
 
@@ -46,6 +47,7 @@ export function RecoveryCenter({
   onRetryVideo,
   onClearVideo,
   onClearFile,
+  onClearDisplayPreference,
   onClearConnectionEndNotice,
 }: RecoveryCenterProps) {
   const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
@@ -86,6 +88,7 @@ export function RecoveryCenter({
       {displayPreferencePending && <div {...recoveryOperationLiveRegion("complete")} className="field-hint">
         <strong>显示器偏好</strong>
         <p>发现上次手动选择的显示器偏好；仅显示脱敏提示。请在共享显示器区域手动选择，不会自动切换或改变当前共享画面。</p>
+        {onClearDisplayPreference && <button type="button" className="link-button" onClick={onClearDisplayPreference}>清除本地显示器偏好</button>}
       </div>}
       {displaySwitchFailurePending && <div {...recoveryOperationLiveRegion("retryable")} className="field-hint">
         <strong>显示器切换</strong>

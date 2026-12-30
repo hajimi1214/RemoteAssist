@@ -18,6 +18,7 @@ import { ManualFileTransfer } from "./ManualFileTransferPanel";
 import { MANUAL_RECOVERY_SAFETY_COPY, recoveryOperationLiveRegion } from "./recoveryOperationStatus";
 import type { ManualFileRecoverySummary } from "./ManualFileTransferPanel";
 import { HostDisplayPicker } from "./HostDisplayPicker";
+import { browserHostDisplayPreferenceStorage, clearLastHostDisplayId } from "./hostDisplayPreference";
 import { HostVoiceShare, RemoteVoicePlayback } from "./HostVoiceShare";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
@@ -220,6 +221,12 @@ export function App() {
   const [directHostFileRecoverySummary,setDirectHostFileRecoverySummary]=useState<ManualFileRecoverySummary|null>(null);
   const [directHostDisplayPreferencePending,setDirectHostDisplayPreferencePending]=useState(false);
   const [directHostDisplaySwitchFailurePending,setDirectHostDisplaySwitchFailurePending]=useState(false);
+  const [directHostDisplayPreferenceClearEpoch,setDirectHostDisplayPreferenceClearEpoch]=useState(0);
+  const clearDirectHostDisplayPreference=useCallback(()=>{
+    clearLastHostDisplayId(browserHostDisplayPreferenceStorage());
+    setDirectHostDisplayPreferencePending(false);
+    setDirectHostDisplayPreferenceClearEpoch(previous=>previous+1);
+  },[]);
   useEffect(()=>{
     if(!directHost.active){
       setDirectHostFileRecoverySummary(null);
@@ -1204,9 +1211,9 @@ export function App() {
         </>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
-          {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay} onDisplayPreferenceStateChange={setDirectHostDisplayPreferencePending} onDisplaySwitchFailureChange={setDirectHostDisplaySwitchFailurePending}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported&&!directHost.recovering} recovering={directHost.recovering} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/></>}
+          {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay} onDisplayPreferenceStateChange={setDirectHostDisplayPreferencePending} onDisplaySwitchFailureChange={setDirectHostDisplaySwitchFailurePending} clearPreferenceEpoch={directHostDisplayPreferenceClearEpoch}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported&&!directHost.recovering} recovering={directHost.recovering} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/></>}
           {(directHost.active||directHost.receivedFile)&&<>
-            <RecoveryCenter firstFrameWaiting={false} videoRecovery={null} videoRetryPending={false} fileRecovery={directHostFileRecoverySummary} displayPreferencePending={directHost.active && directHostDisplayPreferencePending} displaySwitchFailurePending={directHost.active && directHostDisplaySwitchFailurePending} onRetryVideo={()=>{}} onClearVideo={()=>{}} onClearFile={()=>{setDirectHostFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}/>
+            <RecoveryCenter firstFrameWaiting={false} videoRecovery={null} videoRetryPending={false} fileRecovery={directHostFileRecoverySummary} displayPreferencePending={directHost.active && directHostDisplayPreferencePending} displaySwitchFailurePending={directHost.active && directHostDisplaySwitchFailurePending} onClearDisplayPreference={clearDirectHostDisplayPreference} onRetryVideo={()=>{}} onClearVideo={()=>{}} onClearFile={()=>{setDirectHostFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}/>
             <ManualFileTransfer supported={directHost.fileTransferSupported&&directHost.active&&!directHost.recovering} recovering={directHost.recovering} canAccept={!directHost.receivedFile} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} onRequestResend={directHost.requestFileResend} resendRequest={directHost.fileResendRequest} onClearResendRequest={directHost.clearFileResendRequest} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile} onRecoveryStateChange={setDirectHostFileRecoverySummary}/>
           </>}
         {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}

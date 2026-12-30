@@ -65,11 +65,12 @@ test("audio recovery is a status-only pointer to the single manual audio action"
 });
 
 test("display preference recovery is redacted and disappears without a second switch action", () => {
-  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displayPreferencePending: true }));
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displayPreferencePending: true, onClearDisplayPreference: () => {} }));
   assert.match(html, /发现上次手动选择的显示器偏好/);
   assert.match(html, /不会自动切换或改变当前共享画面/);
   assert.doesNotMatch(html, /DISPLAY|\\./);
-  assert.equal((html.match(/<button\b/g) ?? []).length, 0);
+  assert.match(html, /清除本地显示器偏好/);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 1);
 });
 
 test("display switch failure is a fixed retryable status without a duplicate action", () => {
