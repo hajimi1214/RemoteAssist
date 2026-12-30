@@ -132,7 +132,14 @@ function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, 
   const byteLength = new TextEncoder().encode(text).byteLength;
   const valid = validClipboardTransferText(text);
 
-  useEffect(() => () => { clipboardReadGeneration.current++; }, []);
+  useEffect(() => {
+    const invalidateClipboardRead = () => { clipboardReadGeneration.current++; };
+    window.addEventListener("pagehide", invalidateClipboardRead);
+    return () => {
+      window.removeEventListener("pagehide", invalidateClipboardRead);
+      clipboardReadGeneration.current++;
+    };
+  }, []);
 
   function preventFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
