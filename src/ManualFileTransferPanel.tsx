@@ -80,6 +80,7 @@ export function ManualFileTransfer({
   const [resendAudit, setResendAudit] = useState<ResendAudit | null>(null);
   const [recoverySnapshot, setRecoverySnapshot] = useState<ManualFileRecoverySnapshot | null>(() =>
     readManualFileRecovery(typeof window === "undefined" ? null : window.sessionStorage));
+  const [recoveryClearNotice, setRecoveryClearNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastResendRequestKey = useRef<string | undefined>(undefined);
@@ -89,11 +90,12 @@ export function ManualFileTransfer({
     (current.status === "offered" || current.status === "accepted" || current.status === "sending"));
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
 
-  function clearManualRecoverySnapshot() {
+  function clearManualRecoverySnapshot(notice = "") {
     try {
       if (typeof window !== "undefined") window.sessionStorage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY);
     } catch {}
     setRecoverySnapshot(null);
+    setRecoveryClearNotice(notice);
   }
 
   useEffect(() => {
@@ -400,7 +402,7 @@ export function ManualFileTransfer({
     }
   }
 
-  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received && !resendRequest && !recoverySnapshot) return null;
+  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received && !resendRequest && !recoverySnapshot && !recoveryClearNotice) return null;
 
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
@@ -409,10 +411,11 @@ export function ManualFileTransfer({
       <p>检测到上次页面离开前有 {recoverySnapshot.pendingCount} 个未完成文件项（约 {formatByteCount(recoverySnapshot.totalBytes)}）。这里只恢复脱敏计数；旧会话、文件内容和传输请求均已清除，不会自动重连或重发。</p>
       <div className="hero-actions">
         <button type="button" className="secondary-action" disabled={!supported} onClick={() => { clearManualRecoverySnapshot(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
-        <button type="button" className="secondary-action" onClick={() => { clearManualRecoverySnapshot(); setSendNotice("已清除文件传输恢复提示；不会恢复旧文件或请求。"); }}>清除恢复提示</button>
+        <button type="button" className="secondary-action" onClick={() => clearManualRecoverySnapshot("已清除本机文件传输恢复提示；当前连接和会话未受影响，不会自动重连或重发。")}>清除恢复提示</button>
       </div>
       {!supported && <p className="field-hint">当前文件传输通道不可用；恢复后仍需你手动选择文件并发起发送。</p>}
     </section>}
+    {recoveryClearNotice && <p className="field-hint" role="status" aria-live="polite">{recoveryClearNotice}</p>}
     {!supported && <p className="field-hint" role="status" aria-live="polite">{recovering ? "文件传输暂时暂停；当前请求保留在本次会话中，等待连接恢复，不会自动创建新请求。" : "文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。"}</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
