@@ -11,6 +11,7 @@ export type HostDisplayPickerProps = {
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
   onDisplayPreferenceStateChange?: (pending: boolean) => void;
   onDisplaySwitchFailureChange?: (failed: boolean) => void;
+  onDisplaySwitchPendingChange?: (pending: boolean) => void;
   clearPreferenceEpoch?: number;
 };
 
@@ -18,7 +19,7 @@ function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, onDisplaySwitchPendingChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -32,11 +33,13 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   const selectDisplayRef = useRef(selectDisplay);
   const preferenceStateChangeRef = useRef(onDisplayPreferenceStateChange);
   const displaySwitchFailureChangeRef = useRef(onDisplaySwitchFailureChange);
+  const displaySwitchPendingChangeRef = useRef(onDisplaySwitchPendingChange);
   const clearPreferenceEpochRef = useRef(clearPreferenceEpoch);
   listDisplaysRef.current = listDisplays;
   selectDisplayRef.current = selectDisplay;
   preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
   displaySwitchFailureChangeRef.current = onDisplaySwitchFailureChange;
+  displaySwitchPendingChangeRef.current = onDisplaySwitchPendingChange;
 
   useEffect(() => {
     if (clearPreferenceEpochRef.current === clearPreferenceEpoch) return;
@@ -96,6 +99,14 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
 
   useEffect(() => () => displaySwitchFailureChangeRef.current?.(false), []);
 
+  const selectionPending = selectingId !== null;
+
+  useEffect(() => {
+    displaySwitchPendingChangeRef.current?.(selectionPending);
+  }, [selectionPending]);
+
+  useEffect(() => () => displaySwitchPendingChangeRef.current?.(false), []);
+
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
 
@@ -153,8 +164,6 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     setLastSelectedId("");
     clearLastHostDisplayId(browserHostDisplayPreferenceStorage());
   }
-
-  const selectionPending = selectingId !== null;
 
   return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending}>
     <div className="relay-preflight-copy">

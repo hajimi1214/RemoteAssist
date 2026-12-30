@@ -82,6 +82,13 @@ test("display switch failure is a fixed retryable status without a duplicate act
   assert.equal((html.match(/<button\b/g) ?? []).length, 0);
 });
 
+test("display switch pending is a polite status that never initiates another switch", () => {
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displaySwitchPending: true }));
+  assert.match(html, /正在切换到你选择的显示器/);
+  assert.match(html, /role="status" aria-live="polite" aria-atomic="true"/);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 0);
+});
+
 test("connection end suppresses stale audio and display recovery notices", () => {
   const html = renderToStaticMarkup(createElement(RecoveryCenter, {
     ...baseProps,

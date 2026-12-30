@@ -83,6 +83,8 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /setSelectionError\(""\)/);
   assert.match(pickerSource, /setLastSelectedId\(""\)/);
   assert.match(pickerSource, /displaySwitchFailureChangeRef\.current\?\.\(displaySwitchFailurePending\)/);
+  assert.match(pickerSource, /displaySwitchPendingChangeRef\.current\?\.\(selectionPending\)/);
+  assert.match(pickerSource, /useEffect\(\(\) => \(\) => displaySwitchPendingChangeRef\.current\?\.\(false\), \[\]\)/);
   assert.match(pickerSource, /const displaySwitchFailurePending = selectionError\.length > 0/);
   assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current\+\+/);
@@ -93,7 +95,9 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(appSource, /onClearDisplayPreference=\{clearDirectHostDisplayPreference\}/);
   assert.ok(appSource.includes('requestAnimationFrame(()=>document.getElementById("host-display-picker-open")?.focus())'));
   assert.match(appSource, /onDisplaySwitchFailureChange=\{setDirectHostDisplaySwitchFailurePending\}/);
+  assert.match(appSource, /onDisplaySwitchPendingChange=\{setDirectHostDisplaySwitchPending\}/);
   assert.match(appSource, /displaySwitchFailurePending=\{directHost\.active && directHostDisplaySwitchFailurePending\}/);
+  assert.match(appSource, /displaySwitchPending=\{directHost\.active && directHostDisplaySwitchPending\}/);
   const pageHideStart = pickerSource.indexOf("const onPageHide = () => {");
   const pageHideEnd = pickerSource.indexOf("window.addEventListener(\"pagehide\", onPageHide)", pageHideStart);
   assert.ok(pageHideStart >= 0 && pageHideEnd > pageHideStart);

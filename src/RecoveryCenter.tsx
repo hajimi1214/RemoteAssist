@@ -12,6 +12,7 @@ export type RecoveryCenterProps = {
   audioRecoveryPending?: boolean;
   displayPreferencePending?: boolean;
   displaySwitchFailurePending?: boolean;
+  displaySwitchPending?: boolean;
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
@@ -44,6 +45,7 @@ export function RecoveryCenter({
   audioRecoveryPending = false,
   displayPreferencePending = false,
   displaySwitchFailurePending = false,
+  displaySwitchPending = false,
   onRetryVideo,
   onClearVideo,
   onClearFile,
@@ -56,7 +58,8 @@ export function RecoveryCenter({
   const activeAudioRecoveryPending = connectionEnded !== true && audioRecoveryPending;
   const activeDisplayPreferencePending = connectionEnded !== true && displayPreferencePending;
   const activeDisplaySwitchFailurePending = connectionEnded !== true && displaySwitchFailurePending;
-  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || activeAudioRecoveryPending || activeDisplayPreferencePending || activeDisplaySwitchFailurePending;
+  const activeDisplaySwitchPending = connectionEnded !== true && displaySwitchPending;
+  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || activeAudioRecoveryPending || activeDisplayPreferencePending || activeDisplaySwitchFailurePending || activeDisplaySwitchPending;
   if (!hasRecoveryItems && connectionEnded !== true) return null;
 
   return <>
@@ -96,6 +99,10 @@ export function RecoveryCenter({
       {activeDisplaySwitchFailurePending && <div {...recoveryOperationLiveRegion("retryable")} className="field-hint">
         <strong>显示器切换</strong>
         <p>显示器切换未完成；请在共享显示器区域手动重试或重新进入设备，不会自动切换。</p>
+      </div>}
+      {activeDisplaySwitchPending && <div {...recoveryOperationLiveRegion("pending")} className="field-hint">
+        <strong>显示器切换</strong>
+        <p>正在切换到你选择的显示器，等待新画面确认；未完成前不会自动启动其他切换。</p>
       </div>}
       {hasFileRecovery && sanitizedFileRecovery && <div {...recoveryOperationLiveRegion(sanitizedFileRecovery.resendWaiting ? "pending" : "complete")} className="field-hint">
         <strong>文件传输恢复</strong>
