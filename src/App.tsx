@@ -38,6 +38,7 @@ import { manualFileTransferConnectionState } from "./manualFileQueue.ts";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
 import { clearManualFileRecovery } from "./manualFileRecovery.ts";
 import { RecoveryCenter } from "./RecoveryCenter";
+import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
 
 const QUALITY_REQUEST_ACK_TIMEOUT_MS=5_000;
 const CLIPBOARD_REQUEST_WAITING_STATUS="文本已发送，等待对端处理。";
@@ -1217,7 +1218,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   useEffect(()=>{
     const currentSessionId=session?.id??null;
     const previousSessionId=previousSessionIdRef.current;
-    if(previousSessionId!==null&&currentSessionId===null){
+    if(shouldClearRecoveryOnSessionEnd(previousSessionId,currentSessionId)){
       setManualFileRecoverySummary(null);
       if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);
     }

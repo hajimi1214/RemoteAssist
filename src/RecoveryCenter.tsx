@@ -1,11 +1,11 @@
-import type { ManualFileRecoverySummary } from "./ManualFileTransferPanel";
 import type { VideoStallFailureKind } from "./videoStallRecovery";
+import { normalizeRecoveryCenterFileSummary, type RecoveryCenterFileSummary } from "./recoveryCenterModel";
 
 export type RecoveryCenterProps = {
   firstFrameWaiting: boolean;
   videoRecovery: VideoStallFailureKind;
   videoRetryPending: boolean;
-  fileRecovery: ManualFileRecoverySummary | null;
+  fileRecovery: RecoveryCenterFileSummary | null;
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
@@ -36,8 +36,9 @@ export function RecoveryCenter({
   onClearVideo,
   onClearFile,
 }: RecoveryCenterProps) {
-  const hasFileRecovery = fileRecovery !== null &&
-    (fileRecovery.persisted || fileRecovery.pendingCount > 0 || fileRecovery.resendWaiting);
+  const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
+  const hasFileRecovery = sanitizedFileRecovery !== null &&
+    (sanitizedFileRecovery.persisted || sanitizedFileRecovery.pendingCount > 0 || sanitizedFileRecovery.resendWaiting);
   if (!firstFrameWaiting && !videoRecovery && !hasFileRecovery) return null;
 
   return <details className="field-hint recovery-center" open>
@@ -60,9 +61,9 @@ export function RecoveryCenter({
           <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
         </div>
       </div>}
-      {hasFileRecovery && fileRecovery && <div className="field-hint" role="status" aria-live="polite">
+      {hasFileRecovery && sanitizedFileRecovery && <div className="field-hint" role="status" aria-live="polite">
         <strong>文件传输恢复</strong>
-        <p>{fileRecovery.resendWaiting ? "正在等待对方重新发送；不会自动重发。" : "有 " + fileRecovery.pendingCount + " 个未完成文件项，约 " + byteCount(fileRecovery.totalBytes) + "。只恢复脱敏计数，旧文件内容和请求不会复用。"}</p>
+        <p>{sanitizedFileRecovery.resendWaiting ? "正在等待对方重新发送；不会自动重发。" : "有 " + sanitizedFileRecovery.pendingCount + " 个未完成文件项，约 " + byteCount(sanitizedFileRecovery.totalBytes) + "。只恢复脱敏计数，旧文件内容和请求不会复用。"}</p>
         <p>请在下方文件传输区域重新选择、发送或清除提示；不会自动连接、重发或读取文件内容。</p>
         <button type="button" className="link-button" onClick={onClearFile}>清除文件恢复提示</button>
       </div>}

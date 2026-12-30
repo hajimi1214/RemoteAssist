@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "r
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
 import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_CLEARED_EVENT, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
+import type { RecoveryCenterFileSummary } from "./recoveryCenterModel";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -25,12 +26,7 @@ export type ManualFileTransferProgress = CoreProgress;
 
 export type ManualFileTransferReceived = ManualReceivedFile;
 
-export type ManualFileRecoverySummary = {
-  pendingCount: number;
-  totalBytes: number;
-  persisted: boolean;
-  resendWaiting: boolean;
-};
+export type ManualFileRecoverySummary = RecoveryCenterFileSummary;
 
 export type ManualFileTransferProps = {
   supported: boolean;
