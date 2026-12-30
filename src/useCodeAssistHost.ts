@@ -30,6 +30,7 @@ import {
   finishCurrentSession,
   retryAfterCleanupFailure,
 } from "./sessionLifecycle";
+import { manualFileTransferConnectionState } from "./manualFileQueue";
 
 const serviceClosedNotice = "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。";
 const connectionLostNotice = "协助连接已中断。请检查网络和服务状态，再重新生成操控码。";
@@ -527,7 +528,6 @@ export function useCodeAssistHost(
         },
         onFileTransferSupport: supported => {
           if (!isLive(current)) return;
-          if (supported) setRecovering(false);
           fileTransferSupportedRef.current = supported;
           setFileTransferSupported(supported);
         },
@@ -550,11 +550,12 @@ export function useCodeAssistHost(
         },
         onConnectionStatus: status => {
           if (!isLive(current)) return;
-          if (status === "recovering") setRecovering(true);
+          const transferState = manualFileTransferConnectionState(fileTransferSupportedRef.current, status);
+          fileTransferSupportedRef.current = transferState.supported;
+          setFileTransferSupported(transferState.supported);
+          setRecovering(transferState.recovering);
             if (status !== "connected") {
               resetClipboardSendState();
-              fileTransferSupportedRef.current = false;
-              setFileTransferSupported(false);
             }
           if (status === "recovering" && !current.stopped && running.current === current) {
             setControllerName("协助者连接暂时中断，正在恢复");

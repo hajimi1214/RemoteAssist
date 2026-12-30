@@ -25,3 +25,12 @@ export function shouldReturnManualFileToRetryQueue(
 ): boolean {
   return !supported && !recovering && activeRequestId !== undefined;
 }
+
+export function manualFileTransferConnectionState(
+  supported: boolean,
+  status: string,
+): { supported: boolean; recovering: boolean } {
+  if (status === "recovering") return { supported, recovering: true };
+  if (status === "connected") return { supported, recovering: false };
+  return { supported: false, recovering: false };
+}

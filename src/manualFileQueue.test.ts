@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
+import { appendManualQueueEntries, manualFileTransferConnectionState, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
 
 test("appends selected files to an existing queue in selection order", () => {
   const result = appendManualQueueEntries(["first", "second"], ["third", "fourth"], 8);
@@ -33,4 +33,13 @@ test("a transfer stays attached to its request during recovery but becomes manua
   assert.equal(shouldReturnManualFileToRetryQueue(true, false, 7), false, "an available transfer remains active");
   assert.equal(shouldReturnManualFileToRetryQueue(false, false, 7), true, "a terminal loss moves the retained file back to manual retry");
   assert.equal(shouldReturnManualFileToRetryQueue(false, true, undefined), false);
+});
+
+test("file capability survives recoverable status transitions without sticking after resume", () => {
+  const recovering = manualFileTransferConnectionState(true, "recovering");
+  assert.deepEqual(recovering, { supported: true, recovering: true }, "recovery temporarily gates UI use but preserves the negotiated capability");
+  assert.deepEqual(manualFileTransferConnectionState(recovering.supported, "connected"), { supported: true, recovering: false },
+    "connected clears recovery even when no duplicate capability report arrives");
+  assert.deepEqual(manualFileTransferConnectionState(recovering.supported, "failed"), { supported: false, recovering: false },
+    "terminal loss drops the stale capability and makes the retained file manually retryable");
 });
