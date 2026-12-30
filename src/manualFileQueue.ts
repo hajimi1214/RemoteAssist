@@ -17,3 +17,11 @@ export function appendManualQueueEntries<T>(
     rejectedCount: incomingEntries.length - acceptedEntries.length,
   };
 }
+
+export function shouldReturnManualFileToRetryQueue(
+  supported: boolean,
+  recovering: boolean,
+  activeRequestId: number | undefined,
+): boolean {
+  return !supported && !recovering && activeRequestId !== undefined;
+}

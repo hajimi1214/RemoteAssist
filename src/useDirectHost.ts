@@ -80,6 +80,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     name: "",
     error: hasInitialCleanup ? "上次连接的屏幕清理仍未完成，请重试恢复访问。" : "",
   });
+  const [recovering, setRecovering] = useState(false);
   const [telemetry, setTelemetry] = useState<VideoTelemetry | null>(null);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
   const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
@@ -164,6 +165,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     const stop = async (session: RunningSession | undefined = current): Promise<void> => {
       if (session?.peer && clipboardPeerRef.current === session.peer) clipboardPeerRef.current = null;
       if (session && live(session)) {
+        setRecovering(false);
         setClipboardProposal(null);
         setClipboardProposalNotice("");
         latestClipboardProposalIdRef.current = null;
@@ -318,6 +320,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       current = session;
       displaySessionRef.current = session;
       activeRequestId.current = session.requestId;
+      setRecovering(false);
       setState({ active: true, name: pending.controllerDeviceName, error: "" });
       try {
         const handshake = waitForDirectHostReady(socket, pending.id, pending.hostToken, () => live(session), reason => {
@@ -419,6 +422,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           },
           onFileTransferSupport: supported => {
             if (!live(session)) return;
+            if (supported) setRecovering(false);
             fileTransferSupportedRef.current = supported;
             setFileTransferSupported(supported);
           },
@@ -445,6 +449,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           },
           onConnectionStatus: status => {
             if (!live(session)) return;
+            if (status === "recovering") setRecovering(true);
             if (status !== "connected") {
               resetClipboardSendState();
               fileTransferSupportedRef.current = false;
@@ -591,6 +596,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   }
 
   function clearFileTransferState() {
+    setRecovering(false);
     displaySessionTokenRef.current = null;
     displaySessionRef.current = null;
     setDisplayPickerSupported(false);
@@ -649,6 +655,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
 
   return {
     ...state,
+    recovering,
     telemetry,
     clipboardProposal,
     clipboardProposalNotice,

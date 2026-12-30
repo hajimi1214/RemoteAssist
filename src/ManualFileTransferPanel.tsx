@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
-import { appendManualQueueEntries } from "./manualFileQueue";
+import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -25,6 +25,7 @@ export type ManualFileTransferReceived = ManualReceivedFile;
 
 export type ManualFileTransferProps = {
   supported: boolean;
+  recovering?: boolean;
   canAccept?: boolean;
   sessionKey?: string;
   recipientLabel: string;
@@ -45,6 +46,7 @@ type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: st
 
 export function ManualFileTransfer({
   supported = false,
+  recovering = false,
   canAccept = true,
   sessionKey,
   recipientLabel,
@@ -114,12 +116,12 @@ export function ManualFileTransfer({
   }, [activeOutgoingRequestId, sessionKey]);
 
   useEffect(() => {
-    if (supported || activeOutgoingRequestId === undefined) return;
+    if (!shouldReturnManualFileToRetryQueue(supported, recovering, activeOutgoingRequestId)) return;
     setSelectedFiles(previous => previous.map(item => item.requestId === activeOutgoingRequestId
       ? { ...item, requestId: undefined, retryNotice: "连接已断开；重连后可手动重试或移出队列。" }
       : item));
     setActiveOutgoingRequestId(undefined);
-  }, [activeOutgoingRequestId, supported]);
+  }, [activeOutgoingRequestId, recovering, supported]);
 
   function fileSelectionChanged(event: ChangeEvent<HTMLInputElement>) {
     const nextFiles = Array.from(event.currentTarget.files ?? []);
@@ -246,7 +248,7 @@ export function ManualFileTransfer({
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
     <p className="field-hint">每个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；每次点击对应文件的“发送此文件”后才会提交。</p>
-    {!supported && <p className="field-hint" role="status" aria-live="polite">文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。</p>}
+    {!supported && <p className="field-hint" role="status" aria-live="polite">{recovering ? "文件传输暂时暂停；当前请求保留在本次会话中，等待连接恢复，不会自动创建新请求。" : "文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。"}</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
         <input type="file" multiple disabled={!supported} onChange={fileSelectionChanged} />

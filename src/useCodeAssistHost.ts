@@ -108,6 +108,7 @@ export function useCodeAssistHost(
   const [controllerName, setControllerName] = useState("");
   const [error, setError] = useState("");
   const [waitingForReady, setWaitingForReady] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
   const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
   const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
@@ -216,6 +217,7 @@ export function useCodeAssistHost(
         setControllerName("");
         setBusy(false);
         setWaitingForReady(false);
+        setRecovering(false);
         setClipboardProposal(null);
         setClipboardProposalNotice("");
         latestClipboardProposalIdRef.current = null;
@@ -244,6 +246,7 @@ export function useCodeAssistHost(
       });
     }
     current.stopped = true;
+    setRecovering(false);
     current.recoveryAbortController?.abort();
     current.recoveryAbortController = undefined;
     if (mounted.current) {
@@ -524,6 +527,7 @@ export function useCodeAssistHost(
         },
         onFileTransferSupport: supported => {
           if (!isLive(current)) return;
+          if (supported) setRecovering(false);
           fileTransferSupportedRef.current = supported;
           setFileTransferSupported(supported);
         },
@@ -546,6 +550,7 @@ export function useCodeAssistHost(
         },
         onConnectionStatus: status => {
           if (!isLive(current)) return;
+          if (status === "recovering") setRecovering(true);
             if (status !== "connected") {
               resetClipboardSendState();
               fileTransferSupportedRef.current = false;
@@ -687,5 +692,5 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
 }

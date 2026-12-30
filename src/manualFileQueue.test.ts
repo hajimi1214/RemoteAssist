@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendManualQueueEntries } from "./manualFileQueue.ts";
+import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
 
 test("appends selected files to an existing queue in selection order", () => {
   const result = appendManualQueueEntries(["first", "second"], ["third", "fourth"], 8);
@@ -26,4 +26,11 @@ test("a full queue rejects additions and preserves every queued item", () => {
   assert.deepEqual(result.entries, current);
   assert.equal(result.acceptedCount, 0);
   assert.equal(result.rejectedCount, 1);
+});
+
+test("a transfer stays attached to its request during recovery but becomes manually retryable when the session ends", () => {
+  assert.equal(shouldReturnManualFileToRetryQueue(false, true, 7), false, "temporary transport recovery preserves the active request association");
+  assert.equal(shouldReturnManualFileToRetryQueue(true, false, 7), false, "an available transfer remains active");
+  assert.equal(shouldReturnManualFileToRetryQueue(false, false, 7), true, "a terminal loss moves the retained file back to manual retry");
+  assert.equal(shouldReturnManualFileToRetryQueue(false, true, undefined), false);
 });
