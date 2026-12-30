@@ -9,13 +9,14 @@ export type HostDisplayPickerProps = {
   supported: boolean;
   listDisplays: () => Promise<HostDisplayPickerList>;
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
+  onDisplayPreferenceStateChange?: (pending: boolean) => void;
 };
 
 function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,8 +28,10 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const mounted = useRef(true);
   const listDisplaysRef = useRef(listDisplays);
   const selectDisplayRef = useRef(selectDisplay);
+  const preferenceStateChangeRef = useRef(onDisplayPreferenceStateChange);
   listDisplaysRef.current = listDisplays;
   selectDisplayRef.current = selectDisplay;
+  preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
 
   useEffect(() => {
     mounted.current = true;
@@ -61,6 +64,15 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     window.addEventListener("pagehide", onPageHide);
     return () => window.removeEventListener("pagehide", onPageHide);
   }, []);
+
+  const displayPreferencePending = displays !== null && lastSelectedId.length > 0 &&
+    currentDisplay?.id !== lastSelectedId && displays.some(display => display.id === lastSelectedId);
+
+  useEffect(() => {
+    preferenceStateChangeRef.current?.(displayPreferencePending);
+  }, [displayPreferencePending]);
+
+  useEffect(() => () => preferenceStateChangeRef.current?.(false), []);
 
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;

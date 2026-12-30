@@ -4,6 +4,7 @@ import test from "node:test";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
 const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
 const hostHookSource = readFileSync(new URL("./useDirectHost.ts", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 const display = (overrides: Record<string, unknown> = {}) => ({
   id: "\\.\DISPLAY1",
@@ -68,9 +69,13 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /listDisplaysRef\.current === requestListDisplays/);
   assert.match(pickerSource, /selectDisplayRef\.current === requestSelectDisplay/);
   assert.match(pickerSource, /\[listDisplays, selectDisplay\]/);
+  assert.match(pickerSource, /preferenceStateChangeRef\.current\?\.\(displayPreferencePending\)/);
+  assert.match(pickerSource, /const displayPreferencePending = displays !== null/);
   assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current\+\+/);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current === generation/);
+  assert.match(appSource, /onDisplayPreferenceStateChange=\{setDirectHostDisplayPreferencePending\}/);
+  assert.match(appSource, /displayPreferencePending=\{directHost\.active && directHostDisplayPreferencePending\}/);
   const pageHideStart = pickerSource.indexOf("const onPageHide = () => {");
   const pageHideEnd = pickerSource.indexOf("window.addEventListener(\"pagehide\", onPageHide)", pageHideStart);
   assert.ok(pageHideStart >= 0 && pageHideEnd > pageHideStart);

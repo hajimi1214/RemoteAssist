@@ -63,3 +63,11 @@ test("audio recovery is a status-only pointer to the single manual audio action"
   assert.match(html, /音频面板使用唯一的“手动恢复对端声音”入口/);
   assert.equal((html.match(/<button\b/g) ?? []).length, 0, "RecoveryCenter does not duplicate the audio playback button");
 });
+
+test("display preference recovery is redacted and disappears without a second switch action", () => {
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displayPreferencePending: true }));
+  assert.match(html, /发现上次手动选择的显示器偏好/);
+  assert.match(html, /不会自动切换或改变当前共享画面/);
+  assert.doesNotMatch(html, /DISPLAY|\\./);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 0);
+});

@@ -10,6 +10,7 @@ export type RecoveryCenterProps = {
   fileRecovery: RecoveryCenterFileSummary | null;
   connectionEnded?: boolean;
   audioRecoveryPending?: boolean;
+  displayPreferencePending?: boolean;
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
@@ -39,6 +40,7 @@ export function RecoveryCenter({
   fileRecovery,
   connectionEnded,
   audioRecoveryPending = false,
+  displayPreferencePending = false,
   onRetryVideo,
   onClearVideo,
   onClearFile,
@@ -47,7 +49,7 @@ export function RecoveryCenter({
   const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
   const hasFileRecovery = sanitizedFileRecovery !== null &&
     (sanitizedFileRecovery.persisted || sanitizedFileRecovery.pendingCount > 0 || sanitizedFileRecovery.resendWaiting);
-  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || audioRecoveryPending;
+  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || audioRecoveryPending || displayPreferencePending;
   if (!hasRecoveryItems && connectionEnded !== true) return null;
 
   return <>
@@ -78,6 +80,10 @@ export function RecoveryCenter({
       {audioRecoveryPending && <div {...recoveryOperationLiveRegion("cancelled")} className="field-hint">
         <strong>对端音频</strong>
         <p>声音已安全暂停；请在音频面板使用唯一的“手动恢复对端声音”入口，不会自动续播。</p>
+      </div>}
+      {displayPreferencePending && <div {...recoveryOperationLiveRegion("complete")} className="field-hint">
+        <strong>显示器偏好</strong>
+        <p>发现上次手动选择的显示器偏好；仅显示脱敏提示。请在共享显示器区域手动选择，不会自动切换或改变当前共享画面。</p>
       </div>}
       {hasFileRecovery && sanitizedFileRecovery && <div {...recoveryOperationLiveRegion(sanitizedFileRecovery.resendWaiting ? "pending" : "complete")} className="field-hint">
         <strong>文件传输恢复</strong>
