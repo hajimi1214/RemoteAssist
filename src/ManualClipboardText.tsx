@@ -72,14 +72,22 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
         poller.start();
       }
     };
+    const onPageHide = () => {
+      poller.stop();
+      setSyncNotice("页面已离开，已暂停读取本机剪贴板；返回后按当前开关状态恢复。未自动发送迟到读取结果。");
+    };
     document.addEventListener("visibilitychange", updateForegroundSync);
     window.addEventListener("blur", updateForegroundSync);
     window.addEventListener("focus", updateForegroundSync);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", updateForegroundSync);
     updateForegroundSync();
     return () => {
       document.removeEventListener("visibilitychange", updateForegroundSync);
       window.removeEventListener("blur", updateForegroundSync);
       window.removeEventListener("focus", updateForegroundSync);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", updateForegroundSync);
       poller.stop();
       const lastObservedText = poller.getLastObservedText();
       if (lastObservedText !== undefined) lastObservedSyncTextRef.current = lastObservedText;
