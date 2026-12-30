@@ -104,9 +104,10 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   let copiedText = "";
+  let clipboardShouldReject = true;
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
-    value: { clipboard: { writeText: async (text: string) => { copiedText = text; throw new Error("SYNTHETIC_CLIPBOARD_FAILURE_DETAILS"); } } },
+    value: { clipboard: { writeText: async (text: string) => { copiedText = text; if (clipboardShouldReject) throw new Error("SYNTHETIC_CLIPBOARD_FAILURE_DETAILS"); } } },
   });
   Object.defineProperty(globalThis, "window", {
     configurable: true,
@@ -157,6 +158,14 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
     const failureStatus = fallbackElements.find(element => element.type === "p" && element.props.role === "alert");
     assert.ok(failureStatus, "clipboard failure should announce a fixed error status");
     assert.equal(textContent(failureStatus), "无法自动复制，请手动选择并复制以下诊断摘要。");
+    const retryCopyButton = fallbackElements.find(element => element.type === "button" && textContent(element).includes("再次复制诊断摘要"));
+    assert.ok(retryCopyButton, "clipboard fallback should offer an explicit retry");
+    clipboardShouldReject = false;
+    retryCopyButton.props.onClick();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const copiedTree = renderComponent();
+    assert.equal(elements(copiedTree).some(element => element.type === "textarea"), false, "successful retry clears the fallback text");
+    assert.ok(elements(copiedTree).some(element => element.type === "button" && textContent(element).includes("诊断已复制")), "successful retry reports the copy result");
 
     for (const privateMarker of [
       "https://diagnostics-service.example.invalid",
