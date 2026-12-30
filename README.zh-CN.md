@@ -28,7 +28,7 @@ RemoteAssist 是一个面向自托管和局域网使用的 Windows 远程桌面�
 
 功能状态和验证边界见[验证矩阵](docs/verification-matrix.md)及[已知限制](docs/known-limitations.md)。构建成功或合成浏览器回环不能替代第二台真实电脑、公网部署或 TURN 中继的验收。
 
-Windows 10/11 x64 是当前首要桌面目标。Android ARM64 控制端有构建路径，但尚未完成当前版本的真实设备验证；macOS 和 Linux 桌面尚未验证。系统音频和完整多显示器查看仍未实现；文件传输支持手动授权，剪贴板支持手动发送/复制，也可在活动会话中由两端分别显式开启新文本同步。同步仍受本机剪贴板权限和 4096 UTF-8 字节上限影响，真实 WebView、双机和持续高分辨率性能仍需进一步验证。详见[架构说明](docs/architecture.md)、[验证矩阵](docs/verification-matrix.md)和[已知限制](docs/known-limitations.md)。
+Windows 10/11 x64 是当前首要桌面目标。Android ARM64 控制端有构建路径，但尚未完成当前版本的真实设备验证；macOS 和 Linux 桌面尚未验证。系统音频支持用户显式开启的实验性 Windows 默认播放设备捕获，但真实 WASAPI、权限和 WebView 验收仍未完成；完整多显示器查看仍未实现。文件传输支持手动授权，剪贴板支持手动发送/复制，也可在活动会话中由两端分别显式开启新文本同步。同步仍受本机剪贴板权限和 4096 UTF-8 字节上限影响，真实 WebView、双机和持续高分辨率性能仍需进一步验证。详见[架构说明](docs/architecture.md)、[验证矩阵](docs/verification-matrix.md)和[已知限制](docs/known-limitations.md)。
 
 ## 服务端选择与连接
 
