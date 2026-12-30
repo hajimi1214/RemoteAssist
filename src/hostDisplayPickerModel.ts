@@ -54,3 +54,9 @@ export function normalizeHostDisplayPickerSelection(value: unknown, expectedId?:
   if (!list || list.displays.length !== 1) return undefined;
   return { ...list.displays[0], inputEpoch: inputEpoch as number };
 }
+
+export function hostDisplaySelectionFailureMessage(error: unknown): string {
+  if (error === "display_switch_limit" || error instanceof Error && error.message === "display_switch_limit")
+    return "本次连接的显示器切换已达上限；当前共享画面和控制保持不变。请结束后手动重新连接再切换，不会自动重连。";
+  return "切换或远端画面确认失败；为避免输入落到未确认的显示器，控制已停止。请重新进入设备；不会自动重连。";
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel";
+import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
 export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
@@ -63,8 +63,8 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
       const selected = normalizeHostDisplayPickerSelection(await selectDisplay(display.id), display.id);
       if (!selected) throw new Error("invalid_display_selection");
       if (mounted.current && request === requestEpoch.current) setCurrentDisplay(selected);
-    } catch {
-      if (mounted.current && request === requestEpoch.current) setSelectionError("切换或远端画面确认失败；为避免输入落到未确认的显示器，控制已停止。请重新进入设备；不会自动重连。");
+    } catch (error) {
+      if (mounted.current && request === requestEpoch.current) setSelectionError(hostDisplaySelectionFailureMessage(error));
     } finally {
       if (mounted.current && request === requestEpoch.current) setSelectingId(null);
     }

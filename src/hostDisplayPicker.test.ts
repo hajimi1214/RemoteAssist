@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
+import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel.ts";
 
 const display = (overrides: Record<string, unknown> = {}) => ({
   id: "\\.\DISPLAY1",
@@ -44,4 +44,12 @@ test("normalizes a selected display and bounds its input epoch", () => {
   }
   assert.equal(normalizeHostDisplayPickerSelection({ ...display({ id: " DISPLAY1" }), inputEpoch: 7 }), undefined);
   assert.equal(normalizeHostDisplayPickerSelection({ ...display({ id: "DISPLAY2" }), inputEpoch: 7 }, "DISPLAY1"), undefined);
+});
+
+test("display switch limit keeps the current shared screen usable and asks for a manual reconnect",()=>{
+  const message=hostDisplaySelectionFailureMessage(new Error("display_switch_limit"));
+  assert.match(message,/当前共享画面和控制保持不变/);
+  assert.match(message,/手动重新连接/);
+  assert.doesNotMatch(message,/控制已停止/);
+  assert.match(hostDisplaySelectionFailureMessage(new Error("display_switch_failed")),/控制已停止/);
 });
