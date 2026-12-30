@@ -63,6 +63,16 @@ test("recent receive freezes surface a recovery hint without mislabeling sender 
   assert.equal(connectionHealth({direction:"receive",route:"P2P",freezeDelta:Number.POSITIVE_INFINITY}).severity,"pending");
   assert.equal(connectionHealth({direction:"send",route:"P2P",freezeDelta:2}).severity,"pending");
 });
+test("receive health surfaces a slow first frame without calling it end-to-end latency",()=>{
+  const advice=connectionHealth({direction:"receive",route:"P2P",fps:30,bitrateKbps:800,connectToFirstPresentedFrameMs:2_500});
+  assert.equal(advice.severity,"warning");
+  assert.equal(advice.title,"首帧等待较久");
+  assert.match(advice.detail,/约 2500 ms/);
+  assert.match(advice.detail,/不是端到端输入延迟/);
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",fps:30,connectToFirstPresentedFrameMs:2_499}).severity,"normal");
+  assert.equal(connectionHealth({direction:"send",route:"P2P",fps:30,connectToFirstPresentedFrameMs:5_000}).severity,"normal");
+  assert.equal(connectionHealth({direction:"receive",route:"P2P",fps:30,connectToFirstPresentedFrameMs:Infinity}).severity,"normal");
+});
 test("health advice surfaces dropped-frame pressure without calling it network loss",()=>{
   const receive=connectionHealth({direction:"receive",route:"P2P",droppedFramePercent:12});
   assert.equal(receive.severity,"warning");

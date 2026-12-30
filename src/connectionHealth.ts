@@ -10,6 +10,7 @@ const RENDER_SUBMIT_WARNING_THRESHOLD_MS=16;
 const GPU_IMAGE_WARNING_THRESHOLD_MS=8;
 const DROPPED_FRAME_WARNING_THRESHOLD_PERCENT=10;
 const CAPTURE_FAILURE_WARNING_COUNT=3;
+const FIRST_FRAME_WARNING_THRESHOLD_MS=2_500;
 
 export function shouldOfferQueueEconomyAction(sample:VideoTelemetry|null,connected:boolean,qualityControlSupported:boolean,currentMode:QualityMode):boolean {
   if(!sample||sample.direction!=="receive"||!connected||!qualityControlSupported||currentMode==="economy")return false;
@@ -34,6 +35,10 @@ export function connectionHealth(sample:VideoTelemetry):HealthAdvice {
     return{severity:"warning",title:"近期画面出现冻结",detail:target===undefined
       ?"浏览器未报告可用的接收缓冲提示，自动缓冲可能未生效；观察画面是否恢复。若持续发生，可检查网络抖动、丢包和接收设备负载。"
       :`已向浏览器请求 ${target} ms 的接收缓冲提示；实际缓冲由浏览器决定。观察画面是否恢复，若持续发生可检查网络抖动、丢包和接收设备负载。`};
+  }
+  const firstFrameMs=safe(sample.connectToFirstPresentedFrameMs);
+  if(receive&&firstFrameMs!=null&&firstFrameMs>=FIRST_FRAME_WARNING_THRESHOLD_MS){
+    return{severity:"warning",title:"首帧等待较久",detail:`本次连接从发起到 WebView 首帧呈现约 ${Math.round(firstFrameMs)} ms；这不是端到端输入延迟。可能包含信令、协商、采集、解码与绘制等待，后续画面若已稳定可继续观察。`};
   }
   const droppedFramePercent=safe(sample.droppedFramePercent);
   if(droppedFramePercent!=null&&droppedFramePercent>=DROPPED_FRAME_WARNING_THRESHOLD_PERCENT&&droppedFramePercent<=100){
