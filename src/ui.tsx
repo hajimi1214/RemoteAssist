@@ -84,6 +84,9 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile,se
       <div><dt>网络抖动</dt><dd>{metric(sample.jitterMs==null?undefined:Math.round(sample.jitterMs*10)/10,"ms")}</dd></div>
       <div><dt>平均解码耗时</dt><dd>{metric(sample.decodeMs,"ms")}</dd></div>
       <div><dt>平均缓冲停留</dt><dd>{metric(sample.jitterBufferMs,"ms")}</dd></div>
+      {sample.remoteReceiveJitterBufferMs!=null&&<div><dt>主机回显的接收缓冲压力</dt><dd>{metric(sample.remoteReceiveJitterBufferMs,"ms")}</dd></div>}
+      {sample.remoteReceiveFreezeDelta!=null&&<div><dt>主机回显的冻结增量</dt><dd>{metric(sample.remoteReceiveFreezeDelta,"次")}</dd></div>}
+      {sample.remoteReceiveDroppedFramePercent!=null&&<div><dt>主机回显的丢帧比例</dt><dd>{metric(sample.remoteReceiveDroppedFramePercent,"%",1)}</dd></div>}
       <div><dt>间隔丢弃帧数</dt><dd>{metric(sample.framesDropped,"帧")}</dd></div>
       <div><dt>累计画面冻结</dt><dd>{metric(sample.freezes,"次")}</dd></div>
     </>}
