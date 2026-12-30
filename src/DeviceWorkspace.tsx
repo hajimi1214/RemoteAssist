@@ -9,6 +9,7 @@ import { deviceAvailabilityHint } from "./deviceAvailabilityHint";
 import type { PresenceDevice } from "./devicePresence";
 import { shouldShowServiceSetupPrompt } from "./deviceEmptyState";
 import { DeviceRefreshGate } from "./deviceRefreshGate";
+import { browserDeviceSelectionPreferenceStorage, readLastSelectedDeviceId, writeLastSelectedDeviceId } from "./deviceSelectionPreference";
 
 type Layout = "focus" | "grid" | "list";
 type DeviceFilter = "all" | "online" | "offline" | "windows";
@@ -51,6 +52,7 @@ function DesktopArtwork({ compact = false, platform = "Windows" }: { compact?: b
 
 export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, onInitialSearchConsumed, onConnect, onRefresh, onUpdateNote, onRevokeDevice, onOpenServiceSettings }: { devices: PresenceDevice[]; currentDevice: Device | null; initialSearchQuery?: string; onInitialSearchConsumed?: () => void; onConnect: (device: Device) => void; onRefresh: () => Promise<boolean | void>; onUpdateNote: (deviceId: string, note: string) => Promise<Device>; onRevokeDevice: (deviceId: string) => Promise<void>; onOpenServiceSettings: () => void }) {
   const owner = currentDevice?.userId ?? devices[0]?.userId ?? "";
+  const selectionPreferenceStorage = browserDeviceSelectionPreferenceStorage();
   const refreshGate = useRef(new DeviceRefreshGate()).current;
   const previousRefreshing = useRef(false);
   const lastRefreshSucceeded = useRef<boolean | undefined | null>(null);
@@ -61,7 +63,7 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
   const [layoutState,setLayoutState] = useState(() => ({owner,value:readLayout(owner)}));
   const layout = layoutState.owner === owner ? layoutState.value : "focus";
   const [sort,setSort] = useState<DeviceSort>("lastSeen");
-  const [selected,setSelected] = useState("");
+  const [selected,setSelected] = useState(() => readLastSelectedDeviceId(owner, selectionPreferenceStorage));
   const [query,setQuery] = useState(initialSearchQuery ?? "");
   const [recoverySearchActive,setRecoverySearchActive] = useState(!!initialSearchQuery);
   const [group,setGroup] = useState<"all" | "favorites">("all");
@@ -100,7 +102,7 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
     if (!refreshing) lastRefreshSucceeded.current = null;
     previousRefreshing.current = refreshing;
   }, [refreshing]);
-  useEffect(() => { setFavoriteState({owner,ids:readFavorites(owner)});setLayoutState({owner,value:readLayout(owner)});setSort("lastSeen");setSelected("");setQuery("");setRecoverySearchActive(false);setFilter("all");setGroup("all");setMenuOpen(false);setShowDetails(false);setMessage("");setNoteEditor(null);setRevokeDialog(null); },[owner]);
+  useEffect(() => { setFavoriteState({owner,ids:readFavorites(owner)});setLayoutState({owner,value:readLayout(owner)});setSort("lastSeen");setSelected(readLastSelectedDeviceId(owner, selectionPreferenceStorage));setQuery("");setRecoverySearchActive(false);setFilter("all");setGroup("all");setMenuOpen(false);setShowDetails(false);setMessage("");setNoteEditor(null);setRevokeDialog(null); },[owner]);
   useEffect(() => {
     if (!initialSearchQuery) return;
     setQuery(initialSearchQuery);
@@ -123,8 +125,8 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
   const target = orderedVisible.find(item => item.id === selected) ?? (recoverySearchActive ? undefined : orderedVisible.find(item => readyToConnect(item,currentDevice)) ?? orderedVisible.find(item => !item.current && item.osName === "Windows") ?? orderedVisible[0]);
   const connectable = !!target && readyToConnect(target,currentDevice);
   const name = target ? deviceTitle(target) : "";
-  const selectDevice = (item: Device) => { if (!noteSaving && noteEditor?.deviceId !== item.id) setNoteEditor(null);setSelected(item.id);setMenuOpen(false);setShowDetails(recoverySearchActive);setMessage(""); };
-  const activateDevice = (item: Device) => recoverySearchActive ? selectDevice(item) : activateDeviceFromList(item,currentDevice,onConnect,selectDevice);
+  const selectDevice = (item: Device) => { if (!noteSaving && noteEditor?.deviceId !== item.id) setNoteEditor(null);setSelected(item.id);writeLastSelectedDeviceId(owner,item.id,selectionPreferenceStorage);setMenuOpen(false);setShowDetails(recoverySearchActive);setMessage(""); };
+  const activateDevice = (item: Device) => { writeLastSelectedDeviceId(owner,item.id,selectionPreferenceStorage); return recoverySearchActive ? selectDevice(item) : activateDeviceFromList(item,currentDevice,onConnect,selectDevice); };
   const chooseLayout = (value: Layout) => { setLayoutState({owner,value});setMenuOpen(false);if(owner)try{localStorage.setItem(`remoteassist.deviceLayout.${encodeURIComponent(owner)}`,value);}catch{setMessage("布局已更新，本机保存失败。");} };
   const chooseSort = (value: DeviceSort) => { if(target)setSelected(target.id);setSort(value);setMenuOpen(false); };
   const canRevoke = (item: Device) => !!currentDevice && item.userId === currentDevice.userId && !item.current && item.id !== currentDevice.id;

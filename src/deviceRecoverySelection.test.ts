@@ -65,9 +65,9 @@ function candidates(tree: ElementNode) {
   assert.ok(list);
   return elements(list).filter(node => node.type === "button" && node.props["aria-label"]?.startsWith("值班控制机，"));
 }
-function createHarness(initialSearchQuery?: string, layout: "focus" | "grid" | "list" = "focus") {
+function createHarness(initialSearchQuery?: string, layout: "focus" | "grid" | "list" = "focus", lastSelectedId = "") {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (key: string) => key.includes("deviceLayout") ? layout : null,
+    getItem: (key: string) => key.includes("deviceLayout") ? layout : key === "remoteassist.lastDevice.synthetic-owner" ? lastSelectedId : null,
     setItem() {},
   } });
   const slots: { value?: unknown; current?: unknown }[] = [];
@@ -128,6 +128,14 @@ test("ordinary device navigation retains its explicit single-click connection", 
   assert.equal(candidate.props.title, "进入桌面并操控 值班控制机");
   candidate.props.onClick();
   assert.deepEqual(harness.connected, [targets[0]]);
+});
+
+test("restores the last viewed device without starting a connection", () => {
+  const harness = createHarness(undefined, "list", targets[1].id);
+  const tree = harness.render();
+  const selected = elements(tree).filter(node => node.type === "button" && node.props.className === "device-overview-name" && node.props["aria-pressed"] === true);
+  assert.equal(selected.length, 1);
+  assert.deepEqual(harness.connected, []);
 });
 
 for (const layout of ["grid", "list"] as const) {
