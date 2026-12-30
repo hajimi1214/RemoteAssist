@@ -178,6 +178,7 @@ export function App() {
   const [sessionDiagnosticSnapshot, setSessionDiagnosticSnapshot] = useState<SessionDiagnosticSnapshot | null>(null);
   const [sessionRecoveryNotice, setSessionRecoveryNotice] = useState<SessionRecoveryNotice | null>(null);
   const sessionRecoveryNoticeRef = useRef<HTMLDivElement | null>(null);
+  const diagnosticReturnNoticeRef = useRef<HTMLDivElement | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
   const [assistCode,setAssistCode]=useState<string|null>(null);
   const targetDeviceRef=useRef<Device|null>(null); targetDeviceRef.current=targetDevice;
@@ -235,12 +236,19 @@ export function App() {
     auth.user.id === sessionDiagnosticSnapshot.userId && currentServiceAddress === sessionDiagnosticSnapshot.serviceAddress;
   const showSessionRecoveryNotice = (view === "Remote Assist" || view === "My Devices") && !!auth && !!sessionRecoveryNotice &&
     auth.user.id === sessionRecoveryNotice.userId && currentServiceAddress === sessionRecoveryNotice.serviceAddress;
+  const showDiagnosticReturnNotice = (showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot) || showRelayDiagnosticReturn || (showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot);
 
   useEffect(() => {
     if (!showSessionRecoveryNotice || typeof window === "undefined") return;
     const focusTimer = window.setTimeout(() => sessionRecoveryNoticeRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [showSessionRecoveryNotice, sessionRecoveryNotice]);
+
+  useEffect(() => {
+    if (!showDiagnosticReturnNotice || typeof window === "undefined") return;
+    const focusTimer = window.setTimeout(() => diagnosticReturnNoticeRef.current?.focus(), 0);
+    return () => window.clearTimeout(focusTimer);
+  }, [showDiagnosticReturnNotice]);
 
   useEffect(() => {
     const continuation = consumeLoginContinuation(currentServiceAddress);
@@ -1073,7 +1081,12 @@ export function App() {
             : <p className="field-hint" role="status">本次会话尚未取得可用的 WebRTC 媒体统计；可继续查看下方服务诊断。</p>}
           <button type="button" className="secondary-action" onClick={returnFromSessionDiagnosticSnapshot}>{sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
         </section>}
-        {view === "Settings" && <>{showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}{showRelayDiagnosticReturn && <div className="notice-banner" role="status"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}{showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div className="notice-banner" role="status"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}<SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} /></>}
+        {view === "Settings" && <>
+          {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}
+          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}
+          {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}
+          <SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />
+        </>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported&&!directHost.recovering} recovering={directHost.recovering} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/></>}
