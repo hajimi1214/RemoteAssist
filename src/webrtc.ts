@@ -137,6 +137,9 @@ interface SenderEncodingSummary {
   encoderTargetKbps?: number;
   encoderTargetRatioPercent?: number;
   sendQueueMs?: number;
+  receiveJitterBufferMs?: number;
+  receiveFreezeDelta?: number;
+  receiveDroppedFramePercent?: number;
 }
 
 interface RemoteReceiveFeedback {
@@ -177,6 +180,9 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
     encoderTargetKbps:bounded(sample.encoderTargetKbps,100_000),
     encoderTargetRatioPercent:bounded(sample.encoderTargetRatioPercent,1_000),
     sendQueueMs:bounded(sample.sendQueueMs,60_000),
+    receiveJitterBufferMs:bounded(sample.receiveJitterBufferMs,60_000),
+    receiveFreezeDelta:typeof sample.receiveFreezeDelta==="number"&&Number.isSafeInteger(sample.receiveFreezeDelta)&&sample.receiveFreezeDelta>=0&&sample.receiveFreezeDelta<=1_000?sample.receiveFreezeDelta:undefined,
+    receiveDroppedFramePercent:bounded(sample.receiveDroppedFramePercent,100),
   };
   return Object.values(summary).some(value=>value!==undefined)?summary:undefined;
 }
@@ -1021,7 +1027,7 @@ export class HostPeer extends SessionPeer {
               ? this.latestSenderEncoding
               : undefined;
             this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
-              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs}}:{})});
+              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs,receiveJitterBufferMs:senderEncoding.receiveJitterBufferMs,receiveFreezeDelta:senderEncoding.receiveFreezeDelta,receiveDroppedFramePercent:senderEncoding.receiveDroppedFramePercent}}:{})});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -1433,6 +1439,9 @@ export class HostPeer extends SessionPeer {
         telemetry.qualityMode=this.qualityMode;
         telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
         const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
+        const freshRemoteReceiveFeedback=this.latestRemoteReceiveFeedback&&observedAt-this.latestRemoteReceiveFeedback.observedAt<=5_000
+          ? this.latestRemoteReceiveFeedback
+          : undefined;
         const remoteReceiveFeedback=this.latestRemoteReceiveFeedback&&observedAt-this.latestRemoteReceiveFeedback.observedAt<=5_000
           ? this.latestRemoteReceiveFeedback
           : undefined;
@@ -1467,6 +1476,9 @@ export class HostPeer extends SessionPeer {
           encoderTargetKbps:telemetry.encoderTargetKbps,
           encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
           sendQueueMs:typeof telemetry.sendQueueMs==="number"&&Number.isFinite(telemetry.sendQueueMs)&&telemetry.sendQueueMs>=0&&telemetry.sendQueueMs<=60_000?telemetry.sendQueueMs:undefined,
+          receiveJitterBufferMs:freshRemoteReceiveFeedback?.jitterBufferMs,
+          receiveFreezeDelta:freshRemoteReceiveFeedback?.freezeDelta,
+          receiveDroppedFramePercent:freshRemoteReceiveFeedback?.droppedFramePercent,
         };
         this.callbacks.onTelemetry?.(telemetry);
       }catch{
@@ -2705,6 +2717,9 @@ export class ControllerPeer extends SessionPeer {
           telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
           telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
           if(this.latestRemoteSenderEncoding.sendQueueMs!==undefined)telemetry.remoteSendQueueMs=this.latestRemoteSenderEncoding.sendQueueMs;
+          if(this.latestRemoteSenderEncoding.receiveJitterBufferMs!==undefined)telemetry.remoteReceiveJitterBufferMs=this.latestRemoteSenderEncoding.receiveJitterBufferMs;
+          if(this.latestRemoteSenderEncoding.receiveFreezeDelta!==undefined)telemetry.remoteReceiveFreezeDelta=this.latestRemoteSenderEncoding.receiveFreezeDelta;
+          if(this.latestRemoteSenderEncoding.receiveDroppedFramePercent!==undefined)telemetry.remoteReceiveDroppedFramePercent=this.latestRemoteSenderEncoding.receiveDroppedFramePercent;
         }
         if(this.presentationVisible)this.receiveBufferPolicy.observe(telemetry);
         telemetry.jitterBufferTargetMs=this.updateReceiveBuffer(this.confirmedGameVideo);

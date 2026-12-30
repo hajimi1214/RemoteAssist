@@ -1289,6 +1289,18 @@ test("host telemetry reports browser encoder target relative to the active bandw
       await settle();
       const pong=started.input.sent.find(message=>message.type==="pong");
       assert.equal((pong?.senderEncoding as Record<string,unknown>|undefined)?.sendQueueMs,1);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,receiveJitterBufferMs:160,receiveFreezeDelta:1,receiveDroppedFramePercent:12})} as MessageEvent);
+      await settle();
+      fireTimeouts(1_500);
+      await settle();
+      started.input.sent.length=0;
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:3})} as MessageEvent);
+      await settle();
+      const feedbackPong=started.input.sent.at(-1);
+      const senderEncoding=feedbackPong?.senderEncoding as Record<string,unknown>|undefined;
+      assert.equal(senderEncoding?.receiveJitterBufferMs,160,"host pong exposes fresh receiver buffer pressure for diagnostics");
+      assert.equal(senderEncoding?.receiveFreezeDelta,1);
+      assert.equal(senderEncoding?.receiveDroppedFramePercent,12);
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);

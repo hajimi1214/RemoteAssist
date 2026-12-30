@@ -76,6 +76,13 @@ test("diagnostic export surfaces sender jitter pressure without claiming a one-s
   assert.doesNotMatch(belowThreshold,/连接健康提示：/);
 });
 
+test("diagnostic export includes bounded receiver pressure feedback from the peer",()=>{
+  const report=createDiagnosticReport({direction:"receive",route:"P2P",remoteReceiveJitterBufferMs:160,remoteReceiveFreezeDelta:1,remoteReceiveDroppedFramePercent:12},"0.16.0-alpha");
+  assert.match(report,/对端收到的视频接收缓冲：160 ms/);
+  assert.match(report,/对端收到的视频冻结增量：1 次/);
+  assert.match(report,/对端收到的视频丢帧比例：12 %/);
+});
+
 test("diagnostic export labels the RGBA shader fallback upload path", () => {
   const report = createDiagnosticReport({
     direction: "send",
