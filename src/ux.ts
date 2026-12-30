@@ -1,5 +1,10 @@
 export type View = "Dashboard" | "My Devices" | "Remote Assist" | "Sessions" | "Settings";
 export type Theme = "system" | "light" | "dark";
+export type RemoteScreenDisplayMode = "fit" | "fill" | "100" | "150";
+
+export function remoteScreenDisplayMode(value: unknown): RemoteScreenDisplayMode {
+  return value === "fill" || value === "100" || value === "150" || value === "fit" ? value : "fit";
+}
 
 export const SERVICE_DISCONNECTED_BANNER_MESSAGE = "暂时无法连接信令服务。已有会话会在短暂中断时尝试恢复，恢复期间远程输入会暂停；如果会话已结束，请重新连接。";
 

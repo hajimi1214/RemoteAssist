@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { remainingTime, remoteLayout, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux.ts";
+import { remainingTime, remoteLayout, remoteScreenDisplayMode, friendlyError, connectionRouteLabel, connectionCloseNotice, connectionResumeFailureNotice, connectionLabel, isRemoteFrameReady, remoteConnectionLabel, transportFailure, SERVICE_DISCONNECTED_BANNER_MESSAGE } from "./ux.ts";
 test("countdown clamps expired/invalid sessions and rounds seconds safely", () => {
   assert.equal(remainingTime(60_001, 1), "01:00");
   assert.equal(remainingTime(1, 2), "00:00");
@@ -10,6 +10,14 @@ test("fits portrait and ultrawide remote desktops without changing aspect ratio"
   assert.deepEqual(remoteLayout({width:800,height:500},{width:1080,height:1920},"fit"), {width:281.25,height:500,scale:500/1920});
   assert.deepEqual(remoteLayout({width:800,height:500},{width:3840,height:1080},"fit"), {width:800,height:225,scale:800/3840});
   assert.deepEqual(remoteLayout({width:320,height:400},{width:1920,height:1080},"100"), {width:1920,height:1080,scale:1});
+});
+
+test("remote display mode restores only supported local choices and defaults safely", () => {
+  assert.equal(remoteScreenDisplayMode("fit"), "fit");
+  assert.equal(remoteScreenDisplayMode("fill"), "fill");
+  assert.equal(remoteScreenDisplayMode("100"), "100");
+  assert.equal(remoteScreenDisplayMode("150"), "150");
+  for (const invalid of [null, undefined, "200", "auto", 100]) assert.equal(remoteScreenDisplayMode(invalid), "fit");
 });
 test("error text never reflects server payloads or credentials", () => {
   assert.equal(friendlyError({status:429,message:"secret-value"}), "操作有些频繁，请稍候再试。");
