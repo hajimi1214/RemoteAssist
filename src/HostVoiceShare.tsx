@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
 import { browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
-import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
+import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 import { takeDisplayAudioTrack } from "./displayAudioSource";
 import { startNativeSystemAudio, systemAudioFailureMessage, type NativeSystemAudioSession } from "./nativeSystemAudio";
 import { nativeDesktop } from "./platform";
@@ -566,13 +566,14 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   useEffect(() => {
     outputSelectionGeneration.current++;
     setSelectingOutput(false);
-    outputDeviceIdRef.current = "";
-    setOutputDeviceLabel(preferredOutput ? "上次选择：" + preferredOutput.label : "系统默认输出");
-    setOutputDeviceMessage(preferredOutput
-      ? "新音轨使用系统默认输出；点击下方按钮后才会恢复上次选择。"
-      : "对端声音默认使用系统输出；切换设备需要你手动选择。");
     const audio = audioRef.current;
     if (!audio) return;
+    let sinkId: string | undefined;
+    try { sinkId = (audio as HTMLAudioElement & { sinkId?: string }).sinkId; } catch { sinkId = undefined; }
+    const outputRoute = describeCurrentAudioOutput(sinkId, preferredOutput);
+    outputDeviceIdRef.current = outputRoute.deviceId;
+    setOutputDeviceLabel(outputRoute.label);
+    setOutputDeviceMessage(outputRoute.message);
     const playback = new RemoteAudioPlayback(audio);
     playbackRef.current = playback;
     audio.volume = volume;

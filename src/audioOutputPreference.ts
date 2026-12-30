@@ -1,6 +1,28 @@
 export const AUDIO_OUTPUT_PREFERENCE_KEY = "remoteassist.audioOutputDevice";
 
 export type AudioOutputPreference = { deviceId: string; label: string };
+export type CurrentAudioOutput = { deviceId: string; label: string; message: string };
+
+export function describeCurrentAudioOutput(deviceId: string | undefined, preferred: AudioOutputPreference | null): CurrentAudioOutput {
+  const currentId = typeof deviceId === "string" && deviceId.length <= 256 ? deviceId : "";
+  if (!currentId) return {
+    deviceId: "",
+    label: "系统默认输出",
+    message: preferred
+      ? "当前音轨使用系统默认输出；上次选择不会自动恢复，可在下方手动恢复。"
+      : "对端声音使用系统默认输出；如需更改，请手动选择。",
+  };
+  if (preferred?.deviceId === currentId) return {
+    deviceId: currentId,
+    label: preferred.label,
+    message: "当前音轨继续使用你先前选择的输出；切换音轨不会自动开始播放。",
+  };
+  return {
+    deviceId: currentId,
+    label: "当前已选择的输出设备",
+    message: "当前音轨继续使用已有输出设备；你可以手动选择其他设备或恢复系统默认。",
+  };
+}
 
 export type AudioOutputPreferenceStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
