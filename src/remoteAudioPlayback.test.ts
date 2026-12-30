@@ -272,7 +272,7 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   assert.doesNotMatch(lifecycle, /\.play\(/);
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
   assert.match(playbackUi, /MANUAL_RECOVERY_SAFETY_COPY/);
-  assert.match(playbackUi, /recoveryOperationLiveRegion\(state === "error" \? "retryable" : trackRecoveryPending \? "cancelled" : "complete"\)/);
+  assert.ok(playbackUi.includes('recoveryOperationLiveRegion(state === "error" ? "retryable" : state === "starting" ? "pending" : trackRecoveryPending ? "cancelled" : "complete")'));
   assert.match(playbackUi, /aria-busy=\{state === "starting"\} onClick=\{\(\) => void enable\(\)\}/);
 });
 
@@ -418,4 +418,30 @@ test("audio UI attempt invalidation prevents an older playback promise from repl
 
   gate.invalidate();
   assert.equal(gate.isCurrent(retry), false);
+});
+
+test("playback UI accepts one pending user action and rejects its stale completion", () => {
+  const gate = new RemoteAudioPlaybackAttemptGate();
+  const first = gate.tryBegin();
+  assert.notEqual(first, null);
+  if (first === null) return;
+  assert.equal(gate.tryBegin(), null, "a second activation cannot begin while the first is pending");
+  assert.equal(gate.complete(first), true);
+  const second = gate.tryBegin();
+  assert.notEqual(second, null);
+  if (second === null) return;
+  gate.invalidate();
+  assert.equal(gate.complete(second), false, "an invalidated action cannot complete into the new lifecycle");
+});
+
+test("manual playback start clears old recovery copy and returns focus only to the current action", () => {
+  const start = playbackUi.indexOf("const attempt = gate.tryBegin();");
+  const clearOldCopy = playbackUi.indexOf("setTrackRecoveryPending(false);", start);
+  const busyState = playbackUi.indexOf('setState("starting")', clearOldCopy);
+  assert.ok(start >= 0 && clearOldCopy > start && busyState > clearOldCopy, "new playback clears the stale recovery prompt before pending state");
+  assert.ok(playbackUi.includes("!gate.complete(attempt)"));
+  assert.ok(playbackUi.includes("document.hidden || !document.hasFocus()"));
+  assert.ok(playbackUi.includes("action?.isConnected && !action.disabled"));
+  assert.ok(playbackUi.includes('state === "starting" ? "pending"'));
+  assert.equal(playbackUi.split("ref={playbackActionRef}").length - 1, 2);
 });

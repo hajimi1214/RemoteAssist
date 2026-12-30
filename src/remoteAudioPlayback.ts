@@ -7,13 +7,29 @@ export type RemoteAudioElement = Pick<HTMLAudioElement, "muted" | "srcObject" | 
 
 export class RemoteAudioPlaybackAttemptGate {
   private generation = 0;
+  private activeAttempt: number | null = null;
 
   begin(): number {
+    this.activeAttempt = null;
     return ++this.generation;
+  }
+
+  tryBegin(): number | null {
+    if (this.activeAttempt !== null) return null;
+    const attempt = ++this.generation;
+    this.activeAttempt = attempt;
+    return attempt;
+  }
+
+  complete(attempt: number): boolean {
+    if (!this.isCurrent(attempt) || this.activeAttempt !== attempt) return false;
+    this.activeAttempt = null;
+    return true;
   }
 
   invalidate(): void {
     this.generation++;
+    this.activeAttempt = null;
   }
 
   isCurrent(attempt: number): boolean {

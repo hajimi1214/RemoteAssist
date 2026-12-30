@@ -555,6 +555,7 @@ export function HostVoiceShare() {
 
 export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { track: MediaStreamTrack; source?: VoiceSource | null; mutedByRemote?: boolean }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playbackActionRef = useRef<HTMLButtonElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
   const playbackAttemptGateRef = useRef<RemoteAudioPlaybackAttemptGate | null>(null);
   if (!playbackAttemptGateRef.current) playbackAttemptGateRef.current = new RemoteAudioPlaybackAttemptGate();
@@ -644,23 +645,40 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     playbackRef.current?.setMutedByRemote(mutedByRemote);
   }, [mutedByRemote, track]);
 
+  function focusPlaybackActionAfter(attempt: number, playback: RemoteAudioPlayback) {
+    const gate = playbackAttemptGateRef.current;
+    if (typeof window === "undefined" || !gate) return;
+    window.setTimeout(() => {
+      if (!gate.isCurrent(attempt) || playbackRef.current !== playback || document.hidden || !document.hasFocus()) return;
+      const action = playbackActionRef.current;
+      if (action?.isConnected && !action.disabled) action.focus({ preventScroll: true });
+    }, 0);
+  }
+
   async function enable() {
     const playback = playbackRef.current;
-    if (mutedByRemote || !playback || !playback.hasLiveAudioTrack()) return;
-    const attempt = playbackAttemptGateRef.current?.begin();
-    if (attempt === undefined) return;
+    const gate = playbackAttemptGateRef.current;
+    if (mutedByRemote || !playback || !playback.hasLiveAudioTrack() || !gate) return;
+    const attempt = gate.tryBegin();
+    if (attempt === null) return;
+    setTrackRecoveryPending(false);
     setState("starting");
     const enabled = await playback.enableFromUserAction();
-    if (!playbackAttemptGateRef.current?.isCurrent(attempt) || playbackRef.current !== playback) return;
+    if (!gate.isCurrent(attempt) || playbackRef.current !== playback || !gate.complete(attempt)) return;
     if (enabled) { setTrackRecoveryPending(false); setState("playing"); }
     else { setTrackRecoveryPending(false); playback.disable(); setState("error"); }
+    focusPlaybackActionAfter(attempt, playback);
   }
 
   function disable() {
-    playbackAttemptGateRef.current?.invalidate();
-    playbackRef.current?.disable();
+    const gate = playbackAttemptGateRef.current;
+    const playback = playbackRef.current;
+    gate?.invalidate();
+    const focusAttempt = gate?.begin();
+    playback?.disable();
     setTrackRecoveryPending(false);
     setState("muted");
+    if (playback && focusAttempt !== undefined) focusPlaybackActionAfter(focusAttempt, playback);
   }
 
   async function selectOutputDevice() {
@@ -752,15 +770,15 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   const trackRecoveryMessage = trackRecoveryPending ? "对端声音曾在播放，因页面隐藏或音轨中断已安全暂停。请点击“手动恢复对端声音”。" + MANUAL_RECOVERY_SAFETY_COPY : undefined;
   return <section className="panel remote-voice-playback" aria-label={sourceLabel}>
     <audio ref={audioRef} hidden />
-    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{mutedByRemote ? "对端已静音" : playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : trackRecoveryPending ? "等待手动恢复" : "已静音"}</span></div>
-    <p className="field-hint" {...recoveryOperationLiveRegion(state === "error" ? "retryable" : trackRecoveryPending ? "cancelled" : "complete")}>{remoteMuteMessage ?? trackRecoveryMessage ?? (state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" + MANUAL_RECOVERY_SAFETY_COPY : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`)}</p>
+    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status" aria-live="polite" aria-atomic="true">{mutedByRemote ? "对端已静音" : playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : state === "starting" ? "正在开启声音" : trackRecoveryPending ? "等待手动恢复" : "已静音"}</span></div>
+    <p className="field-hint" {...recoveryOperationLiveRegion(state === "error" ? "retryable" : state === "starting" ? "pending" : trackRecoveryPending ? "cancelled" : "complete")}>{remoteMuteMessage ?? trackRecoveryMessage ?? (state === "error" ? "浏览器未能开启对端声音。请检查 WebView 音频输出后手动重试。" + MANUAL_RECOVERY_SAFETY_COPY : state === "starting" ? "正在按你的请求开启对端声音。" : state === "ended" ? `${sourceLabel}音轨已结束。` : playing ? `${sourceLabel}正在播放；停止会立即静音。` : `收到${sourceLabel}音轨，声音默认关闭；需单独点击开启，不会自动播放。`)}</p>
     <label className="field-hint"><span>{sourceLabel}音量 {Math.round(volume * 100)}%</span><input aria-label={`${sourceLabel}音量`} type="range" min="0" max="1" step="0.05" value={volume} onChange={event => { const next = Number(event.target.value); setVolume(next); persistRemoteAudioVolume(next); if (audioRef.current) audioRef.current.volume = next; }} /></label>
     <button type="button" className="secondary-action" disabled={selectingOutput} onClick={() => void selectOutputDevice()}>{selectingOutput ? "等待输出设备选择…" : `选择音频输出（当前：${outputDeviceLabel}）`}</button>
     {preferredOutput && <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceIdRef.current === preferredOutput.deviceId} onClick={() => void restorePreferredOutput()}>{selectingOutput ? "正在恢复输出…" : "手动恢复上次输出（" + preferredOutput.label + "）"}</button>}
     <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceLabel === "系统默认输出"} onClick={() => void restoreDefaultOutput()}>恢复系统默认输出</button>
     <p className="field-hint" {...recoveryOperationLiveRegion(selectingOutput ? "pending" : "complete")}>{outputDeviceMessage}</p>
     {playing
-      ? <button type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
-      : <button type="button" className="secondary-action" disabled={mutedByRemote || state === "starting" || track.readyState !== "live"} aria-busy={state === "starting"} onClick={() => void enable()}>{mutedByRemote ? "等待对端取消静音" : state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : trackRecoveryPending ? "手动恢复对端声音" : "开启对端声音"}</button>}
+      ? <button ref={playbackActionRef} type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
+      : <button ref={playbackActionRef} type="button" className="secondary-action" disabled={mutedByRemote || state === "starting" || track.readyState !== "live"} aria-busy={state === "starting"} onClick={() => void enable()}>{mutedByRemote ? "等待对端取消静音" : state === "starting" ? "正在开启声音…" : state === "error" ? "手动重试开启对端声音" : trackRecoveryPending ? "手动恢复对端声音" : "开启对端声音"}</button>}
   </section>;
 }
