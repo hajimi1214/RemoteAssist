@@ -2753,6 +2753,24 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
   });
 });
 
+test("controller requests one bounded keyframe when the initial video track connects without a frame",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-initial-keyframe"));
+      emitLiveVideoTrack(pc);
+      pc.emitState("connected");
+      await settle();
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const requests=input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true);
+      assert.equal(requests.length,1,"initial video readiness asks for one bounded synchronization frame");
+      assert.equal(requests[0]?.presentationFps,1);
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),false,"the keyframe request does not bypass the no-frame input gate");
+    }finally{controller.close();}
+  });
+});
+
 test("controller releases and gates input after a presentation stall until the current stream advances",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

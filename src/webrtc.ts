@@ -2551,6 +2551,7 @@ export class ControllerPeer extends SessionPeer {
   }
   protected override onTransportConnected(){
     if(this.inputChannel?.readyState==="open")this.startLatencyProbe();
+    if(this.remoteVideoTrack&&this.remoteVideoUnavailable)this.requestKeyFrameForReceiveStall();
     this.startTelemetry();
   }
   protected override onTransportResumed(){
