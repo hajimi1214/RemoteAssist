@@ -352,6 +352,19 @@ test("suspension blocks in-flight pointer motion until a sequenced resume releas
   assert.equal((commands[3].args?.event as {sequence:number}).sequence,4);
 });
 
+test("repeated transport suspension shares one release barrier until explicit resume",async()=>{
+  const commands:string[]=[];
+  const gate=new InputEventGate("session-secret",()=>true,120,async command=>{commands.push(command);});
+  const first=gate.suspend();
+  const repeated=gate.suspend();
+  assert.equal(first,repeated,"the same suspension window reuses its release promise");
+  await Promise.all([first,repeated]);
+  assert.deepEqual(commands,["release_remote_inputs"]);
+  await gate.accept({type:"release_all",sessionToken:"session-secret",ts:Date.now(),sequence:1});
+  await gate.suspend();
+  assert.deepEqual(commands,["release_remote_inputs","release_remote_inputs","release_remote_inputs"],"a later suspension after the explicit resume gets a fresh barrier");
+});
+
 test("stale pointer replays are rejected before consuming the motion rate budget", async () => {
   const gate = new InputEventGate("session-secret", () => true, 17, async () => {});
   const move = (sequence: number) => ({

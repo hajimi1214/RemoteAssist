@@ -86,6 +86,7 @@ export class InputEventGate {
   private overflowRevocationStarted = false;
   private disconnected = false;
   private suspended = false;
+  private suspensionPromise?: Promise<void>;
   private pendingPointerEvent?: RemoteInputEvent;
   private pointerDrain?: Promise<void>;
 
@@ -101,11 +102,13 @@ export class InputEventGate {
     this.deliver=deliver;this.monotonicNow=monotonicNow;
   }
 
-  async suspend(): Promise<void> {
+  suspend(): Promise<void> {
+    if (this.suspended && this.suspensionPromise) return this.suspensionPromise;
     this.suspended = true;
     this.pendingPointerEvent = undefined;
     this.pointerOrder.suspend();
-    await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
+    this.suspensionPromise = this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true).then(() => undefined);
+    return this.suspensionPromise;
   }
 
   async accept(raw: unknown, onClipboardText?: (text: string, requestId: number) => void): Promise<void> {
@@ -140,6 +143,7 @@ export class InputEventGate {
       this.pendingPointerEvent = undefined;
       await this.deliverInOrder("release_remote_inputs", { sessionToken: event.sessionToken }, true, true);
       this.suspended = false;
+      this.suspensionPromise = undefined;
       this.pointerOrder.resume();
       return;
     }
