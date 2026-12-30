@@ -63,6 +63,7 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
   const events: string[] = [];
   let sendFails = false;
   let recoverySignal: AbortSignal | undefined;
+  let peerCallbacks: { onConnectionStatus: (status: string) => void; onClipboardTextSupport: (supported: boolean) => void } | undefined;
   let resolveIceConfiguration: ((configuration: { iceServers: { urls: string[] }[] }) => void) | undefined;
   let iceConfigurationCalls = 0;
   const iceSignals: AbortSignal[] = [];
@@ -121,10 +122,13 @@ function createHarness(cleanupFails = false, nextStartFails = false, captureEnab
     get iceRequests() { return iceConfigurationCalls; },
     get iceSignals() { return iceSignals; },
     get recoverySignal() { return recoverySignal; },
+    peerConnectionStatus(status: string) { assert.ok(peerCallbacks); peerCallbacks.onConnectionStatus(status); },
+    peerClipboardSupport(supported: boolean) { assert.ok(peerCallbacks); peerCallbacks.onClipboardTextSupport(supported); },
     resolveIceConfiguration() { resolveIceConfiguration?.({ iceServers: [{ urls: ["stun:relay.example.test"] }] }); },
     createPeer(...args: unknown[]) {
       if (!captureEnabled) throw new Error("unexpected_peer_start");
-      const callbacks = args[4] as { onConnectionStatus: (status: string) => void };
+      const callbacks = args[4] as { onConnectionStatus: (status: string) => void; onClipboardTextSupport: (supported: boolean) => void };
+      peerCallbacks = callbacks;
       const options = args[5] as { loadIceServers: () => Promise<{ urls: string[] }[]> };
       let closed = false;
       return {
@@ -232,6 +236,29 @@ test("preloads authenticated ICE configuration alongside the first authorized ho
   assert.ok(harness.events.includes("peer.ice.ready"));
   assert.equal(harness.iceRequests, 2, "ICE restart must fetch fresh server credentials");
   assert.ok(harness.events.includes("peer.ice.restart.ready"));
+});
+
+test("one-time-code host preserves clipboard support across recovery and clears it on terminal loss", async t => {
+  const harness = installHarness(t, false, false, true);
+  await harness.render().start();
+  harness.ping();
+  await settle();
+  harness.resolveIceConfiguration();
+  await settle();
+  harness.peerClipboardSupport(true);
+  assert.equal(harness.render().clipboardTextSupported, true);
+
+  harness.peerConnectionStatus("recovering");
+  assert.equal(harness.render().clipboardTextSupported, true, "temporary recovery retains the negotiated peer capability");
+  assert.equal(harness.render().recovering, true);
+
+  harness.peerConnectionStatus("connected");
+  assert.equal(harness.render().clipboardTextSupported, true, "resume does not depend on another capability notification");
+  assert.equal(harness.render().recovering, false);
+
+  harness.peerConnectionStatus("failed");
+  assert.equal(harness.render().clipboardTextSupported, false);
+  assert.equal(harness.render().recovering, false);
 });
 
 test("native capture failure ends one-time-code sharing with a manual recovery notice", async t => {
