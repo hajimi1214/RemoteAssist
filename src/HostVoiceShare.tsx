@@ -6,6 +6,7 @@ import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, describ
 import { takeDisplayAudioTrack } from "./displayAudioSource";
 import { startNativeSystemAudio, systemAudioFailureMessage, type NativeSystemAudioSession } from "./nativeSystemAudio";
 import { nativeDesktop } from "./platform";
+import { browserSystemAudioVolumeStorage, readSystemAudioVolume, writeSystemAudioVolume } from "./systemAudioVolume";
 
 const REMOTE_AUDIO_VOLUME_KEY = "remoteassist.remoteAudioVolume";
 
@@ -102,7 +103,7 @@ export function HostVoiceShare() {
   const [audioSource, setAudioSource] = useState<"microphone" | "display" | "system" | null>(null);
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display" | "system">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
-  const [systemVolumePercent, setSystemVolumePercent] = useState(100);
+  const [systemVolumePercent, setSystemVolumePercent] = useState(() => readSystemAudioVolume(browserSystemAudioVolumeStorage()));
   const [microphoneInputs, setMicrophoneInputs] = useState<AudioInputChoice[]>([]);
   const [selectedMicrophoneId, setSelectedMicrophoneId] = useState(() =>
     readPreferredMicrophoneId(browserMicrophonePreferenceStorage()),
@@ -531,8 +532,10 @@ export function HostVoiceShare() {
     {audioSource === "system" && (state === "on" || state === "muted") && <label className="field-hint">系统声音发送音量：{systemVolumePercent}%
       <input type="range" min={0} max={200} step={5} value={systemVolumePercent} disabled={switchingMicrophone} onChange={event => {
         const next = Number(event.currentTarget.value);
-        setSystemVolumePercent(next);
-        systemVolumeControl.current?.(next);
+        const normalized = writeSystemAudioVolume(browserSystemAudioVolumeStorage(), next);
+        setSystemVolumePercent(normalized);
+        systemVolumeControl.current?.(normalized);
+        setMessage(`系统声音发送音量已调整为 ${normalized}%。`);
       }} />
     </label>}
     {audioSource === "system" && (state === "on" || state === "muted") && <small>0% 只会降低发送音量；静音会停止声音发送，停止分享才会停止本机捕获。</small>}
