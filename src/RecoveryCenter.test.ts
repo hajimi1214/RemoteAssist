@@ -71,3 +71,11 @@ test("display preference recovery is redacted and disappears without a second sw
   assert.doesNotMatch(html, /DISPLAY|\\./);
   assert.equal((html.match(/<button\b/g) ?? []).length, 0);
 });
+
+test("display switch failure is a fixed retryable status without a duplicate action", () => {
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displaySwitchFailurePending: true }));
+  assert.match(html, /显示器切换未完成/);
+  assert.match(html, /不会自动切换/);
+  assert.match(html, /role="alert" aria-live="assertive" aria-atomic="true"/);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 0);
+});

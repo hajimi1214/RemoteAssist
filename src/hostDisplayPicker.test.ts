@@ -71,11 +71,15 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /\[listDisplays, selectDisplay\]/);
   assert.match(pickerSource, /preferenceStateChangeRef\.current\?\.\(displayPreferencePending\)/);
   assert.match(pickerSource, /const displayPreferencePending = displays !== null/);
+  assert.match(pickerSource, /displaySwitchFailureChangeRef\.current\?\.\(displaySwitchFailurePending\)/);
+  assert.match(pickerSource, /const displaySwitchFailurePending = selectionError\.length > 0/);
   assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current\+\+/);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current === generation/);
   assert.match(appSource, /onDisplayPreferenceStateChange=\{setDirectHostDisplayPreferencePending\}/);
   assert.match(appSource, /displayPreferencePending=\{directHost\.active && directHostDisplayPreferencePending\}/);
+  assert.match(appSource, /onDisplaySwitchFailureChange=\{setDirectHostDisplaySwitchFailurePending\}/);
+  assert.match(appSource, /displaySwitchFailurePending=\{directHost\.active && directHostDisplaySwitchFailurePending\}/);
   const pageHideStart = pickerSource.indexOf("const onPageHide = () => {");
   const pageHideEnd = pickerSource.indexOf("window.addEventListener(\"pagehide\", onPageHide)", pageHideStart);
   assert.ok(pageHideStart >= 0 && pageHideEnd > pageHideStart);

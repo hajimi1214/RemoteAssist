@@ -10,13 +10,14 @@ export type HostDisplayPickerProps = {
   listDisplays: () => Promise<HostDisplayPickerList>;
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
   onDisplayPreferenceStateChange?: (pending: boolean) => void;
+  onDisplaySwitchFailureChange?: (failed: boolean) => void;
 };
 
 function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -29,9 +30,11 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   const listDisplaysRef = useRef(listDisplays);
   const selectDisplayRef = useRef(selectDisplay);
   const preferenceStateChangeRef = useRef(onDisplayPreferenceStateChange);
+  const displaySwitchFailureChangeRef = useRef(onDisplaySwitchFailureChange);
   listDisplaysRef.current = listDisplays;
   selectDisplayRef.current = selectDisplay;
   preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
+  displaySwitchFailureChangeRef.current = onDisplaySwitchFailureChange;
 
   useEffect(() => {
     mounted.current = true;
@@ -73,6 +76,14 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   }, [displayPreferencePending]);
 
   useEffect(() => () => preferenceStateChangeRef.current?.(false), []);
+
+  const displaySwitchFailurePending = selectionError.length > 0;
+
+  useEffect(() => {
+    displaySwitchFailureChangeRef.current?.(displaySwitchFailurePending);
+  }, [displaySwitchFailurePending]);
+
+  useEffect(() => () => displaySwitchFailureChangeRef.current?.(false), []);
 
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
