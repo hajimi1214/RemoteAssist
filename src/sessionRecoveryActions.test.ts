@@ -57,7 +57,7 @@ test("copy exports only filtered visible session fields after an explicit click"
     ["react", `export const useState=value=>globalThis[Symbol.for("remoteassist.session-copy-test")].current.useState(value);`],
     ["react/jsx-runtime", jsx],
     ["react/jsx-dev-runtime", `const el=(type,props)=>({type,props:props??{}}); export const jsxDEV=el;`],
-    ["./ui", `export const ConfirmDialog=()=>null; export const Icon=()=>null; export const StatusMessage=()=>null;`],
+    ["./ui", `export const ConfirmDialog=props=>({type:"confirm-dialog",props}); export const Icon=()=>null; export const StatusMessage=()=>null;`],
     ["./SettingsPage", `export const SettingsPage=()=>null;`],
   ]);
   const interactiveServer = await createServer({
@@ -80,12 +80,13 @@ test("copy exports only filtered visible session fields after an explicit click"
   try {
     const module = await interactiveServer.ssrLoadModule("/src/pages.tsx") as { SessionsPage: (props: Record<string, unknown>) => unknown };
     bridge.current = harness;
+    let cleared = false;
     const props = {
       records: [
         { id: "local-share-export-001", role: "share", startedAt: 1_700_000_000_000, connectedAt: 1_700_000_001_000, endedAt: 1_700_000_061_000, outcome: "completed", route: "P2P", accessToken: "PRIVATE_TOKEN_SENTINEL", serviceAddress: "https://private.invalid" },
         { id: "local-control-export-01", role: "control", startedAt: 1_700_000_000_000, connectedAt: 1_700_000_001_000, endedAt: 1_700_000_121_000, outcome: "interrupted", route: "TURN Relay", targetName: "不应导出的设备", hostToken: "PRIVATE_HOST_SENTINEL" },
       ],
-      persist: false, storageError: "", onStart() {}, onDevices() {}, onPersistence() {}, onClear() {}, onDelete() {}, onRetryStorage() {},
+      persist: false, storageError: "", onStart() {}, onDevices() {}, onPersistence() {}, onClear() { cleared = true; }, onDelete() {}, onRetryStorage() {},
     };
     const render = () => { cursor = 0; return module.SessionsPage(props); };
     const visit = (node: unknown, found: Record<string, any>[] = []): Record<string, any>[] => {
@@ -122,6 +123,16 @@ test("copy exports only filtered visible session fields after an explicit click"
     tree = visit(render());
     assert.ok(tree.some(node => node.type === "textarea" && node.props?.readOnly === true && label(node.props?.value).includes("共享这台电脑")), "copy failure exposes a selectable read-only fallback");
     assert.ok(tree.some(node => node.props?.role === "alert" && label(node).includes("无法自动复制")), "copy failure explains the manual fallback");
+    const clearButton = tree.find(node => node.type === "button" && label(node) === "清空摘要");
+    assert.ok(clearButton, "clear action remains available while fallback is visible");
+    clearButton.props.onClick();
+    tree = visit(render());
+    const confirmDialog = tree.find(node => node.type === "confirm-dialog");
+    assert.ok(confirmDialog, "clearing summaries still requires confirmation");
+    confirmDialog.props.onConfirm();
+    tree = visit(render());
+    assert.equal(cleared, true, "confirmed clear calls the storage action");
+    assert.equal(tree.some(node => node.type === "textarea"), false, "clearing summaries removes the stale fallback text");
   } finally {
     await interactiveServer.close();
     if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
