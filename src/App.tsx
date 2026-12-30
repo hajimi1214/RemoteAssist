@@ -147,6 +147,8 @@ type SessionDiagnosticSnapshot = {
 };
 
 type SessionRecoveryNotice = { userId: string; serviceAddress: string; message: string };
+type ManualRecoveryDestination = "assist-code" | "device-list";
+type ManualRecoveryFallback = { destination: ManualRecoveryDestination; attempt: number };
 
 export function App() {
   const [signaling, setSignaling] = useState(() => new SignalingClient());
@@ -181,6 +183,9 @@ export function App() {
   const sessionRecoveryNoticeRef = useRef<HTMLDivElement | null>(null);
   const [diagnosticReturnPending, setDiagnosticReturnPending] = useState(false);
   const diagnosticReturnPendingRef = useRef(false);
+  const [manualRecoveryFallback, setManualRecoveryFallback] = useState<ManualRecoveryFallback | null>(null);
+  const manualRecoveryReturnAttemptRef = useRef(0);
+  const manualRecoveryFallbackRef = useRef<HTMLDivElement | null>(null);
   const diagnosticReturnNoticeRef = useRef<HTMLDivElement | null>(null);
   const sessionDiagnosticSnapshotRef = useRef<HTMLElement | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
@@ -249,6 +254,14 @@ export function App() {
   }, [showSessionRecoveryNotice, sessionRecoveryNotice]);
 
   useEffect(() => {
+    if (!manualRecoveryFallback || typeof window === "undefined") return;
+    const focusTimer = window.setTimeout(() => {
+      if (manualRecoveryFallbackRef.current?.isConnected) manualRecoveryFallbackRef.current.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(focusTimer);
+  }, [manualRecoveryFallback]);
+
+  useEffect(() => {
     if (!showDiagnosticReturnNotice || typeof window === "undefined") return;
     const focusTimer = window.setTimeout(() => diagnosticReturnNoticeRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
@@ -314,7 +327,12 @@ export function App() {
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
   function clearSessionRecoveryNotice() { sessionRecoveryEpochRef.current += 1; setSessionRecoveryNotice(null); }
-  function resetDiagnosticReturnAction() { diagnosticReturnPendingRef.current = false; setDiagnosticReturnPending(false); }
+  function resetDiagnosticReturnAction() {
+    manualRecoveryReturnAttemptRef.current++;
+    diagnosticReturnPendingRef.current = false;
+    setDiagnosticReturnPending(false);
+    setManualRecoveryFallback(null);
+  }
   function claimDiagnosticReturnAction(expectedEpoch: number) {
     if (expectedEpoch !== sessionRecoveryEpochRef.current || diagnosticReturnPendingRef.current) return false;
     diagnosticReturnPendingRef.current = true;
@@ -325,17 +343,69 @@ export function App() {
     if (typeof window === "undefined") return;
     window.setTimeout(() => {
       if (expectedEpoch !== sessionRecoveryEpochRef.current) return;
-      const entry = viewRef.current === "Remote Assist"
+      const destination = viewRef.current === "Remote Assist" ? "assist-code" : viewRef.current === "My Devices" ? "device-list" : null;
+      const entry = destination === "assist-code"
         ? document.getElementById("assist-code")
-        : viewRef.current === "My Devices"
+        : destination === "device-list"
           ? document.querySelector<HTMLInputElement>('[aria-label="搜索设备"]')
           : null;
-      if (entry) {
+      if (entry?.isConnected) {
         entry.focus({ preventScroll: true });
+        if (document.activeElement === entry) return;
+      }
+      if (destination) showManualRecoveryFallback(destination);
+      else headingRef.current?.focus({ preventScroll: true });
+    }, 0);
+  }
+  function showManualRecoveryFallback(destination: ManualRecoveryDestination) {
+    const attempt = ++manualRecoveryReturnAttemptRef.current;
+    diagnosticReturnPendingRef.current = false;
+    setDiagnosticReturnPending(false);
+    clearSessionRecoveryNotice();
+    setManualRecoveryFallback({ destination, attempt });
+  }
+  function startManualRecoveryReturn(destination: ManualRecoveryDestination) {
+    const attempt = ++manualRecoveryReturnAttemptRef.current;
+    sessionRecoveryEpochRef.current++;
+    diagnosticReturnPendingRef.current = true;
+    setDiagnosticReturnPending(true);
+    setManualRecoveryFallback(null);
+    const nextView: View = destination === "assist-code" ? "Remote Assist" : "My Devices";
+    navigate(nextView);
+    if (typeof window === "undefined") {
+      showManualRecoveryFallback(destination);
+      return;
+    }
+    const deadline = Date.now() + 900;
+    const verifyTarget = () => {
+      if (manualRecoveryReturnAttemptRef.current !== attempt) return;
+      if (viewRef.current !== nextView) {
+        if (Date.now() < deadline) window.setTimeout(verifyTarget, 40);
+        else showManualRecoveryFallback(destination);
         return;
       }
-      headingRef.current?.focus({ preventScroll: true });
-    }, 0);
+      const entry = destination === "assist-code"
+        ? document.getElementById("assist-code")
+        : document.querySelector<HTMLInputElement>('[aria-label="搜索设备"]');
+      if (!entry?.isConnected) {
+        if (Date.now() < deadline) window.setTimeout(verifyTarget, 40);
+        else showManualRecoveryFallback(destination);
+        return;
+      }
+      entry.focus({ preventScroll: true });
+      if (document.activeElement === entry) {
+        diagnosticReturnPendingRef.current = false;
+        setDiagnosticReturnPending(false);
+        setManualRecoveryFallback(null);
+        return;
+      }
+      showManualRecoveryFallback(destination);
+    };
+    window.setTimeout(verifyTarget, 0);
+  }
+  function retryManualRecoveryFallback(destination: ManualRecoveryDestination, expectedAttempt: number) {
+    if (manualRecoveryReturnAttemptRef.current !== expectedAttempt || manualRecoveryFallback?.attempt !== expectedAttempt) return;
+    startManualRecoveryReturn(destination);
   }
   function dismissSessionRecoveryNotice(expectedEpoch = sessionRecoveryEpoch) {
     if (expectedEpoch !== sessionRecoveryEpochRef.current) return;
@@ -519,17 +589,16 @@ export function App() {
       ? (snapshot.failureNotice || "本次连接未能继续。") + " 原操控码不会重用；请让对方生成新码后手动输入并点击“连接电脑”。"
       : (snapshot.failureNotice || "本次设备连接已结束。") + " 已返回并筛选目标设备；检查状态后需手动点击“进入桌面”重试。";
     setSessionRecoveryNotice({ userId: snapshot.userId, serviceAddress: snapshot.serviceAddress, message: recoveryMessage });
-    sessionRecoveryEpochRef.current += 1;
     if (snapshot.recovery.kind === "assist-code") {
       setAssistCodeDiagnosticReturn(null);
       setAssistCode(null);
       setPromptForNewAssistCode(true);
-      navigate("Remote Assist");
+      startManualRecoveryReturn("assist-code");
       return;
     }
     setDeviceDiagnosticReturn(null);
     setPendingDeviceSearch(snapshot.recovery.searchQuery || undefined);
-    navigate("My Devices");
+    startManualRecoveryReturn("device-list");
   }
   function recordAssistCodeServiceHealthResult(result: ServiceHealthCheckCompletion) {
     if (pendingGuestServiceContinuationReason.current === "one_time_code_service_check") {
@@ -1090,6 +1159,7 @@ export function App() {
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
         {showSessionRecoveryNotice && sessionRecoveryNotice && <div ref={sessionRecoveryNoticeRef} className="notice-banner session-recovery-notice" {...recoveryOperationLiveRegion("retryable")} tabIndex={0} aria-label="连接恢复提示"><span>{sessionRecoveryNotice.message}</span><button type="button" className="link-button" onClick={()=>dismissSessionRecoveryNotice(sessionRecoveryEpoch)}>关闭提示</button></div>}
+        {manualRecoveryFallback && <div ref={manualRecoveryFallbackRef} className="notice-banner manual-recovery-fallback" role="alert" aria-live="assertive" aria-atomic="true" tabIndex={-1} aria-label="手动恢复入口"><span>未能自动定位到恢复入口。不会自动连接、重发或恢复旧操控码；请使用唯一的手动入口继续。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>retryManualRecoveryFallback(manualRecoveryFallback.destination,manualRecoveryFallback.attempt)}>{diagnosticReturnPending?"正在返回…":manualRecoveryFallback.destination==="assist-code"?"手动返回操控码输入":"手动返回设备列表"}</button></div>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}{notice === LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={closeServerSettings}>{authLoaded?"继续登录":"正在恢复登录…"}</button>}{notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", true)}>{authLoaded?"重新登录并输入新码":"正在恢复登录…"}</button>}{notice === DEVICE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("My Devices", false, false, true)}>{authLoaded?"重新登录并查找设备":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
@@ -1117,9 +1187,9 @@ export function App() {
           <button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>returnFromSessionDiagnosticSnapshot(sessionRecoveryEpoch)}>{diagnosticReturnPending ? "正在返回…" : sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
         </section>}
         {view === "Settings" && <>
-          {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助"}</button></div>}
-          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助手动继续"}</button></div>}
-          {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>{diagnosticReturnPending?"正在返回…":"返回设备列表查找这台电脑"}</button></div>}
+          {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);startManualRecoveryReturn("assist-code");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助"}</button></div>}
+          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);startManualRecoveryReturn("assist-code");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助手动继续"}</button></div>}
+          {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);startManualRecoveryReturn("device-list");}}>{diagnosticReturnPending?"正在返回…":"返回设备列表查找这台电脑"}</button></div>}
           <SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />
         </>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>

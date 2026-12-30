@@ -41,7 +41,7 @@ test("relay diagnostic return focuses a fresh assist-code entry without joining"
   const end = app.indexOf("</div>}", start);
   assert.ok(start >= 0 && end > start, "find the relay diagnostic return notice");
   const notice = app.slice(start, end);
-  assert.ok(notice.includes('setPromptForNewAssistCode(true);navigate("Remote Assist")'));
+  assert.ok(notice.includes('setPromptForNewAssistCode(true);startManualRecoveryReturn("assist-code")'));
   assert.doesNotMatch(notice, /onJoin|connect|submit/i);
 });
 
@@ -69,7 +69,7 @@ test("diagnostic return is epoch-bound and accepts only one native button activa
   assert.match(claim, /diagnosticReturnPendingRef\.current = true/);
   assert.match(app, /function dismissSessionRecoveryNotice\(expectedEpoch = sessionRecoveryEpoch\)[\s\S]*?expectedEpoch !== sessionRecoveryEpochRef\.current/);
   assert.match(app, /returnFromSessionDiagnosticSnapshot\(sessionRecoveryEpoch\)/);
-  assert.equal((app.match(/type="button" className="secondary-action" disabled=\{diagnosticReturnPending\} aria-busy=\{diagnosticReturnPending\}/g) ?? []).length, 4);
+  assert.equal((app.match(/type="button" className="secondary-action" disabled=\{diagnosticReturnPending\} aria-busy=\{diagnosticReturnPending\}/g) ?? []).length, 5);
   assert.doesNotMatch(app, /onKeyDown=|onKeyUp=/);
   const relayReturnStart = app.indexOf("{showRelayDiagnosticReturn &&");
   const relayReturnEnd = app.indexOf("</div>}", relayReturnStart);
@@ -85,4 +85,27 @@ test("recovery focus fields expose the action guidance without selecting or reco
   assert.match(devices, /aria-label="搜索设备" aria-describedby=\{recoverySearchActive \? "device-recovery-selection-hint" : undefined\}/);
   assert.match(devices, /id="device-recovery-selection-hint"[^>]*role="status"/);
   assert.match(devices, /搜索不会自动选择设备/);
+});
+
+test("failed diagnostic navigation exposes one fixed privacy-safe manual recovery action", () => {
+  const start = app.indexOf("function startManualRecoveryReturn");
+  const end = app.indexOf("function dismissSessionRecoveryNotice", start);
+  assert.ok(start >= 0 && end > start, "find bounded navigation and focus recovery");
+  const flow = app.slice(start, end);
+  assert.match(flow, /const deadline = Date\.now\(\) \+ 900/);
+  assert.match(flow, /if \(manualRecoveryReturnAttemptRef\.current !== attempt\) return/);
+  assert.match(flow, /document\.activeElement === entry/);
+  assert.match(flow, /else showManualRecoveryFallback\(destination\)/);
+  assert.match(flow, /manualRecoveryFallback\?\.attempt !== expectedAttempt/);
+
+  const marker = "className=\"notice-banner manual-recovery-fallback\"";
+  const noticeStart = app.indexOf(marker);
+  const noticeEnd = app.indexOf("</div>}", noticeStart);
+  assert.ok(noticeStart >= 0 && noticeEnd > noticeStart, "find the fallback notice");
+  const notice = app.slice(app.lastIndexOf("<div", noticeStart), noticeEnd);
+  assert.match(notice, /role="alert" aria-live="assertive" aria-atomic="true" tabIndex=\{-1\}/);
+  assert.match(notice, /不会自动连接、重发或恢复旧操控码/);
+  assert.equal((notice.match(/<button\b/g) ?? []).length, 1, "fallback retains one manual entry action");
+  assert.match(notice, /onClick=\{\(\)=>retryManualRecoveryFallback/);
+  assert.doesNotMatch(notice, /accessToken|serviceAddress|deviceId|设备名称|操控码：|onJoin|sendManualFile|connectDevice/);
 });
