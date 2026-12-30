@@ -72,6 +72,9 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   useEffect(() => {
     const onPageHide = () => {
       requestEpoch.current++;
+      preferenceStateChangeRef.current?.(false);
+      displaySwitchFailureChangeRef.current?.(false);
+      displaySwitchPendingChangeRef.current?.(false);
       setDisplays(null);
       setCurrentDisplay(null);
       setLoading(false);

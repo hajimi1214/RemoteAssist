@@ -102,6 +102,9 @@ test("last display choice is a visible suggestion and only changes after a click
   const pageHideEnd = pickerSource.indexOf("window.addEventListener(\"pagehide\", onPageHide)", pageHideStart);
   assert.ok(pageHideStart >= 0 && pageHideEnd > pageHideStart);
   assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /requestEpoch\.current\+\+/);
+  assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /preferenceStateChangeRef\.current\?\.\(false\)/);
+  assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /displaySwitchFailureChangeRef\.current\?\.\(false\)/);
+  assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /displaySwitchPendingChangeRef\.current\?\.\(false\)/);
   assert.doesNotMatch(pickerSource.slice(pageHideStart, pageHideEnd), /setLastSelectedId|clearLastHostDisplayId/);
 });
 
