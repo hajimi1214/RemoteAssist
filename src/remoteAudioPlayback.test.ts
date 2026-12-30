@@ -193,6 +193,21 @@ test("disable immediately pauses and mutes remote audio", async () => {
   assert.equal(element.paused, true);
 });
 
+test("a muted track offers manual recovery only after the user had enabled playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  assert.equal(playback.suspendForTrackMute(), false, "initial opt-in is still required");
+  assert.equal(await playback.enableFromUserAction(), true);
+  assert.equal(playback.suspendForTrackMute(), true, "a previously enabled track offers a manual recovery action");
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+  assert.equal(await playback.enableFromUserAction(), true, "the recovery action remains an explicit user play");
+  assert.equal(element.muted, false);
+  assert.equal(element.paused, false);
+});
+
 test("remote mute immediately silences playback and remote unmute never starts unapproved playback", async () => {
   const element = new FakeAudioElement();
   const playback = new RemoteAudioPlayback(element);

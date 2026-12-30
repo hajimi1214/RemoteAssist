@@ -105,6 +105,15 @@ export class RemoteAudioPlayback {
     this.element.muted = true;
   }
 
+  suspendForTrackMute(): boolean {
+    const offerRecovery = this.userEnabled && !this.mutedByRemote;
+    this.generation++;
+    this.userEnabled = false;
+    this.element.pause();
+    this.element.muted = true;
+    return offerRecovery;
+  }
+
   setMutedByRemote(muted: boolean): void {
     if (typeof muted !== "boolean") return;
     this.mutedByRemote = muted;
