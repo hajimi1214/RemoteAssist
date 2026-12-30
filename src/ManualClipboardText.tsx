@@ -56,8 +56,23 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
       onStatus: status => setSyncNotice(clipboardSyncStatusMessage(status)),
     });
     syncRef.current = poller;
-    poller.start();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        poller.stop();
+        setSyncNotice("窗口已隐藏，已暂停读取本机剪贴板；回到前台后恢复。");
+      } else {
+        setSyncNotice("窗口已回到前台，恢复读取本机剪贴板。");
+        poller.start();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (document.visibilityState === "hidden") {
+      setSyncNotice("窗口已隐藏，已暂停读取本机剪贴板；回到前台后恢复。");
+    } else {
+      poller.start();
+    }
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       poller.stop();
       if (syncRef.current === poller) syncRef.current = null;
     };
