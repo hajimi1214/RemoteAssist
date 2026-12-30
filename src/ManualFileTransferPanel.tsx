@@ -48,6 +48,7 @@ type TransferNotice = { requestId: number; requester: ManualFileTransferRole; me
 type ReceivedNotice = { requestId: number; message: string };
 type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: string };
 type ResendPending = { requestId: number; requester: ManualFileTransferRole };
+type ResendAudit = ManualFileTransferOffer & { message: string; at: number };
 
 export function ManualFileTransfer({
   supported = false,
@@ -75,8 +76,10 @@ export function ManualFileTransfer({
   const [fileDragActive, setFileDragActive] = useState(false);
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
   const [resendPending, setResendPending] = useState<ResendPending | null>(null);
+  const [resendAudit, setResendAudit] = useState<ResendAudit | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastResendRequestKey = useRef<string | undefined>(undefined);
   const nextQueuedFileId = useRef(1);
   const previousSessionKey = useRef(sessionKey);
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
@@ -130,10 +133,23 @@ export function ManualFileTransfer({
     if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
     resendTimerRef.current = undefined;
     setResendPending(null);
+    setResendAudit(null);
+    lastResendRequestKey.current = undefined;
     setReceivedNotice(null);
     setSendNotice("");
     setFileDragActive(false);
   }, [activeOutgoingRequestId, sessionKey]);
+
+  useEffect(() => {
+    if (!resendRequest) {
+      lastResendRequestKey.current = undefined;
+      return;
+    }
+    const key = resendRequest.requester + ":" + resendRequest.requestId + ":" + resendRequest.name + ":" + resendRequest.size;
+    if (lastResendRequestKey.current === key) return;
+    lastResendRequestKey.current = key;
+    setResendAudit({ ...resendRequest, message: "已收到对方的重发请求；等待用户重新选择文件并手动发送。", at: Date.now() });
+  }, [resendRequest]);
 
   useEffect(() => {
     if (!resendPending) return;
@@ -149,6 +165,8 @@ export function ManualFileTransfer({
         cancelled: true,
         message: "页面已离开，等待已停止；未自动重试。返回后可手动再次要求对方发送。",
       });
+      const currentAudit = progress.find(item => item.requestId === pending.requestId && item.requester === pending.requester);
+      if (currentAudit) setResendAudit({ ...currentAudit, message: "页面离开后已停止等待；未自动重试。", at: Date.now() });
     };
     document.addEventListener("visibilitychange", abandon);
     window.addEventListener("pagehide", abandon);
@@ -263,6 +281,7 @@ export function ManualFileTransfer({
         cancelled: true,
         message: "已有一个重发请求正在等待；不会自动发送第二个请求。",
       });
+      setResendAudit({ ...current, message: "已有重发请求在等待；未发送第二个请求。", at: Date.now() });
       return;
     }
     let requested = false;
@@ -277,6 +296,7 @@ export function ManualFileTransfer({
       cancelled: requested,
       message: requested ? "已通知发送方；等待对方重新选择文件并手动发送。不会自动重发。" : "重发请求未送达；请确认连接后重试。",
     });
+    setResendAudit({ ...current, message: requested ? "已发送重发请求；等待对方重新选择并手动发送。" : "重发请求未送达；可手动再次尝试。", at: Date.now() });
     if (!requested) return;
     const pending = { requestId: current.requestId, requester: current.requester };
     setResendPending(pending);
@@ -290,6 +310,8 @@ export function ManualFileTransfer({
           cancelled: true,
           message: "等待对方重新发送已超时；可手动再次要求对方发送，不会自动重试。",
         });
+        const currentAudit = progress.find(item => item.requestId === pending.requestId && item.requester === pending.requester);
+        if (currentAudit) setResendAudit({ ...currentAudit, message: "等待已超时；未自动重试，可手动再次请求。", at: Date.now() });
         return null;
       });
     }, FILE_RESEND_WAIT_TIMEOUT_MS);
@@ -306,6 +328,7 @@ export function ManualFileTransfer({
       cancelled: true,
       message: "已停止等待；未自动重试。需要时可再次手动要求对方发送。",
     });
+    setResendAudit({ ...current, message: "用户已停止等待；未自动重试。", at: Date.now() });
   }
 
   function saveReceivedFile() {
@@ -352,8 +375,9 @@ export function ManualFileTransfer({
       <p className="field-hint">也可以将文件拖到此区域选择；最多 {MAX_QUEUED_FILE_COUNT} 个，每个文件都需单独点击发送，不会自动发送。</p>
       {resendRequest && <div className="field-hint" role="status" aria-live="polite">
         <p>对方要求重新发送“{resendRequest.name}”。为避免复用旧会话或旧内容，请重新选择文件，再点击“发送此文件”。</p>
-        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { setSelectedFiles([]); onClearResendRequest(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
+        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { setSelectedFiles([]); setResendAudit({ ...resendRequest, message: "已确认重发请求；旧队列已清除，等待重新选择文件。", at: Date.now() }); onClearResendRequest(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
       </div>}
+      {resendAudit && <p className="field-hint" role="status" aria-live="polite">重发记录：{resendAudit.message}（{resendAudit.name}，{formatByteCount(resendAudit.size)}；{new Date(resendAudit.at).toLocaleTimeString()}）</p>}
     </section>
     {selectedFiles.length > 0 && <section className="field-hint" aria-label="待发送文件队列">
       <h4>待发送文件（{selectedFiles.length}）</h4>
