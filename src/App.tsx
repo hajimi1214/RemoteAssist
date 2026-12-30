@@ -312,9 +312,25 @@ export function App() {
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
   function clearSessionRecoveryNotice() { sessionRecoveryEpochRef.current += 1; setSessionRecoveryNotice(null); }
+  function focusManualRecoveryEntry(expectedEpoch: number) {
+    if (typeof window === "undefined") return;
+    window.setTimeout(() => {
+      if (expectedEpoch !== sessionRecoveryEpochRef.current) return;
+      const entry = viewRef.current === "Remote Assist"
+        ? document.getElementById("assist-code")
+        : viewRef.current === "My Devices"
+          ? document.querySelector<HTMLInputElement>('[aria-label="搜索设备"]')
+          : null;
+      if (entry) {
+        entry.focus({ preventScroll: true });
+        return;
+      }
+      headingRef.current?.focus({ preventScroll: true });
+    }, 0);
+  }
   function dismissSessionRecoveryNotice() {
     clearSessionRecoveryNotice();
-    if (typeof window !== "undefined") window.setTimeout(() => headingRef.current?.focus({ preventScroll: true }), 0);
+    focusManualRecoveryEntry(sessionRecoveryEpochRef.current);
   }
   function clearAccountData() { setTargetDevice(null);setAssistCode(null);setPendingDeviceSearch(undefined);setPendingDeviceReauthenticationSearch(null);setRelayDiagnosticReturn(null);setSessionDiagnosticSnapshot(null);clearSessionRecoveryNotice(); authRef.current = null; setUser(null); setDevice(null); setDevices([]); setDevicePreparationError(""); setDeviceRefreshError(""); setServiceStatus("Disconnected"); setView("My Devices"); }
   async function recoverUnauthorizedAccess(failedAccessToken: string): Promise<string | null> {
@@ -1091,7 +1107,7 @@ export function App() {
         </section>}
         {view === "Settings" && <>
           {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}
-          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}
+          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}
           {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}
           <SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />
         </>}

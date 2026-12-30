@@ -28,7 +28,7 @@ test("session recovery notice remains an explicit manual recovery message", () =
   assert.ok(dismissStart >= 0 && dismissEnd > dismissStart, "find the notice dismissal handler");
   const dismissHandler = source.slice(dismissStart, dismissEnd);
   assert.ok(dismissHandler.includes("clearSessionRecoveryNotice()"));
-  assert.ok(dismissHandler.includes("headingRef.current?.focus"));
+  assert.ok(dismissHandler.includes("focusManualRecoveryEntry(sessionRecoveryEpochRef.current)"));
 });
 
 test("late session callbacks cannot restore a notice after the control session left", () => {

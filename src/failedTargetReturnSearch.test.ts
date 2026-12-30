@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const deviceWorkspaceSource = readFileSync(new URL("./DeviceWorkspace.tsx", import.meta.url), "utf8");
 
 function balanced(sourceText: string, open: number): string {
   let depth = 0;
@@ -95,4 +96,12 @@ test("returning from a one-time-code session stays on Remote Assist and requests
     ["view", "Remote Assist"],
   ]);
   assert.doesNotMatch(codeOnBack, /returnToDevices|pendingDeviceSearch|connectDevice/);
+});
+
+test("device recovery search receives focus but never connects on its own", () => {
+  assert.ok(deviceWorkspaceSource.includes('autoFocus={Boolean(initialSearchQuery)}'));
+  assert.ok(deviceWorkspaceSource.includes('aria-label="搜索设备"'));
+  const searchControl = deviceWorkspaceSource.slice(deviceWorkspaceSource.indexOf('aria-label="搜索设备"') - 200, deviceWorkspaceSource.indexOf('aria-label="搜索设备"') + 100);
+  assert.doesNotMatch(searchControl, /onConnect|onClick|submit/i);
+  assert.match(deviceWorkspaceSource, /onInitialSearchConsumed\?\.\(\)/);
 });
