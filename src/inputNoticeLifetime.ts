@@ -6,6 +6,7 @@ export type InputNoticeUpdate = string | ((current: string) => string);
 export const INPUT_RATE_LIMIT_NOTICE = "输入频率较高，已降低鼠标发送频率并合并移动；稳定后将自动恢复。";
 export const INPUT_REJECTED_NOTICE = "部分输入未送达电脑，请查看连接状态。";
 export const INPUT_PAUSED_NOTICE = "连接正在恢复，远程输入暂时暂停；恢复后再继续操作，请勿重复点击。";
+export const INPUT_RELEASED_AFTER_DISCONNECT_NOTICE = "连接已结束，远程输入已释放。需要继续时请手动重新连接；不会自动重连。";
 
 export class InputNoticeLifetime {
   private timer?: ReturnType<typeof setTimeout>;

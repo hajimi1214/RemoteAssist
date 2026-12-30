@@ -23,7 +23,7 @@ import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTr
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
-import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
 import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
@@ -1112,6 +1112,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
+  const [inputReleaseNotice,setInputReleaseNotice]=useState("");
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
   if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
   const [videoStallRecovery,setVideoStallRecovery]=useState<VideoStallFailureKind>(null);
@@ -1507,7 +1508,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     activityOwner.current = connectionOwner;
     const forCurrentGeneration = (callback: () => void) =>
       runIfCurrentGeneration(generationRef.current, generation, callback);
-    setBusy(true); setError(""); setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
+    setBusy(true); setError(""); setInputReleaseNotice(""); setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
@@ -1626,6 +1627,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
             inputNoticeLifetimeRef.current?.clear();
+            setInputReleaseNotice("");
             recorder.current?.connected();
           }
           if (status === "recovering") {
@@ -2011,6 +2013,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (current && !inputAlreadyReleased) {
       try { releaseInputs(); } catch { /* Continue teardown if the peer can no longer send input. */ }
     }
+    if (current && reason !== "Closed") setInputReleaseNotice(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE);
     gameRelativeFrameRef.current?.reset();
     const ws = wsRef.current;
     if (current && ws?.readyState === WebSocket.OPEN) {
@@ -2193,6 +2196,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       {session && remoteAudioTrack && remoteAudioSource !== null && <RemoteVoicePlayback track={remoteAudioTrack} source={remoteAudioSource} mutedByRemote={remoteAudioMuted}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
+      {inputReleaseNotice&&<StatusMessage>{inputReleaseNotice}</StatusMessage>}
       <RecoveryCenter
         firstFrameWaiting={showFirstFrameWaitNotice}
         videoRecovery={videoStallRecovery}

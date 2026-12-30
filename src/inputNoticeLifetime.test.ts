@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime } from "./inputNoticeLifetime.ts";
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
 function noticeHarness() {
@@ -72,4 +72,10 @@ test("a stale rate-limit timer cannot clear a newer notice",()=>{
   assert.equal(notice,INPUT_RATE_LIMIT_NOTICE);
   callbacks[1]?.();
   assert.equal(notice,"");
+});
+
+test("the connection-end input release notice requires a manual reconnect",()=>{
+  assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/远程输入已释放/);
+  assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/手动重新连接/);
+  assert.match(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE,/不会自动重连/);
 });
