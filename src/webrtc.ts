@@ -2516,6 +2516,7 @@ export class ControllerPeer extends SessionPeer {
     }
     this.flushPendingQualityModeRequest();
     this.startLatencyProbe();
+    this.requestKeyFrameForReceiveStall();
     this.startTelemetry();
   }
   private startLatencyProbe(){

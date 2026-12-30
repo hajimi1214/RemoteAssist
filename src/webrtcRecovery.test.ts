@@ -2797,6 +2797,28 @@ test("late hidden frame callbacks cannot reopen input during transport recovery"
   });
 });
 
+test("transport recovery requests a fresh keyframe before the current video frame reopens input",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-recovery-keyframe"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      (controller as unknown as {onTransportSuspended:()=>void}).onTransportSuspended();
+      input.sent.length=0;
+      (controller as unknown as {onTransportResumed:()=>void}).onTransportResumed();
+      assert.ok(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),"transport recovery requests a fresh keyframe");
+      assert.equal(controller.observePresentedVideoFrame(1,1),false,"the old frame cannot reopen input after recovery");
+      assert.equal(controller.observePresentedVideoFrame(2,1),true,"the new presented frame completes recovery");
+    }finally{controller.close();}
+  });
+});
+
 test("a congested control channel preserves one bounded release_all barrier during a video stall",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
