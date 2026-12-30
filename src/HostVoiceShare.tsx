@@ -608,6 +608,12 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
         setState("muted");
       }
     };
+    const onPageHide = () => {
+      if (playbackRef.current !== playback) return;
+      playbackAttemptGateRef.current?.invalidate();
+      playback.disable();
+      setState("muted");
+    };
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
     const onDeviceChange = () => {
       if (outputDeviceIdRef.current) setOutputDeviceMessage("系统音频设备列表发生变化；如无声音，请手动重新选择输出。不会自动切换。");
@@ -616,6 +622,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     track.addEventListener("mute", onMute);
     track.addEventListener("unmute", onUnmute);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
     mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     return () => {
       outputSelectionGeneration.current++;
@@ -624,6 +631,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
       track.removeEventListener("mute", onMute);
       track.removeEventListener("unmute", onUnmute);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
       mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
       playback.dispose();
       if (playbackRef.current === playback) playbackRef.current = null;
