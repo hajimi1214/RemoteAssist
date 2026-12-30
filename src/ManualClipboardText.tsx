@@ -30,13 +30,14 @@ type ReceivedClipboardProposalProps = Omit<InboundProposalProps, "proposal"> & {
 type ControllerProps = ComposerProps & InboundProposalProps & { mode: "controller" };
 type HostProps = ComposerProps & InboundProposalProps & { mode: "host" };
 
-type ManualClipboardTextProps = ControllerProps | HostProps;
+type ManualClipboardTextProps = (ControllerProps | HostProps) & { recovering?: boolean };
 
 export function ManualClipboardText(props: ManualClipboardTextProps) {
   const [syncEnabled, setSyncEnabled] = useState(false);
   const [autoApplyEnabled, setAutoApplyEnabled] = useState(false);
   const [syncNotice, setSyncNotice] = useState("");
   const syncRef = useRef<ClipboardSyncPoller | null>(null);
+  const lastObservedSyncTextRef = useRef<string | undefined>(undefined);
   const sendRef = useRef(props.onSend);
   sendRef.current = props.onSend;
 
@@ -44,7 +45,10 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
     if (!syncEnabled || !props.supported) {
       syncRef.current?.stop();
       syncRef.current = null;
-      if (syncEnabled && !props.supported) setSyncNotice("等待文本传输支持；同步尚未启动。");
+      if (!syncEnabled) lastObservedSyncTextRef.current = undefined;
+      if (syncEnabled && !props.supported) setSyncNotice(props.recovering
+        ? "连接正在恢复；剪贴板同步暂时暂停，恢复后只发送新的文本变化。"
+        : "等待文本传输支持；同步尚未启动。");
       return;
     }
     const poller = new ClipboardSyncPoller({
@@ -55,6 +59,7 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
       send: text => sendRef.current(text),
       onStatus: status => setSyncNotice(clipboardSyncStatusMessage(status)),
     });
+    if (lastObservedSyncTextRef.current !== undefined) poller.ignoreText(lastObservedSyncTextRef.current);
     syncRef.current = poller;
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
@@ -74,6 +79,8 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       poller.stop();
+      const lastObservedText = poller.getLastObservedText();
+      if (lastObservedText !== undefined) lastObservedSyncTextRef.current = lastObservedText;
       if (syncRef.current === poller) syncRef.current = null;
     };
   }, [props.supported, syncEnabled]);

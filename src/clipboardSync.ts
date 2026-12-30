@@ -11,6 +11,10 @@ export type ClipboardSyncStatus =
   | "too_large"
   | "waiting";
 
+export function clipboardTextSupportAfterConnection(supported: boolean, status: string): boolean {
+  return status === "recovering" || status === "connected" ? supported : false;
+}
+
 export type ClipboardSyncPollerOptions = {
   read: () => Promise<string>;
   send: (text: string) => number | undefined;
@@ -54,6 +58,10 @@ export class ClipboardSyncPoller {
     this.timer = undefined;
     this.inFlight = undefined;
     this.emit("idle");
+  }
+
+  getLastObservedText(): string | undefined {
+    return this.lastObservedText;
   }
 
   ignoreText(text: string): void {

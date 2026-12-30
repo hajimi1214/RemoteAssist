@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ClipboardSyncPoller } from "./clipboardSync.ts";
+import { ClipboardSyncPoller, clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -11,6 +11,13 @@ function deferred<Value>() {
   });
   return { promise, resolve, reject };
 }
+
+test("clipboard capability remains available across recoverable connection states and clears on terminal loss", () => {
+  assert.equal(clipboardTextSupportAfterConnection(true, "recovering"), true);
+  assert.equal(clipboardTextSupportAfterConnection(true, "connected"), true);
+  assert.equal(clipboardTextSupportAfterConnection(false, "connected"), false, "connection readiness does not invent a capability before it is advertised");
+  assert.equal(clipboardTextSupportAfterConnection(true, "failed"), false);
+});
 
 test("sync poller sends a changed non-empty clipboard only once", async () => {
   let clipboard = "first";
@@ -106,6 +113,33 @@ test("a clipboard read from before background pause cannot send after resume", a
   assert.deepEqual(sent, ["current clipboard"]);
   assert.deepEqual(statuses.filter(status => status === "synced"), ["synced"]);
   poller.stop();
+});
+
+test("a replacement poller skips unchanged text after a temporary transport pause but sends later changes", async () => {
+  let clipboard = "already sent";
+  const sent: string[] = [];
+  const first = new ClipboardSyncPoller({
+    read: async () => clipboard,
+    send: text => { sent.push(text); return sent.length; },
+  });
+  first.start();
+  await first.pollNow();
+  const observedText = first.getLastObservedText();
+  first.stop();
+
+  const resumed = new ClipboardSyncPoller({
+    read: async () => clipboard,
+    send: text => { sent.push(text); return sent.length; },
+  });
+  if (observedText !== undefined) resumed.ignoreText(observedText);
+  resumed.start();
+  await resumed.pollNow();
+  assert.deepEqual(sent, ["already sent"], "the same clipboard content is not repeated after resuming a transiently interrupted sync");
+
+  clipboard = "new after resume";
+  await resumed.pollNow();
+  assert.deepEqual(sent, ["already sent", "new after resume"], "a real clipboard change remains eligible");
+  resumed.stop();
 });
 
 test("a stale clipboard read error does not replace resumed sync status", async () => {

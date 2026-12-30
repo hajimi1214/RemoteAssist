@@ -7,6 +7,7 @@ import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTr
 import type { ManualFileOffer, ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer";
 import type { ManualFileRole } from "./manualFileTransfer";
 import { manualFileTransferConnectionState } from "./manualFileQueue";
+import { clipboardTextSupportAfterConnection } from "./clipboardSync";
 import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
 import { switchHostDisplay } from "./hostDisplaySwitch";
 import type { HostDisplayCapture } from "./hostDisplaySwitch";
@@ -449,12 +450,16 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
           },
           onConnectionStatus: status => {
             if (!live(session)) return;
+            clipboardTextSupportedRef.current = clipboardTextSupportAfterConnection(clipboardTextSupportedRef.current, status);
+            setClipboardTextSupported(clipboardTextSupportedRef.current);
             const transferState = manualFileTransferConnectionState(fileTransferSupportedRef.current, status);
             fileTransferSupportedRef.current = transferState.supported;
             setFileTransferSupported(transferState.supported);
             setRecovering(transferState.recovering);
             if (status !== "connected") {
-              resetClipboardSendState();
+              clearClipboardRequestTimer();
+              latestClipboardRequestIdRef.current = null;
+              setClipboardResult("");
             }
             if (status === "connected") {
               session.recoveryDeadline = undefined;

@@ -34,7 +34,8 @@ const registration = registerHooks({
       const stub = stubs.get(specifier) ?? (specifier === "./platform.ts" ? stubs.get("./platform") : undefined);
       if (stub !== undefined) return { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true };
       if (specifier === "./sessionLifecycle" || specifier === "./codeAssistHostSignals" ||
-          specifier === "./iceServerPreload" || specifier === "./transportTiming" || specifier === "./manualFileQueue") {
+          specifier === "./iceServerPreload" || specifier === "./transportTiming" || specifier === "./manualFileQueue" ||
+          specifier === "./clipboardSync") {
         return { url: new URL(`${specifier}.ts`, hookURL).href, shortCircuit: true };
       }
     }
