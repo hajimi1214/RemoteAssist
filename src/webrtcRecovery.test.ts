@@ -1127,7 +1127,7 @@ test("host adapts bitrate downward immediately, smooths recovery and clears stal
       await sample(500_000);
       assert.equal(pc.appliedVideoBitrates.length, updateCount, `small upward changes do not churn sender parameters: ${pc.appliedVideoBitrates.join(",")}`);
       await sample(0);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "a zero estimate triggers economy quality without disabling sender recovery traffic");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 64_000, "a zero estimate reduces video load while preserving a small nonzero recovery stream");
       await sample(undefined, true, 6_000);
       assert.equal(pc.appliedVideoBitrates.at(-1), 500_000, "an expired bandwidth cap is cleared when stats resume failing");
     } finally {
@@ -1209,7 +1209,7 @@ test("host applies a zero outgoing-bandwidth estimate without disabling recovery
       pair.availableOutgoingBitrate = 0;
       fireTimeouts(1_500);
       await settle();
-      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "a valid zero estimate applies the recovery floor instead of disabling video");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 64_000, "a valid zero estimate applies a small recovery floor instead of disabling video");
     } finally {
       host?.close();
     }
@@ -1238,12 +1238,12 @@ test("host keeps the sender recovery floor after a zero-bandwidth outage", async
       host = (await startedHost(pc, new FakeSocket())).host;
       await settle();
       await sample(0);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000);
+      assert.equal(pc.appliedVideoBitrates.at(-1), 64_000);
       await sample(8_000_000);
       await sample(8_000_000);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "two healthy estimates retain the recovery floor during recovery hysteresis");
+      assert.equal(pc.appliedVideoBitrates.at(-1), 64_000, "two healthy estimates retain the recovery floor during recovery hysteresis");
       await sample(8_000_000);
-      assert.equal(pc.appliedVideoBitrates.at(-1), 320_000, "the first confirmed recovery window retains the safe bitrate floor");
+      assert.ok((pc.appliedVideoBitrates.at(-1) ?? 0) > 64_000, "the first confirmed recovery window raises the small recovery floor in a bounded step");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
