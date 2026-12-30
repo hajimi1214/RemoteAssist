@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel";
-import { browserHostDisplayPreferenceStorage, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
+import { browserHostDisplayPreferenceStorage, clearLastHostDisplayId, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
 export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
@@ -98,6 +98,11 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     }
   }
 
+  function clearLastDisplayPreference() {
+    setLastSelectedId("");
+    clearLastHostDisplayId(browserHostDisplayPreferenceStorage());
+  }
+
   const selectionPending = selectingId !== null;
 
   return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending}>
@@ -109,6 +114,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
       <button type="button" className="secondary-action" disabled={!supported || loading || selectionPending} onClick={() => void loadDisplays()}>
         {loading ? "正在读取显示器…" : "选择共享显示器"}
       </button>
+      {lastSelectedId && <button type="button" className="link-button" disabled={selectionPending} onClick={clearLastDisplayPreference}>清除上次显示器偏好</button>}
     </div>
     {!supported && <p className="field-hint" role="status" aria-live="polite">此客户端不支持选择共享显示器。</p>}
     {loading && <p className="field-hint" role="status" aria-live="polite">正在读取本机显示器列表…</p>}

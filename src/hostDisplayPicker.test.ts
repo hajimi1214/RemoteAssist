@@ -62,6 +62,9 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
   assert.match(pickerSource, /onClick=\{\(\) => void selectDisplayFromClick\(display\)\}/);
   assert.match(pickerSource, /writeLastHostDisplayId\(browserHostDisplayPreferenceStorage\(\), selected\.id\)/);
+  assert.match(pickerSource, /清除上次显示器偏好/);
+  assert.match(pickerSource, /clearLastDisplayPreference\(\)[\s\S]*?clearLastHostDisplayId/);
+  assert.match(pickerSource, /disabled=\{selectionPending\} onClick=\{clearLastDisplayPreference\}/);
   assert.match(pickerSource, /listDisplaysRef\.current === requestListDisplays/);
   assert.match(pickerSource, /selectDisplayRef\.current === requestSelectDisplay/);
   assert.match(pickerSource, /\[listDisplays, selectDisplay\]/);
