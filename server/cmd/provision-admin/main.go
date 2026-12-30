@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -93,10 +95,25 @@ func promoteExistingAdmin(ctx context.Context, db *sql.DB, username string) erro
 	if rows != 1 {
 		return errors.New("account role changed before promotion completed")
 	}
+	auditID, err := newProvisionAuditID()
+	if err != nil {
+		return errors.New("could not create the administrator audit record")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_logs (id, user_id, event_type, metadata_json, created_at) VALUES ($1,$2,'admin.provision',$3::jsonb,NOW())`, auditID, id, `{"operation":"promote_existing_account","source":"provision-admin"}`); err != nil {
+		return errors.New("could not write the administrator audit record")
+	}
 	if err := tx.Commit(); err != nil {
 		return errors.New("could not commit the account update")
 	}
 	return nil
+}
+
+func newProvisionAuditID() (string, error) {
+	bytes := make([]byte, 16)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return "aud_" + hex.EncodeToString(bytes), nil
 }
 
 func run() error {

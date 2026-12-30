@@ -34,3 +34,17 @@ func TestProvisionConfirmationIsExact(t *testing.T) {
 		t.Fatalf("confirmation changed unexpectedly: %q", provisionConfirmation)
 	}
 }
+
+func TestProvisionAuditIDIsOpaqueAndUnique(t *testing.T) {
+	first, err := newProvisionAuditID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := newProvisionAuditID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || len(first) != len("aud_")+32 || len(second) != len("aud_")+32 {
+		t.Fatalf("audit IDs must be opaque, fixed-length and unique: %q %q", first, second)
+	}
+}
