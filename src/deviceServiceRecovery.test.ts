@@ -21,6 +21,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { ManualFileTransfer } from "./ManualFileTransferPanel";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
+  import { recoveryOperationLiveRegion } from "./recoveryOperationStatus.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel, connectionCloseNotice, shouldOfferConnectionDiagnostics } from "./ux.ts";
@@ -31,8 +32,11 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
   import { canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
+  import { clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
+  import { manualFileTransferConnectionState } from "./manualFileQueue.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
-  import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+  import { InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
+  import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
   const DIRECT_HOST_SIGNALING_RECOVERY_MS = 5_000;
   const pendingGuestServiceContinuationReason = { current: null };
   const canOfferDeviceReauthentication = () => false;
@@ -89,7 +93,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, connected() {}, targetName() {} });
-  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics";
+  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics", RecoveryCenter = "recovery-center";
   class WheelDeltaAccumulator {
     reset() {}
     sample() { return undefined; }

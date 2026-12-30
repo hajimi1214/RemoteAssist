@@ -2237,7 +2237,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   return (
     <section className="panel control-panel" id="control-panel" aria-label="远程桌面连接" aria-busy={busy}>
-      <div className="panel-heading"><button className="secondary-action" onClick={()=>{const notice=busy?(joinCode?"连接尝试已取消；旧操控码不会自动重用，请手动输入新码。":"连接尝试已取消；不会自动重试，请确认设备后手动重新连接。"):controlFailureNotice;disconnect("Stopped by controller",generationRef.current,true);onBack(notice);}}>{busy?"取消连接并返回":joinCode?"返回远程协助":"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
+      <div className="panel-heading"><button className="secondary-action" onClick={()=>{const notice=busy?(joinCode?"连接尝试已取消；旧操控码不会自动重用，请手动输入新码。":"连接尝试已取消；不会自动重试，请确认设备后手动重新连接。"):controlFailureNotice;disconnect("Stopped by controller",generationRef.current);onBack(notice);}}>{busy?"取消连接并返回":joinCode?"返回远程协助":"返回我的设备"}</button><h2>{targetName}</h2><span className={`presence ${status==="connected"?"online":"offline"}`} role="status"><i />{displayedConnectionStatus}</span></div>
       {session && remoteAudioTrack && remoteAudioSource !== null && <RemoteVoicePlayback track={remoteAudioTrack} source={remoteAudioSource} mutedByRemote={remoteAudioMuted}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}

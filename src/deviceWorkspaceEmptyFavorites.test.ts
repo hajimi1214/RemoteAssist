@@ -67,9 +67,9 @@ function textContent(value: unknown): string {
 }
 
 function createHarness(initialValues: Record<number, unknown> = {
-  6: "no matching device",
-  8: "favorites",
-  9: "windows",
+  8: "no matching device",
+  10: "favorites",
+  11: "windows",
 }) {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: (key: string) => key.includes("deviceLayout") ? "focus" : null,
@@ -148,7 +148,7 @@ test("empty favorites action clears search and filter, shows all devices, and do
 });
 
 test("empty favorites view-all action shows every device without refreshing or connecting", () => {
-  const harness = createHarness({ 6: "", 8: "all", 9: "all" });
+  const harness = createHarness({ 8: "", 10: "all", 11: "all" });
   const initial = harness.render();
   const collections = elements(initial).find(node => node.props.className === "device-collections");
   assert.ok(collections);

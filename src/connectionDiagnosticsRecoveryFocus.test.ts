@@ -9,7 +9,7 @@ test("returning from diagnostics focuses the page-level recovery status", () => 
   assert.match(app, /sessionRecoveryNoticeRef\s*=\s*useRef<HTMLDivElement \| null>\(null\)/);
   assert.match(app, /sessionRecoveryNoticeRef\.current\?\.focus\(\)/);
   assert.match(app, /\[showSessionRecoveryNotice, sessionRecoveryNotice\]/);
-  assert.match(app, /ref=\{sessionRecoveryNoticeRef\}[^>]*role="status"/);
+  assert.ok(app.includes('ref={sessionRecoveryNoticeRef} className="notice-banner session-recovery-notice" {...recoveryOperationLiveRegion("retryable")}'));
 });
 
 test("closing a page recovery notice returns focus to the page heading without reconnecting", () => {
@@ -25,9 +25,7 @@ test("closing a page recovery notice returns focus to the page heading without r
 test("clearing the connection-end status focuses the explicit manual recovery action", () => {
   assert.match(app, /manualRecoveryActionRef\s*=\s*useRef<HTMLButtonElement\s*\|\s*null>\(null\)/);
   assert.match(app, /onClearConnectionEndNotice=\{\(\)=>\{setInputReleaseNotice\(false\);[^}]*manualRecoveryActionRef\.current\?\.focus\(\)/);
-  assert.match(app, /ref=\{manualRecoveryActionRef\} type="button" className="primary-action"/);
-  assert.match(app, /ref=\{manualRecoveryActionRef\} className="primary-action"/);
-  assert.match(app, />返回输入新操控码<\/button>/);
-  assert.match(app, />重新连接<\/button>/);
+  assert.equal((app.match(/ref=\{manualRecoveryActionRef\} type="button" aria-disabled=\{busy\} aria-busy=\{busy\} className="primary-action"/g) ?? []).length, 2);
+  assert.match(app, /busy\?"正在连接…":"重新连接"/);
   assert.match(recoveryCenter, /role="status" aria-live="polite" aria-atomic="true"/);
 });
