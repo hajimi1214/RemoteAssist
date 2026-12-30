@@ -50,6 +50,8 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     setSelectionError("");
     setSelectingId(null);
     preferenceStateChangeRef.current?.(false);
+    displaySwitchFailureChangeRef.current?.(false);
+    displaySwitchPendingChangeRef.current?.(false);
   }, [clearPreferenceEpoch]);
 
   useEffect(() => {

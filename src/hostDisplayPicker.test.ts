@@ -82,6 +82,8 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /requestEpoch\.current\+\+/);
   assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /setLoading\(false\)/);
   assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /setSelectionError\(""\)/);
+  assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /displaySwitchFailureChangeRef\.current\?\.\(false\)/);
+  assert.match(pickerSource.slice(clearEpochStart, clearEpochEnd), /displaySwitchPendingChangeRef\.current\?\.\(false\)/);
   assert.match(pickerSource, /setLastSelectedId\(""\)/);
   assert.match(pickerSource, /displaySwitchFailureChangeRef\.current\?\.\(displaySwitchFailurePending\)/);
   assert.match(pickerSource, /displaySwitchPendingChangeRef\.current\?\.\(selectionPending\)/);
