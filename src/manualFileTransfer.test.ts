@@ -217,6 +217,80 @@ test("an ICE-style suspension pauses an accepted transfer and resume continues i
   receiver.close();
 });
 
+test("a suspension after buffer admission keeps the outgoing file resumable", async () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  let bufferedAmount = 0;
+  let pauseOnBufferRead = false;
+  let sender!: ManualFileTransfer;
+  Object.defineProperty(senderChannel, "bufferedAmount", {
+    configurable: true,
+    get: () => {
+      if (pauseOnBufferRead) {
+        pauseOnBufferRead = false;
+        sender.suspend();
+      }
+      return bufferedAmount;
+    },
+    set: (value: number) => { bufferedAmount = value; },
+  });
+  const progress: ManualFileProgress[] = [];
+  sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", { onProgress: value => progress.push(value) });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onReceived: () => true });
+  const requestId = sender.sendFile(fakeFile("race-resume.bin", 9));
+  assert.equal(requestId, 1);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderChannel, "file_offer"))), true);
+  assert.equal(receiver.accept(requestId), true);
+  pauseOnBufferRead = true;
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false, "the chunk is not sent after transport suspension");
+  assert.equal(progress.some(item => item.status === "failed"), false, "a transient pause does not fail the accepted transfer");
+  sender.resume();
+  await waitFor(() => senderChannel.sent.some(data => data instanceof ArrayBuffer));
+  assert.equal((senderChannel.sent.find(data => data instanceof ArrayBuffer) as ArrayBuffer).byteLength, 9);
+  assert.equal(progress.some(item => item.status === "failed"), false);
+  sender.close();
+  receiver.close();
+});
+
+test("a suspension after the final chunk delays file finish until resume", async () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  let bufferedAmount = 0;
+  let pauseOnFinishRead = false;
+  let sender!: ManualFileTransfer;
+  Object.defineProperty(senderChannel, "bufferedAmount", {
+    configurable: true,
+    get: () => {
+      if (pauseOnFinishRead && senderChannel.sent.some(data => data instanceof ArrayBuffer)) {
+        pauseOnFinishRead = false;
+        sender.suspend();
+      }
+      return bufferedAmount;
+    },
+    set: (value: number) => { bufferedAmount = value; },
+  });
+  sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host");
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", { onReceived: () => true });
+  const requestId = sender.sendFile(fakeFile("finish-resume.bin", 7));
+  assert.equal(requestId, 1);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderChannel, "file_offer"))), true);
+  assert.equal(receiver.accept(requestId), true);
+  const send = senderChannel.send.bind(senderChannel);
+  senderChannel.send = data => {
+    send(data);
+    if (data instanceof ArrayBuffer) pauseOnFinishRead = true;
+  };
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_accept"))), true);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(senderChannel.sent.some(data => typeof data === "string" && JSON.parse(data).type === "file_finish"), false);
+  sender.resume();
+  await waitFor(() => senderChannel.sent.some(data => typeof data === "string" && JSON.parse(data).type === "file_finish"));
+  sender.close();
+  receiver.close();
+});
+
 test("bulk transfer wakes on bufferedamountlow instead of waiting for the polling interval", async () => {
   const senderChannel = new FakeDataChannel();
   const bulk = new FakeDataChannel(MANUAL_FILE_BUFFER_LIMIT_BYTES);

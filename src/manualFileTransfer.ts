@@ -444,8 +444,12 @@ export class ManualFileTransfer {
         if (this.outgoing !== transfer) return;
         if (transferChannel !== this.channel && transfer.transferredBytes === 0 && transferChannel.readyState !== "open")
           transferChannel = this.channel;
-        if (chunk.byteLength !== expectedBytes || !await this.waitForBufferRoom(chunk.byteLength, () => this.outgoing === transfer, transferChannel)) {
-          if (chunk.byteLength === expectedBytes && transferChannel !== this.channel && transfer.transferredBytes === 0 &&
+        if (chunk.byteLength !== expectedBytes) {
+          if (this.outgoing === transfer) this.failOutgoing(transfer);
+          return;
+        }
+        if (!await this.waitForBufferRoom(chunk.byteLength, () => this.outgoing === transfer, transferChannel)) {
+          if (transferChannel !== this.channel && transfer.transferredBytes === 0 &&
               transferChannel.readyState !== "open" && !this.closed && !this.suspended && this.outgoing === transfer) {
             transferChannel = this.channel;
             continue;
@@ -453,6 +457,7 @@ export class ManualFileTransfer {
           if (this.outgoing === transfer) this.failOutgoing(transfer);
           return;
         }
+        if (this.suspended) continue;
         if (this.outgoing !== transfer || !this.sendData(chunk, chunk.byteLength, transferChannel)) {
           if (this.outgoing === transfer && transferChannel !== this.channel && transfer.transferredBytes === 0 &&
               transferChannel.readyState !== "open" && !this.closed && !this.suspended) {
@@ -468,8 +473,15 @@ export class ManualFileTransfer {
 
       if (this.outgoing !== transfer) return;
       const finish = this.serializeControl({ type: "file_finish", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
-      if (!finish || !await this.waitForBufferRoom(finish.bytes, () => this.outgoing === transfer, transferChannel) ||
-          this.outgoing !== transfer || !this.sendData(finish.text, finish.bytes, transferChannel)) {
+      if (!finish || !await this.waitForBufferRoom(finish.bytes, () => this.outgoing === transfer, transferChannel)) {
+        if (this.outgoing === transfer) this.failOutgoing(transfer);
+        return;
+      }
+      if (this.suspended) {
+        await this.resumeSignal;
+        if (this.outgoing !== transfer) return;
+      }
+      if (this.outgoing !== transfer || !this.sendData(finish.text, finish.bytes, transferChannel)) {
         if (this.outgoing === transfer) this.failOutgoing(transfer);
         return;
       }
