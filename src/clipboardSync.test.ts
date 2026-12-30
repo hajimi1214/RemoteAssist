@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ClipboardSyncPoller, clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
+import { ClipboardSyncPoller, clipboardTextSupportAfterConnection, shouldRunClipboardSync } from "./clipboardSync.ts";
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -17,6 +17,14 @@ test("clipboard capability remains available across recoverable connection state
   assert.equal(clipboardTextSupportAfterConnection(true, "connected"), true);
   assert.equal(clipboardTextSupportAfterConnection(false, "connected"), false, "connection readiness does not invent a capability before it is advertised");
   assert.equal(clipboardTextSupportAfterConnection(true, "failed"), false);
+});
+
+test("clipboard synchronization requires explicit enablement, support, visibility, and window focus", () => {
+  assert.equal(shouldRunClipboardSync(true, true, true, true), true);
+  assert.equal(shouldRunClipboardSync(false, true, true, true), false);
+  assert.equal(shouldRunClipboardSync(true, false, true, true), false);
+  assert.equal(shouldRunClipboardSync(true, true, false, true), false);
+  assert.equal(shouldRunClipboardSync(true, true, true, false), false);
 });
 
 test("sync poller sends a changed non-empty clipboard only once", async () => {

@@ -15,6 +15,10 @@ export function clipboardTextSupportAfterConnection(supported: boolean, status: 
   return status === "recovering" || status === "connected" ? supported : false;
 }
 
+export function shouldRunClipboardSync(enabled: boolean, supported: boolean, visible: boolean, focused: boolean): boolean {
+  return enabled && supported && visible && focused;
+}
+
 export type ClipboardSyncPollerOptions = {
   read: () => Promise<string>;
   send: (text: string) => number | undefined;

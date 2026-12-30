@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
 import { readManualClipboardText } from "./manualClipboardRead";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
-import { ClipboardSyncPoller, type ClipboardSyncStatus } from "./clipboardSync";
+import { ClipboardSyncPoller, shouldRunClipboardSync, type ClipboardSyncStatus } from "./clipboardSync";
 
 type ComposerProps = {
   supported: boolean;
@@ -61,23 +61,25 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
     });
     if (lastObservedSyncTextRef.current !== undefined) poller.ignoreText(lastObservedSyncTextRef.current);
     syncRef.current = poller;
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
+    const updateForegroundSync = () => {
+      if (!shouldRunClipboardSync(true, props.supported, document.visibilityState !== "hidden", document.hasFocus())) {
         poller.stop();
-        setSyncNotice("窗口已隐藏，已暂停读取本机剪贴板；回到前台后恢复。");
+        setSyncNotice(document.visibilityState === "hidden"
+          ? "窗口已隐藏，已暂停读取本机剪贴板；回到前台后恢复。"
+          : "应用窗口未聚焦，已暂停读取本机剪贴板；重新聚焦后恢复。");
       } else {
-        setSyncNotice("窗口已回到前台，恢复读取本机剪贴板。");
+        setSyncNotice("应用窗口已回到前台，恢复读取本机剪贴板。");
         poller.start();
       }
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    if (document.visibilityState === "hidden") {
-      setSyncNotice("窗口已隐藏，已暂停读取本机剪贴板；回到前台后恢复。");
-    } else {
-      poller.start();
-    }
+    document.addEventListener("visibilitychange", updateForegroundSync);
+    window.addEventListener("blur", updateForegroundSync);
+    window.addEventListener("focus", updateForegroundSync);
+    updateForegroundSync();
     return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", updateForegroundSync);
+      window.removeEventListener("blur", updateForegroundSync);
+      window.removeEventListener("focus", updateForegroundSync);
       poller.stop();
       const lastObservedText = poller.getLastObservedText();
       if (lastObservedText !== undefined) lastObservedSyncTextRef.current = lastObservedText;
