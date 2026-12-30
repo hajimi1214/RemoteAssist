@@ -48,6 +48,20 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
     setSelectionError("");
   }, [listDisplays, selectDisplay]);
 
+  useEffect(() => {
+    const onPageHide = () => {
+      requestEpoch.current++;
+      setDisplays(null);
+      setCurrentDisplay(null);
+      setLoading(false);
+      setSelectingId(null);
+      setListError("");
+      setSelectionError("");
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, []);
+
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null) return;
 

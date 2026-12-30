@@ -71,4 +71,9 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.equal((pickerSource.match(/requestSelectDisplay\(display\.id\)/g) ?? []).length, 1);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current\+\+/);
   assert.match(hostHookSource, /displaySessionGenerationRef\.current === generation/);
+  const pageHideStart = pickerSource.indexOf("const onPageHide = () => {");
+  const pageHideEnd = pickerSource.indexOf("window.addEventListener(\"pagehide\", onPageHide)", pageHideStart);
+  assert.ok(pageHideStart >= 0 && pageHideEnd > pageHideStart);
+  assert.match(pickerSource.slice(pageHideStart, pageHideEnd), /requestEpoch\.current\+\+/);
+  assert.doesNotMatch(pickerSource.slice(pageHideStart, pageHideEnd), /setLastSelectedId|clearLastHostDisplayId/);
 });
