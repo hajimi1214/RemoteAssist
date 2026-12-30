@@ -2738,7 +2738,8 @@ test("controller releases and gates input after a presentation stall until the c
       const keyDown=()=>controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}});
       assert.equal(keyDown(),true,"presented current-stream video enables input");
       controller.reportVideoPresentationStall();
-      assert.equal(input.sent.at(-1)?.type,"release_all","a visible presentation stall releases held input immediately");
+      assert.ok(input.sent.some(message=>message.type==="release_all"),"a visible presentation stall releases held input immediately");
+      assert.ok(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),"a visible presentation stall requests a bounded recovery keyframe");
       assert.equal(keyDown(),false,"input remains gated while the view is frozen");
       assert.equal(controller.observePresentedVideoFrame(10,1),false,"the old frame count cannot reopen a stalled view");
       assert.equal(keyDown(),false);

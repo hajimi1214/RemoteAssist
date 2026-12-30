@@ -1601,6 +1601,7 @@ export class ControllerPeer extends SessionPeer {
     const track=this.remoteVideoTrack;
     if(this.closed||!track||track.readyState!=="live"||track.muted)return;
     this.setRemoteVideoAvailability(track,false);
+    this.requestKeyFrameForReceiveStall();
   }
 
   observePresentedVideoFrame(frameCount:number,streamRevision:number):boolean {
