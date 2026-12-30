@@ -2771,6 +2771,22 @@ test("controller requests one bounded keyframe when the initial video track conn
   });
 });
 
+test("a video track that arrives after transport connection still receives one initial keyframe request",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-late-video-track"));
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.sent.length=0;
+      emitLiveVideoTrack(pc);
+      await settle();
+      assert.equal(input.sent.filter(message=>message.type==="ping"&&message.requestKeyFrame===true).length,1,"late video arrival requests one bounded keyframe");
+    }finally{controller.close();}
+  });
+});
+
 test("controller starts recovery probing when the data channel opens after the peer connects",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

@@ -1903,8 +1903,8 @@ export class ControllerPeer extends SessionPeer {
     this.setRemoteVideoAvailability(track,false);
     if(!track.muted){
       this.setRemoteVideoAvailability(track,true);
-      if(requestRecoveryKeyFrame){
-        this.lastKeyFrameRequestAt=undefined;
+      if(requestRecoveryKeyFrame||this.transportReady&&this.remoteVideoUnavailable){
+        if(requestRecoveryKeyFrame)this.lastKeyFrameRequestAt=undefined;
         this.requestKeyFrameForReceiveStall();
       }
     }
