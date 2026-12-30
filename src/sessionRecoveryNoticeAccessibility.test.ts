@@ -9,9 +9,7 @@ test("session recovery notice is keyboard and screen-reader discoverable", () =>
   const start = source.indexOf(marker);
   assert.ok(start >= 0, "find the session recovery notice");
   const notice = source.slice(source.lastIndexOf("<div", start), source.indexOf("</div>}", start) + 6);
-  assert.match(notice, /role="status"/);
-  assert.match(notice, /aria-live="polite"/);
-  assert.match(notice, /aria-atomic="true"/);
+  assert.ok(notice.includes('recoveryOperationLiveRegion("retryable")'));
   assert.match(notice, /tabIndex=\{0\}/);
   assert.match(notice, /aria-label="连接恢复提示"/);
   assert.match(notice, /关闭提示/);
@@ -23,8 +21,14 @@ test("session recovery notice remains an explicit manual recovery message", () =
   const end = source.indexOf("</div>}", start);
   const notice = source.slice(start, end);
   assert.match(notice, /sessionRecoveryNotice\.message/);
-  assert.match(notice, /clearSessionRecoveryNotice/);
+  assert.match(notice, /onClick={dismissSessionRecoveryNotice}/);
   assert.doesNotMatch(notice, /connectDevice|onJoin|自动连接|自动重连/);
+  const dismissStart = source.indexOf("function dismissSessionRecoveryNotice");
+  const dismissEnd = source.indexOf("function clearAccountData", dismissStart);
+  assert.ok(dismissStart >= 0 && dismissEnd > dismissStart, "find the notice dismissal handler");
+  const dismissHandler = source.slice(dismissStart, dismissEnd);
+  assert.ok(dismissHandler.includes("clearSessionRecoveryNotice()"));
+  assert.ok(dismissHandler.includes("headingRef.current?.focus"));
 });
 
 test("late session callbacks cannot restore a notice after the control session left", () => {

@@ -3,6 +3,7 @@ import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, 
 import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
 import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_CLEARED_EVENT, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
 import type { RecoveryCenterFileSummary } from "./recoveryCenterModel";
+import { recoveryOperationLiveRegion } from "./recoveryOperationStatus";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -525,10 +526,10 @@ export function ManualFileTransfer({
           ref={element => { const key = resendRequestKey(current); if (element) resendRequestButtonRefs.current.set(key, element); else resendRequestButtonRefs.current.delete(key); }}
           onClick={() => requestResend(current)}
         >{resendWaiting ? "处理中：等待对方重新发送…" : anotherResendWaiting ? "另一个重发请求处理中" : noticeMatches && !transferNotice.cancelled ? "重发未送达；可手动重试" : noticeMatches && transferNotice.cancelled ? "已取消等待；可再次要求对方重新发送" : "要求对方重新发送"}</button>}
-        {resendWaiting && <p className="field-hint" role="status" aria-live="polite">重发请求已发出，正在等待发送方重新选择并手动发送；不会自动重发。你可以停止等待。</p>}
+        {resendWaiting && <p className="field-hint" {...recoveryOperationLiveRegion("pending")}>重发请求已发出，正在等待发送方重新选择并手动发送；不会自动重发。你可以停止等待。</p>}
         {anotherResendWaiting && canRequestResend && <p className="field-hint" role="status">另一条重发请求正在处理中；本条暂不可操作。</p>}
         {resendWaiting && <button type="button" className="secondary-action" onClick={() => cancelResendWait(current)}>停止等待</button>}
-        {noticeMatches && <p className="field-hint" role={transferNotice.cancelled ? "status" : "alert"} aria-live="polite">{transferNotice.message}</p>}
+        {noticeMatches && <p className="field-hint" {...recoveryOperationLiveRegion(transferNotice.cancelled ? "cancelled" : "retryable")}>{transferNotice.message}</p>}
       </section>;
     })}
 
