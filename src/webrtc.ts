@@ -217,6 +217,7 @@ class RemoteIceQueue {
   private static readonly TRANSIENT_RETRY_DELAY_MS=10;
   private pending: RTCIceCandidateInit[] = [];
   private pendingKeys = new Set<string>();
+  private inFlightKeys = new Set<string>();
   private acceptedKeys = new Set<string>();
   private acceptedKeyOrder: string[] = [];
   private transientRetries = new Map<string,number>();
@@ -255,7 +256,7 @@ class RemoteIceQueue {
     return !!error&&typeof error === "object"&&"name" in error&&error.name === "InvalidStateError";
   }
 
-  private async addCandidate(pc:RTCPeerConnection,candidate:RTCIceCandidateInit,key:string):Promise<boolean> {
+  private async addCandidateAttempt(pc:RTCPeerConnection,candidate:RTCIceCandidateInit,key:string):Promise<boolean> {
     try {
       await pc.addIceCandidate(candidate);
       this.transientRetries.delete(key);
@@ -273,8 +274,15 @@ class RemoteIceQueue {
         this.transientRetries.delete(key);
         return false;
       }
-      return this.addCandidate(pc,candidate,key);
+      return this.addCandidateAttempt(pc,candidate,key);
     }
+  }
+
+  private async addCandidate(pc:RTCPeerConnection,candidate:RTCIceCandidateInit,key:string):Promise<boolean> {
+    if(this.inFlightKeys.has(key))return false;
+    this.inFlightKeys.add(key);
+    try{return await this.addCandidateAttempt(pc,candidate,key);}
+    finally{this.inFlightKeys.delete(key);}
   }
 
   async accept(pc: RTCPeerConnection | undefined, candidate: RTCIceCandidateInit) {
@@ -321,7 +329,7 @@ class RemoteIceQueue {
       await this.addCandidate(pc,candidate,this.candidateKey(candidate));
     }
   }
-  clear() { this.pending=[];this.pendingKeys.clear();this.acceptedKeys.clear();this.acceptedKeyOrder=[];this.transientRetries.clear();this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
+  clear() { this.pending=[];this.pendingKeys.clear();this.inFlightKeys.clear();this.acceptedKeys.clear();this.acceptedKeyOrder=[];this.transientRetries.clear();this.remoteUfrags.clear();this.remoteDescriptionSet=false;this.requireUfrag=false; }
 }
 
 function candidateUfrag(candidate: RTCIceCandidateInit): string | undefined {

@@ -471,6 +471,34 @@ test("duplicate remote ICE candidates are added to the peer connection only once
   });
 });
 
+test("concurrent duplicate remote ICE candidates share one in-flight add",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    let resolveAdd!:()=>void;
+    pc.addIceCandidate=async candidate=>{
+      pc.attemptedIceCandidates.push(candidate);
+      await new Promise<void>(resolve=>{resolveAdd=resolve;});
+      pc.iceCandidates.push(candidate);
+    };
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-concurrent-candidate"));
+      const candidate:RTCIceCandidateInit={candidate:"candidate:1 1 udp 1 192.0.2.1 5002 typ host ufrag host-concurrent-candidate",sdpMid:"0",sdpMLineIndex:0,usernameFragment:"host-concurrent-candidate"};
+      const signal={type:"ice" as const,sessionId:"session",ts:Date.now(),payload:candidate};
+      const first=controller.handleSignal(signal);
+      await settle();
+      const second=controller.handleSignal({...signal,payload:{...candidate}});
+      await settle();
+      assert.equal(pc.attemptedIceCandidates.length,1,"the duplicate waits for the existing add instead of entering the browser twice");
+      resolveAdd();
+      await Promise.all([first,second]);
+      assert.equal(pc.iceCandidates.length,1);
+      await controller.handleSignal({...signal,payload:{...candidate}});
+      assert.equal(pc.attemptedIceCandidates.length,1,"the completed candidate remains deduplicated");
+    }finally{controller.close();}
+  });
+});
+
 test("one rejected queued ICE candidate does not prevent later candidates from being applied",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
