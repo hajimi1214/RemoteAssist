@@ -190,3 +190,10 @@ test("input channel failures explain safe stop and manual recovery", () => {
   assert.match(transportFailure("input_channel_closed"), /控制输入通道意外关闭.*安全停止.*重新连接/);
   assert.match(transportFailure("input_channel_failed"), /控制输入通道发生错误.*安全停止.*重试/);
 });
+
+test("input delivery failure offers diagnostics without replaying the input", () => {
+  const message = transportFailure("input_delivery_failed");
+
+  assert.equal(message, "远程输入未能送达，已安全停止操作。请检查连接后手动重试；不会自动重连。");
+  assert.doesNotMatch(message, /自动恢复|自动重发|保证恢复|正在恢复/);
+});

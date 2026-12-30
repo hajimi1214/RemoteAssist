@@ -106,7 +106,7 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
 
 export function shouldOfferConnectionDiagnostics(reason: string): boolean {
   return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost",
-    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed"].includes(reason);
+    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed", "input_delivery_failed"].includes(reason);
 }
 
 export function transportFailure(reason:string):string {
@@ -121,6 +121,7 @@ export function transportFailure(reason:string):string {
     connection_lost:"网络连接已中断，远程输入已停止。",
     input_channel_closed:"控制输入通道意外关闭，已安全停止操作。请检查网络后重新连接。",
     input_channel_failed:"控制输入通道发生错误，已安全停止操作。请检查连接后重试。",
+    input_delivery_failed:"远程输入未能送达，已安全停止操作。请检查连接后手动重试；不会自动重连。",
     signaling_unavailable:"信令连接已断开，协助已停止。",
     signaling_overload:"信令消息积压过多，协商已安全停止。可查看诊断信息，再手动重新连接；不会自动重连。",
     signaling_congested:"信令发送队列过大，协商已安全停止。可查看诊断信息并检查网络后手动重新连接；不会自动重连。"

@@ -192,7 +192,7 @@ function button(tree: ElementNode, label: string) {
 
 test("supported transport and display-cutover failures offer diagnostics", () => {
   for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost",
-    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed"]) {
+    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed", "input_delivery_failed"]) {
     assert.equal(shouldOfferConnectionDiagnostics(reason), true, reason);
   }
   for (const reason of ["", "unknown", "input_authorization_lost", "input_congested", "rejected", "expired", "Session ended", "negotiation_failed-extra"]) {
@@ -202,7 +202,7 @@ test("supported transport and display-cutover failures offer diagnostics", () =>
 
 for (const oneTimeCode of [true, false]) {
   for (const reason of ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost",
-    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed"]) {
+    "heartbeat_timeout", "signaling_unavailable", "signaling_overload", "signaling_congested", "input_channel_closed", "input_channel_failed", "input_delivery_failed"]) {
     test(`${oneTimeCode ? "one-time code" : "same-account"} ${reason} opens connection diagnostics without reconnecting`, async () => {
       const harness = createHarness(oneTimeCode);
       const active = await harness.mount();
