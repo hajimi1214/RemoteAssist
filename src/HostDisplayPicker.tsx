@@ -46,6 +46,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     clearPreferenceEpochRef.current = clearPreferenceEpoch;
     requestEpoch.current++;
     setLastSelectedId("");
+    setLoading(false);
     setSelectionError("");
     setSelectingId(null);
     preferenceStateChangeRef.current?.(false);
