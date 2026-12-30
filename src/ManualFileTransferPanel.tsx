@@ -4,6 +4,7 @@ import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
+const FILE_RESEND_WAIT_TIMEOUT_MS = 15_000;
 const FILE_TRANSFER_STATUS_LABELS = {
   offered: "等待对方确认",
   accepted: "对方已接受，等待传输开始",
@@ -46,6 +47,7 @@ type OfferNotice = { requestId: number; message: string; resolved: boolean };
 type TransferNotice = { requestId: number; requester: ManualFileTransferRole; message: string; cancelled: boolean };
 type ReceivedNotice = { requestId: number; message: string };
 type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: string };
+type ResendPending = { requestId: number; requester: ManualFileTransferRole };
 
 export function ManualFileTransfer({
   supported = false,
@@ -72,7 +74,9 @@ export function ManualFileTransfer({
   const [receivedNotice, setReceivedNotice] = useState<ReceivedNotice | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
+  const [resendPending, setResendPending] = useState<ResendPending | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const nextQueuedFileId = useRef(1);
   const previousSessionKey = useRef(sessionKey);
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
@@ -101,9 +105,15 @@ export function ManualFileTransfer({
   }, [activeOutgoingRequestId, progress]);
 
   useEffect(() => {
+    return () => {
+      if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!transferNotice) return;
     const current = progress.find(item => item.requestId === transferNotice.requestId && item.requester === transferNotice.requester);
-    if (!current || ["completed", "declined", "cancelled", "expired", "failed"].includes(current.status)) setTransferNotice(null);
+    if (!current) setTransferNotice(null);
   }, [progress, transferNotice]);
 
   useEffect(() => {
@@ -117,10 +127,36 @@ export function ManualFileTransfer({
     }
     setOfferNotice(null);
     setTransferNotice(null);
+    if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
+    resendTimerRef.current = undefined;
+    setResendPending(null);
     setReceivedNotice(null);
     setSendNotice("");
     setFileDragActive(false);
   }, [activeOutgoingRequestId, sessionKey]);
+
+  useEffect(() => {
+    if (!resendPending) return;
+    const abandon = (event: Event) => {
+      if (event.type !== "pagehide" && !document.hidden) return;
+      if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
+      resendTimerRef.current = undefined;
+      const pending = resendPending;
+      setResendPending(null);
+      setTransferNotice({
+        requestId: pending.requestId,
+        requester: pending.requester,
+        cancelled: true,
+        message: "页面已离开，等待已停止；未自动重试。返回后可手动再次要求对方发送。",
+      });
+    };
+    document.addEventListener("visibilitychange", abandon);
+    window.addEventListener("pagehide", abandon);
+    return () => {
+      document.removeEventListener("visibilitychange", abandon);
+      window.removeEventListener("pagehide", abandon);
+    };
+  }, [resendPending]);
 
   useEffect(() => {
     if (!shouldReturnManualFileToRetryQueue(supported, recovering, activeOutgoingRequestId)) return;
@@ -220,12 +256,55 @@ export function ManualFileTransfer({
   }
 
   function requestResend(current: ManualFileTransferProgress) {
-    const requested = onRequestResend(current);
+    if (resendPending) {
+      setTransferNotice({
+        requestId: current.requestId,
+        requester: current.requester,
+        cancelled: true,
+        message: "已有一个重发请求正在等待；不会自动发送第二个请求。",
+      });
+      return;
+    }
+    let requested = false;
+    try {
+      requested = onRequestResend(current);
+    } catch {
+      requested = false;
+    }
     setTransferNotice({
       requestId: current.requestId,
       requester: current.requester,
       cancelled: requested,
-      message: requested ? "已通知发送方；对方需重新选择文件并手动发送，不会自动重发。" : "重发请求未送达；请确认连接后重试。",
+      message: requested ? "已通知发送方；等待对方重新选择文件并手动发送。不会自动重发。" : "重发请求未送达；请确认连接后重试。",
+    });
+    if (!requested) return;
+    const pending = { requestId: current.requestId, requester: current.requester };
+    setResendPending(pending);
+    resendTimerRef.current = setTimeout(() => {
+      resendTimerRef.current = undefined;
+      setResendPending(active => {
+        if (active?.requestId !== pending.requestId || active.requester !== pending.requester) return active;
+        setTransferNotice({
+          requestId: pending.requestId,
+          requester: pending.requester,
+          cancelled: true,
+          message: "等待对方重新发送已超时；可手动再次要求对方发送，不会自动重试。",
+        });
+        return null;
+      });
+    }, FILE_RESEND_WAIT_TIMEOUT_MS);
+  }
+
+  function cancelResendWait(current: ManualFileTransferProgress) {
+    if (resendPending?.requestId !== current.requestId || resendPending.requester !== current.requester) return;
+    if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
+    resendTimerRef.current = undefined;
+    setResendPending(null);
+    setTransferNotice({
+      requestId: current.requestId,
+      requester: current.requester,
+      cancelled: true,
+      message: "已停止等待；未自动重试。需要时可再次手动要求对方发送。",
     });
   }
 
@@ -260,7 +339,7 @@ export function ManualFileTransfer({
     }
   }
 
-  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received) return null;
+  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received && !resendRequest) return null;
 
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
@@ -314,6 +393,7 @@ export function ManualFileTransfer({
         : 0;
       const canCancel = current.status === "offered" || current.status === "accepted" || current.status === "sending";
       const canRequestResend = current.direction === "incoming" && (current.status === "cancelled" || current.status === "expired");
+      const resendWaiting = resendPending?.requestId === current.requestId && resendPending.requester === current.requester;
       const noticeMatches = transferNotice?.requestId === current.requestId && transferNotice.requester === current.requester;
       return <section key={`${current.requester}-${current.requestId}`} className="field-hint" aria-label="文件传输状态" aria-live="polite">
         <h4>文件传输：{current.failureReason === "receiver_not_retained" ? "接收方未能留存文件" : current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
@@ -324,7 +404,8 @@ export function ManualFileTransfer({
         <p>{formatByteCount(transferredBytes)} / {formatByteCount(totalBytes)}</p>
         {totalBytes > 0 && <progress max={totalBytes} value={transferredBytes} aria-label="文件传输进度" />}
         {canCancel && <button type="button" className="secondary-action" disabled={noticeMatches && transferNotice.cancelled} onClick={() => cancelTransfer(current)}>取消传输</button>}
-        {canRequestResend && <button type="button" className="secondary-action" disabled={!supported || recovering || noticeMatches && transferNotice.cancelled} onClick={() => requestResend(current)}>要求对方重新发送</button>}
+        {canRequestResend && <button type="button" className="secondary-action" disabled={!supported || recovering || resendWaiting} onClick={() => requestResend(current)}>{resendWaiting ? "等待对方重新发送…" : "要求对方重新发送"}</button>}
+        {resendWaiting && <button type="button" className="secondary-action" onClick={() => cancelResendWait(current)}>停止等待</button>}
         {noticeMatches && <p className="field-hint" role={transferNotice.cancelled ? "status" : "alert"} aria-live="polite">{transferNotice.message}</p>}
       </section>;
     })}
