@@ -49,9 +49,11 @@ function DesktopArtwork({ compact = false, platform = "Windows" }: { compact?: b
   return <div className={`device-desktop-scenery${compact ? " compact-scenery" : ""}`} aria-hidden="true"><span className="desktop-orb"/><span className="desktop-orb small-orb"/><span className="desktop-wallpaper-ribbon"/><div className="device-preview-monitor"><div className="preview-monitor-top"><i/><i/><i/><span/></div><div className="preview-monitor-workspace"><span className="preview-window-nav"/><div><b/><section><i/><i/></section><em/><em/></div></div><div className="preview-monitor-dock"><i/><i/><i/><i/></div></div><div className="preview-device-accent"><Icon name={platform === "Windows" ? "monitor" : "devices"}/><span>{platform}<span>{platform === "Windows" ? "远程电脑" : "控制端设备"}</span></span></div></div>;
 }
 
-export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, onInitialSearchConsumed, onConnect, onRefresh, onUpdateNote, onRevokeDevice, onOpenServiceSettings }: { devices: PresenceDevice[]; currentDevice: Device | null; initialSearchQuery?: string; onInitialSearchConsumed?: () => void; onConnect: (device: Device) => void; onRefresh: () => Promise<void>; onUpdateNote: (deviceId: string, note: string) => Promise<Device>; onRevokeDevice: (deviceId: string) => Promise<void>; onOpenServiceSettings: () => void }) {
+export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, onInitialSearchConsumed, onConnect, onRefresh, onUpdateNote, onRevokeDevice, onOpenServiceSettings }: { devices: PresenceDevice[]; currentDevice: Device | null; initialSearchQuery?: string; onInitialSearchConsumed?: () => void; onConnect: (device: Device) => void; onRefresh: () => Promise<boolean | void>; onUpdateNote: (deviceId: string, note: string) => Promise<Device>; onRevokeDevice: (deviceId: string) => Promise<void>; onOpenServiceSettings: () => void }) {
   const owner = currentDevice?.userId ?? devices[0]?.userId ?? "";
   const refreshGate = useRef(new DeviceRefreshGate()).current;
+  const previousRefreshing = useRef(false);
+  const lastRefreshSucceeded = useRef<boolean | null>(null);
   const [refreshRequest, setRefreshRequest] = useState<{ owner: string; id: number } | null>(null);
   const refreshing = refreshRequest?.owner === owner && refreshGate.isRefreshing(owner);
   const [favoriteState,setFavoriteState] = useState(() => ({owner,ids:readFavorites(owner)}));
@@ -78,14 +80,21 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
     const request = refreshGate.begin(owner);
     if (request === null) return;
     setRefreshRequest({ owner, id: request });
+    lastRefreshSucceeded.current = false;
     try {
-      await onRefresh();
+      lastRefreshSucceeded.current = (await onRefresh()) !== false;
     } finally {
       if (refreshGate.finish(owner, request)) {
         setRefreshRequest(current => current?.id === request ? null : current);
       }
     }
   }
+  useEffect(() => {
+    if (previousRefreshing.current && !refreshing)
+      setMessage(lastRefreshSucceeded.current === false ? "设备列表刷新失败；当前仍显示上次结果，请按提示重试。" : "设备列表已刷新，在线状态已更新。");
+    if (!refreshing) lastRefreshSucceeded.current = null;
+    previousRefreshing.current = refreshing;
+  }, [refreshing]);
   useEffect(() => { setFavoriteState({owner,ids:readFavorites(owner)});setLayoutState({owner,value:readLayout(owner)});setSort("lastSeen");setSelected("");setQuery("");setRecoverySearchActive(false);setFilter("all");setGroup("all");setMenuOpen(false);setShowDetails(false);setMessage("");setNoteEditor(null);setRevokeDialog(null); },[owner]);
   useEffect(() => {
     if (!initialSearchQuery) return;

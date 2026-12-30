@@ -499,8 +499,8 @@ export function App() {
       openingDevice.current=false;
     })();
   }
-  async function refreshDevices(): Promise<void> {
-    if (!auth || !device) return;
+  async function refreshDevices(): Promise<boolean> {
+    if (!auth || !device) return false;
     const expectedAuth = auth;
     const expectedDeviceId = device.id;
     const requestEpoch = deviceRefreshEpochs.current.beginRequest();
@@ -508,8 +508,9 @@ export function App() {
       signaling.heartbeat(auth.accessToken, device.id),
       signaling.devices(auth.accessToken, device.id)
     ]);
-    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return false;
     const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
+    const listSucceeded = results[1].status === "fulfilled";
     deviceRefreshEpochs.current.applyResult(requestEpoch, () => {
       setServiceStatus(serviceReachableAfterDeviceRefresh(
         results[0].status === "fulfilled",
@@ -526,18 +527,19 @@ export function App() {
         setDeviceRefreshError(deviceRefreshErrorAfterListResult(false, friendlyError(results[1].reason)));
       }
     });
+    return listSucceeded;
   }
-  async function refreshDeviceListManually(): Promise<void> {
-    if (!auth || !device || !deviceRefreshOwner) return;
+  async function refreshDeviceListManually(): Promise<boolean> {
+    if (!auth || !device || !deviceRefreshOwner) return false;
     const expectedAuth = auth;
     const expectedDeviceId = device.id;
     const owner = deviceRefreshOwner;
-    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId || readServiceAddress(signaling).address !== currentServiceAddress) return;
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId || readServiceAddress(signaling).address !== currentServiceAddress) return false;
     const request = manualDeviceRefreshGate.begin(owner);
-    if (request === null) return;
+    if (request === null) return false;
     setManualDeviceRefresh({ owner, request });
     try {
-      await refreshDevices();
+      return await refreshDevices();
     } finally {
       if (manualDeviceRefreshGate.finish(owner, request)) {
         setManualDeviceRefresh(current => current?.owner === owner && current.request === request ? null : current);

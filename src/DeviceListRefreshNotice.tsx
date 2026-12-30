@@ -1,6 +1,6 @@
 import { StatusMessage } from "./ui";
 
-export function DeviceListRefreshNotice({ error, refreshing, onRefresh }: { error: string; refreshing: boolean; onRefresh: () => Promise<void> }) {
+export function DeviceListRefreshNotice({ error, refreshing, onRefresh }: { error: string; refreshing: boolean; onRefresh: () => Promise<boolean | void> }) {
   if (!error) return null;
 
   return <StatusMessage error>
