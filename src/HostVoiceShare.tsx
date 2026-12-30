@@ -566,6 +566,11 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   useEffect(() => {
     outputSelectionGeneration.current++;
     setSelectingOutput(false);
+    outputDeviceIdRef.current = "";
+    setOutputDeviceLabel(preferredOutput ? "上次选择：" + preferredOutput.label : "系统默认输出");
+    setOutputDeviceMessage(preferredOutput
+      ? "新音轨使用系统默认输出；点击下方按钮后才会恢复上次选择。"
+      : "对端声音默认使用系统输出；切换设备需要你手动选择。");
     const audio = audioRef.current;
     if (!audio) return;
     const playback = new RemoteAudioPlayback(audio);
