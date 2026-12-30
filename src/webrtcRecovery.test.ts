@@ -2771,6 +2771,25 @@ test("controller requests one bounded keyframe when the initial video track conn
   });
 });
 
+test("controller starts recovery probing when the data channel opens after the peer connects",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-delayed-input-open"));
+      emitLiveVideoTrack(pc);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.readyState="connecting";
+      pc.emitState("connected");
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),false,"a closed input channel cannot receive recovery traffic");
+      input.readyState="open";
+      input.onopen?.();
+      await settle();
+      assert.equal(input.sent.some(message=>message.type==="ping"&&message.requestKeyFrame===true),true,"input-open transition starts the missing initial recovery probe");
+    }finally{controller.close();}
+  });
+});
+
 test("controller releases and gates input after a presentation stall until the current stream advances",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

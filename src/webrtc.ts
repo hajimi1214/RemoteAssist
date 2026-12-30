@@ -378,6 +378,7 @@ abstract class SessionPeer {
   protected abstract processSignal(msg: SignalMessage): Promise<void>;
   protected onTransportSuspended(): void | Promise<void> {}
   protected onTransportConnected() {}
+  protected onInputChannelOpened() {}
   protected onTransportResumed() {}
   protected async onRecoveryWindowStarted(_generation: number) {}
   protected shouldDeferRecoveryCompletion() { return false; }
@@ -567,7 +568,10 @@ abstract class SessionPeer {
   protected inputOpened() {
     if(this.closed)return;
     window.clearTimeout(this.negotiationTimer);this.negotiationTimer=undefined;
-    if(this.pc?.connectionState==="connected")this.markTransportConnected();
+    if(this.pc?.connectionState==="connected"){
+      this.markTransportConnected();
+      this.onInputChannelOpened();
+    }
   }
   protected installInputFailureHandlers() {
     if(!this.inputChannel)return;
@@ -2553,6 +2557,11 @@ export class ControllerPeer extends SessionPeer {
     if(this.inputChannel?.readyState==="open")this.startLatencyProbe();
     if(this.remoteVideoTrack&&this.remoteVideoUnavailable)this.requestKeyFrameForReceiveStall();
     this.startTelemetry();
+  }
+  protected override onInputChannelOpened(){
+    if(!this.transportReady)return;
+    if(!this.heartbeat)this.startLatencyProbe();
+    if(this.remoteVideoTrack&&this.remoteVideoUnavailable)this.requestKeyFrameForReceiveStall();
   }
   protected override onTransportResumed(){
     this.remoteRestartGeneration=undefined;
