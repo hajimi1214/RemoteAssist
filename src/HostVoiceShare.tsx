@@ -604,14 +604,14 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
     const onVisibilityChange = () => {
       if (document.hidden && playbackRef.current === playback) {
         playbackAttemptGateRef.current?.invalidate();
-        playback.disable();
+        setTrackRecoveryPending(playback.suspendForManualRecovery());
         setState("muted");
       }
     };
     const onPageHide = () => {
       if (playbackRef.current !== playback) return;
       playbackAttemptGateRef.current?.invalidate();
-      playback.disable();
+      setTrackRecoveryPending(playback.suspendForManualRecovery());
       setState("muted");
     };
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
@@ -747,7 +747,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false }: { 
   const playing = state === "playing";
   const sourceLabel = source === "display" ? "所选窗口/屏幕音频" : source === "system" ? "对端系统声音" : source === "microphone" ? "对端麦克风" : "对端音频";
   const remoteMuteMessage = mutedByRemote ? "主机已手动静音；控制端不会自动恢复声音。" : undefined;
-  const trackRecoveryMessage = trackRecoveryPending ? "对端音轨已恢复；为保持你的手动播放授权，请点击“手动恢复对端声音”，不会自动播放。" : undefined;
+  const trackRecoveryMessage = trackRecoveryPending ? "对端声音曾在播放，因页面隐藏或音轨中断已安全暂停。请点击“手动恢复对端声音”；不会自动播放。" : undefined;
   return <section className="panel remote-voice-playback" aria-label={sourceLabel}>
     <audio ref={audioRef} hidden />
     <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{mutedByRemote ? "对端已静音" : playing ? "正在播放" : state === "ended" ? "音轨已结束" : state === "error" ? "播放未开启" : trackRecoveryPending ? "等待手动恢复" : "已静音"}</span></div>

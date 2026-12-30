@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback.ts";
+
+const playbackUi = readFileSync(new URL("./HostVoiceShare.tsx", import.meta.url), "utf8");
 
 class FakeAudioElement {
   muted = false;
@@ -206,6 +209,63 @@ test("a muted track offers manual recovery only after the user had enabled playb
   assert.equal(await playback.enableFromUserAction(), true, "the recovery action remains an explicit user play");
   assert.equal(element.muted, false);
   assert.equal(element.paused, false);
+});
+
+test("page-hide suspension preserves a manual recovery affordance without resuming playback", async () => {
+  const element = new FakeAudioElement();
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  assert.equal(playback.suspendForManualRecovery(), false, "page hiding does not grant initial playback consent");
+  assert.equal(await playback.enableFromUserAction(), true);
+  assert.equal(playback.suspendForManualRecovery(), true, "previously user-enabled audio offers explicit recovery");
+  assert.equal(playback.suspendForManualRecovery(), true, "a duplicate page lifecycle event cannot erase the recovery offer");
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true);
+  assert.equal(element.playCount, 1, "suspension never starts playback");
+  assert.equal(await playback.enableFromUserAction(), true, "only a later user action resumes audio");
+  assert.equal(element.playCount, 2);
+});
+
+test("late playback start is silenced after page hiding while a newer user attempt remains untouched", async () => {
+  const element = new FakeAudioElement();
+  const resolvers: Array<() => void> = [];
+  element.play = () => new Promise<void>(resolve => {
+    resolvers.push(() => { element.paused = false; resolve(); });
+  });
+  const playback = new RemoteAudioPlayback(element);
+  playback.attach(audioStream().stream);
+
+  const firstAttempt = playback.enableFromUserAction();
+  assert.equal(playback.suspendForManualRecovery(), true, "an in-flight explicit play can be manually recovered after a hide");
+  resolvers[0]?.();
+  assert.equal(await firstAttempt, false);
+  assert.equal(element.muted, true);
+  assert.equal(element.paused, true, "a late browser play completion cannot reopen hidden audio");
+
+  const retry = playback.enableFromUserAction();
+  const newestRetry = playback.enableFromUserAction();
+  resolvers[1]?.();
+  assert.equal(await retry, false);
+  assert.equal(element.paused, false, "the older completion cannot pause the newer explicit play");
+  resolvers[2]?.();
+  assert.equal(await newestRetry, true);
+  assert.equal(element.muted, false);
+  assert.equal(element.paused, false);
+});
+
+test("page lifecycle handlers retain recovery state and never auto-resume the remote track", () => {
+  const start = playbackUi.indexOf("export function RemoteVoicePlayback");
+  const end = playbackUi.indexOf("const playing = state === \"playing\"", start);
+  assert.ok(start >= 0 && end > start, "find remote audio lifecycle handlers");
+  const component = playbackUi.slice(start, end);
+  assert.match(component, /document\.addEventListener\("visibilitychange", onVisibilityChange\)/);
+  assert.match(component, /window\.addEventListener\("pagehide", onPageHide\)/);
+  assert.equal((component.match(/setTrackRecoveryPending\(playback\.suspendForManualRecovery\(\)\)/g) ?? []).length, 2);
+  assert.match(component, /const onUnmute = \(\) =>[\s\S]*?setState\("muted"\)/);
+  const lifecycle = component.slice(component.indexOf("const onVisibilityChange"), component.indexOf("const mediaDevices"));
+  assert.doesNotMatch(lifecycle, /\.play\(/);
+  assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
 });
 
 test("remote mute immediately silences playback and remote unmute never starts unapproved playback", async () => {

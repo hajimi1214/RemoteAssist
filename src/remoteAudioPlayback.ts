@@ -28,6 +28,9 @@ export class RemoteAudioPlayback {
   private outputTail: Promise<void> = Promise.resolve();
   private userEnabled = false;
   private mutedByRemote = false;
+  private manualRecoveryOffered = false;
+  private latestPlayAttemptGeneration = 0;
+  private pendingPlayAttemptGeneration: number | null = null;
 
   constructor(private readonly element: RemoteAudioElement) {
     this.element.muted = true;
@@ -40,6 +43,9 @@ export class RemoteAudioPlayback {
     this.stream = stream;
     this.userEnabled = false;
     this.mutedByRemote = false;
+    this.manualRecoveryOffered = false;
+    this.latestPlayAttemptGeneration = 0;
+    this.pendingPlayAttemptGeneration = null;
     this.element.pause();
     this.element.muted = true;
     this.element.srcObject = stream as MediaProvider | null;
@@ -73,14 +79,18 @@ export class RemoteAudioPlayback {
 
   async enableFromUserAction(): Promise<boolean> {
     const stream = this.stream;
-    const generation = this.generation;
     if (this.mutedByRemote || !stream || !stream.getAudioTracks().some(track => track.readyState === "live")) return false;
+    const generation = ++this.generation;
+    this.latestPlayAttemptGeneration = generation;
+    this.pendingPlayAttemptGeneration = generation;
+    this.manualRecoveryOffered = false;
 
     this.element.muted = false;
     try {
       await this.element.play();
+      if (this.pendingPlayAttemptGeneration === generation) this.pendingPlayAttemptGeneration = null;
       if (generation !== this.generation || stream !== this.stream || !stream.getAudioTracks().some(track => track.readyState === "live")) {
-        if (generation === this.generation && stream === this.stream) {
+        if (stream === this.stream && this.latestPlayAttemptGeneration === generation) {
           this.element.pause();
           this.element.muted = true;
         }
@@ -90,7 +100,14 @@ export class RemoteAudioPlayback {
       this.element.muted = this.mutedByRemote;
       return true;
     } catch {
-      if (generation !== this.generation || stream !== this.stream) return false;
+      if (this.pendingPlayAttemptGeneration === generation) this.pendingPlayAttemptGeneration = null;
+      if (generation !== this.generation || stream !== this.stream) {
+        if (stream === this.stream && this.latestPlayAttemptGeneration === generation) {
+          this.element.pause();
+          this.element.muted = true;
+        }
+        return false;
+      }
       this.userEnabled = false;
       this.element.pause();
       this.element.muted = true;
@@ -101,14 +118,21 @@ export class RemoteAudioPlayback {
   disable(): void {
     this.generation++;
     this.userEnabled = false;
+    this.manualRecoveryOffered = false;
+    this.pendingPlayAttemptGeneration = null;
     this.element.pause();
     this.element.muted = true;
   }
 
   suspendForTrackMute(): boolean {
-    const offerRecovery = this.userEnabled && !this.mutedByRemote;
+    return this.suspendForManualRecovery();
+  }
+
+  suspendForManualRecovery(): boolean {
+    const offerRecovery = this.manualRecoveryOffered || !this.mutedByRemote && (this.userEnabled || this.pendingPlayAttemptGeneration !== null);
     this.generation++;
     this.userEnabled = false;
+    this.manualRecoveryOffered = offerRecovery;
     this.element.pause();
     this.element.muted = true;
     return offerRecovery;
