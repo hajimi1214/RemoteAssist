@@ -1,5 +1,6 @@
 export const MANUAL_FILE_RECOVERY_STORAGE_KEY = "remoteassist.manualFileTransferRecovery";
 export const MANUAL_FILE_RECOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const MANUAL_FILE_RECOVERY_CLEARED_EVENT = "remoteassist:manual-file-recovery-cleared";
 
 export type ManualFileRecoverySnapshot = {
   pendingCount: number;
@@ -27,10 +28,11 @@ export function serializeManualFileRecovery(snapshot: ManualFileRecoverySnapshot
   return valid ? JSON.stringify(valid) : null;
 }
 
-export function clearManualFileRecovery(storage: Pick<Storage, "removeItem"> | null): boolean {
+export function clearManualFileRecovery(storage: Pick<Storage, "removeItem"> | null, eventTarget?: Pick<Window, "dispatchEvent">): boolean {
   if (!storage) return true;
   try {
     storage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY);
+    eventTarget?.dispatchEvent(new Event(MANUAL_FILE_RECOVERY_CLEARED_EVENT));
     return true;
   } catch {
     return false;

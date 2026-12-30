@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_MAX_AGE_MS, MANUAL_FILE_RECOVERY_STORAGE_KEY, parseManualFileRecovery, readManualFileRecovery, serializeManualFileRecovery } from "./manualFileRecovery.ts";
+import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_CLEARED_EVENT, MANUAL_FILE_RECOVERY_MAX_AGE_MS, MANUAL_FILE_RECOVERY_STORAGE_KEY, parseManualFileRecovery, readManualFileRecovery, serializeManualFileRecovery } from "./manualFileRecovery.ts";
 
 test("recovery snapshots preserve only bounded transfer counters", () => {
   const snapshot = createManualFileRecoverySnapshot(2, 1234, 5000);
@@ -41,7 +41,10 @@ test("stale or malformed recovery state is removed when read", () => {
 
 test("explicit recovery clearing reports storage failures without throwing", () => {
   let removedKey = "";
+  let eventType = "";
   assert.equal(clearManualFileRecovery({ removeItem: key => { removedKey = key; } }), true);
   assert.equal(removedKey, MANUAL_FILE_RECOVERY_STORAGE_KEY);
+  assert.equal(clearManualFileRecovery({ removeItem: () => {} }, { dispatchEvent: event => { eventType = event.type; return true; } }), true);
+  assert.equal(eventType, MANUAL_FILE_RECOVERY_CLEARED_EVENT);
   assert.equal(clearManualFileRecovery({ removeItem: () => { throw new Error("storage denied"); } }), false);
 });

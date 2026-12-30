@@ -1,0 +1,71 @@
+import type { ManualFileRecoverySummary } from "./ManualFileTransferPanel";
+import type { VideoStallFailureKind } from "./videoStallRecovery";
+
+export type RecoveryCenterProps = {
+  firstFrameWaiting: boolean;
+  videoRecovery: VideoStallFailureKind;
+  videoRetryPending: boolean;
+  fileRecovery: ManualFileRecoverySummary | null;
+  onRetryVideo: () => void;
+  onClearVideo: () => void;
+  onClearFile: () => void;
+};
+
+function byteCount(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return "未知大小";
+  if (value < 1024) return String(Math.round(value)) + " B";
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KiB";
+  return (value / (1024 * 1024)).toFixed(1) + " MiB";
+}
+
+function videoRecoveryLabel(value: VideoStallFailureKind): string {
+  if (value === "track-ended") return "远程视频轨道已结束，需要手动重新连接。";
+  if (value === "track-resuming") return "远程视频轨道正在恢复，等待新的实际画面。";
+  if (value === "playback-failed") return "远程视频播放未能恢复，可手动再次请求。";
+  if (value === "retry-timeout") return "手动播放重试尚未收到新画面。";
+  if (value === "recovered") return "远程画面已恢复。";
+  return "检测到远程画面暂时未前进。";
+}
+
+export function RecoveryCenter({
+  firstFrameWaiting,
+  videoRecovery,
+  videoRetryPending,
+  fileRecovery,
+  onRetryVideo,
+  onClearVideo,
+  onClearFile,
+}: RecoveryCenterProps) {
+  const hasFileRecovery = fileRecovery !== null &&
+    (fileRecovery.persisted || fileRecovery.pendingCount > 0 || fileRecovery.resendWaiting);
+  if (!firstFrameWaiting && !videoRecovery && !hasFileRecovery) return null;
+
+  return <details className="field-hint recovery-center" open>
+    <summary>恢复中心（只显示脱敏状态）</summary>
+    <p>恢复中心不会保存或展示操控码、服务地址、文件名、文件内容或设备标识。连接结束后，这些恢复状态会失效；所有重试、播放、重发和重新连接都需要你手动点击。</p>
+    <div className="recovery-center-items">
+      {firstFrameWaiting && <div className="field-hint" role="status" aria-live="polite">
+        <strong>首帧等待</strong>
+        <p>连接已建立，但尚未收到新的远程画面。</p>
+        <div className="hero-actions">
+          <button type="button" className="secondary-action" disabled={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "重新请求首帧"}</button>
+          <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
+        </div>
+      </div>}
+      {videoRecovery && <div className="field-hint" role="status" aria-live="polite">
+        <strong>视频恢复</strong>
+        <p>{videoRecoveryLabel(videoRecovery)}</p>
+        <div className="hero-actions">
+          {videoRecovery !== "track-ended" && videoRecovery !== "recovered" && <button type="button" className="secondary-action" disabled={videoRetryPending} onClick={onRetryVideo}>{videoRetryPending ? "等待新画面…" : "手动重试播放"}</button>}
+          <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
+        </div>
+      </div>}
+      {hasFileRecovery && fileRecovery && <div className="field-hint" role="status" aria-live="polite">
+        <strong>文件传输恢复</strong>
+        <p>{fileRecovery.resendWaiting ? "正在等待对方重新发送；不会自动重发。" : "有 " + fileRecovery.pendingCount + " 个未完成文件项，约 " + byteCount(fileRecovery.totalBytes) + "。只恢复脱敏计数，旧文件内容和请求不会复用。"}</p>
+        <p>请在下方文件传输区域重新选择、发送或清除提示；不会自动连接、重发或读取文件内容。</p>
+        <button type="button" className="link-button" onClick={onClearFile}>清除文件恢复提示</button>
+      </div>}
+    </div>
+  </details>;
+}

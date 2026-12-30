@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
-import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
+import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_CLEARED_EVENT, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -25,6 +25,13 @@ export type ManualFileTransferProgress = CoreProgress;
 
 export type ManualFileTransferReceived = ManualReceivedFile;
 
+export type ManualFileRecoverySummary = {
+  pendingCount: number;
+  totalBytes: number;
+  persisted: boolean;
+  resendWaiting: boolean;
+};
+
 export type ManualFileTransferProps = {
   supported: boolean;
   recovering?: boolean;
@@ -42,6 +49,7 @@ export type ManualFileTransferProps = {
   progress: ManualFileTransferProgress[];
   received: ManualFileTransferReceived | null;
   onClearReceived: (requestId: number) => void;
+  onRecoveryStateChange?: (summary: ManualFileRecoverySummary) => void;
 };
 
 type OfferNotice = { requestId: number; message: string; resolved: boolean };
@@ -68,6 +76,7 @@ export function ManualFileTransfer({
   progress = [],
   received = null,
   onClearReceived,
+  onRecoveryStateChange,
 }: ManualFileTransferProps) {
   const [selectedFiles, setSelectedFiles] = useState<QueuedFile[]>([]);
   const [sendNotice, setSendNotice] = useState("");
@@ -91,10 +100,19 @@ export function ManualFileTransfer({
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
 
   function clearManualRecoverySnapshot(notice = "") {
-    const cleared = typeof window === "undefined" || clearManualFileRecovery(window.sessionStorage);
+    const cleared = typeof window === "undefined" || clearManualFileRecovery(window.sessionStorage, window);
     setRecoverySnapshot(null);
     setRecoveryClearNotice(cleared ? notice : "无法清除本机文件传输恢复提示；浏览器拒绝修改本地存储，请在隐私设置允许后再次手动清除。当前连接未受影响。");
   }
+
+  useEffect(() => {
+    const clearFromRecoveryCenter = () => {
+      setRecoverySnapshot(null);
+      setRecoveryClearNotice("已从恢复中心清除本机文件传输恢复提示；当前连接和会话未受影响。");
+    };
+    window.addEventListener(MANUAL_FILE_RECOVERY_CLEARED_EVENT, clearFromRecoveryCenter);
+    return () => window.removeEventListener(MANUAL_FILE_RECOVERY_CLEARED_EVENT, clearFromRecoveryCenter);
+  }, []);
 
   useEffect(() => {
     if (activeOutgoingRequestId === undefined) return;
@@ -180,6 +198,20 @@ export function ManualFileTransfer({
       window.removeEventListener("beforeunload", persist);
     };
   }, [progress, selectedFiles]);
+
+  useEffect(() => {
+    const incomingActive = progress.filter(item => item.direction === "incoming" &&
+      (item.status === "offered" || item.status === "accepted" || item.status === "sending"));
+    const activeCount = selectedFiles.length + incomingActive.length;
+    const activeBytes = selectedFiles.reduce((sum, item) => sum + Math.max(0, item.file.size), 0) +
+      incomingActive.reduce((sum, item) => sum + Math.max(0, item.size), 0);
+    onRecoveryStateChange?.({
+      pendingCount: activeCount > 0 ? activeCount : recoverySnapshot?.pendingCount ?? 0,
+      totalBytes: activeBytes > 0 ? activeBytes : recoverySnapshot?.totalBytes ?? 0,
+      persisted: recoverySnapshot !== null,
+      resendWaiting: resendPending !== null || resendRequest !== null,
+    });
+  }, [onRecoveryStateChange, progress, recoverySnapshot, resendPending, resendRequest, selectedFiles]);
 
   useEffect(() => {
     if (!resendRequest) {

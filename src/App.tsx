@@ -15,6 +15,7 @@ import type { UnauthorizedAccessRecovery } from "./signaling";
 import type { ControllerPeer, PeerCallbacks, SignalMessage, VoiceSource } from "./webrtc";
 import { ManualClipboardText } from "./ManualClipboardText";
 import { ManualFileTransfer } from "./ManualFileTransferPanel";
+import type { ManualFileRecoverySummary } from "./ManualFileTransferPanel";
 import { HostDisplayPicker } from "./HostDisplayPicker";
 import { HostVoiceShare, RemoteVoicePlayback } from "./HostVoiceShare";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
@@ -35,6 +36,8 @@ import type { VideoTelemetry } from "./videoTelemetry";
 import { shouldOfferQueueEconomyAction } from "./connectionHealth.ts";
 import { manualFileTransferConnectionState } from "./manualFileQueue.ts";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
+import { clearManualFileRecovery } from "./manualFileRecovery.ts";
+import { RecoveryCenter } from "./RecoveryCenter";
 
 const QUALITY_REQUEST_ACK_TIMEOUT_MS=5_000;
 const CLIPBOARD_REQUEST_WAITING_STATUS="文本已发送，等待对端处理。";
@@ -1188,6 +1191,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [fileOffer,setFileOffer]=useState<ManualFileOffer|null>(null);
   const [fileProgress,setFileProgress]=useState<ManualFileProgress[]>([]);
   const [fileResendRequest,setFileResendRequest]=useState<ManualFileOffer|null>(null);
+  const [manualFileRecoverySummary,setManualFileRecoverySummary]=useState<ManualFileRecoverySummary|null>(null);
   const [receivedFile,setReceivedFile]=useState<ManualReceivedFile|null>(null);
   const receivedFileRef=useRef<ManualReceivedFile|null>(null);
   const latestClipboardRequestIdRef=useRef<number|null>(null);
@@ -1202,6 +1206,16 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     clipboardRequestTimerRef.current=undefined;
   },[]);
   const [session, setSession] = useState<{ id: string; controllerToken: string } | null>(null);
+  const previousSessionIdRef=useRef<string|null>(null);
+  useEffect(()=>{
+    const currentSessionId=session?.id??null;
+    const previousSessionId=previousSessionIdRef.current;
+    if(previousSessionId!==null&&currentSessionId===null){
+      setManualFileRecoverySummary(null);
+      if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);
+    }
+    previousSessionIdRef.current=currentSessionId;
+  },[session?.id]);
   useEffect(()=>{setDisplaySwitching(false);setSharedDisplay(null);},[session?.id]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const presentationRef = useRef<VideoPresentationSummary | undefined>(undefined);
@@ -2171,8 +2185,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       {session && remoteAudioTrack && remoteAudioSource !== null && <RemoteVoicePlayback track={remoteAudioTrack} source={remoteAudioSource} mutedByRemote={remoteAudioMuted}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
+      <RecoveryCenter
+        firstFrameWaiting={showFirstFrameWaitNotice}
+        videoRecovery={videoStallRecovery}
+        videoRetryPending={videoPlaybackRetryPending}
+        fileRecovery={manualFileRecoverySummary}
+        onRetryVideo={()=>void retryStalledVideoPlayback()}
+        onClearVideo={()=>{cancelPendingPlaybackRetry();updateVideoStallRecovery(null);}}
+        onClearFile={()=>{setManualFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}
+      />
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
-      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile}/>
+      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={setManualFileRecoverySummary}/>
       {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&!busy&&(joinCode
         ? <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
