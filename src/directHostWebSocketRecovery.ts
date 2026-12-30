@@ -46,6 +46,7 @@ export async function retrySignalingResume<T>(
     if (remaining <= 0) throw new Error("direct_host_resume_timeout");
     try {
       const result = await attempt(Math.min(remaining, effectiveMaxAttemptMs));
+      if (!shouldContinue() || signal?.aborted) throw new Error("direct_host_resume_stale");
       if (deadlineAt - Date.now() <= 0) throw new Error("direct_host_resume_timeout");
       return result;
     } catch (error) {

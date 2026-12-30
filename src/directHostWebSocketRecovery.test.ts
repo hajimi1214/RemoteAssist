@@ -83,6 +83,19 @@ test("resume retry stops before another dial when its session is no longer activ
   assert.equal(attempts, 1);
 });
 
+test("a late successful resume is rejected after abort or session invalidation", async () => {
+  for (const invalidate of ["abort", "session"] as const) {
+    const abort = new AbortController();
+    let active = true;
+    let resolveAttempt!: (value: string) => void;
+    const waiting = retrySignalingResume(Date.now() + 1_000, () => new Promise(resolve => { resolveAttempt = resolve; }), 0, 200, () => active, abort.signal);
+    if (invalidate === "abort") abort.abort();
+    else active = false;
+    resolveAttempt("stale-resume");
+    await assert.rejects(waiting, { message: "direct_host_resume_stale" });
+  }
+});
+
 test("aborting the retry backoff stops immediately without another dial", async () => {
   const abort = new AbortController();
   let attempts = 0;
