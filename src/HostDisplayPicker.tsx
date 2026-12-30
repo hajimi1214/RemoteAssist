@@ -80,8 +80,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     return () => window.removeEventListener("pagehide", onPageHide);
   }, []);
 
-  const displayPreferencePending = displays !== null && lastSelectedId.length > 0 &&
-    currentDisplay?.id !== lastSelectedId && displays.some(display => display.id === lastSelectedId);
+  const displayPreferencePending = displays !== null && lastSelectedId.length > 0 && currentDisplay?.id !== lastSelectedId;
 
   useEffect(() => {
     preferenceStateChangeRef.current?.(displayPreferencePending);

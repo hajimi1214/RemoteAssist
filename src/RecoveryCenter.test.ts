@@ -67,6 +67,7 @@ test("audio recovery is a status-only pointer to the single manual audio action"
 test("display preference recovery is redacted and disappears without a second switch action", () => {
   const html = renderToStaticMarkup(createElement(RecoveryCenter, { ...baseProps, displayPreferencePending: true, onClearDisplayPreference: () => {} }));
   assert.match(html, /发现上次手动选择的显示器偏好/);
+  assert.match(html, /该显示器当前可能不可用/);
   assert.match(html, /不会自动切换或改变当前共享画面/);
   assert.doesNotMatch(html, /DISPLAY|\\./);
   assert.match(html, /清除本地显示器偏好/);

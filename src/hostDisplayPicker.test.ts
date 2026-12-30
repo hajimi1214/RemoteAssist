@@ -73,7 +73,8 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /selectDisplayRef\.current === requestSelectDisplay/);
   assert.match(pickerSource, /\[listDisplays, selectDisplay\]/);
   assert.match(pickerSource, /preferenceStateChangeRef\.current\?\.\(displayPreferencePending\)/);
-  assert.match(pickerSource, /const displayPreferencePending = displays !== null/);
+  assert.match(pickerSource, /const displayPreferencePending = displays !== null && lastSelectedId\.length > 0 && currentDisplay\?\.id !== lastSelectedId/);
+  assert.doesNotMatch(pickerSource, /displays\.some\(display => display\.id === lastSelectedId\)/);
   assert.match(pickerSource, /clearPreferenceEpochRef\.current === clearPreferenceEpoch/);
   const clearEpochStart = pickerSource.indexOf("if (clearPreferenceEpochRef.current === clearPreferenceEpoch) return;");
   const clearEpochEnd = pickerSource.indexOf("}, [clearPreferenceEpoch]);", clearEpochStart);

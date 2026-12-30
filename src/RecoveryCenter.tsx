@@ -90,7 +90,7 @@ export function RecoveryCenter({
       </div>}
       {activeDisplayPreferencePending && <div {...recoveryOperationLiveRegion("complete")} className="field-hint">
         <strong>显示器偏好</strong>
-        <p>发现上次手动选择的显示器偏好；仅显示脱敏提示。请在共享显示器区域手动选择，不会自动切换或改变当前共享画面。</p>
+        <p>发现上次手动选择的显示器偏好；仅显示脱敏提示。该显示器当前可能不可用，可清除偏好或在共享显示器区域手动选择，不会自动切换或改变当前共享画面。</p>
         {onClearDisplayPreference && <button type="button" className="link-button" onClick={onClearDisplayPreference}>清除本地显示器偏好</button>}
       </div>}
       {activeDisplaySwitchFailurePending && <div {...recoveryOperationLiveRegion("retryable")} className="field-hint">
