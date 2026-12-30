@@ -295,6 +295,7 @@ test("service recovery asks for a new code, focuses the empty input, and never a
   assert.equal(focused, 1, "the user is placed in the new-code field");
   assert.equal(consumed, 1, "the one-shot prompt is consumed after it is shown");
   assert.match(textContent(tree), /请让对方重新生成操控码，再输入新码/);
+  assert.match(textContent(tree), /点击“连接电脑”/);
   assert.deepEqual(harness.joins, [], "showing the continuation never submits a code");
 });
 

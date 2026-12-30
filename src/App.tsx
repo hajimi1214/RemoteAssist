@@ -429,7 +429,7 @@ export function App() {
   }
   function sessionRecoveryMessage(failureNotice: string, recovery: SessionDiagnosticSnapshot["recovery"]): string {
     return recovery.kind === "assist-code"
-      ? `${failureNotice || "本次连接未能继续。"} 原操控码不会重用；请让对方生成新码后手动输入。`
+      ? `${failureNotice || "本次连接未能继续。"} 原操控码不会重用；请让对方生成新码后手动输入并点击“连接电脑”。`
       : `${failureNotice || "本次设备连接已结束。"} 已返回并筛选目标设备；检查状态后需手动点击“进入桌面”重试。`;
   }
   function preserveSessionFailure(failureNotice: string | undefined, recovery: SessionDiagnosticSnapshot["recovery"]) {
@@ -446,7 +446,7 @@ export function App() {
     if (!snapshot) return;
     setSessionDiagnosticSnapshot(null);
     const recoveryMessage = snapshot.recovery.kind === "assist-code"
-      ? (snapshot.failureNotice || "本次连接未能继续。") + " 原操控码不会重用；请让对方生成新码后手动输入。"
+      ? (snapshot.failureNotice || "本次连接未能继续。") + " 原操控码不会重用；请让对方生成新码后手动输入并点击“连接电脑”。"
       : (snapshot.failureNotice || "本次设备连接已结束。") + " 已返回并筛选目标设备；检查状态后需手动点击“进入桌面”重试。";
     setSessionRecoveryNotice({ userId: snapshot.userId, serviceAddress: snapshot.serviceAddress, message: recoveryMessage });
     if (snapshot.recovery.kind === "assist-code") {
