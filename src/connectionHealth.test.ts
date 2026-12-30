@@ -117,6 +117,7 @@ test("sender diagnostics distinguish sustained peer jitter from receive jitter",
   const warning=connectionHealth({direction:"send",route:"P2P",remoteJitterMs:50});
   assert.equal(warning.severity,"warning");
   assert.equal(warning.title,"远端反馈视频抖动偏高");
+  assert.match(warning.detail,/降低画质档位/);
   assert.match(warning.detail,/连续高抖动反馈时发送端会收紧码率/);
   assert.match(warning.detail,/单次采样不代表链路故障/);
   assert.equal(connectionHealth({direction:"send",route:"P2P",remoteJitterMs:34}).severity,"pending");
