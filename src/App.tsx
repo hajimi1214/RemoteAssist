@@ -239,7 +239,7 @@ export function App() {
     const wasActive=directHostWasActiveRef.current;
     directHostWasActiveRef.current=directHost.active;
     if(!directHost.active){
-      setDirectHostFileRecoverySummary(null);
+      if(!directHost.receivedFile)setDirectHostFileRecoverySummary(null);
       setDirectHostDisplayPreferencePending(false);
       setDirectHostDisplaySwitchFailurePending(false);
       setDirectHostDisplaySwitchPending(false);

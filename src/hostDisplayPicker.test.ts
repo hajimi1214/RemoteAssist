@@ -115,4 +115,5 @@ test("direct host end notice is cleared by a new session and has an explicit cle
   assert.match(appSource, /connectionEnded=\{directHostEndedNotice\}/);
   assert.match(appSource, /onClearConnectionEndNotice=\{clearDirectHostEndedNotice\}/);
   assert.ok(appSource.includes('requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".direct-host-indicator button")?.focus())'));
+  assert.ok(appSource.includes("if(!directHost.receivedFile)setDirectHostFileRecoverySummary(null)"), "received-file recovery remains available after session end");
 });
