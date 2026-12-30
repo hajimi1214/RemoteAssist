@@ -200,3 +200,15 @@ If restore reports that the data transaction committed but role ownership or gra
 ```
 
 Replace both values with the same exact database name. The command verifies the Compose PostgreSQL target and stopped service state before running the existing role/grant provisioner against that database. It can update the cluster-level migration and signaling role passwords from the current `.env`, so stop dependent services before running it. It does not read or replay a backup, run migrations, create or delete databases, or start or stop services. Docker/PostgreSQL behavior must be verified in the operator's deployment; an offline script check is not evidence of a successful live recovery.
+
+### Explicit administrator provisioning
+
+Public registration always creates a regular `user`. To promote an existing, enabled account in a persistent PostgreSQL deployment, keep the bootstrap administrator connection private and expose it only through the `ADMIN_DATABASE_URL` process environment; never place it in `DATABASE_URL` or a command-line argument. From the repository root, run:
+
+```powershell
+$env:ADMIN_DATABASE_URL = "<private bootstrap PostgreSQL URL>"
+go -C server run ./cmd/provision-admin -username operator -confirm PROMOTE_ADMIN
+Remove-Item Env:ADMIN_DATABASE_URL
+```
+
+The command verifies that the database session is a PostgreSQL superuser, uses a transaction and row lock, requires the exact confirmation, refuses missing, disabled or malformed-role accounts, and treats an already-admin account as a no-op. It does not create accounts, change passwords, revoke sessions, alter devices, start services or grant cross-account remote-control access. Keep the bootstrap URL out of logs and shell history.
