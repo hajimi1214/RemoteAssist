@@ -1406,7 +1406,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const resumeAbortControllerRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
   const ignoreUnscopedFileRecoveryRef = useRef(false);
-  function updateManualFileRecoverySummary(summary: ManualFileRecoverySummary, sourceSessionKey?: string) {
+  const updateManualFileRecoverySummary = useCallback((summary: ManualFileRecoverySummary, sourceSessionKey?: string) => {
     if (sourceSessionKey !== undefined) {
       if (sessionRef.current?.id !== sourceSessionKey) return;
       ignoreUnscopedFileRecoveryRef.current = false;
@@ -1415,7 +1415,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     }
     if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;
     setManualFileRecoverySummary(summary);
-  }
+  }, []);
   function clearManualQualityRequest(expected?:{id:number;mode:QualityMode}){
     if(expected&&manualQualityRequestRef.current!==expected)return false;
     manualQualityRequestIdentityRef.current++;

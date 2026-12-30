@@ -22,6 +22,8 @@ test("file recovery callbacks carry a session key and ignore stale unscoped call
   assert.ok(appSource.includes("if (sourceSessionKey !== undefined)") && appSource.includes("sessionRef.current?.id !== sourceSessionKey") && appSource.includes("if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;"));
   assert.ok(appSource.includes("ignoreUnscopedFileRecoveryRef.current = true;"));
   assert.ok(appSource.includes("onRecoveryStateChange={updateManualFileRecoverySummary}"));
+  assert.ok(appSource.includes("const updateManualFileRecoverySummary = useCallback("));
+  assert.ok(appSource.includes("setManualFileRecoverySummary(summary);") && appSource.includes("}, []);"));
 });
 
 type SentData = string | ArrayBuffer;
