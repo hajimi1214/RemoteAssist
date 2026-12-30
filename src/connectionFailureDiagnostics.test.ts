@@ -20,6 +20,7 @@ const jsx = `const element = (type, props) => ({ type, props: props ?? {} });
 const prefix = `import { useState, useRef, useEffect } from "react";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
+  import { recoveryOperationLiveRegion } from "./recoveryOperationStatus.ts";
   import { SignalingHttpError } from "./signaling.ts";
   import { authErrorSuggestsServiceSettings } from "./authErrorMessage.ts";
   import { friendlyError, isRemoteFrameReady, remoteConnectionLabel, connectionRouteLabel,
@@ -27,12 +28,13 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   import { runIfCurrentGeneration } from "./sessionLifecycle.ts";
   import { beginFirstFrameTiming, bindFirstFrameTiming, markFirstFramePresented } from "./firstFrameTiming.ts";
   import { VideoPlaybackRetryGate, videoStallFailureNotice, videoStallFrameOutcome, watchPostFirstFrameVideoStall } from "./videoStallRecovery.ts";
-  import { InputNoticeLifetime } from "./inputNoticeLifetime.ts";
+  import { InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
   import { FIRST_FRAME_WAIT_NOTICE_DELAY_MS, firstFrameWaitAttemptKey, shouldShowFirstFrameWaitNotice } from "./firstFrameWaitNotice.ts";
   import { PEER_READY_WAIT_NOTICE_DELAY_MS, peerReadyWaitAttemptKey, shouldShowPeerReadyWaitNotice } from "./peerReadyWaitNotice.ts";
   import { shouldSuggestServiceSettingsAfterClose } from "./joinServiceRecovery.ts";
   import { canOfferDeviceReauthentication, canOfferOneTimeCodeReauthentication } from "./connectionReauthentication.ts";
   import { controlSessionEndNotice } from "./controlSessionEndNotice.ts";
+  import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
   const current = () => globalThis[Symbol.for("remoteassist.connectionFailureDiagnostics.test")].current;
   const pendingGuestServiceContinuationReason = { current: null };
   const signaling = { connectDevice: () => current().connect(), joinCodeSession: () => current().connect(),
@@ -55,7 +57,7 @@ const prefix = `import { useState, useRef, useEffect } from "react";
   const readQualityPreference = () => "auto";
   const appVersion = "test-version";
   const createSessionRecorder = () => ({ finish() {}, targetName() {} });
-  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics", ManualFileTransfer = "manual-file-transfer";
+  const StatusMessage = "status-message", RemoteScreen = "remote-screen", ConnectionDiagnostics = "connection-diagnostics", ManualFileTransfer = "manual-file-transfer", RecoveryCenter = "recovery-center";
   class WheelDeltaAccumulator { reset() {} sample() { return undefined; } }
   class RelativeMouseFrameQueue { constructor(send) { this.send = send; } push(dx, dy) { return this.send(dx, dy); } flush() { return true; } reset() {} }
   const shouldOfferQueueEconomyAction = () => false;
