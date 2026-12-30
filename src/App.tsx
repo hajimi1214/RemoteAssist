@@ -179,6 +179,8 @@ export function App() {
   const [sessionDiagnosticSnapshot, setSessionDiagnosticSnapshot] = useState<SessionDiagnosticSnapshot | null>(null);
   const [sessionRecoveryNotice, setSessionRecoveryNotice] = useState<SessionRecoveryNotice | null>(null);
   const sessionRecoveryNoticeRef = useRef<HTMLDivElement | null>(null);
+  const [diagnosticReturnPending, setDiagnosticReturnPending] = useState(false);
+  const diagnosticReturnPendingRef = useRef(false);
   const diagnosticReturnNoticeRef = useRef<HTMLDivElement | null>(null);
   const sessionDiagnosticSnapshotRef = useRef<HTMLElement | null>(null);
   const [targetDevice,setTargetDevice]=useState<Device|null>(null);
@@ -312,6 +314,13 @@ export function App() {
   }, [auth?.user.id, auth?.accessToken, user?.id, currentServiceAddress, retry]);
 
   function clearSessionRecoveryNotice() { sessionRecoveryEpochRef.current += 1; setSessionRecoveryNotice(null); }
+  function resetDiagnosticReturnAction() { diagnosticReturnPendingRef.current = false; setDiagnosticReturnPending(false); }
+  function claimDiagnosticReturnAction(expectedEpoch: number) {
+    if (expectedEpoch !== sessionRecoveryEpochRef.current || diagnosticReturnPendingRef.current) return false;
+    diagnosticReturnPendingRef.current = true;
+    setDiagnosticReturnPending(true);
+    return true;
+  }
   function focusManualRecoveryEntry(expectedEpoch: number) {
     if (typeof window === "undefined") return;
     window.setTimeout(() => {
@@ -328,7 +337,8 @@ export function App() {
       headingRef.current?.focus({ preventScroll: true });
     }, 0);
   }
-  function dismissSessionRecoveryNotice() {
+  function dismissSessionRecoveryNotice(expectedEpoch = sessionRecoveryEpoch) {
+    if (expectedEpoch !== sessionRecoveryEpochRef.current) return;
     clearSessionRecoveryNotice();
     focusManualRecoveryEntry(sessionRecoveryEpochRef.current);
   }
@@ -473,6 +483,7 @@ export function App() {
     const currentAuth = authRef.current;
     if (!currentAuth) return;
     clearSessionRecoveryNotice();
+    resetDiagnosticReturnAction();
     setSessionDiagnosticSnapshot({
       userId: currentAuth.user.id,
       serviceAddress: signaling.serviceURL(),
@@ -500,9 +511,9 @@ export function App() {
     });
     sessionRecoveryEpochRef.current += 1;
   }
-  function returnFromSessionDiagnosticSnapshot() {
+  function returnFromSessionDiagnosticSnapshot(expectedEpoch = sessionRecoveryEpoch) {
     const snapshot = sessionDiagnosticSnapshot;
-    if (!snapshot) return;
+    if (!snapshot || !claimDiagnosticReturnAction(expectedEpoch)) return;
     setSessionDiagnosticSnapshot(null);
     const recoveryMessage = snapshot.recovery.kind === "assist-code"
       ? (snapshot.failureNotice || "本次连接未能继续。") + " 原操控码不会重用；请让对方生成新码后手动输入并点击“连接电脑”。"
@@ -1078,7 +1089,7 @@ export function App() {
         {!signedIn && (credentialRestoreError || credentialRestoreRetrying) && <StatusMessage error>{credentialRestoreError ?? "正在重试读取本机保存的登录凭据…"}{credentialRestoreError && <button className="secondary-action" disabled={credentialRestoreRetrying} onClick={() => { void retryCredentialRestore(); }}>{credentialRestoreRetrying ? "正在读取…" : "重试读取凭据"}</button>}</StatusMessage>}
         {credentialPersistenceIssue && <StatusMessage error>{credentialPersistenceIssue}<button className="secondary-action" onClick={() => { void retryCredentialPersistence(); }}>重试本机凭据操作</button></StatusMessage>}
         {error && <StatusMessage error>{error}</StatusMessage>}
-        {showSessionRecoveryNotice && sessionRecoveryNotice && <div ref={sessionRecoveryNoticeRef} className="notice-banner session-recovery-notice" {...recoveryOperationLiveRegion("retryable")} tabIndex={0} aria-label="连接恢复提示"><span>{sessionRecoveryNotice.message}</span><button type="button" className="link-button" onClick={dismissSessionRecoveryNotice}>关闭提示</button></div>}
+        {showSessionRecoveryNotice && sessionRecoveryNotice && <div ref={sessionRecoveryNoticeRef} className="notice-banner session-recovery-notice" {...recoveryOperationLiveRegion("retryable")} tabIndex={0} aria-label="连接恢复提示"><span>{sessionRecoveryNotice.message}</span><button type="button" className="link-button" onClick={()=>dismissSessionRecoveryNotice(sessionRecoveryEpoch)}>关闭提示</button></div>}
         {signedIn && deviceRefreshError && <DeviceListRefreshNotice error={deviceRefreshError} refreshing={manualDeviceRefreshPending} onRefresh={refreshDeviceListManually}/>}
         {notice && <div className="notice-banner" role="status"><span>{notice}</span>{serviceSwitchLoginPrompt && (notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE || notice === GUEST_SERVICE_SWITCH_NOTICE) && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", notice === ONE_TIME_CODE_SERVICE_CHECK_NOTICE)}>{authLoaded?"登录当前服务":"正在恢复登录…"}</button>}{notice === LOGIN_CONTINUATION_STORAGE_FAILURE_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={closeServerSettings}>{authLoaded?"继续登录":"正在恢复登录…"}</button>}{notice === ONE_TIME_CODE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("Remote Assist", true)}>{authLoaded?"重新登录并输入新码":"正在恢复登录…"}</button>}{notice === DEVICE_REAUTH_CANCELLED_NOTICE && <button type="button" className="secondary-action" disabled={!authLoaded} onClick={()=>requestLogin("My Devices", false, false, true)}>{authLoaded?"重新登录并查找设备":"正在恢复登录…"}</button>}<button className="link-button" onClick={()=>{setNotice("");setServiceSwitchLoginPrompt(false);}}>关闭提示</button></div>}
         {(view === "My Devices" || view === "Remote Assist") && devicePreparationState && <section className="panel empty-state" role="status" aria-live="polite">
@@ -1091,7 +1102,7 @@ export function App() {
         {view === "My Devices" && signedIn && device && <DeviceWorkspace devices={devices} currentDevice={device} initialSearchQuery={pendingDeviceSearch} onInitialSearchConsumed={()=>setPendingDeviceSearch(undefined)} onConnect={connectDevice} onRefresh={refreshDeviceListManually} onUpdateNote={updateDeviceNote} onRevokeDevice={revokeDevice} onOpenServiceSettings={()=>setServerOpen(true)}/>}
         {view === "My Devices" && !signedIn && <MobileHome signedIn={false} signaling={signaling} onConnect={()=>requestLogin("My Devices")} onServer={()=>setServerOpen(true)}/>}
         {view === "Remote Assist" && signedIn && auth && device && assistCode && <ControlComputer key={`code-${assistCode}`} auth={auth} controller={device} joinCode={assistCode} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{pendingGuestServiceContinuationReason.current = "one_time_code_service_check";leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"assist-code"});leaveControlFullscreen();setAssistCodeDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});setAssistCode(null);setPromptForNewAssistCode(true);navigate("Settings", "connection");}} onReauthenticate={()=>reauthenticateAfterDeviceRejection(true)} onBack={failureNotice=>{preserveSessionFailure(failureNotice ?? "",{kind:"assist-code"});leaveControlFullscreen();setAssistCode(null);setPromptForNewAssistCode(true);setView("Remote Assist");}}/>}
-        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{clearSessionRecoveryNotice();setPromptForNewAssistCode(false);void loadWebRtcModule().catch(()=>undefined);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
+        {view === "Remote Assist" && signedIn && auth && device && !targetDevice && !assistCode && <RemoteAssistWorkspace auth={auth} device={device} signaling={signaling} promptForNewAssistCode={promptForNewAssistCode} onNewAssistCodePromptConsumed={()=>setPromptForNewAssistCode(false)} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onOpenConnectionDiagnostics={()=>{clearSessionRecoveryNotice();resetDiagnosticReturnAction();setRelayDiagnosticReturn({userId:auth.user.id,serviceAddress:currentServiceAddress});navigate("Settings", "connection", true);}} onJoin={code=>{clearSessionRecoveryNotice();setPromptForNewAssistCode(false);void loadWebRtcModule().catch(()=>undefined);void enterControlFullscreen().catch(()=>undefined).finally(()=>{setTargetDevice(null);setAssistCode(code);});}} onActivity={updateActivity} onHostActive={updateAssistHostActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && !signedIn && <RemoteAssistWorkspace auth={null} device={null} signaling={signaling} confirmedHealthResult={guestHealthConfirmation} onLogin={()=>requestLogin("Remote Assist")} onOpenServiceSettings={openServiceSettings} onJoin={()=>undefined} onActivity={updateActivity} onHostActive={()=>undefined} onRecord={()=>undefined} onRegisterHostTeardown={registerCodeAssistStop}/>}
         {view === "Remote Assist" && auth && device && targetDevice && <ControlComputer key={`device-${targetDevice.id}`} auth={auth} target={targetDevice} controller={device} signaling={signaling} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} onActivity={updateActivity} onRecord={summary=>journal.add(auth.user.id,summary)} onExitFullscreen={leaveControlFullscreen} onOpenServiceSettings={()=>{leaveControlFullscreen();setServerOpen(true);}} onOpenConnectionDiagnostics={(sample,connectionStatus,frameReady,failureNotice)=>{leaveControlFullscreen();const query=targetDevice.note.trim()||targetDevice.deviceName.trim();captureSessionDiagnosticSnapshot(sample,connectionStatus,frameReady,failureNotice,{kind:"device",searchQuery:query});setDeviceDiagnosticReturn(query?{userId:auth.user.id,serviceAddress:currentServiceAddress,query}:null);navigate("Settings", "connection");}} onReauthenticate={reauthenticateAfterDeviceRejection} onBack={failureNotice=>returnToDevices(targetDevice.note.trim()||targetDevice.deviceName.trim(),failureNotice)}/> }
         {!signedIn && view === "Sessions" && <MobileGuestPage page="Sessions" signaling={signaling} onLogin={()=>requestLogin("Sessions")} onServer={()=>setServerOpen(true)}/>}
@@ -1103,12 +1114,12 @@ export function App() {
           {sessionDiagnosticSnapshot.sample
             ? <ConnectionDiagnostics sample={sessionDiagnosticSnapshot.sample} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion} failureNotice={sessionDiagnosticSnapshot.failureNotice}/>
             : <p className="field-hint" role="status">本次会话尚未取得可用的 WebRTC 媒体统计；可继续查看下方服务诊断。</p>}
-          <button type="button" className="secondary-action" onClick={returnFromSessionDiagnosticSnapshot}>{sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
+          <button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>returnFromSessionDiagnosticSnapshot(sessionRecoveryEpoch)}>{diagnosticReturnPending ? "正在返回…" : sessionDiagnosticSnapshot.recovery.kind === "assist-code" ? "返回并输入新操控码" : "返回设备列表并手动重试"}</button>
         </section>}
         {view === "Settings" && <>
-          {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" onClick={()=>{setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助</button></div>}
-          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" onClick={()=>{setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>返回远程协助手动继续</button></div>}
-          {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" onClick={()=>{const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>返回设备列表查找这台电脑</button></div>}
+          {showAssistCodeDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>完成服务诊断后，可在这里输入新的操控码。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setAssistCodeDiagnosticReturn(null);setAssistCode(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助"}</button></div>}
+          {showRelayDiagnosticReturn && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>诊断完成后可返回远程协助；请手动核对服务并输入对方当前操控码，不会自动恢复旧码或连接。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);navigate("Remote Assist");}}>{diagnosticReturnPending?"正在返回…":"返回远程协助手动继续"}</button></div>}
+          {showDeviceDiagnosticReturn && !showSessionDiagnosticSnapshot && <div ref={diagnosticReturnNoticeRef} className="notice-banner diagnostic-return-notice" role="status" aria-live="polite" aria-atomic="true" tabIndex={0} aria-label="连接诊断返回提示"><span>可以回到设备列表查找刚才的电脑。</span><button type="button" className="secondary-action" disabled={diagnosticReturnPending} aria-busy={diagnosticReturnPending} onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;setDeviceDiagnosticReturn(null);setPendingDeviceSearch(query);navigate("My Devices");}}>{diagnosticReturnPending?"正在返回…":"返回设备列表查找这台电脑"}</button></div>}
           <SettingsPage initialSection={settingsInitialSection} initialDiagnosticsExpanded={settingsInitialDiagnosticsExpanded} onLogin={()=>requestLogin()} onChangeServer={()=>guard(()=>setServerOpen(true))} onNavigate={next=>navigate(next)} onFeedback={()=>setFeedbackOpen(true)} user={publicView} device={device} version={appVersion} serviceStatus={serviceStatus} preferences={preferences} auth={auth} signaling={signaling} />
         </>}
         {signedIn && device && !controllerOnly && !assistHostActive && <>
@@ -1170,6 +1181,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const [inputReleaseNotice,setInputReleaseNotice]=useState(false);
   const manualRecoveryActionRef=useRef<HTMLButtonElement|null>(null);
   const inputReleaseNoticeSessionRef=useRef<string|null>(null);
+  const inputReleaseNoticeDismissedGenerationRef=useRef<number|null>(null);
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
   if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
   const [videoStallRecovery,setVideoStallRecovery]=useState<VideoStallFailureKind>(null);
@@ -1944,6 +1956,19 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       .join(" ");
   }
 
+  function dismissInputReleaseNotice() {
+    const expectedGeneration = generationRef.current;
+    if (inputReleaseNoticeDismissedGenerationRef.current === expectedGeneration) return;
+    inputReleaseNoticeDismissedGenerationRef.current = expectedGeneration;
+    setInputReleaseNotice(false);
+    if (typeof window === "undefined") return;
+    window.setTimeout(() => {
+      const action = manualRecoveryActionRef.current;
+      if (generationRef.current !== expectedGeneration || sessionRef.current || !action?.isConnected) return;
+      action.focus({ preventScroll: true });
+    }, 0);
+  }
+
   function canSendControllerInput(): boolean {
     return Boolean(sessionRef.current) && statusRef.current === "connected" && !document.hidden && document.hasFocus();
   }
@@ -2272,7 +2297,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onRetryVideo={()=>void retryStalledVideoPlayback()}
         onClearVideo={()=>{cancelPendingPlaybackRetry();updateVideoStallRecovery(null);}}
         onClearFile={()=>{setManualFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}
-        onClearConnectionEndNotice={()=>{setInputReleaseNotice(false);if(typeof window!=="undefined")window.setTimeout(()=>manualRecoveryActionRef.current?.focus(),0);}}
+        onClearConnectionEndNotice={dismissInputReleaseNotice}
       />
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
       <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={setManualFileRecoverySummary}/>
@@ -2280,8 +2305,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       {!session&&(joinCode
         ? <div className="hero-actions"><button ref={manualRecoveryActionRef} type="button" className="primary-action" onClick={()=>{if(busy){disconnect("Stopped by controller",generationRef.current,true);onBack("连接尝试已取消；旧操控码不会自动重用，请手动输入新码。");}else onBack();}}>{busy?"取消连接并返回":"返回输入新操控码"}</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
-          ? <div className="hero-actions"><button ref={manualRecoveryActionRef} type="button" aria-disabled={busy} aria-busy={busy} className="primary-action" onClick={()=>void connect()}>{busy?"正在连接…":"重新连接"}</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
-          : <button ref={manualRecoveryActionRef} type="button" aria-disabled={busy} aria-busy={busy} className="primary-action" onClick={()=>void connect()}>{busy?"正在连接…":"重新连接"}</button>)}
+          ? <div className="hero-actions"><button ref={manualRecoveryActionRef} type="button" disabled={busy} aria-busy={busy} className="primary-action" onClick={()=>void connect()}>{busy?"正在连接…":"重新连接"}</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
+          : <button ref={manualRecoveryActionRef} type="button" disabled={busy} aria-busy={busy} className="primary-action" onClick={()=>void connect()}>{busy?"正在连接…":"重新连接"}</button>)}
       {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={()=>{setInputReleaseNotice(false);onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice);}}>打开连接诊断</button></div>}
       {busy&&<p {...recoveryOperationLiveRegion("pending")}>正在连接设备；重复激活不会创建第二个连接。</p>}
       {showPeerReadyWaitNotice&&<p className="field-hint" role="status" aria-live="polite">{joinCode

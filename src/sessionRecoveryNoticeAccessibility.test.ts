@@ -21,7 +21,7 @@ test("session recovery notice remains an explicit manual recovery message", () =
   const end = source.indexOf("</div>}", start);
   const notice = source.slice(start, end);
   assert.match(notice, /sessionRecoveryNotice\.message/);
-  assert.match(notice, /onClick={dismissSessionRecoveryNotice}/);
+  assert.ok(notice.includes("onClick={()=>dismissSessionRecoveryNotice(sessionRecoveryEpoch)}"));
   assert.doesNotMatch(notice, /connectDevice|onJoin|自动连接|自动重连/);
   const dismissStart = source.indexOf("function dismissSessionRecoveryNotice");
   const dismissEnd = source.indexOf("function clearAccountData", dismissStart);

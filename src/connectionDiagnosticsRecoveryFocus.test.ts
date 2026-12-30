@@ -47,8 +47,42 @@ test("relay diagnostic return focuses a fresh assist-code entry without joining"
 
 test("clearing the connection-end status focuses the explicit manual recovery action", () => {
   assert.match(app, /manualRecoveryActionRef\s*=\s*useRef<HTMLButtonElement\s*\|\s*null>\(null\)/);
-  assert.match(app, /onClearConnectionEndNotice=\{\(\)=>\{setInputReleaseNotice\(false\);[^}]*manualRecoveryActionRef\.current\?\.focus\(\)/);
-  assert.equal((app.match(/ref=\{manualRecoveryActionRef\} type="button" aria-disabled=\{busy\} aria-busy=\{busy\} className="primary-action"/g) ?? []).length, 2);
+  assert.match(app, /onClearConnectionEndNotice=\{dismissInputReleaseNotice\}/);
+  const dismissStart = app.indexOf("function dismissInputReleaseNotice");
+  const dismissEnd = app.indexOf("function canSendControllerInput", dismissStart);
+  assert.ok(dismissStart >= 0 && dismissEnd > dismissStart, "find the input-release dismissal guard");
+  const dismiss = app.slice(dismissStart, dismissEnd);
+  assert.match(dismiss, /inputReleaseNoticeDismissedGenerationRef\.current === expectedGeneration/);
+  assert.match(dismiss, /generationRef\.current !== expectedGeneration \|\| sessionRef\.current \|\| !action\?\.isConnected/);
+  assert.match(dismiss, /action\.focus\(\{ preventScroll: true \}\)/);
+  assert.equal((app.match(/ref=\{manualRecoveryActionRef\} type="button" disabled=\{busy\} aria-busy=\{busy\} className="primary-action"/g) ?? []).length, 2);
   assert.match(app, /busy\?"正在连接…":"重新连接"/);
   assert.match(recoveryCenter, /role="status" aria-live="polite" aria-atomic="true"/);
+});
+
+test("diagnostic return is epoch-bound and accepts only one native button activation", () => {
+  const claimStart = app.indexOf("function claimDiagnosticReturnAction");
+  const claimEnd = app.indexOf("function focusManualRecoveryEntry", claimStart);
+  assert.ok(claimStart >= 0 && claimEnd > claimStart, "find the synchronous diagnostic action guard");
+  const claim = app.slice(claimStart, claimEnd);
+  assert.match(claim, /expectedEpoch !== sessionRecoveryEpochRef\.current \|\| diagnosticReturnPendingRef\.current/);
+  assert.match(claim, /diagnosticReturnPendingRef\.current = true/);
+  assert.match(app, /function dismissSessionRecoveryNotice\(expectedEpoch = sessionRecoveryEpoch\)[\s\S]*?expectedEpoch !== sessionRecoveryEpochRef\.current/);
+  assert.match(app, /returnFromSessionDiagnosticSnapshot\(sessionRecoveryEpoch\)/);
+  assert.equal((app.match(/type="button" className="secondary-action" disabled=\{diagnosticReturnPending\} aria-busy=\{diagnosticReturnPending\}/g) ?? []).length, 4);
+  assert.doesNotMatch(app, /onKeyDown=|onKeyUp=/);
+  const relayReturnStart = app.indexOf("{showRelayDiagnosticReturn &&");
+  const relayReturnEnd = app.indexOf("</div>}", relayReturnStart);
+  assert.ok(relayReturnStart >= 0 && relayReturnEnd > relayReturnStart, "find the relay manual-return action");
+  assert.doesNotMatch(app.slice(relayReturnStart, relayReturnEnd), /onJoin|connectDevice|serviceAddress/);
+});
+
+test("recovery focus fields expose the action guidance without selecting or reconnecting", () => {
+  const workflow = readFileSync(new URL("./WorkflowPages.tsx", import.meta.url), "utf8");
+  const devices = readFileSync(new URL("./DeviceWorkspace.tsx", import.meta.url), "utf8");
+  assert.match(workflow, /<label htmlFor="assist-code">8 位操控码<\/label>/);
+  assert.match(workflow, /aria-describedby=\{showNewAssistCodePrompt \? "new-assist-code-prompt" : undefined\}/);
+  assert.match(devices, /aria-label="搜索设备" aria-describedby=\{recoverySearchActive \? "device-recovery-selection-hint" : undefined\}/);
+  assert.match(devices, /id="device-recovery-selection-hint"[^>]*role="status"/);
+  assert.match(devices, /搜索不会自动选择设备/);
 });

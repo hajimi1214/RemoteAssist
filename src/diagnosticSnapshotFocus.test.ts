@@ -16,7 +16,8 @@ test("snapshot closure still uses the explicit manual return action", () => {
   const end = source.indexOf("</section>}", start);
   assert.ok(start >= 0 && end > start, "find the diagnostic snapshot panel");
   const panel = source.slice(start, end);
-  assert.match(panel, /onClick=\{returnFromSessionDiagnosticSnapshot\}/);
+  assert.match(panel, /onClick=\{\(\)=>returnFromSessionDiagnosticSnapshot\(sessionRecoveryEpoch\)\}/);
+  assert.match(panel, /disabled=\{diagnosticReturnPending\} aria-busy=\{diagnosticReturnPending\}/);
   assert.match(panel, /返回并输入新操控码|返回设备列表并手动重试/);
   assert.doesNotMatch(panel, /connectDevice|onJoin|自动连接|自动播放/);
 });
