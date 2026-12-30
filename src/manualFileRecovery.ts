@@ -39,10 +39,18 @@ export function parseManualFileRecovery(value: string | null): ManualFileRecover
   }
 }
 
-export function readManualFileRecovery(storage: Pick<Storage, "getItem"> | null, now = Date.now()): ManualFileRecoverySnapshot | null {
+type ManualFileRecoveryStorage = Pick<Storage, "getItem"> & Partial<Pick<Storage, "removeItem">>;
+
+export function readManualFileRecovery(storage: ManualFileRecoveryStorage | null, now = Date.now()): ManualFileRecoverySnapshot | null {
   try {
-    const snapshot = parseManualFileRecovery(storage?.getItem(MANUAL_FILE_RECOVERY_STORAGE_KEY) ?? null);
-    if (!snapshot || !Number.isSafeInteger(now) || now < snapshot.capturedAt || now - snapshot.capturedAt > MANUAL_FILE_RECOVERY_MAX_AGE_MS) return null;
+    const raw = storage?.getItem(MANUAL_FILE_RECOVERY_STORAGE_KEY) ?? null;
+    const snapshot = parseManualFileRecovery(raw);
+    if (!snapshot || !Number.isSafeInteger(now) || now < snapshot.capturedAt || now - snapshot.capturedAt > MANUAL_FILE_RECOVERY_MAX_AGE_MS) {
+      if (raw !== null) {
+        try { storage?.removeItem?.(MANUAL_FILE_RECOVERY_STORAGE_KEY); } catch {}
+      }
+      return null;
+    }
     return snapshot;
   } catch {
     return null;

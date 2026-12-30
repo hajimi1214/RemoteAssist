@@ -24,3 +24,17 @@ test("stale recovery snapshots are not restored into a later session", () => {
   assert.equal(readManualFileRecovery(storage, capturedAt + MANUAL_FILE_RECOVERY_MAX_AGE_MS + 1), null);
   assert.equal(readManualFileRecovery(storage, capturedAt - 1), null);
 });
+
+test("stale or malformed recovery state is removed when read", () => {
+  let stored: string | null = JSON.stringify({ pendingCount: 1, totalBytes: 32, capturedAt: 1 });
+  let removed = 0;
+  const storage = {
+    getItem: () => stored,
+    removeItem: () => { removed++; stored = null; },
+  };
+  assert.equal(readManualFileRecovery(storage, MANUAL_FILE_RECOVERY_MAX_AGE_MS + 2), null);
+  assert.equal(removed, 1);
+  stored = "not-json";
+  assert.equal(readManualFileRecovery(storage, 10), null);
+  assert.equal(removed, 2);
+});
