@@ -19,7 +19,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high
-      - run: npm test
+      - name: Run frontend tests with retained output
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/remoteassist-frontend-test.log"
+      - name: Upload frontend test output after failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RemoteAssist-frontend-test-output-${{ github.run_id }}
+          path: ${{ runner.temp }}/remoteassist-frontend-test.log
+          if-no-files-found: warn
+          retention-days: 14
       - run: npm run build
 
   server:
