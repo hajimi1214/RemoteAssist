@@ -82,6 +82,7 @@ export function ManualFileTransfer({
   const [fileDragActive, setFileDragActive] = useState(false);
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
   const [resendPending, setResendPending] = useState<ResendPending | null>(null);
+  const resendPendingRef = useRef<ResendPending | null>(null);
   const [resendAudit, setResendAudit] = useState<ResendAudit | null>(null);
   const [recoverySnapshot, setRecoverySnapshot] = useState<ManualFileRecoverySnapshot | null>(() =>
     readManualFileRecovery(typeof window === "undefined" ? null : window.sessionStorage));
@@ -94,6 +95,11 @@ export function ManualFileTransfer({
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
     (current.status === "offered" || current.status === "accepted" || current.status === "sending"));
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
+
+  function updateResendPending(next: ResendPending | null) {
+    resendPendingRef.current = next;
+    setResendPending(next);
+  }
 
   function clearManualRecoverySnapshot(notice = "") {
     const cleared = typeof window === "undefined" || clearManualFileRecovery(window.sessionStorage, window);
@@ -160,7 +166,7 @@ export function ManualFileTransfer({
     setTransferNotice(null);
     if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
     resendTimerRef.current = undefined;
-    setResendPending(null);
+    updateResendPending(null);
     setResendAudit(null);
     lastResendRequestKey.current = undefined;
     clearManualRecoverySnapshot();
@@ -226,8 +232,9 @@ export function ManualFileTransfer({
       if (event.type !== "pagehide" && !document.hidden) return;
       if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
       resendTimerRef.current = undefined;
-      const pending = resendPending;
-      setResendPending(null);
+      const pending = resendPendingRef.current ?? resendPending;
+      if (!pending) return;
+      updateResendPending(null);
       setTransferNotice({
         requestId: pending.requestId,
         requester: pending.requester,
@@ -348,7 +355,7 @@ export function ManualFileTransfer({
   }
 
   function requestResend(current: ManualFileTransferProgress) {
-    if (resendPending) {
+    if (resendPendingRef.current || resendPending) {
       setTransferNotice({
         requestId: current.requestId,
         requester: current.requester,
@@ -373,29 +380,29 @@ export function ManualFileTransfer({
     setResendAudit({ ...current, message: requested ? "已发送重发请求；等待对方重新选择并手动发送。" : "重发请求未送达；可手动再次尝试。", at: Date.now() });
     if (!requested) return;
     const pending = { requestId: current.requestId, requester: current.requester };
-    setResendPending(pending);
+    updateResendPending(pending);
     resendTimerRef.current = setTimeout(() => {
       resendTimerRef.current = undefined;
-      setResendPending(active => {
-        if (active?.requestId !== pending.requestId || active.requester !== pending.requester) return active;
-        setTransferNotice({
-          requestId: pending.requestId,
-          requester: pending.requester,
-          cancelled: true,
-          message: "等待对方重新发送已超时；可手动再次要求对方发送，不会自动重试。",
-        });
-        const currentAudit = progress.find(item => item.requestId === pending.requestId && item.requester === pending.requester);
-        if (currentAudit) setResendAudit({ ...currentAudit, message: "等待已超时；未自动重试，可手动再次请求。", at: Date.now() });
-        return null;
+      const active = resendPendingRef.current;
+      if (active?.requestId !== pending.requestId || active.requester !== pending.requester) return;
+      updateResendPending(null);
+      setTransferNotice({
+        requestId: pending.requestId,
+        requester: pending.requester,
+        cancelled: true,
+        message: "等待对方重新发送已超时；可手动再次要求对方发送，不会自动重试。",
       });
+      const currentAudit = progress.find(item => item.requestId === pending.requestId && item.requester === pending.requester);
+      if (currentAudit) setResendAudit({ ...currentAudit, message: "等待已超时；未自动重试，可手动再次请求。", at: Date.now() });
     }, FILE_RESEND_WAIT_TIMEOUT_MS);
   }
 
   function cancelResendWait(current: ManualFileTransferProgress) {
-    if (resendPending?.requestId !== current.requestId || resendPending.requester !== current.requester) return;
+    const pending = resendPendingRef.current ?? resendPending;
+    if (pending?.requestId !== current.requestId || pending.requester !== current.requester) return;
     if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
     resendTimerRef.current = undefined;
-    setResendPending(null);
+    updateResendPending(null);
     setTransferNotice({
       requestId: current.requestId,
       requester: current.requester,
