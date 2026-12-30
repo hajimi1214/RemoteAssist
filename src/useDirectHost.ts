@@ -92,6 +92,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const [displayPickerSupported, setDisplayPickerSupported] = useState(false);
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
+  const [fileResendRequest, setFileResendRequest] = useState<ManualFileOffer | null>(null);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
   const receivedFileRef = useRef<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
@@ -444,6 +445,10 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
             setReceivedFile(file);
             return true;
           },
+          onFileResendRequest: offer => {
+            if (!live(session)) return;
+            setFileResendRequest(offer);
+          },
           onInputStatus: sample => {
             if (!live(session)) return;
             setState(previous => ({ ...previous, error: directHostInputStatusMessage(sample.reason) }));
@@ -610,6 +615,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress([]);
+    setFileResendRequest(null);
   }
 
   function finishFileTransferState() {
@@ -621,6 +627,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress(previous => cancelActiveManualFileProgress(previous));
+    setFileResendRequest(null);
   }
 
   function sendFile(file: File) {
@@ -664,6 +671,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   function acceptFileTransfer(requestId: number) { return clipboardPeerRef.current?.acceptFileTransfer(requestId) ?? false; }
   function declineFileTransfer(requestId: number) { return clipboardPeerRef.current?.declineFileTransfer(requestId) ?? false; }
   function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return clipboardPeerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
+  function requestFileResend(offer: ManualFileOffer) { return clipboardPeerRef.current?.requestFileResend(offer) ?? false; }
+  function clearFileResendRequest() { setFileResendRequest(null); }
   function clearReceivedFile(requestId: number) {
     if (receivedFileRef.current?.requestId !== requestId) return;
     receivedFileRef.current = null;
@@ -684,6 +693,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     fileTransferSupported,
     fileOffer,
     fileProgress,
+    fileResendRequest,
     receivedFile,
     displayPickerSupported,
     listDisplays,
@@ -692,6 +702,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     acceptFileTransfer,
     declineFileTransfer,
     cancelFileTransfer,
+    requestFileResend,
+    clearFileResendRequest,
     clearReceivedFile,
     paused,
     pause: () => {

@@ -106,6 +106,7 @@ export interface PeerCallbacks {
   onFileOffer?: (offer: ManualFileOffer) => void;
   onFileTransferProgress?: (progress: ManualFileProgress) => void;
   onFileReceived?: (file: ManualReceivedFile) => boolean | void;
+  onFileResendRequest?: (offer: ManualFileOffer) => void;
   onGameSupport?: (supported: boolean) => void;
   onDisplaySwitchSupport?: (supported: boolean) => void;
   onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;
@@ -953,6 +954,7 @@ export class HostPeer extends SessionPeer {
         onOffer:offer=>this.callbacks.onFileOffer?.(offer),
         onProgress:progress=>this.callbacks.onFileTransferProgress?.(progress),
         onReceived:file=>this.callbacks.onFileReceived?.(file),
+        onResendRequest:offer=>this.callbacks.onFileResendRequest?.(offer),
       });
       this.installInputFailureHandlers();
       this.inputChannel.onopen=()=>{
@@ -1302,6 +1304,7 @@ export class HostPeer extends SessionPeer {
   acceptFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.accept(requestId)??false;}
   declineFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.decline(requestId)??false;}
   cancelFileTransfer(requestId:number,requester?:ManualFileRole):boolean{return this.manualFileTransfer?.cancel(requestId,requester)??false;}
+  requestFileResend(offer:ManualFileOffer):boolean{return this.manualFileTransfer?.requestResend(offer)??false;}
   private trackRemoteSessionToken(message:Record<string,unknown>){
     // The configured authorization token stays authoritative; inbound token text is never trusted.
     if(!this.inputSessionToken&&typeof message.sessionToken==="string")this.inputSessionToken=message.sessionToken;
@@ -2105,6 +2108,7 @@ export class ControllerPeer extends SessionPeer {
           onOffer:offer=>this.callbacks.onFileOffer?.(offer),
           onProgress:progress=>this.callbacks.onFileTransferProgress?.(progress),
           onReceived:file=>this.callbacks.onFileReceived?.(file),
+          onResendRequest:offer=>this.callbacks.onFileResendRequest?.(offer),
         });
         this.installInputFailureHandlers();this.watchPointerBuffer(ev.channel);
         this.inputChannel.onmessage=(message)=>{
@@ -2377,6 +2381,7 @@ export class ControllerPeer extends SessionPeer {
   acceptFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.accept(requestId)??false;}
   declineFileTransfer(requestId:number):boolean{return this.manualFileTransfer?.decline(requestId)??false;}
   cancelFileTransfer(requestId:number,requester?:ManualFileRole):boolean{return this.manualFileTransfer?.cancel(requestId,requester)??false;}
+  requestFileResend(offer:ManualFileOffer):boolean{return this.manualFileTransfer?.requestResend(offer)??false;}
   private acceptClipboardText(msg:Record<string,unknown>):void{
     if(msg.sessionToken!==this.sessionToken)return;
     const payload=msg.payload as Record<string,unknown>|undefined;

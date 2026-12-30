@@ -34,9 +34,10 @@ export interface ManualFileTransferCallbacks {
   onOffer?: (offer: ManualFileOffer) => void;
   onProgress?: (progress: ManualFileProgress) => void;
   onReceived?: (file: ManualReceivedFile) => boolean | void;
+  onResendRequest?: (offer: ManualFileOffer) => void;
 }
 
-type FileControlType = "file_offer" | "file_accept" | "file_decline" | "file_cancel" | "file_finish" | "file_complete";
+type FileControlType = "file_offer" | "file_accept" | "file_decline" | "file_cancel" | "file_finish" | "file_complete" | "file_resend_request";
 
 interface FileControlPayload {
   type: FileControlType;
@@ -258,6 +259,19 @@ export class ManualFileTransfer {
       return true;
     }
 
+    if (message.type === "file_resend_request") {
+      if (message.requester !== this.role || !validBasename(message.name) || !validMimeType(message.mimeType) ||
+          !Number.isSafeInteger(message.size) || (message.size as number) <= 0 || (message.size as number) > MAX_MANUAL_FILE_BYTES) return false;
+      this.callbacks.onResendRequest?.({
+        requestId,
+        requester: message.requester,
+        name: message.name,
+        mimeType: message.mimeType,
+        size: message.size as number,
+      });
+      return true;
+    }
+
     if (message.type === "file_cancel") {
       if (message.reason !== undefined && message.reason !== "receiver_not_retained") return false;
       return this.handleCancel(message.requester, requestId, message.reason === "receiver_not_retained" ? message.reason : undefined);
@@ -352,6 +366,14 @@ export class ManualFileTransfer {
       return true;
     }
     return false;
+  }
+
+  requestResend(offer: ManualFileOffer): boolean {
+    if (this.closed || this.suspended || this.channel.readyState !== "open" || offer.requester !== this.peerRole ||
+        !validRequestId(offer.requestId) || !validBasename(offer.name) || !validMimeType(offer.mimeType) ||
+        !Number.isSafeInteger(offer.size) || offer.size <= 0 || offer.size > MAX_MANUAL_FILE_BYTES) return false;
+    return this.sendControl({ type: "file_resend_request", requester: offer.requester, requestId: offer.requestId,
+      name: offer.name, mimeType: offer.mimeType, size: offer.size });
   }
 
   close(): void {

@@ -592,6 +592,35 @@ test("decline and both-side cancellation are explicit and stale IDs are ignored"
   receiver.close();
 });
 
+test("a receiver can request a fresh resend without exposing file content or reusing the old transfer", () => {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const resendRequests: ManualFileOffer[] = [];
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", {
+    onResendRequest: offer => resendRequests.push(offer),
+  });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller");
+
+  const requestId = sender.sendFile(fakeFile("retry.txt", 5, "text/plain"));
+  assert.equal(requestId, 1);
+  const offer = messageOfType(senderChannel, "file_offer");
+  assert.equal(receiver.handleMessage(JSON.stringify(offer)), true);
+  assert.equal(receiver.cancel(requestId as number), true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverChannel, "file_cancel"))), true);
+
+  const retryOffer: ManualFileOffer = { requestId: requestId as number, requester: "host", name: "retry.txt", mimeType: "text/plain", size: 5 };
+  assert.equal(receiver.requestResend(retryOffer), true);
+  const resendMessage = messageOfType(receiverChannel, "file_resend_request");
+  assert.deepEqual(resendMessage, { type: "file_resend_request", sessionToken: "file-session", requester: "host", requestId: 1, name: "retry.txt", mimeType: "text/plain", size: 5 });
+  assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false, "a resend request never contains file bytes");
+  assert.equal(sender.handleMessage(JSON.stringify(resendMessage)), true);
+  assert.deepEqual(resendRequests, [retryOffer]);
+
+  assert.equal(sender.sendFile(fakeFile("replacement.txt", 3, "text/plain")), 2, "the sender must explicitly select and submit a replacement file");
+  sender.close();
+  receiver.close();
+});
+
 test("requester role separates colliding IDs in simultaneous opposite-direction transfers", async () => {
   const hostChannel = new FakeDataChannel();
   const controllerChannel = new FakeDataChannel();

@@ -33,6 +33,9 @@ export type ManualFileTransferProps = {
   onAccept: (requestId: number) => boolean;
   onDecline: (requestId: number) => boolean;
   onCancel: (requestId: number, requester: ManualFileTransferRole) => boolean;
+  onRequestResend: (offer: ManualFileTransferOffer) => boolean;
+  resendRequest: ManualFileTransferOffer | null;
+  onClearResendRequest: () => void;
   offer: ManualFileTransferOffer | null;
   progress: ManualFileTransferProgress[];
   received: ManualFileTransferReceived | null;
@@ -54,6 +57,9 @@ export function ManualFileTransfer({
   onAccept,
   onDecline,
   onCancel,
+  onRequestResend,
+  resendRequest = null,
+  onClearResendRequest,
   offer = null,
   progress = [],
   received = null,
@@ -66,6 +72,7 @@ export function ManualFileTransfer({
   const [receivedNotice, setReceivedNotice] = useState<ReceivedNotice | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const nextQueuedFileId = useRef(1);
   const previousSessionKey = useRef(sessionKey);
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
@@ -212,6 +219,16 @@ export function ManualFileTransfer({
     }
   }
 
+  function requestResend(current: ManualFileTransferProgress) {
+    const requested = onRequestResend(current);
+    setTransferNotice({
+      requestId: current.requestId,
+      requester: current.requester,
+      cancelled: requested,
+      message: requested ? "已通知发送方；对方需重新选择文件并手动发送，不会自动重发。" : "重发请求未送达；请确认连接后重试。",
+    });
+  }
+
   function saveReceivedFile() {
     if (!received) return;
     let objectUrl: string | undefined;
@@ -251,9 +268,13 @@ export function ManualFileTransfer({
     {!supported && <p className="field-hint" role="status" aria-live="polite">{recovering ? "文件传输暂时暂停；当前请求保留在本次会话中，等待连接恢复，不会自动创建新请求。" : "文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。"}</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
-        <input type="file" multiple disabled={!supported} onChange={fileSelectionChanged} />
+        <input ref={fileInputRef} type="file" multiple disabled={!supported} onChange={fileSelectionChanged} />
       </label>
       <p className="field-hint">也可以将文件拖到此区域选择；最多 {MAX_QUEUED_FILE_COUNT} 个，每个文件都需单独点击发送，不会自动发送。</p>
+      {resendRequest && <div className="field-hint" role="status" aria-live="polite">
+        <p>对方要求重新发送“{resendRequest.name}”。为避免复用旧会话或旧内容，请重新选择文件，再点击“发送此文件”。</p>
+        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { setSelectedFiles([]); onClearResendRequest(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
+      </div>}
     </section>
     {selectedFiles.length > 0 && <section className="field-hint" aria-label="待发送文件队列">
       <h4>待发送文件（{selectedFiles.length}）</h4>
@@ -292,6 +313,7 @@ export function ManualFileTransfer({
         ? Math.max(0, Math.min(current.transferredBytes, totalBytes || Math.max(0, current.transferredBytes)))
         : 0;
       const canCancel = current.status === "offered" || current.status === "accepted" || current.status === "sending";
+      const canRequestResend = current.direction === "incoming" && (current.status === "cancelled" || current.status === "expired");
       const noticeMatches = transferNotice?.requestId === current.requestId && transferNotice.requester === current.requester;
       return <section key={`${current.requester}-${current.requestId}`} className="field-hint" aria-label="文件传输状态" aria-live="polite">
         <h4>文件传输：{current.failureReason === "receiver_not_retained" ? "接收方未能留存文件" : current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
@@ -302,6 +324,7 @@ export function ManualFileTransfer({
         <p>{formatByteCount(transferredBytes)} / {formatByteCount(totalBytes)}</p>
         {totalBytes > 0 && <progress max={totalBytes} value={transferredBytes} aria-label="文件传输进度" />}
         {canCancel && <button type="button" className="secondary-action" disabled={noticeMatches && transferNotice.cancelled} onClick={() => cancelTransfer(current)}>取消传输</button>}
+        {canRequestResend && <button type="button" className="secondary-action" disabled={!supported || recovering || noticeMatches && transferNotice.cancelled} onClick={() => requestResend(current)}>要求对方重新发送</button>}
         {noticeMatches && <p className="field-hint" role={transferNotice.cancelled ? "status" : "alert"} aria-live="polite">{transferNotice.message}</p>}
       </section>;
     })}

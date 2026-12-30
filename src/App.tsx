@@ -1051,7 +1051,7 @@ export function App() {
         {signedIn && device && !controllerOnly && !assistHostActive && <>
           <div className={`direct-host-indicator${directHost.active?" host-connected":""}`} role="status"><Icon name="monitor"/><span>{directHost.active?`${directHost.name} 正在控制这台电脑`:directHost.paused?"本人设备直连已暂停":"同账号本人设备直连已开启"}{directHost.error&&<small>{directHost.error}</small>}</span><button onClick={directHost.paused?directHost.resume:directHost.pause}>{directHost.paused?"恢复访问":directHost.active?"停止并暂停访问":"暂停访问"}</button></div>
           {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported&&!directHost.recovering} recovering={directHost.recovering} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/></>}
-          {(directHost.active||directHost.receivedFile)&&<ManualFileTransfer supported={directHost.fileTransferSupported&&directHost.active&&!directHost.recovering} recovering={directHost.recovering} canAccept={!directHost.receivedFile} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile}/>}
+          {(directHost.active||directHost.receivedFile)&&<ManualFileTransfer supported={directHost.fileTransferSupported&&directHost.active&&!directHost.recovering} recovering={directHost.recovering} canAccept={!directHost.receivedFile} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} onRequestResend={directHost.requestFileResend} resendRequest={directHost.fileResendRequest} onClearResendRequest={directHost.clearFileResendRequest} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile}/>}
         {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}
         <HostVoiceShare/>
@@ -1187,6 +1187,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const fileTransferSupportedRef=useRef(false);
   const [fileOffer,setFileOffer]=useState<ManualFileOffer|null>(null);
   const [fileProgress,setFileProgress]=useState<ManualFileProgress[]>([]);
+  const [fileResendRequest,setFileResendRequest]=useState<ManualFileOffer|null>(null);
   const [receivedFile,setReceivedFile]=useState<ManualReceivedFile|null>(null);
   const receivedFileRef=useRef<ManualReceivedFile|null>(null);
   const latestClipboardRequestIdRef=useRef<number|null>(null);
@@ -1684,6 +1685,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           });
           return current&&retained;
         },
+        onFileResendRequest: offer => forCurrentGeneration(() => setFileResendRequest(offer)),
       };
       const peer = new ControllerPeer(joined.id, joined.controllerToken, ws, [], callbacks,{qualityMode,loadIceServers:()=>{
         const forceRefresh=!initialIceServerLoad;
@@ -1904,6 +1906,8 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   function acceptManualFile(requestId: number) { return peerRef.current?.acceptFileTransfer(requestId) ?? false; }
   function declineManualFile(requestId: number) { return peerRef.current?.declineFileTransfer(requestId) ?? false; }
   function cancelManualFile(requestId: number, requester: ManualFileRole) { return peerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
+  function requestManualFileResend(offer: ManualFileOffer) { return peerRef.current?.requestFileResend(offer) ?? false; }
+  function clearManualFileResendRequest() { setFileResendRequest(null); }
   function clearReceivedManualFile(requestId: number) {
     if (receivedFileRef.current?.requestId !== requestId) return;
     receivedFileRef.current=null;
@@ -2017,7 +2021,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     if (videoRef.current) videoRef.current.srcObject = null;
     setLatency(null);
     setTelemetry(null);setTextSupported(false);clipboardTextSupportedRef.current=false;setClipboardTextSupported(false);setClipboardResult("");setClipboardProposal(null);latestClipboardProposalIdRef.current=null;setClipboardProposalNotice("");setQualityControl(false);setConfirmedQualityMode("auto");setQualityNotice("");
-    fileTransferSupportedRef.current=false;setFileTransferSupported(false);setFileTransferRecovering(false);setFileOffer(null);setFileProgress([]);
+    fileTransferSupportedRef.current=false;setFileTransferSupported(false);setFileTransferRecovering(false);setFileOffer(null);setFileProgress([]);setFileResendRequest(null);
     gameInputSupportedRef.current=false;setGameInputSupported(false);
     setInputNotice("");
     setRelay("Unknown");
@@ -2168,7 +2172,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
-      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile}/>
+      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile}/>
       {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&!busy&&(joinCode
         ? <div className="hero-actions"><button type="button" className="primary-action" onClick={()=>onBack()}>返回输入新操控码</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>

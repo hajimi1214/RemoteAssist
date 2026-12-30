@@ -118,6 +118,7 @@ export function useCodeAssistHost(
   const [fileTransferSupported, setFileTransferSupported] = useState(false);
   const [fileOffer, setFileOffer] = useState<ManualFileOffer | null>(null);
   const [fileProgress, setFileProgress] = useState<ManualFileProgress[]>([]);
+  const [fileResendRequest, setFileResendRequest] = useState<ManualFileOffer | null>(null);
   const [receivedFile, setReceivedFile] = useState<ManualReceivedFile | null>(null);
   const receivedFileRef = useRef<ManualReceivedFile | null>(null);
   const fileTransferSupportedRef = useRef(false);
@@ -169,6 +170,7 @@ export function useCodeAssistHost(
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress([]);
+    setFileResendRequest(null);
   }
 
   function finishFileTransferState() {
@@ -178,6 +180,7 @@ export function useCodeAssistHost(
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress(previous => cancelActiveManualFileProgress(previous));
+    setFileResendRequest(null);
   }
 
   function sendFile(file: File) {
@@ -188,6 +191,8 @@ export function useCodeAssistHost(
   function acceptFileTransfer(requestId: number) { return running.current?.peer?.acceptFileTransfer(requestId) ?? false; }
   function declineFileTransfer(requestId: number) { return running.current?.peer?.declineFileTransfer(requestId) ?? false; }
   function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return running.current?.peer?.cancelFileTransfer(requestId, requester) ?? false; }
+  function requestFileResend(offer: ManualFileOffer) { return running.current?.peer?.requestFileResend(offer) ?? false; }
+  function clearFileResendRequest() { setFileResendRequest(null); }
   function clearReceivedFile(requestId: number) {
     if (receivedFileRef.current?.requestId !== requestId) return;
     receivedFileRef.current = null;
@@ -558,6 +563,10 @@ export function useCodeAssistHost(
           setReceivedFile(file);
           return true;
         },
+        onFileResendRequest: offer => {
+          if (!isLive(current)) return;
+          setFileResendRequest(offer);
+        },
         onConnectionStatus: status => {
           if (!isLive(current)) return;
           clipboardTextSupportedRef.current = clipboardTextSupportAfterConnection(clipboardTextSupportedRef.current, status);
@@ -708,5 +717,5 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, clearReceivedFile, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, fileResendRequest, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, requestFileResend, clearFileResendRequest, clearReceivedFile, start, stop, stopForServerSwitch };
 }
