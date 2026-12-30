@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
+import { createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
 
 const MAX_FILE_TRANSFER_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED_FILE_COUNT = 8;
@@ -77,6 +78,8 @@ export function ManualFileTransfer({
   const [activeOutgoingRequestId, setActiveOutgoingRequestId] = useState<number | undefined>(undefined);
   const [resendPending, setResendPending] = useState<ResendPending | null>(null);
   const [resendAudit, setResendAudit] = useState<ResendAudit | null>(null);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<ManualFileRecoverySnapshot | null>(() =>
+    readManualFileRecovery(typeof window === "undefined" ? null : window.sessionStorage));
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastResendRequestKey = useRef<string | undefined>(undefined);
@@ -85,6 +88,13 @@ export function ManualFileTransfer({
   const outgoingTransferInProgress = activeOutgoingRequestId !== undefined || progress.some(current => current.direction === "outgoing" &&
     (current.status === "offered" || current.status === "accepted" || current.status === "sending"));
   const offerWithinLimit = offer !== null && Number.isSafeInteger(offer.size) && offer.size > 0 && offer.size <= MAX_FILE_TRANSFER_BYTES;
+
+  function clearManualRecoverySnapshot() {
+    try {
+      if (typeof window !== "undefined") window.sessionStorage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY);
+    } catch {}
+    setRecoverySnapshot(null);
+  }
 
   useEffect(() => {
     if (activeOutgoingRequestId === undefined) return;
@@ -135,10 +145,37 @@ export function ManualFileTransfer({
     setResendPending(null);
     setResendAudit(null);
     lastResendRequestKey.current = undefined;
+    clearManualRecoverySnapshot();
     setReceivedNotice(null);
     setSendNotice("");
     setFileDragActive(false);
   }, [activeOutgoingRequestId, sessionKey]);
+
+  useEffect(() => {
+    const persist = () => {
+      const incomingActive = progress.filter(item => item.direction === "incoming" &&
+        (item.status === "offered" || item.status === "accepted" || item.status === "sending"));
+      const pendingCount = selectedFiles.length + incomingActive.length;
+      if (pendingCount < 1) {
+        try { window.sessionStorage.removeItem(MANUAL_FILE_RECOVERY_STORAGE_KEY); } catch {}
+        return;
+      }
+      const totalBytes = selectedFiles.reduce((sum, item) => sum + Math.max(0, item.file.size), 0) +
+        incomingActive.reduce((sum, item) => sum + Math.max(0, item.size), 0);
+      const snapshot = createManualFileRecoverySnapshot(
+        Math.min(MAX_QUEUED_FILE_COUNT, pendingCount),
+        Math.min(MAX_FILE_TRANSFER_BYTES * MAX_QUEUED_FILE_COUNT, totalBytes));
+      const serialized = serializeManualFileRecovery(snapshot);
+      if (!serialized) return;
+      try { window.sessionStorage.setItem(MANUAL_FILE_RECOVERY_STORAGE_KEY, serialized); } catch {}
+    };
+    window.addEventListener("pagehide", persist);
+    window.addEventListener("beforeunload", persist);
+    return () => {
+      window.removeEventListener("pagehide", persist);
+      window.removeEventListener("beforeunload", persist);
+    };
+  }, [progress, selectedFiles]);
 
   useEffect(() => {
     if (!resendRequest) {
@@ -191,6 +228,7 @@ export function ManualFileTransfer({
   }
 
   function selectFiles(nextFiles: File[]) {
+    if (nextFiles.length > 0) clearManualRecoverySnapshot();
     const incomingEntries = nextFiles.map(file => ({ id: nextQueuedFileId.current++, file }));
     const result = appendManualQueueEntries(selectedFiles, incomingEntries, MAX_QUEUED_FILE_COUNT);
     setSelectedFiles(previous => appendManualQueueEntries(previous, incomingEntries, MAX_QUEUED_FILE_COUNT).entries);
@@ -362,11 +400,19 @@ export function ManualFileTransfer({
     }
   }
 
-  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received && !resendRequest) return null;
+  if (!supported && selectedFiles.length === 0 && !offer && progress.length === 0 && !received && !resendRequest && !recoverySnapshot) return null;
 
   return <section className="field-hint manual-file-transfer" aria-label="手动文件传输">
     <h3>手动文件传输</h3>
     <p className="field-hint">每个文件上限为 {formatByteCount(MAX_FILE_TRANSFER_BYTES)}（{MAX_FILE_TRANSFER_BYTES.toLocaleString()} 字节）。选择文件不会发送；每次点击对应文件的“发送此文件”后才会提交。</p>
+    {recoverySnapshot && <section className="field-hint" role="status" aria-live="polite" aria-label="文件传输恢复提示">
+      <p>检测到上次页面离开前有 {recoverySnapshot.pendingCount} 个未完成文件项（约 {formatByteCount(recoverySnapshot.totalBytes)}）。这里只恢复脱敏计数；旧会话、文件内容和传输请求均已清除，不会自动重连或重发。</p>
+      <div className="hero-actions">
+        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { clearManualRecoverySnapshot(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
+        <button type="button" className="secondary-action" onClick={() => { clearManualRecoverySnapshot(); setSendNotice("已清除文件传输恢复提示；不会恢复旧文件或请求。"); }}>清除恢复提示</button>
+      </div>
+      {!supported && <p className="field-hint">当前文件传输通道不可用；恢复后仍需你手动选择文件并发起发送。</p>}
+    </section>}
     {!supported && <p className="field-hint" role="status" aria-live="polite">{recovering ? "文件传输暂时暂停；当前请求保留在本次会话中，等待连接恢复，不会自动创建新请求。" : "文件传输通道当前不可用；已选文件不会发送，重连后可继续手动处理队列。"}</p>}
     <section className={`field-hint manual-file-drop${fileDragActive ? " is-dragging" : ""}`} onDragEnter={handleFileDragOver} onDragOver={handleFileDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileDragActive(false); }} onDrop={handleFileDrop} aria-label="选择发送文件">
       <label>选择要发送的文件
@@ -375,7 +421,7 @@ export function ManualFileTransfer({
       <p className="field-hint">也可以将文件拖到此区域选择；最多 {MAX_QUEUED_FILE_COUNT} 个，每个文件都需单独点击发送，不会自动发送。</p>
       {resendRequest && <div className="field-hint" role="status" aria-live="polite">
         <p>对方要求重新发送“{resendRequest.name}”。为避免复用旧会话或旧内容，请重新选择文件，再点击“发送此文件”。</p>
-        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { setSelectedFiles([]); setResendAudit({ ...resendRequest, message: "已确认重发请求；旧队列已清除，等待重新选择文件。", at: Date.now() }); onClearResendRequest(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
+        <button type="button" className="secondary-action" disabled={!supported} onClick={() => { clearManualRecoverySnapshot(); setSelectedFiles([]); setResendAudit({ ...resendRequest, message: "已确认重发请求；旧队列已清除，等待重新选择文件。", at: Date.now() }); onClearResendRequest(); setSendNotice("请重新选择文件；选择后仍需点击“发送此文件”，不会自动发送。"); fileInputRef.current?.click(); }}>重新选择文件</button>
       </div>}
       {resendAudit && <p className="field-hint" role="status" aria-live="polite">重发记录：{resendAudit.message}（{resendAudit.name}，{formatByteCount(resendAudit.size)}；{new Date(resendAudit.at).toLocaleTimeString()}）</p>}
     </section>

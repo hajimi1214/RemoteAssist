@@ -1,0 +1,47 @@
+export const MANUAL_FILE_RECOVERY_STORAGE_KEY = "remoteassist.manualFileTransferRecovery";
+
+export type ManualFileRecoverySnapshot = {
+  pendingCount: number;
+  totalBytes: number;
+  capturedAt: number;
+};
+
+const MAX_RECOVERY_PENDING_COUNT = 8;
+const MAX_RECOVERY_TOTAL_BYTES = 8 * 32 * 1024 * 1024;
+
+export function createManualFileRecoverySnapshot(
+  pendingCount: number,
+  totalBytes: number,
+  capturedAt = Date.now(),
+): ManualFileRecoverySnapshot | null {
+  if (!Number.isSafeInteger(pendingCount) || pendingCount < 1 || pendingCount > MAX_RECOVERY_PENDING_COUNT ||
+      !Number.isSafeInteger(totalBytes) || totalBytes < 0 || totalBytes > MAX_RECOVERY_TOTAL_BYTES ||
+      !Number.isSafeInteger(capturedAt) || capturedAt < 0) return null;
+  return { pendingCount, totalBytes, capturedAt };
+}
+
+export function serializeManualFileRecovery(snapshot: ManualFileRecoverySnapshot | null): string | null {
+  if (!snapshot) return null;
+  const valid = createManualFileRecoverySnapshot(snapshot.pendingCount, snapshot.totalBytes, snapshot.capturedAt);
+  return valid ? JSON.stringify(valid) : null;
+}
+
+export function parseManualFileRecovery(value: string | null): ManualFileRecoverySnapshot | null {
+  if (!value || value.length > 512) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    return createManualFileRecoverySnapshot(record.pendingCount as number, record.totalBytes as number, record.capturedAt as number);
+  } catch {
+    return null;
+  }
+}
+
+export function readManualFileRecovery(storage: Pick<Storage, "getItem"> | null): ManualFileRecoverySnapshot | null {
+  try {
+    return parseManualFileRecovery(storage?.getItem(MANUAL_FILE_RECOVERY_STORAGE_KEY) ?? null);
+  } catch {
+    return null;
+  }
+}
