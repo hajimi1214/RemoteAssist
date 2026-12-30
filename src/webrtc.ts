@@ -139,6 +139,33 @@ interface SenderEncodingSummary {
   sendQueueMs?: number;
 }
 
+interface RemoteReceiveFeedback {
+  jitterBufferMs?: number;
+  freezeDelta?: number;
+  droppedFramePercent?: number;
+}
+
+interface FreshRemoteReceiveFeedback extends RemoteReceiveFeedback {
+  observedAt: number;
+}
+
+function normalizeRemoteReceiveFeedback(jitterBufferMs: unknown, freezeDelta: unknown, droppedFramePercent: unknown): RemoteReceiveFeedback | undefined {
+  const bounded=(value:unknown,maximum:number)=>typeof value==="number"&&Number.isFinite(value)&&value>=0&&value<=maximum?value:undefined;
+  const normalizedFreeze=typeof freezeDelta==="number"&&Number.isSafeInteger(freezeDelta)&&freezeDelta>=0&&freezeDelta<=1_000?freezeDelta:undefined;
+  const feedback:RemoteReceiveFeedback={
+    jitterBufferMs:bounded(jitterBufferMs,60_000),
+    freezeDelta:normalizedFreeze,
+    droppedFramePercent:bounded(droppedFramePercent,100),
+  };
+  return Object.values(feedback).some(value=>value!==undefined)?feedback:undefined;
+}
+
+function parseRemoteReceiveFeedback(value: unknown): RemoteReceiveFeedback | undefined {
+  if (!value || typeof value!=="object" || Array.isArray(value)) return undefined;
+  const sample=value as Record<string,unknown>;
+  return normalizeRemoteReceiveFeedback(sample.receiveJitterBufferMs,sample.receiveFreezeDelta,sample.receiveDroppedFramePercent);
+}
+
 function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const sample=value as Record<string,unknown>;
@@ -665,6 +692,7 @@ export class HostPeer extends SessionPeer {
   private readonly remotePresentationRate = new RemotePresentationRatePolicy();
   private readonly remoteJitterBitrate = new RemoteJitterBitratePolicy();
   private readonly remotePacketLossBitrate = new RemotePacketLossBitratePolicy();
+  private latestRemoteReceiveFeedback?: FreshRemoteReceiveFeedback;
   private presentationRecoveryPendingAt?:number;
   private latestSenderEncoding?: SenderEncodingSummary & { observedAt: number };
   private inputGate?:InputEventGate;
@@ -962,6 +990,18 @@ export class HostPeer extends SessionPeer {
               this.callbacks.onFileTransferSupport?.(fileSupported);
             }
             this.lastHeartbeat=performance.now();
+            const remoteReceiveFeedback=parseRemoteReceiveFeedback(msg);
+            if(remoteReceiveFeedback){
+              this.latestRemoteReceiveFeedback={...remoteReceiveFeedback,observedAt:this.lastHeartbeat};
+              const previousQuality=this.policy.current;
+              this.policy.observe({
+                remoteReceiveJitterBufferMs:remoteReceiveFeedback.jitterBufferMs,
+                remoteReceiveFreezeDelta:remoteReceiveFeedback.freezeDelta,
+                remoteReceiveDroppedFramePercent:remoteReceiveFeedback.droppedFramePercent,
+                targetFramerate:this.appliedMaxFramerate,
+              });
+              if(previousQuality!==this.policy.current)void this.applyVideoProfile();
+            }
             if(msg.requestKeyFrame===true)this.requestVideoKeyFrame();
             const visibilityChanged=typeof msg.presentationVisible==="boolean"&&
               this.remotePresentationRate.setPresentationVisible(msg.presentationVisible,this.lastHeartbeat);
@@ -1050,6 +1090,7 @@ export class HostPeer extends SessionPeer {
     this.encoderFramePacing.reset();
     this.remoteJitterBitrate.reset();
     this.remotePacketLossBitrate.reset();
+    this.latestRemoteReceiveFeedback=undefined;
     this.bitrateCeiling.reset();
     this.appliedProfile="";
     this.forceKeyFrameOnNextProfile=true;
@@ -1392,11 +1433,17 @@ export class HostPeer extends SessionPeer {
         telemetry.qualityMode=this.qualityMode;
         telemetry.targetFps=target.maxFramerate;telemetry.targetBitrateKbps=Math.round(target.maxBitrate/1000);
         const captureTiming=performance.now()-this.captureTimingAt<=5_000?this.captureTiming:undefined;
+        const remoteReceiveFeedback=this.latestRemoteReceiveFeedback&&observedAt-this.latestRemoteReceiveFeedback.observedAt<=5_000
+          ? this.latestRemoteReceiveFeedback
+          : undefined;
         this.policy.observe({
           ...network,
           sendQueueMs:telemetry.sendQueueMs,
           remotePacketLossPercent:telemetry.remotePacketLossPercent,
           remoteJitterMs:telemetry.remoteJitterMs,
+          remoteReceiveJitterBufferMs:remoteReceiveFeedback?.jitterBufferMs,
+          remoteReceiveFreezeDelta:remoteReceiveFeedback?.freezeDelta,
+          remoteReceiveDroppedFramePercent:remoteReceiveFeedback?.droppedFramePercent,
           encodeMs:telemetry.encodeMs,
           targetFramerate:target.maxFramerate,
           droppedFramePercent:telemetry.droppedFramePercent,
@@ -1494,6 +1541,7 @@ export class ControllerPeer extends SessionPeer {
   private latestCaptureTiming?: CaptureTimingSummary;
   private latestRemoteSenderEncoding?: SenderEncodingSummary;
   private latestRemoteSenderEncodingAt=0;
+  private latestReceiveFeedback?:FreshRemoteReceiveFeedback;
   private latestPresentationFps?:number;
   private latestPresentationFpsAt=0;
   private lastPresentationFeedbackAt=0;
@@ -1569,6 +1617,7 @@ export class ControllerPeer extends SessionPeer {
     if(!visible){
       this.clearAutomaticQualityRetry();
       this.clearInteractiveInputHint();
+      this.latestReceiveFeedback=undefined;
       if(this.remoteVideoTrack)this.setRemoteVideoAvailability(this.remoteVideoTrack,false);
     }
     this.receiveBufferPolicy.reset();
@@ -2473,6 +2522,7 @@ export class ControllerPeer extends SessionPeer {
     this.latestCaptureTiming=undefined;
     this.latestRemoteSenderEncoding=undefined;
     this.latestRemoteSenderEncodingAt=0;
+    this.latestReceiveFeedback=undefined;
     this.latestPresentationFps=undefined;
     this.latestPresentationFpsAt=0;
     this.lastPresentationFeedbackAt=0;
@@ -2544,8 +2594,9 @@ export class ControllerPeer extends SessionPeer {
     }
     const presentationFps=this.presentationVisible&&this.latestPresentationFps!=null&&now-this.latestPresentationFpsAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS?this.latestPresentationFps:undefined;
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
+    const receiveFeedback=this.latestReceiveFeedback&&now-this.latestReceiveFeedback.observedAt<=5_000?this.latestReceiveFeedback:undefined;
     const probeId=this.heartbeat.probe(now);
-    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,displaySwitchVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{})});
+    const sent=this.sendControl({type:"ping",sessionToken:this.sessionToken,ts:Date.now(),probeId,presentationVisible:this.presentationVisible,displaySwitchVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,...(presentationFps!=null&&presentationTargetFps!=null?{presentationFps,presentationTargetFps}:{}),...(receiveFeedback?{receiveJitterBufferMs:receiveFeedback.jitterBufferMs,receiveFreezeDelta:receiveFeedback.freezeDelta,receiveDroppedFramePercent:receiveFeedback.droppedFramePercent}: {})});
     if(sent){
       this.pendingPresentationProbe=false;
       channel.bufferedAmountLowThreshold=MAX_POINTER_BUFFER/2;
@@ -2636,6 +2687,8 @@ export class ControllerPeer extends SessionPeer {
         if(receiver&&(receiver!==this.videoReceiver||track!==this.remoteVideoTrack))return;
         if(!receiverScopedStats)this.statsSampler.reset();
         const telemetry=this.statsSampler.sample(stats,"receive");
+        const receiveFeedback=normalizeRemoteReceiveFeedback(telemetry.jitterBufferMs,telemetry.freezeDelta,telemetry.droppedFramePercent);
+        if(this.presentationVisible&&receiveFeedback)this.latestReceiveFeedback={...receiveFeedback,observedAt:performance.now()};
         telemetry.captureTiming=this.latestCaptureTiming;
         const streamArrivedWithoutDecode=receiverScopedStats&&!!track&&track===this.remoteVideoTrack&&
           telemetry.fps===0&&telemetry.bitrateKbps!=null&&telemetry.bitrateKbps>0;

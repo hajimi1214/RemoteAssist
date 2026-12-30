@@ -878,6 +878,24 @@ test("host follows fresh controller presentation feedback when setting sender an
   });
 });
 
+test("host lowers sender pacing from authenticated receiver freeze feedback",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureFrameRates:number[]=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,fps=>captureFrameRates.push(fps));
+    try{
+      assert.equal(captureFrameRates.at(-1),60);
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:1,receiveJitterBufferMs:60_001})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),60,"out-of-range receiver feedback is ignored");
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:2,receiveFreezeDelta:2})} as MessageEvent);
+      await settle();
+      assert.equal(captureFrameRates.at(-1),15,"a fresh receiver freeze lowers sender pacing without a manual quality click");
+      assert.equal(pc.appliedVideoFramerates.at(-1),15);
+    }finally{started.host.close();}
+  });
+});
+
 test("host lowers capture pacing when authenticated presentation tails stay long",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

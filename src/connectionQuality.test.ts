@@ -221,6 +221,17 @@ test("remote jitter remains actionable when a repeated capture report is attache
   assert.equal(policy.observe({captureTimingRevision:4,remoteJitterMs:250}),"Constrained");
 });
 
+test("sender reacts to fresh receiver pressure feedback without accepting invalid values",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(policy.observe({remoteReceiveJitterBufferMs:160}),"Sharp");
+  assert.equal(policy.observe({remoteReceiveJitterBufferMs:160}),"Balanced");
+  const severe=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(severe.observe({remoteReceiveFreezeDelta:2}),"Constrained");
+  const invalid=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(invalid.observe({remoteReceiveJitterBufferMs:60_001}),"Sharp");
+  assert.equal(invalid.observe({remoteReceiveDroppedFramePercent:101}),"Sharp");
+});
+
 test("transitional remote packet loss blocks quality recovery until a clean feedback window",()=>{
   const policy=new AdaptiveVideoPolicy("Economy");
   const transitional={availableOutgoingBitrate:8_000_000,rttMs:40,remotePacketLossPercent:2};
