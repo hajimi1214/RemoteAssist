@@ -9,6 +9,8 @@ export interface ConnectionSample {
   rttMs?: number;
   availableOutgoingBitrate?: number;
   remotePacketLossPercent?: number;
+  /** Remote inbound-RTCP video jitter in milliseconds. */
+  remoteJitterMs?: number;
   // Mean RTP packetizer-to-socket delay from consecutive sender samples.
   sendQueueMs?: number;
   encodeMs?: number;
@@ -77,6 +79,8 @@ export class AdaptiveVideoPolicy {
     const sendQueue = finiteNonnegative(sample.sendQueueMs);
     const observedRemotePacketLoss = finiteNonnegative(sample.remotePacketLossPercent);
     const remotePacketLossPercent = observedRemotePacketLoss != null && observedRemotePacketLoss <= 100 ? observedRemotePacketLoss : undefined;
+    const observedRemoteJitter = finiteNonnegative(sample.remoteJitterMs);
+    const remoteJitterMs = observedRemoteJitter != null && observedRemoteJitter <= 10_000 ? observedRemoteJitter : undefined;
     const constrained = sample.qualityLimitationReason === "cpu" || sample.qualityLimitationReason === "bandwidth";
     const encodeMs = finiteNonnegative(sample.encodeMs);
     const targetFramerate = finiteNonnegative(sample.targetFramerate);
@@ -101,27 +105,28 @@ export class AdaptiveVideoPolicy {
     const captureReplyP95 = newCaptureTiming ? finiteNonnegative(sample.captureReplyP95Ms) : undefined;
     const renderSubmitP95 = newCaptureTiming ? finiteNonnegative(sample.renderSubmitP95Ms) : undefined;
     const captureGpuP95 = newCaptureTiming ? finiteNonnegative(sample.captureGpuP95Ms) : undefined;
-    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || remotePacketLossPercent != null || encodeMs != null || droppedFramePercent != null || constrained;
+    const hasNetworkSignal = bandwidth != null || rtt != null || sendQueue != null || remotePacketLossPercent != null || remoteJitterMs != null || encodeMs != null || droppedFramePercent != null || constrained;
     if (hasCaptureTimingRevision && validCaptureTimingRevision && !newCaptureTiming && !hasNetworkSignal) return this.current;
     // Severe sender-side pressure is a latency event, not a cosmetic quality
     // preference: lower the ceiling immediately instead of waiting for the
     // normal hysteresis window. Recovery still uses the regular good-sample gate.
     const severeBandwidth = bandwidth != null && bandwidth < 300_000;
     const severeRemoteLoss = remotePacketLossPercent != null && remotePacketLossPercent >= 25;
+    const severeRemoteJitter = remoteJitterMs != null && remoteJitterMs >= 250;
     const severeQueue = sendQueue != null && sendQueue >= sendQueueSevereThreshold;
     const severeEncoder = encodeMs != null && encodeMs >= 120;
     const severeCapture = (captureReplyP95 != null && captureReplyP95 >= captureReplySevereThresholdMs) ||
       (renderSubmitP95 != null && renderSubmitP95 >= renderSubmitSevereThresholdMs) ||
       (captureGpuP95 != null && captureGpuP95 >= captureGpuSevereThresholdMs);
-    if (severeBandwidth || severeRemoteLoss || severeQueue || severeEncoder || severeCapture) {
+    if (severeBandwidth || severeRemoteLoss || severeRemoteJitter || severeQueue || severeEncoder || severeCapture) {
       const currentRank = qualityRank[this.current];
-      const steps = severeBandwidth || severeRemoteLoss || (sendQueue != null && sendQueue >= sendQueueSevereThreshold * 2) || severeEncoder || severeCapture ? 2 : 1;
+      const steps = severeBandwidth || severeRemoteLoss || severeRemoteJitter || (sendQueue != null && sendQueue >= sendQueueSevereThreshold * 2) || severeEncoder || severeCapture ? 2 : 1;
       this.current = qualityLevels[Math.max(0, currentRank - steps)];
       this.candidate = undefined;
       this.samples = 0;
       return this.current;
     }
-    if (bandwidth == null && rtt == null && sendQueue == null && remotePacketLossPercent == null && encodeMs == null && droppedFramePercent == null &&
+    if (bandwidth == null && rtt == null && sendQueue == null && remotePacketLossPercent == null && remoteJitterMs == null && encodeMs == null && droppedFramePercent == null &&
       captureReplyP95 == null && renderSubmitP95 == null && captureGpuP95 == null && !constrained) {
       this.candidate = undefined;
       this.samples = 0;
@@ -132,10 +137,10 @@ export class AdaptiveVideoPolicy {
     const capturePressure = (captureReplyP95 != null && captureReplyP95 > captureReplyPressureThreshold) ||
       (renderSubmitP95 != null && renderSubmitP95 > renderSubmitPressureThreshold) ||
       (captureGpuP95 != null && captureGpuP95 > captureGpuPressureThresholdMs);
-    if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (rtt != null && rtt > 500) ||
+    if ((bandwidth != null && bandwidth < 900_000) || (remotePacketLossPercent != null && remotePacketLossPercent >= 12) || (remoteJitterMs != null && remoteJitterMs >= 80) || (rtt != null && rtt > 500) ||
       (sendQueue != null && sendQueue > sendQueueEconomyThreshold) || capturePressure) {
       desired = "Economy";
-    } else if (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > sendQueuePressureThreshold)) {
+    } else if (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent >= 5) || (remoteJitterMs != null && remoteJitterMs >= 35) || (bandwidth != null && bandwidth < 1_800_000) || (rtt != null && rtt > 300) || (sendQueue != null && sendQueue > sendQueuePressureThreshold)) {
       desired = "Constrained";
     } else if ((sendQueue == null || sendQueue < 25) && bandwidth != null && bandwidth >= 6_000_000 && rtt != null && rtt >= 0 && rtt < 120) {
       desired = "Sharp";
@@ -143,7 +148,7 @@ export class AdaptiveVideoPolicy {
       desired = "Balanced";
     }
     // A pressure tier is a ceiling, never a reason to upgrade from Economy.
-    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent > 1) || (sendQueue != null && sendQueue >= 25))) desired=this.current;
+    if (qualityRank[desired] > qualityRank[this.current] && (constrained || encoderPressure || (remotePacketLossPercent != null && remotePacketLossPercent > 1) || (remoteJitterMs != null && remoteJitterMs > 15) || (sendQueue != null && sendQueue >= 25))) desired=this.current;
     if (desired === this.current) {
       this.candidate = undefined;
       this.samples = 0;

@@ -198,6 +198,29 @@ test("sender adapts to repeated remote packet loss and treats severe loss as imm
   assert.equal(new AdaptiveVideoPolicy().observe({remotePacketLossPercent:101}),"Balanced");
 });
 
+test("sender lowers the quality tier on sustained remote jitter instead of only lowering bitrate",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  const jitter={remoteJitterMs:60};
+  assert.equal(policy.observe(jitter),"Sharp");
+  assert.equal(policy.observe(jitter),"Balanced");
+  assert.equal(policy.observe(jitter),"Balanced");
+  assert.equal(policy.observe(jitter),"Constrained");
+});
+
+test("severe remote jitter applies an immediate bounded quality reduction and invalid values are ignored",()=>{
+  const severe=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(severe.observe({remoteJitterMs:250}),"Constrained");
+  const invalid=new AdaptiveVideoPolicy("Sharp");
+  assert.equal(invalid.observe({remoteJitterMs:10_001}),"Sharp");
+  assert.equal(invalid.observe({remoteJitterMs:Number.NaN}),"Sharp");
+});
+
+test("remote jitter remains actionable when a repeated capture report is attached",()=>{
+  const policy=new AdaptiveVideoPolicy("Sharp");
+  policy.observe({captureTimingRevision:4,captureReplyP95Ms:4});
+  assert.equal(policy.observe({captureTimingRevision:4,remoteJitterMs:250}),"Constrained");
+});
+
 test("transitional remote packet loss blocks quality recovery until a clean feedback window",()=>{
   const policy=new AdaptiveVideoPolicy("Economy");
   const transitional={availableOutgoingBitrate:8_000_000,rttMs:40,remotePacketLossPercent:2};
