@@ -23,7 +23,7 @@ import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTr
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
 import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming";
-import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
+import { InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
 import { needsServiceConfiguration, readServiceAddress } from "./serviceProfile";
 import type { ServiceProfile } from "./serviceProfile";
 import { loadBoundServiceVersion, selectBoundServiceVersion } from "./serviceVersionBinding";
@@ -1112,7 +1112,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const remoteStreamRevisionRef = useRef(0);
   const remoteVideoTrackWatcherRef = useRef<RemoteVideoTrackLifecycleWatcher | null>(null);
   const [inputNotice,setInputNotice]=useState("");
-  const [inputReleaseNotice,setInputReleaseNotice]=useState("");
+  const [inputReleaseNotice,setInputReleaseNotice]=useState(false);
   const inputReleaseNoticeSessionRef=useRef<string|null>(null);
   const inputNoticeLifetimeRef=useRef<InputNoticeLifetime|null>(null);
   if(!inputNoticeLifetimeRef.current)inputNoticeLifetimeRef.current=new InputNoticeLifetime(setInputNotice);
@@ -1509,7 +1509,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     activityOwner.current = connectionOwner;
     const forCurrentGeneration = (callback: () => void) =>
       runIfCurrentGeneration(generationRef.current, generation, callback);
-    setBusy(true); setError(""); setInputReleaseNotice(""); inputReleaseNoticeSessionRef.current=null; setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
+    setBusy(true); setError(""); setInputReleaseNotice(false); inputReleaseNoticeSessionRef.current=null; setJoinServiceSettingsAvailable(false); setConnectionDiagnosticsAvailable(false); setDeviceReauthenticationAvailable(false); onActivity(connectionOwner, true);
     recorder.current=createSessionRecorder("control",onRecord);
     if(target)recorder.current.targetName(target.note.trim()||target.deviceName);
     try {
@@ -1628,7 +1628,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
           if (status === "connected") {
             window.clearTimeout(readyTimer.current);
             inputNoticeLifetimeRef.current?.clear();
-            setInputReleaseNotice("");
+            setInputReleaseNotice(false);
             inputReleaseNoticeSessionRef.current=null;
             recorder.current?.connected();
           }
@@ -2017,7 +2017,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
     }
     if (current && shouldAnnounceInputReleaseNotice(current.id,inputReleaseNoticeSessionRef.current,reason)) {
       inputReleaseNoticeSessionRef.current=current.id;
-      setInputReleaseNotice(INPUT_RELEASED_AFTER_DISCONNECT_NOTICE);
+      setInputReleaseNotice(true);
     }
     gameRelativeFrameRef.current?.reset();
     const ws = wsRef.current;
@@ -2201,15 +2201,16 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       {session && remoteAudioTrack && remoteAudioSource !== null && <RemoteVoicePlayback track={remoteAudioTrack} source={remoteAudioSource} mutedByRemote={remoteAudioMuted}/>}
       {error&&<StatusMessage error>{error}</StatusMessage>}
       {inputNotice&&<StatusMessage>{inputNotice}</StatusMessage>}
-      {inputReleaseNotice&&<StatusMessage>{inputReleaseNotice}</StatusMessage>}
       <RecoveryCenter
         firstFrameWaiting={showFirstFrameWaitNotice}
         videoRecovery={videoStallRecovery}
         videoRetryPending={videoPlaybackRetryPending}
         fileRecovery={manualFileRecoverySummary}
+        connectionEnded={inputReleaseNotice}
         onRetryVideo={()=>void retryStalledVideoPlayback()}
         onClearVideo={()=>{cancelPendingPlaybackRetry();updateVideoStallRecovery(null);}}
         onClearFile={()=>{setManualFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}
+        onClearConnectionEndNotice={()=>setInputReleaseNotice(false)}
       />
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
       <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={setManualFileRecoverySummary}/>
@@ -2219,14 +2220,14 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         : joinServiceSettingsAvailable || (deviceReauthenticationAvailable&&onReauthenticate)
           ? <div className="hero-actions"><button className="primary-action" onClick={()=>void connect()}>重新连接</button>{joinServiceSettingsAvailable&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
           : <button className="primary-action" onClick={()=>void connect()}>重新连接</button>)}
-      {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>打开连接诊断</button></div>}
+      {!session&&!busy&&connectionDiagnosticsAvailable&&onOpenConnectionDiagnostics&&<div className="hero-actions"><button type="button" className="secondary-action" onClick={()=>{setInputReleaseNotice(false);onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice);}}>打开连接诊断</button></div>}
       {busy&&<p role="status">正在连接设备…</p>}
       {showPeerReadyWaitNotice&&<p className="field-hint" role="status" aria-live="polite">{joinCode
         ? "仍在等待对方电脑响应。请让对方保持远程协助页面打开；如果返回后再次连接，请让对方生成新操控码。"
         : "仍在等待这台电脑就绪。请确认目标电脑在线、RemoteAssist 客户端正在运行且已登录；可返回设备列表后手动重试。"}</p>}
-      {showFirstFrameWaitNotice&&!videoStallRecovery&&<div className="notice-banner" role="status" aria-live="polite"><span>{videoPlaybackRetryPending?"正在按你的请求恢复播放；等待远程首个新画面。":<>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</>}</span><button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待首帧…":"手动重试播放"}</button>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>结束连接并打开诊断</button>}</div>}
+      {showFirstFrameWaitNotice&&!videoStallRecovery&&<div className="notice-banner" role="status" aria-live="polite"><span>{videoPlaybackRetryPending?"正在按你的请求恢复播放；等待远程首个新画面。":<>连接已建立，画面仍在等待。请检查对端是否允许共享屏幕。打开诊断会结束本次连接{joinCode?"，操控码已使用且不能重复使用；如需继续，请让对方生成新码。":"；诊断后可从设备列表重新连接。"}</>}</span><button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待首帧…":"手动重试播放"}</button>{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>{setInputReleaseNotice(false);onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice);}}>结束连接并打开诊断</button>}</div>}
         <RemoteScreen qualityMode={qualityMode} sharedDisplay={sharedDisplay} displaySwitching={displaySwitching} gameInputSupported={gameInputSupported} onGameMouse={sendGameMouse} onQualityModeChange={qualityControl?handleQualityModeChange:undefined} telemetry={telemetry} latency={latency} onMobileAction={sendMobile} textSupported={textSupported} videoRef={videoRef} connected={status==="connected"} sessionKey={session?`${session.id}:${remoteStreamRevision}`:undefined} onRetryPlayback={()=>{peerRef.current?.requestVideoRecoveryKeyFrame();}} onFrameReady={frameSessionKey=>{const currentSessionId=sessionRef.current?.id;if(currentSessionId&&frameSessionKey===`${currentSessionId}:${remoteStreamRevisionRef.current}`&&peerRef.current?.observeFirstFramePresented())setFrameReadySessionId(currentSessionId);}} autoFullscreen deviceName={targetName} status={displayedConnectionStatus} onPointer={sendPointer} onKey={sendKey} onWheel={sendWheel} onRelease={releaseInputs} onExitFullscreen={onExitFullscreen} onDisconnect={()=>{disconnect("Stopped by controller", generationRef.current, true);onBack(controlFailureNotice);}} />
-        {videoStallRecovery&&session&&<div className="notice-banner video-stall-recovery-notice" role="status" aria-live="polite"><span>{videoStallRecovery==="recovered"?"远程画面已恢复。":videoStallRecovery==="track-ended"?"远程视频轨道已结束，播放重试无法恢复它。请断开并手动重新连接。":videoStallRecovery==="track-resuming"?"远程视频轨道已恢复，正在等待实际显示的新画面。":videoStallRecovery==="playback-failed"?"浏览器未能恢复远程视频播放。":videoPlaybackRetryPending?"正在按你的请求恢复视频播放；等待首个新画面。":videoStallRecovery==="retry-timeout"?"手动重试播放后仍未收到新画面；你可以再次重试，或断开后返回设备。":"检测到视频暂时未前进。你可以手动重试播放；若仍未恢复，可断开后再手动连接。"}</span>{canDismissVideoStallRecovery(videoStallRecovery)?<button type="button" className="secondary-action" onClick={()=>updateVideoStallRecovery(null)}>关闭提示</button>:<>{videoStallRecovery!=="track-ended"&&<button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待新画面…":"手动重试播放"}</button>}{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice)}>结束连接并打开诊断</button>}<button type="button" className="secondary-action" onClick={()=>{releaseInputs();disconnect("Stopped by controller",generationRef.current,true);onBack(controlFailureNotice);}}>断开并返回设备</button></>}</div>}
+        {videoStallRecovery&&session&&<div className="notice-banner video-stall-recovery-notice" role="status" aria-live="polite"><span>{videoStallRecovery==="recovered"?"远程画面已恢复。":videoStallRecovery==="track-ended"?"远程视频轨道已结束，播放重试无法恢复它。请断开并手动重新连接。":videoStallRecovery==="track-resuming"?"远程视频轨道已恢复，正在等待实际显示的新画面。":videoStallRecovery==="playback-failed"?"浏览器未能恢复远程视频播放。":videoPlaybackRetryPending?"正在按你的请求恢复视频播放；等待首个新画面。":videoStallRecovery==="retry-timeout"?"手动重试播放后仍未收到新画面；你可以再次重试，或断开后返回设备。":"检测到视频暂时未前进。你可以手动重试播放；若仍未恢复，可断开后再手动连接。"}</span>{canDismissVideoStallRecovery(videoStallRecovery)?<button type="button" className="secondary-action" onClick={()=>updateVideoStallRecovery(null)}>关闭提示</button>:<>{videoStallRecovery!=="track-ended"&&<button type="button" className="secondary-action" disabled={videoPlaybackRetryPending} onClick={()=>void retryStalledVideoPlayback()}>{videoPlaybackRetryPending?"等待新画面…":"手动重试播放"}</button>}{onOpenConnectionDiagnostics&&<button type="button" className="secondary-action" onClick={()=>{setInputReleaseNotice(false);onOpenConnectionDiagnostics(telemetry,displayedConnectionStatus,frameReady,controlFailureNotice);}}>结束连接并打开诊断</button>}<button type="button" className="secondary-action" onClick={()=>{releaseInputs();disconnect("Stopped by controller",generationRef.current,true);onBack(controlFailureNotice);}}>断开并返回设备</button></>}</div>}
        <dl className="connection-details"><div><dt>连接状态</dt><dd>{displayedConnectionStatus}</dd></div><div><dt>传输路径</dt><dd>{connectionRouteLabel(status,relay,telemetry?.relayProtocol)}</dd></div><div><dt>往返延迟</dt><dd>{latency == null ? "待测量" : `${latency} ms`}</dd></div>{(telemetry?.remoteTargetFps!=null||telemetry?.fps!=null||telemetry?.presentation)&&<div><dt>视频帧率（目标 / 解码 / 呈现）</dt><dd>{telemetry?.remoteTargetFps!=null?`${telemetry.remoteTargetFps} / `:"— / "}{telemetry?.fps!=null?`${telemetry.fps} / `:"— / "}{telemetry?.presentation?`${telemetry.presentation.fps} FPS`:"—"}</dd></div>}{(telemetry?.remoteTargetBitrateKbps!=null||telemetry?.remoteAppliedBitrateKbps!=null)&&<div><dt>电脑端码率上限（目标 / 已应用）</dt><dd>{telemetry?.remoteTargetBitrateKbps!=null?`${telemetry.remoteTargetBitrateKbps} kbps`:"—"} / {telemetry?.remoteAppliedBitrateKbps!=null?`${telemetry.remoteAppliedBitrateKbps} kbps`:"—"}</dd></div>}{telemetry?.remoteSendQueueMs!=null&&<div><dt>电脑端 RTP 平均发送排队</dt><dd>{typeof telemetry.remoteSendQueueMs==="number"&&Number.isFinite(telemetry.remoteSendQueueMs)&&telemetry.remoteSendQueueMs>=0?`${Math.round(telemetry.remoteSendQueueMs)} ms`:"—"}</dd></div>}{(telemetry?.jitterBufferMs!=null||telemetry?.jitterBufferTargetMs!=null)&&<div><dt>接收缓冲（平均实测停留 / 应用请求目标）</dt><dd>{typeof telemetry.jitterBufferMs==="number"&&Number.isFinite(telemetry.jitterBufferMs)&&telemetry.jitterBufferMs>=0?`${Math.round(telemetry.jitterBufferMs)} ms`:"—"} / {typeof telemetry.jitterBufferTargetMs==="number"&&Number.isFinite(telemetry.jitterBufferTargetMs)&&telemetry.jitterBufferTargetMs>=0?`${Math.round(telemetry.jitterBufferTargetMs)} ms`:"—"}</dd></div>}{telemetry?.captureTiming&&<div><dt>电脑端取帧 / 绘制 P95</dt><dd>{typeof telemetry.captureTiming.replyP95Ms==="number"&&Number.isFinite(telemetry.captureTiming.replyP95Ms)&&telemetry.captureTiming.replyP95Ms>=0?`${telemetry.captureTiming.replyP95Ms} ms`:"—"} / {typeof telemetry.captureTiming.renderSubmitP95Ms==="number"&&Number.isFinite(telemetry.captureTiming.renderSubmitP95Ms)&&telemetry.captureTiming.renderSubmitP95Ms>=0?`${telemetry.captureTiming.renderSubmitP95Ms} ms`:"—"}</dd></div>}{telemetry?.presentation&&<div><dt>WebView 呈现 P95 帧间隔</dt><dd>{telemetry.presentation.intervalP95Ms} ms</dd></div>}</dl>
       {telemetry?.encoderObservationChanges != null && telemetry.encoderObservationChanges > 0 && <p className="field-hint">本会话观察到浏览器编码器统计变化 {telemetry.encoderObservationChanges} 次；此计数不代表硬件编码。</p>}
       {telemetry && (telemetry.encoderPowerEfficient !== undefined || telemetry.decoderPowerEfficient !== undefined) && <p className="field-hint">浏览器报告的编码/解码高效标记：{telemetry.encoderPowerEfficient === undefined ? "—" : telemetry.encoderPowerEfficient ? "是" : "否"} / {telemetry.decoderPowerEfficient === undefined ? "—" : telemetry.decoderPowerEfficient ? "是" : "否"}；该浏览器统计不等同于硬件编码或 GPU Video Encode 验收。</p>}

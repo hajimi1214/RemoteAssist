@@ -1,14 +1,17 @@
 import type { VideoStallFailureKind } from "./videoStallRecovery";
 import { normalizeRecoveryCenterFileSummary, type RecoveryCenterFileSummary } from "./recoveryCenterModel";
+import { INPUT_RELEASED_AFTER_DISCONNECT_NOTICE } from "./inputNoticeLifetime.ts";
 
 export type RecoveryCenterProps = {
   firstFrameWaiting: boolean;
   videoRecovery: VideoStallFailureKind;
   videoRetryPending: boolean;
   fileRecovery: RecoveryCenterFileSummary | null;
+  connectionEnded?: boolean;
   onRetryVideo: () => void;
   onClearVideo: () => void;
   onClearFile: () => void;
+  onClearConnectionEndNotice?: () => void;
 };
 
 function byteCount(value: number): string {
@@ -32,16 +35,24 @@ export function RecoveryCenter({
   videoRecovery,
   videoRetryPending,
   fileRecovery,
+  connectionEnded,
   onRetryVideo,
   onClearVideo,
   onClearFile,
+  onClearConnectionEndNotice,
 }: RecoveryCenterProps) {
   const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
   const hasFileRecovery = sanitizedFileRecovery !== null &&
     (sanitizedFileRecovery.persisted || sanitizedFileRecovery.pendingCount > 0 || sanitizedFileRecovery.resendWaiting);
-  if (!firstFrameWaiting && !videoRecovery && !hasFileRecovery) return null;
+  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery;
+  if (!hasRecoveryItems && connectionEnded !== true) return null;
 
-  return <details className="field-hint recovery-center" open>
+  return <>
+    {connectionEnded === true && <p className="field-hint" role="status" aria-live="polite" aria-atomic="true" tabIndex={0}>
+      {INPUT_RELEASED_AFTER_DISCONNECT_NOTICE}
+    </p>}
+    {connectionEnded === true && onClearConnectionEndNotice && <button type="button" className="link-button" onClick={onClearConnectionEndNotice}>清除结束提示</button>}
+    {hasRecoveryItems && <details className="field-hint recovery-center" open>
     <summary>恢复中心（只显示脱敏状态）</summary>
     <p>恢复中心不会保存或展示操控码、服务地址、文件名、文件内容或设备标识。连接结束后，这些恢复状态会失效；所有重试、播放、重发和重新连接都需要你手动点击。</p>
     <div className="recovery-center-items">
@@ -68,5 +79,6 @@ export function RecoveryCenter({
         <button type="button" className="link-button" onClick={onClearFile}>清除文件恢复提示</button>
       </div>}
     </div>
-  </details>;
+    </details>}
+  </>;
 }
