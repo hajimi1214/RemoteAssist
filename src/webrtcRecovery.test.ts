@@ -2508,6 +2508,38 @@ test("controller clears an ended current video track and ignores stale ended tra
   });
 });
 
+test("controller does not republish receive telemetry after the current video track ends",async()=>{
+  await withBrowserGlobals(async fireTimeouts=>{
+    Object.defineProperty(window,"setTimeout",{configurable:true,value:(callback:()=>void,delay=0)=>globalThis.setTimeout(callback,delay) as unknown as number});
+    Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
+    const pc=new FakePeerConnection({iceServers:[]});
+    const listeners=new Map<string,EventListener>();
+    const track={
+      kind:"video" as const,readyState:"live" as MediaStreamTrackState,muted:false,
+      addEventListener:(type:string,listener:EventListenerOrEventListenerObject)=>{if(typeof listener==="function")listeners.set(type,listener);},
+    } as unknown as MediaStreamTrack;
+    const samples:(VideoTelemetry|null)[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onTelemetry:sample=>samples.push(sample)},{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-track-stats-after-end"));
+      pc.ontrack?.({track,receiver:fakeVideoReceiver(pc.stats),streams:[{id:"track-stats-stream"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      pc.emitState("connected");
+      await settle();
+      fireTimeouts(2_000);
+      await settle();
+      assert.ok(samples.some(sample=>sample!==null),"the active track can publish an initial receive sample");
+      (track as unknown as {readyState:MediaStreamTrackState}).readyState="ended";
+      listeners.get("ended")?.({} as Event);
+      const afterEnd=samples.length;
+      pc.stats.set("stale-inbound",{id:"stale-inbound",type:"inbound-rtp",kind:"video",timestamp:2_000,bytesReceived:100,framesDecoded:10});
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(samples.length,afterEnd,"old peer statistics cannot repopulate telemetry after the video track ends");
+      assert.equal(samples.at(-1),null,"the ended track leaves diagnostics cleared");
+    }finally{controller.close();}
+  });
+});
+
 test("controller drops old receiver FPS feedback when the remote video stream changes",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

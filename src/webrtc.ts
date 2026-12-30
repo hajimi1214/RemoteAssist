@@ -2724,8 +2724,9 @@ export class ControllerPeer extends SessionPeer {
     const pc=this.pc;
     const sample=async()=>{
       if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
-      const receiver=this.videoReceiver;
-      const track=this.remoteVideoTrack;
+       const track=this.remoteVideoTrack;
+       if(!track)return;
+       const receiver=this.videoReceiver;
       let receiverScopedStats=false;
       try{
         let stats:RTCStatsReport;
