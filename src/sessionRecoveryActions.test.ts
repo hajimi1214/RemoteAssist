@@ -75,7 +75,8 @@ test("copy exports only filtered visible session fields after an explicit click"
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   let clipboardText = "";
   let writes = 0;
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { async writeText(value: string) { writes++; clipboardText = value; } } } });
+  let rejectWrites = false;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { async writeText(value: string) { writes++; if (rejectWrites) throw new Error("clipboard-blocked"); clipboardText = value; } } } });
   try {
     const module = await interactiveServer.ssrLoadModule("/src/pages.tsx") as { SessionsPage: (props: Record<string, unknown>) => unknown };
     bridge.current = harness;
@@ -114,6 +115,13 @@ test("copy exports only filtered visible session fields after an explicit click"
     assert.match(clipboardText, /\n?已结束/, "the displayed result is included");
     tree = visit(render());
     assert.ok(tree.some(node => node.props?.role === "status" && label(node).includes("已复制当前筛选的会话摘要。")), "successful copy is announced");
+    rejectWrites = true;
+    const retryCopyButton = tree.find(node => node.type === "button" && label(node).includes("复制当前筛选摘要"));
+    assert.ok(retryCopyButton);
+    await retryCopyButton.props.onClick();
+    tree = visit(render());
+    assert.ok(tree.some(node => node.type === "textarea" && node.props?.readOnly === true && label(node.props?.value).includes("共享这台电脑")), "copy failure exposes a selectable read-only fallback");
+    assert.ok(tree.some(node => node.props?.role === "alert" && label(node).includes("无法自动复制")), "copy failure explains the manual fallback");
   } finally {
     await interactiveServer.close();
     if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
