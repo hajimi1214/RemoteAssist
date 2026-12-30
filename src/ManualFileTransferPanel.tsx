@@ -52,7 +52,7 @@ type OfferNotice = { requestId: number; message: string; resolved: boolean };
 type TransferNotice = { requestId: number; requester: ManualFileTransferRole; message: string; cancelled: boolean };
 type ReceivedNotice = { requestId: number; message: string };
 type QueuedFile = { id: number; file: File; requestId?: number; retryNotice?: string };
-type ResendPending = { requestId: number; requester: ManualFileTransferRole };
+type ResendPending = { requestId: number; requester: ManualFileTransferRole; attempt: number };
 type ResendAudit = ManualFileTransferOffer & { message: string; at: number };
 
 export function ManualFileTransfer({
@@ -89,6 +89,7 @@ export function ManualFileTransfer({
   const [recoveryClearNotice, setRecoveryClearNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const resendAttemptRef = useRef(0);
   const resendRequestButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const lastResendRequestKey = useRef<string | undefined>(undefined);
   const nextQueuedFileId = useRef(1);
@@ -375,12 +376,12 @@ export function ManualFileTransfer({
     });
     setResendAudit({ ...current, message: requested ? "已发送重发请求；等待对方重新选择并手动发送。" : "重发请求未送达；可手动再次尝试。", at: Date.now() });
     if (!requested) return;
-    const pending = { requestId: current.requestId, requester: current.requester };
+    const pending = { requestId: current.requestId, requester: current.requester, attempt: ++resendAttemptRef.current };
     updateResendPending(pending);
     resendTimerRef.current = setTimeout(() => {
       resendTimerRef.current = undefined;
       const active = resendPendingRef.current;
-      if (active?.requestId !== pending.requestId || active.requester !== pending.requester) return;
+      if (active?.attempt !== pending.attempt) return;
       updateResendPending(null);
       setTransferNotice({
         requestId: pending.requestId,

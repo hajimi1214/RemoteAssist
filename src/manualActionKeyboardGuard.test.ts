@@ -21,9 +21,10 @@ test("manual reconnect is synchronously guarded against repeated keyboard activa
 
 test("manual resend claims a synchronous guard before sending and releases it on terminal paths", () => {
   assert.match(filePanel, /resendPendingRef\s*=\s*useRef<ResendPending\s*\|\s*null>\(null\)/);
+  assert.match(filePanel, /resendAttemptRef\s*=\s*useRef\(0\)/);
   assert.match(filePanel, /if \(!supported \|\| recovering \|\| resendPendingRef\.current \|\| resendPending\) return/);
-  assert.match(filePanel, /updateResendPending\(pending\);\s*resendTimerRef\.current = setTimeout/);
-  assert.match(filePanel, /const active = resendPendingRef\.current/);
+  assert.match(filePanel, /attempt: \+\+resendAttemptRef\.current/);
+  assert.match(filePanel, /const active = resendPendingRef\.current;\s*if \(active\?\.attempt !== pending\.attempt\) return/);
   assert.match(filePanel, /function cancelResendWait[\s\S]*?updateResendPending\(null\)/);
   assert.match(filePanel, /aria-disabled=\{!supported \|\| recovering \|\| resendPending !== null\}/);
   assert.match(filePanel, /处理中：等待对方重新发送…/);
