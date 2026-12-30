@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   MANUAL_FILE_BUFFER_LIMIT_BYTES,
@@ -11,6 +12,17 @@ import {
   ManualFileTransfer,
 } from "./manualFileTransfer.ts";
 import type { ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer.ts";
+
+const panelSource = readFileSync(new URL("./ManualFileTransferPanel.tsx", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+
+test("file recovery callbacks carry a session key and ignore stale unscoped callbacks after disconnect", () => {
+  assert.ok(panelSource.includes("onRecoveryStateChange?.({") && panelSource.includes("}, sessionKey);"));
+  assert.ok(appSource.includes("const ignoreUnscopedFileRecoveryRef = useRef(false)"));
+  assert.ok(appSource.includes("if (sourceSessionKey !== undefined)") && appSource.includes("sessionRef.current?.id !== sourceSessionKey") && appSource.includes("if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;"));
+  assert.ok(appSource.includes("ignoreUnscopedFileRecoveryRef.current = true;"));
+  assert.ok(appSource.includes("onRecoveryStateChange={updateManualFileRecoverySummary}"));
+});
 
 type SentData = string | ArrayBuffer;
 

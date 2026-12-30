@@ -46,7 +46,7 @@ export type ManualFileTransferProps = {
   progress: ManualFileTransferProgress[];
   received: ManualFileTransferReceived | null;
   onClearReceived: (requestId: number) => void;
-  onRecoveryStateChange?: (summary: ManualFileRecoverySummary) => void;
+  onRecoveryStateChange?: (summary: ManualFileRecoverySummary, sessionKey?: string) => void;
 };
 
 type OfferNotice = { requestId: number; message: string; resolved: boolean };
@@ -219,7 +219,7 @@ export function ManualFileTransfer({
       totalBytes: activeBytes > 0 ? activeBytes : recoverySnapshot?.totalBytes ?? 0,
       persisted: recoverySnapshot !== null,
       resendWaiting: resendPending !== null || resendRequest !== null,
-    });
+    }, sessionKey);
   }, [onRecoveryStateChange, progress, recoverySnapshot, resendPending, resendRequest, selectedFiles]);
 
   useEffect(() => {

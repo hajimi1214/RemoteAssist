@@ -1405,6 +1405,17 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   const wsRef = useRef<WebSocket | null>(null);
   const resumeAbortControllerRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<{ id: string; controllerToken: string } | null>(null);
+  const ignoreUnscopedFileRecoveryRef = useRef(false);
+  function updateManualFileRecoverySummary(summary: ManualFileRecoverySummary, sourceSessionKey?: string) {
+    if (sourceSessionKey !== undefined) {
+      if (sessionRef.current?.id !== sourceSessionKey) return;
+      ignoreUnscopedFileRecoveryRef.current = false;
+      setManualFileRecoverySummary(summary);
+      return;
+    }
+    if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;
+    setManualFileRecoverySummary(summary);
+  }
   function clearManualQualityRequest(expected?:{id:number;mode:QualityMode}){
     if(expected&&manualQualityRequestRef.current!==expected)return false;
     manualQualityRequestIdentityRef.current++;
@@ -2189,6 +2200,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
 
   function disconnect(reason = "Disconnected", expectedGeneration = generationRef.current, inputAlreadyReleased = false, transportFailureReason?: string) {
     if (generationRef.current !== expectedGeneration) return;
+    ignoreUnscopedFileRecoveryRef.current = true;
     resumeAbortControllerRef.current?.abort();
     resumeAbortControllerRef.current = null;
     iceServerPreloadRef.current?.abort();
@@ -2405,7 +2417,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
         onClearConnectionEndNotice={dismissInputReleaseNotice}
       />
       {session && (status === "connected" || status === "recovering") && ClipboardTextPanel && <ClipboardTextPanel mode="controller" supported={clipboardTextSupported && status === "connected"} recovering={status === "recovering"} recipientLabel="被控电脑" fieldLabel="发送给被控电脑的文本" onSend={sendClipboardText} result={clipboardResult} proposal={clipboardProposal} senderLabel="被控电脑" proposalNotice={clipboardProposalNotice} onDecision={respondClipboardProposal} onDismiss={clearClipboardProposal}/>}
-      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={setManualFileRecoverySummary}/>
+      <ManualFileTransfer supported={fileTransferSupported && status === "connected"} recovering={fileTransferRecovering} canAccept={!receivedFile} sessionKey={session?.id} recipientLabel="被控电脑" onSend={sendManualFile} onAccept={acceptManualFile} onDecline={declineManualFile} onCancel={cancelManualFile} onRequestResend={requestManualFileResend} resendRequest={fileResendRequest} onClearResendRequest={clearManualFileResendRequest} offer={fileOffer} progress={fileProgress} received={receivedFile} onClearReceived={clearReceivedManualFile} onRecoveryStateChange={updateManualFileRecoverySummary}/>
       {qualityNotice&&<div className="field-hint" role="status"><span>{qualityNotice}</span>{manualQualityRequestRetryMode&&status==="connected"&&<button type="button" className="secondary-action" onClick={()=>handleQualityModeChange(manualQualityRequestRetryMode)}>再次请求</button>}</div>}
       {!session&&(joinCode
         ? <div className="hero-actions"><button ref={manualRecoveryActionRef} type="button" className="primary-action" onClick={()=>{if(busy){disconnect("Stopped by controller",generationRef.current,true);onBack("连接尝试已取消；旧操控码不会自动重用，请手动输入新码。");}else onBack();}}>{busy?"取消连接并返回":"返回输入新操控码"}</button>{joinServiceSettingsAvailable&&onOpenServiceSettings&&<button type="button" className="secondary-action" onClick={onOpenServiceSettings}>检查服务地址</button>}{deviceReauthenticationAvailable&&onReauthenticate&&<button type="button" className="secondary-action" disabled={reauthenticationPending} onClick={()=>void reauthenticateAfterRejection()}>{reauthenticationPending?"正在退出登录…":"退出并重新登录"}</button>}</div>
