@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
 import { readManualClipboardText } from "./manualClipboardRead";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
+import { ClipboardSyncPoller, type ClipboardSyncStatus } from "./clipboardSync";
 
 type ComposerProps = {
   supported: boolean;
@@ -20,7 +21,11 @@ type InboundProposalProps = {
   onDismiss: () => void;
 };
 
-type ReceivedClipboardProposalProps = Omit<InboundProposalProps, "proposal"> & { proposal: ClipboardTextProposal };
+type ReceivedClipboardProposalProps = Omit<InboundProposalProps, "proposal"> & {
+  proposal: ClipboardTextProposal;
+  autoCopy?: boolean;
+  onAutoCopied?: (text: string) => void;
+};
 
 type ControllerProps = ComposerProps & InboundProposalProps & { mode: "controller" };
 type HostProps = ComposerProps & InboundProposalProps & { mode: "host" };
@@ -28,11 +33,66 @@ type HostProps = ComposerProps & InboundProposalProps & { mode: "host" };
 type ManualClipboardTextProps = ControllerProps | HostProps;
 
 export function ManualClipboardText(props: ManualClipboardTextProps) {
-  if (props.mode === "host") return <HostClipboardText {...props} />;
-  return <ControllerClipboardText {...props} />;
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [autoApplyEnabled, setAutoApplyEnabled] = useState(false);
+  const [syncNotice, setSyncNotice] = useState("");
+  const syncRef = useRef<ClipboardSyncPoller | null>(null);
+  const sendRef = useRef(props.onSend);
+  sendRef.current = props.onSend;
+
+  useEffect(() => {
+    if (!syncEnabled || !props.supported) {
+      syncRef.current?.stop();
+      syncRef.current = null;
+      if (syncEnabled && !props.supported) setSyncNotice("等待文本传输支持；同步尚未启动。");
+      return;
+    }
+    const poller = new ClipboardSyncPoller({
+      read: async () => {
+        if (!navigator.clipboard?.readText) throw new Error("clipboard_unavailable");
+        return navigator.clipboard.readText();
+      },
+      send: text => sendRef.current(text),
+      onStatus: status => setSyncNotice(clipboardSyncStatusMessage(status)),
+    });
+    syncRef.current = poller;
+    poller.start();
+    return () => {
+      poller.stop();
+      if (syncRef.current === poller) syncRef.current = null;
+    };
+  }, [props.supported, syncEnabled]);
+
+  return <>
+    <ClipboardTextComposer supported={props.supported} recipientLabel={props.recipientLabel} fieldLabel={props.fieldLabel}
+      onSend={props.onSend} result={props.result} syncEnabled={syncEnabled} onSyncEnabledChange={setSyncEnabled}
+      syncNotice={syncNotice} />
+    {props.proposalNotice && <p className="field-hint" role="status" aria-live="polite">{props.proposalNotice}</p>}
+    {props.proposal && <ReceivedClipboardProposal proposal={props.proposal} senderLabel={props.senderLabel}
+      onDecision={props.onDecision} onCopied={props.onCopied} onDismiss={props.onDismiss}
+      autoCopy={autoApplyEnabled} onAutoCopied={text => syncRef.current?.ignoreText(text)} />}
+    <label className="check-row clipboard-sync-toggle">
+      <span><strong>收到文本后自动写入本机剪贴板</strong><small>仅在你开启此选项后生效；关闭时仍可逐条点击“复制到这台电脑”。</small></span>
+      <input type="checkbox" role="switch" checked={autoApplyEnabled} onChange={event => setAutoApplyEnabled(event.target.checked)} />
+    </label>
+  </>;
 }
 
-function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, result }: ComposerProps) {
+function clipboardSyncStatusMessage(status: ClipboardSyncStatus): string {
+  if (status === "reading") return "正在读取本机剪贴板；只会发送检测到的新文本。";
+  if (status === "synced") return "新的本机剪贴板文本已发送；对端仍按其同意设置处理。";
+  if (status === "empty") return "本机剪贴板为空，未发送空文本。";
+  if (status === "too_large") return "本机剪贴板文本超过 " + MAX_CLIPBOARD_TRANSFER_BYTES + " UTF-8 字节，未发送。";
+  if (status === "waiting") return "文本暂未发送；连接或发送队列未就绪，稍后会再次尝试。";
+  if (status === "unavailable") return "无法读取本机剪贴板；请检查权限，或关闭同步后手动发送。";
+  return "剪贴板同步已关闭。";
+}
+
+function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, result, syncEnabled, onSyncEnabledChange, syncNotice }: ComposerProps & {
+  syncEnabled: boolean;
+  onSyncEnabledChange: (enabled: boolean) => void;
+  syncNotice: string;
+}) {
   const [text, setText] = useState("");
   const [submittedText, setSubmittedText] = useState<string | null>(null);
   const [clipboardReadNotice, setClipboardReadNotice] = useState("");
@@ -94,28 +154,17 @@ function ClipboardTextComposer({ supported, recipientLabel, fieldLabel, onSend, 
       {text.length > 0 && !valid && <p className="field-hint" role="alert">{byteLength > MAX_CLIPBOARD_TRANSFER_BYTES ? "文本超过 4096 UTF-8 字节，无法发送。" : "文本为空或包含不支持的字符，无法发送。"}</p>}
       {!supported && <p className="field-hint" role="status">等待连接及{recipientLabel}文本传输支持；支持前无法发送。</p>}
       <button type="submit" className="secondary-action" disabled={!supported || !valid} onClick={sendClicked}>发送文本</button>
+      <label className="check-row clipboard-sync-toggle">
+        <span><strong>自动同步本机剪贴板的新文本</strong><small>仅本机显式开启后读取；不会自动连接、改服务地址或发送空文本。</small></span>
+        <input type="checkbox" role="switch" checked={syncEnabled} disabled={!supported} onChange={event => onSyncEnabledChange(event.target.checked)} />
+      </label>
+      {syncEnabled && syncNotice && <p className="field-hint" role="status" aria-live="polite">{syncNotice}</p>}
     </form>
     {submittedText === text && result && <p className="field-hint" role="status" aria-live="polite">{result}</p>}
   </section>;
 }
 
-function ControllerClipboardText({ proposal, senderLabel, proposalNotice, onDecision, onCopied, onDismiss, ...composer }: ControllerProps) {
-  return <>
-    <ClipboardTextComposer {...composer} />
-    {proposalNotice && <p className="field-hint" role="status" aria-live="polite">{proposalNotice}</p>}
-    {proposal && <ReceivedClipboardProposal proposal={proposal} senderLabel={senderLabel} onDecision={onDecision} onCopied={onCopied} onDismiss={onDismiss} />}
-  </>;
-}
-
-function HostClipboardText({ proposal, senderLabel, proposalNotice, onDecision, onCopied, onDismiss, ...composer }: HostProps) {
-  return <>
-    <ClipboardTextComposer {...composer} />
-    {proposalNotice && <p className="field-hint" role="status" aria-live="polite">{proposalNotice}</p>}
-    {proposal && <ReceivedClipboardProposal proposal={proposal} senderLabel={senderLabel} onDecision={onDecision} onCopied={onCopied} onDismiss={onDismiss} />}
-  </>;
-}
-
-function ReceivedClipboardProposal({ proposal, senderLabel, onDecision, onCopied, onDismiss }: ReceivedClipboardProposalProps) {
+function ReceivedClipboardProposal({ proposal, senderLabel, onDecision, onCopied, onDismiss, autoCopy = false, onAutoCopied }: ReceivedClipboardProposalProps) {
   const [copiedRequestId, setCopiedRequestId] = useState<number>();
   const [notifiedCopyRequestId, setNotifiedCopyRequestId] = useState<number>();
   const [copyError, setCopyError] = useState("");
@@ -128,7 +177,12 @@ function ReceivedClipboardProposal({ proposal, senderLabel, onDecision, onCopied
     setNotifiedCopyRequestId(undefined);
   }, [proposal.requestId]);
 
-  async function copyToThisComputer() {
+  useEffect(() => {
+    if (!autoCopy) return;
+    void copyToThisComputer(true);
+  }, [autoCopy, proposal.requestId]);
+
+  async function copyToThisComputer(isAutomatic = false) {
     setCopyError("");
     if (copySucceeded) {
       if (onDecision(proposal.requestId, "copied")) setNotifiedCopyRequestId(proposal.requestId);
@@ -140,6 +194,7 @@ function ReceivedClipboardProposal({ proposal, senderLabel, onDecision, onCopied
       await navigator.clipboard.writeText(proposal.text);
       setCopiedRequestId(proposal.requestId);
       onCopied?.();
+      if (isAutomatic) onAutoCopied?.(proposal.text);
     } catch {
       onDecision(proposal.requestId, "copy_failed");
       setCopyError("复制失败，请检查剪贴板权限后重试。");
