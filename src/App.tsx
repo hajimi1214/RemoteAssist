@@ -499,8 +499,8 @@ export function App() {
       openingDevice.current=false;
     })();
   }
-  async function refreshDevices(): Promise<boolean> {
-    if (!auth || !device) return false;
+  async function refreshDevices(): Promise<boolean | undefined> {
+    if (!auth || !device) return;
     const expectedAuth = auth;
     const expectedDeviceId = device.id;
     const requestEpoch = deviceRefreshEpochs.current.beginRequest();
@@ -508,7 +508,7 @@ export function App() {
       signaling.heartbeat(auth.accessToken, device.id),
       signaling.devices(auth.accessToken, device.id)
     ]);
-    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return false;
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId) return;
     const heartbeatDevice = results[0].status === "fulfilled" ? results[0].value : null;
     const listSucceeded = results[1].status === "fulfilled";
     deviceRefreshEpochs.current.applyResult(requestEpoch, () => {
@@ -529,14 +529,14 @@ export function App() {
     });
     return listSucceeded;
   }
-  async function refreshDeviceListManually(): Promise<boolean> {
-    if (!auth || !device || !deviceRefreshOwner) return false;
+  async function refreshDeviceListManually(): Promise<boolean | undefined> {
+    if (!auth || !device || !deviceRefreshOwner) return;
     const expectedAuth = auth;
     const expectedDeviceId = device.id;
     const owner = deviceRefreshOwner;
-    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId || readServiceAddress(signaling).address !== currentServiceAddress) return false;
+    if (authRef.current !== expectedAuth || deviceRef.current?.id !== expectedDeviceId || readServiceAddress(signaling).address !== currentServiceAddress) return;
     const request = manualDeviceRefreshGate.begin(owner);
-    if (request === null) return false;
+    if (request === null) return;
     setManualDeviceRefresh({ owner, request });
     try {
       return await refreshDevices();

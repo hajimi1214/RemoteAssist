@@ -53,7 +53,7 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
   const owner = currentDevice?.userId ?? devices[0]?.userId ?? "";
   const refreshGate = useRef(new DeviceRefreshGate()).current;
   const previousRefreshing = useRef(false);
-  const lastRefreshSucceeded = useRef<boolean | null>(null);
+  const lastRefreshSucceeded = useRef<boolean | undefined | null>(null);
   const [refreshRequest, setRefreshRequest] = useState<{ owner: string; id: number } | null>(null);
   const refreshing = refreshRequest?.owner === owner && refreshGate.isRefreshing(owner);
   const [favoriteState,setFavoriteState] = useState(() => ({owner,ids:readFavorites(owner)}));
@@ -82,7 +82,8 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
     setRefreshRequest({ owner, id: request });
     lastRefreshSucceeded.current = false;
     try {
-      lastRefreshSucceeded.current = (await onRefresh()) !== false;
+      const result = await onRefresh();
+      lastRefreshSucceeded.current = result === true ? true : result === false ? false : undefined;
     } finally {
       if (refreshGate.finish(owner, request)) {
         setRefreshRequest(current => current?.id === request ? null : current);
@@ -91,7 +92,11 @@ export function DeviceWorkspace({ devices, currentDevice, initialSearchQuery, on
   }
   useEffect(() => {
     if (previousRefreshing.current && !refreshing)
-      setMessage(lastRefreshSucceeded.current === false ? "设备列表刷新失败；当前仍显示上次结果，请按提示重试。" : "设备列表已刷新，在线状态已更新。");
+      setMessage(lastRefreshSucceeded.current === false
+        ? "设备列表刷新失败；当前仍显示上次结果，请按提示重试。"
+        : lastRefreshSucceeded.current === true
+          ? "设备列表已刷新，在线状态已更新。"
+          : "刷新未开始；另一个刷新操作仍在进行，请稍后再试。");
     if (!refreshing) lastRefreshSucceeded.current = null;
     previousRefreshing.current = refreshing;
   }, [refreshing]);
