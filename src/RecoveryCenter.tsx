@@ -53,7 +53,10 @@ export function RecoveryCenter({
   const sanitizedFileRecovery = normalizeRecoveryCenterFileSummary(fileRecovery);
   const hasFileRecovery = sanitizedFileRecovery !== null &&
     (sanitizedFileRecovery.persisted || sanitizedFileRecovery.pendingCount > 0 || sanitizedFileRecovery.resendWaiting);
-  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || audioRecoveryPending || displayPreferencePending || displaySwitchFailurePending;
+  const activeAudioRecoveryPending = connectionEnded !== true && audioRecoveryPending;
+  const activeDisplayPreferencePending = connectionEnded !== true && displayPreferencePending;
+  const activeDisplaySwitchFailurePending = connectionEnded !== true && displaySwitchFailurePending;
+  const hasRecoveryItems = firstFrameWaiting || videoRecovery !== null || hasFileRecovery || activeAudioRecoveryPending || activeDisplayPreferencePending || activeDisplaySwitchFailurePending;
   if (!hasRecoveryItems && connectionEnded !== true) return null;
 
   return <>
@@ -81,16 +84,16 @@ export function RecoveryCenter({
           <button type="button" className="link-button" onClick={onClearVideo}>清除提示</button>
         </div>
       </div>}
-      {audioRecoveryPending && <div {...recoveryOperationLiveRegion("cancelled")} className="field-hint">
+      {activeAudioRecoveryPending && <div {...recoveryOperationLiveRegion("cancelled")} className="field-hint">
         <strong>对端音频</strong>
         <p>声音已安全暂停；请在音频面板使用唯一的“手动恢复对端声音”入口，不会自动续播。</p>
       </div>}
-      {displayPreferencePending && <div {...recoveryOperationLiveRegion("complete")} className="field-hint">
+      {activeDisplayPreferencePending && <div {...recoveryOperationLiveRegion("complete")} className="field-hint">
         <strong>显示器偏好</strong>
         <p>发现上次手动选择的显示器偏好；仅显示脱敏提示。请在共享显示器区域手动选择，不会自动切换或改变当前共享画面。</p>
         {onClearDisplayPreference && <button type="button" className="link-button" onClick={onClearDisplayPreference}>清除本地显示器偏好</button>}
       </div>}
-      {displaySwitchFailurePending && <div {...recoveryOperationLiveRegion("retryable")} className="field-hint">
+      {activeDisplaySwitchFailurePending && <div {...recoveryOperationLiveRegion("retryable")} className="field-hint">
         <strong>显示器切换</strong>
         <p>显示器切换未完成；请在共享显示器区域手动重试或重新进入设备，不会自动切换。</p>
       </div>}

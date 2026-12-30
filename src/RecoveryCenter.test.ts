@@ -80,3 +80,16 @@ test("display switch failure is a fixed retryable status without a duplicate act
   assert.match(html, /role="alert" aria-live="assertive" aria-atomic="true"/);
   assert.equal((html.match(/<button\b/g) ?? []).length, 0);
 });
+
+test("connection end suppresses stale audio and display recovery notices", () => {
+  const html = renderToStaticMarkup(createElement(RecoveryCenter, {
+    ...baseProps,
+    connectionEnded: true,
+    audioRecoveryPending: true,
+    displayPreferencePending: true,
+    displaySwitchFailurePending: true,
+    onClearConnectionEndNotice: () => {},
+  }));
+  assert.match(html, /远程输入已释放/);
+  assert.doesNotMatch(html, /对端音频|显示器偏好|显示器切换/);
+});
