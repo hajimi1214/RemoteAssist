@@ -195,6 +195,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
     onBack() { harness.events.push({ action: "navigation.onBack" }); }, onActivity() {}, onRecord() {},
     onExitFullscreen() { harness.calls.push("exit-fullscreen"); harness.events.push({ action: "exit-fullscreen" }); },
     onOpenServiceSettings() { harness.calls.push("settings"); },
+    onOpenConnectionDiagnostics() { harness.calls.push("diagnostics"); },
   };
   const harness = {
     calls: [] as string[],
@@ -372,6 +373,10 @@ test("one-time-code connection timeout offers settings without retrying the subm
   const failed = harness.render();
   assert.match(text(failed), /本次操控码已使用但未能建立连接/);
   assert.ok(button(failed, "返回输入新操控码"), "timeout keeps the explicit fresh-code path");
+  const diagnostics = button(failed, "打开连接诊断");
+  assert.ok(diagnostics, "timeout exposes the explicit connection diagnostics path");
+  diagnostics.props.onClick();
+  assert.equal(harness.calls.at(-1), "diagnostics", "opening diagnostics does not reconnect the submitted code");
   const settings = button(failed, "检查服务地址");
   assert.ok(settings, "one-time-code timeout exposes service diagnostics");
   settings.props.onClick();
