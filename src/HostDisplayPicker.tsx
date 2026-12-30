@@ -24,9 +24,12 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay }: Ho
   const requestEpoch = useRef(0);
   const mounted = useRef(true);
 
-  useEffect(() => () => {
-    mounted.current = false;
-    requestEpoch.current++;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      requestEpoch.current++;
+    };
   }, []);
 
   async function loadDisplays() {
