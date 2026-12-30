@@ -11,16 +11,24 @@ test("manual reconnect is synchronously guarded against repeated keyboard activa
   assert.ok(connectStart >= 0 && connectEnd > connectStart, "find the connection action");
   const connect = app.slice(connectStart, connectEnd);
   assert.match(connect, /if \(connectingRef\.current\) return/);
-  assert.match(app, /<button ref=\{manualRecoveryActionRef\}[^>]*onClick=\{\(\)=>void connect\(\)\}/);
+  assert.match(app, /ref=\{manualRecoveryActionRef\} type="button" aria-disabled=\{busy\} aria-busy=\{busy\} className="primary-action" onClick=\{\(\)=>void connect\(\)\}/);
+  assert.match(app, /busy\?"正在连接…":"重新连接"/);
+  assert.match(app, /busy&&<p role="status" aria-live="polite" aria-atomic="true">正在连接设备/);
 });
 
 test("manual resend claims a synchronous guard before sending and releases it on terminal paths", () => {
   assert.match(filePanel, /resendPendingRef\s*=\s*useRef<ResendPending\s*\|\s*null>\(null\)/);
-  assert.match(filePanel, /if \(resendPendingRef\.current \|\| resendPending\)/);
+  assert.match(filePanel, /if \(!supported \|\| recovering \|\| resendPendingRef\.current \|\| resendPending\) return/);
   assert.match(filePanel, /updateResendPending\(pending\);\s*resendTimerRef\.current = setTimeout/);
   assert.match(filePanel, /const active = resendPendingRef\.current/);
   assert.match(filePanel, /function cancelResendWait[\s\S]*?updateResendPending\(null\)/);
-  assert.match(filePanel, /<button type="button" className="secondary-action" disabled=\{!supported \|\| recovering \|\| resendWaiting\}/);
+  assert.match(filePanel, /aria-disabled=\{!supported \|\| recovering \|\| resendPending !== null\}/);
+  assert.match(filePanel, /处理中：等待对方重新发送…/);
+  assert.match(filePanel, /另一个重发请求处理中/);
+  assert.match(filePanel, /已取消等待；可再次要求对方重新发送/);
+  assert.match(filePanel, /重发未送达；可手动重试/);
+  assert.match(filePanel, /resendRequestButtonRefs\.current\.get\(resendRequestKey\(current\)\)\?\.focus\(\)/);
+  assert.match(filePanel, /正在等待发送方重新选择并手动发送/);
   assert.match(filePanel, /onClick=\{\(\) => requestResend\(current\)\}/);
   assert.doesNotMatch(filePanel, /onKeyDown=|onKeyUp=/);
 });

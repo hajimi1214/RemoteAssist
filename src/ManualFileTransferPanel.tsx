@@ -89,6 +89,7 @@ export function ManualFileTransfer({
   const [recoveryClearNotice, setRecoveryClearNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const resendRequestButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const lastResendRequestKey = useRef<string | undefined>(undefined);
   const nextQueuedFileId = useRef(1);
   const previousSessionKey = useRef(sessionKey);
@@ -99,6 +100,10 @@ export function ManualFileTransfer({
   function updateResendPending(next: ResendPending | null) {
     resendPendingRef.current = next;
     setResendPending(next);
+  }
+
+  function resendRequestKey(current: Pick<ManualFileTransferProgress, "requestId" | "requester">) {
+    return current.requester + ":" + current.requestId;
   }
 
   function clearManualRecoverySnapshot(notice = "") {
@@ -355,16 +360,7 @@ export function ManualFileTransfer({
   }
 
   function requestResend(current: ManualFileTransferProgress) {
-    if (resendPendingRef.current || resendPending) {
-      setTransferNotice({
-        requestId: current.requestId,
-        requester: current.requester,
-        cancelled: true,
-        message: "已有一个重发请求正在等待；不会自动发送第二个请求。",
-      });
-      setResendAudit({ ...current, message: "已有重发请求在等待；未发送第二个请求。", at: Date.now() });
-      return;
-    }
+    if (!supported || recovering || resendPendingRef.current || resendPending) return;
     let requested = false;
     try {
       requested = onRequestResend(current);
@@ -410,6 +406,7 @@ export function ManualFileTransfer({
       message: "已停止等待；未自动重试。需要时可再次手动要求对方发送。",
     });
     setResendAudit({ ...current, message: "用户已停止等待；未自动重试。", at: Date.now() });
+    if (typeof window !== "undefined") window.setTimeout(() => resendRequestButtonRefs.current.get(resendRequestKey(current))?.focus(), 0);
   }
 
   function saveReceivedFile() {
@@ -508,6 +505,7 @@ export function ManualFileTransfer({
       const canCancel = current.status === "offered" || current.status === "accepted" || current.status === "sending";
       const canRequestResend = current.direction === "incoming" && (current.status === "cancelled" || current.status === "expired");
       const resendWaiting = resendPending?.requestId === current.requestId && resendPending.requester === current.requester;
+      const anotherResendWaiting = resendPending !== null && !resendWaiting;
       const noticeMatches = transferNotice?.requestId === current.requestId && transferNotice.requester === current.requester;
       return <section key={`${current.requester}-${current.requestId}`} className="field-hint" aria-label="文件传输状态" aria-live="polite">
         <h4>文件传输：{current.failureReason === "receiver_not_retained" ? "接收方未能留存文件" : current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
@@ -518,7 +516,16 @@ export function ManualFileTransfer({
         <p>{formatByteCount(transferredBytes)} / {formatByteCount(totalBytes)}</p>
         {totalBytes > 0 && <progress max={totalBytes} value={transferredBytes} aria-label="文件传输进度" />}
         {canCancel && <button type="button" className="secondary-action" disabled={noticeMatches && transferNotice.cancelled} onClick={() => cancelTransfer(current)}>取消传输</button>}
-        {canRequestResend && <button type="button" className="secondary-action" disabled={!supported || recovering || resendWaiting} onClick={() => requestResend(current)}>{resendWaiting ? "等待对方重新发送…" : "要求对方重新发送"}</button>}
+        {canRequestResend && <button
+          type="button"
+          className="secondary-action"
+          aria-disabled={!supported || recovering || resendPending !== null}
+          aria-busy={resendWaiting}
+          ref={element => { const key = resendRequestKey(current); if (element) resendRequestButtonRefs.current.set(key, element); else resendRequestButtonRefs.current.delete(key); }}
+          onClick={() => requestResend(current)}
+        >{resendWaiting ? "处理中：等待对方重新发送…" : anotherResendWaiting ? "另一个重发请求处理中" : noticeMatches && !transferNotice.cancelled ? "重发未送达；可手动重试" : noticeMatches && transferNotice.cancelled ? "已取消等待；可再次要求对方重新发送" : "要求对方重新发送"}</button>}
+        {resendWaiting && <p className="field-hint" role="status" aria-live="polite">重发请求已发出，正在等待发送方重新选择并手动发送；不会自动重发。你可以停止等待。</p>}
+        {anotherResendWaiting && canRequestResend && <p className="field-hint" role="status">另一条重发请求正在处理中；本条暂不可操作。</p>}
         {resendWaiting && <button type="button" className="secondary-action" onClick={() => cancelResendWait(current)}>停止等待</button>}
         {noticeMatches && <p className="field-hint" role={transferNotice.cancelled ? "status" : "alert"} aria-live="polite">{transferNotice.message}</p>}
       </section>;
