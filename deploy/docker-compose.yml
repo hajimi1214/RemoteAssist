@@ -46,6 +46,30 @@ services:
     networks:
       - database
 
+  signaling-admin:
+    build:
+      context: ../server
+      args:
+        REMOTEASSIST_VERSION: ${REMOTEASSIST_VERSION:-local}
+    image: remoteassist-signaling:${REMOTEASSIST_VERSION:-local}
+    entrypoint: ["/provision-admin"]
+    profiles: ["maintenance"]
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 16
+    mem_limit: 256m
+    environment:
+      ADMIN_DATABASE_URL: "${ADMIN_DATABASE_URL:-}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - database
+
   signaling:
     build:
       context: ../server

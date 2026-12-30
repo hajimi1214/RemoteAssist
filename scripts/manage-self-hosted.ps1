@@ -399,7 +399,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
         Write-Host "ADMIN_DATABASE_URL is not set in this process; no account was changed. Set it to a private bootstrap PostgreSQL URL and choose this option again."
         return
       }
-      Invoke-ManageSelfHostedScript "provision-admin" @{ Username = $username; Confirm = $confirmation }
+      Invoke-ManageSelfHostedScript "provision-admin" @{ Username = $username; Confirm = $confirmation; EnvFile = $EnvFile; ComposeFile = $ComposeFile }
       Write-Host "Administrator provisioning completed. No password, device, session, service, or client-address setting was changed."
     }
     "CheckDns" {

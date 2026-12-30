@@ -382,6 +382,8 @@ if (!$caddyDataMountIsValid) {
 $postgresNetworks = @($compose.services.postgres.networks.PSObject.Properties.Name)
 $signalingNetworks = @($compose.services.signaling.networks.PSObject.Properties.Name)
 $migrationNetworks = @($compose.services.'signaling-migrate'.networks.PSObject.Properties.Name)
+$adminService = $compose.services.'signaling-admin'
+$adminNetworks = @($adminService.networks.PSObject.Properties.Name)
 $caddyNetworks = @($compose.services.caddy.networks.PSObject.Properties.Name)
 $coturnNetworks = @($compose.services.coturn.networks.PSObject.Properties.Name)
 if ($compose.networks.database.internal -ne $true -or
@@ -389,6 +391,7 @@ if ($compose.networks.database.internal -ne $true -or
     $signalingNetworks.Count -ne 2 -or
     "database" -cnotin $signalingNetworks -or "default" -cnotin $signalingNetworks -or
     $migrationNetworks.Count -ne 1 -or $migrationNetworks[0] -cne "database" -or
+    $null -eq $adminService -or $adminNetworks.Count -ne 1 -or $adminNetworks[0] -cne "database" -or
     $caddyNetworks.Count -ne 1 -or $caddyNetworks[0] -cne "default" -or
     $coturnNetworks.Count -ne 1 -or $coturnNetworks[0] -cne "turn" -or
     $compose.networks.default.internal -eq $true -or
@@ -475,7 +478,21 @@ foreach ($name in @("POSTGRES_PASSWORD", "DATABASE_URL", "SIGNALING_DB_PASSWORD"
 if ($migrationService.PSObject.Properties["ports"] -and $migrationService.ports) {
   throw "The one-shot migration service must not publish host ports."
 }
-foreach ($serviceName in @("postgres", "signaling")) {
+$adminEnvironment = $adminService.environment
+if (!$adminEnvironment.PSObject.Properties["ADMIN_DATABASE_URL"] -or
+    $adminService.entrypoint -notcontains "/provision-admin" -or
+    "maintenance" -notin @($adminService.profiles)) {
+  throw "The signaling-admin maintenance service must expose only the explicit provisioning entry point and maintenance profile."
+}
+foreach ($name in @("DATABASE_URL", "JWT_SECRET", "REFRESH_TOKEN_SECRET", "MIGRATION_DATABASE_URL", "SIGNALING_DB_PASSWORD")) {
+  if ($adminEnvironment.PSObject.Properties[$name]) {
+    throw "The signaling-admin service must not receive runtime or migration credential '$name'."
+  }
+}
+if ($adminService.PSObject.Properties["ports"] -and $adminService.ports) {
+  throw "The signaling-admin maintenance service must not publish host ports."
+}
+foreach ($serviceName in @("postgres", "signaling", "signaling-admin")) {
   $service = $compose.services.PSObject.Properties[$serviceName].Value
   if ($service.PSObject.Properties["ports"] -and $service.ports) {
     throw "$serviceName must not publish host ports."

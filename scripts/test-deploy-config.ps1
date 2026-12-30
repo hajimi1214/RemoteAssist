@@ -202,6 +202,12 @@ function New-TestRenderedComposeJson(
     environment = [ordered]@{ MIGRATION_DATABASE_URL = $settings.MIGRATION_DATABASE_URL; SIGNALING_DB_USER = $settings.SIGNALING_DB_USER }
     networks = [ordered]@{ database = @{} }
   }
+  $adminService = [ordered]@{
+    environment = [ordered]@{ ADMIN_DATABASE_URL = "" }
+    entrypoint = @("/provision-admin")
+    profiles = @("maintenance")
+    networks = [ordered]@{ database = @{} }
+  }
   $defaultCaddyPorts = @(
     [ordered]@{ target = 80; published = 80; protocol = "tcp" },
     [ordered]@{ target = 443; published = 443; protocol = "tcp" }
@@ -269,6 +275,7 @@ function New-TestRenderedComposeJson(
     postgres = $postgresService
     signaling = $signalingService
     "signaling-migrate" = $migrationService
+    "signaling-admin" = $adminService
     caddy = $caddyService
     coturn = [ordered]@{
       command = $coturnCommand
@@ -731,7 +738,7 @@ try {
     $renderedCompose = & docker compose --project-directory (Join-Path $projectRoot "deploy") --env-file $envFile -f $composeFile --profile maintenance config --format json 2>$null
     if ($LASTEXITCODE -ne 0) { throw "Could not render the synthetic server-version Compose configuration (exit $LASTEXITCODE)." }
     $renderedConfig = ($renderedCompose -join "`n") | ConvertFrom-Json -ErrorAction Stop
-    foreach ($serviceName in @("signaling", "signaling-migrate")) {
+    foreach ($serviceName in @("signaling", "signaling-migrate", "signaling-admin")) {
       $buildArgs = $renderedConfig.services.$serviceName.build.args
       $versionArgument = $buildArgs.PSObject.Properties | Where-Object { $_.Name -ceq "REMOTEASSIST_VERSION" } | Select-Object -First 1
       if (!$versionArgument -or [string]$versionArgument.Value -cne $version) {
