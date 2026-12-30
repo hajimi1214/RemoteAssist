@@ -30,7 +30,7 @@ import {
   finishCurrentSession,
   retryAfterCleanupFailure,
 } from "./sessionLifecycle";
-import { manualFileTransferConnectionState } from "./manualFileQueue";
+import { cancelActiveManualFileProgress, manualFileTransferConnectionState } from "./manualFileQueue";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync";
 
 const serviceClosedNotice = "信令服务已关闭或正在重启。请等服务恢复后重新生成操控码。";
@@ -171,6 +171,15 @@ export function useCodeAssistHost(
     setFileProgress([]);
   }
 
+  function finishFileTransferState() {
+    displaySessionTokenRef.current = null;
+    setDisplayPickerSupported(false);
+    fileTransferSupportedRef.current = false;
+    setFileTransferSupported(false);
+    setFileOffer(null);
+    setFileProgress(previous => cancelActiveManualFileProgress(previous));
+  }
+
   function sendFile(file: File) {
     if (!fileTransferSupportedRef.current) return undefined;
     return running.current?.peer?.sendFile(file);
@@ -256,7 +265,7 @@ export function useCodeAssistHost(
       setClipboardProposalNotice("");
       latestClipboardProposalIdRef.current = null;
       resetClipboardSendState();
-      clearFileTransferState();
+      finishFileTransferState();
     }
     current.iceServerPreload?.abort();
     current.iceServerPreload = undefined;
@@ -601,6 +610,7 @@ export function useCodeAssistHost(
       pendingCleanup.current !== null,
     )) return;
     starting.current = true;
+    clearFileTransferState();
     setClipboardProposal(null);
     setClipboardProposalNotice("");
     latestClipboardProposalIdRef.current = null;

@@ -6,7 +6,7 @@ import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
 import type { ManualFileOffer, ManualFileProgress, ManualReceivedFile } from "./manualFileTransfer";
 import type { ManualFileRole } from "./manualFileTransfer";
-import { manualFileTransferConnectionState } from "./manualFileQueue";
+import { cancelActiveManualFileProgress, manualFileTransferConnectionState } from "./manualFileQueue";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync";
 import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
 import { switchHostDisplay } from "./hostDisplaySwitch";
@@ -172,7 +172,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         setClipboardProposalNotice("");
         latestClipboardProposalIdRef.current = null;
         resetClipboardSendState();
-        clearFileTransferState();
+        finishFileTransferState();
       }
       session?.iceServerPreload?.abort();
       if (session) session.iceServerPreload = undefined;
@@ -610,6 +610,17 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setFileTransferSupported(false);
     setFileOffer(null);
     setFileProgress([]);
+  }
+
+  function finishFileTransferState() {
+    setRecovering(false);
+    displaySessionTokenRef.current = null;
+    displaySessionRef.current = null;
+    setDisplayPickerSupported(false);
+    fileTransferSupportedRef.current = false;
+    setFileTransferSupported(false);
+    setFileOffer(null);
+    setFileProgress(previous => cancelActiveManualFileProgress(previous));
   }
 
   function sendFile(file: File) {

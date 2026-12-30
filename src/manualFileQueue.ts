@@ -1,3 +1,5 @@
+import type { ManualFileProgress } from "./manualFileTransfer.ts";
+
 export type ManualQueueAppendResult<T> = {
   entries: T[];
   acceptedCount: number;
@@ -33,4 +35,10 @@ export function manualFileTransferConnectionState(
   if (status === "recovering") return { supported, recovering: true };
   if (status === "connected") return { supported, recovering: false };
   return { supported: false, recovering: false };
+}
+
+export function cancelActiveManualFileProgress(progress: readonly ManualFileProgress[]): ManualFileProgress[] {
+  return progress.map(item => item.status === "offered" || item.status === "accepted" || item.status === "sending"
+    ? { ...item, status: "cancelled" }
+    : { ...item });
 }

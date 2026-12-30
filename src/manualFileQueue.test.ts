@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendManualQueueEntries, manualFileTransferConnectionState, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
+import { appendManualQueueEntries, cancelActiveManualFileProgress, manualFileTransferConnectionState, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
+import type { ManualFileProgress } from "./manualFileTransfer.ts";
 
 test("appends selected files to an existing queue in selection order", () => {
   const result = appendManualQueueEntries(["first", "second"], ["third", "fourth"], 8);
@@ -42,4 +43,15 @@ test("file capability survives recoverable status transitions without sticking a
     "connected clears recovery even when no duplicate capability report arrives");
   assert.deepEqual(manualFileTransferConnectionState(recovering.supported, "failed"), { supported: false, recovering: false },
     "terminal loss drops the stale capability and makes the retained file manually retryable");
+});
+
+test("session teardown marks only active file transfers cancelled for manual retry", () => {
+  const progress: ManualFileProgress[] = [
+    { requestId: 1, requester: "host", name: "active.txt", mimeType: "text/plain", size: 10, direction: "outgoing", status: "sending", transferredBytes: 4 },
+    { requestId: 2, requester: "controller", name: "offer.txt", mimeType: "text/plain", size: 10, direction: "incoming", status: "offered", transferredBytes: 0 },
+    { requestId: 3, requester: "host", name: "done.txt", mimeType: "text/plain", size: 10, direction: "outgoing", status: "completed", transferredBytes: 10 },
+    { requestId: 4, requester: "host", name: "failed.txt", mimeType: "text/plain", size: 10, direction: "outgoing", status: "failed", transferredBytes: 2 },
+  ];
+
+  assert.deepEqual(cancelActiveManualFileProgress(progress).map(item => item.status), ["cancelled", "cancelled", "completed", "failed"]);
 });
