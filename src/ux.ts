@@ -107,7 +107,7 @@ export function shouldOfferConnectionDiagnostics(reason: string): boolean {
 export function transportFailure(reason:string):string {
   const messages:Record<string,string>={
     negotiation_timeout:"画面连接超时，请检查双方网络或中继服务，再重新发起协助。",
-    heartbeat_timeout:"对方响应中断，已安全结束控制。请检查网络后重新连接。",
+    heartbeat_timeout:"心跳已超时，远程输入已停止。可查看诊断信息，再手动重新连接；不会自动重连。",
     input_congested:"输入通道积压，已停止控制以避免延迟操作。请等待网络恢复后重试。",
     input_authorization_lost:"本机远程控制会话已失效，已停止操作。请重新连接设备。",
     negotiation_failed:"画面协商未完成，请检查服务与网络后重试。",

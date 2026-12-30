@@ -153,6 +153,13 @@ test("display cutover failure explains the safe stop and requires manual reconne
   assert.equal(transportFailure("display_switch_failed"), "共享显示器切换未完成，已安全停止控制。请检查主机显示器和网络后手动重新连接；不会自动切换或重连。");
 });
 
+test("heartbeat timeout stops remote input and offers diagnostics before manual reconnect", () => {
+  const message = transportFailure("heartbeat_timeout");
+
+  assert.equal(message, "心跳已超时，远程输入已停止。可查看诊断信息，再手动重新连接；不会自动重连。");
+  assert.doesNotMatch(message, /自动恢复|保证恢复|正在恢复/);
+});
+
 test("ordinary connection loss keeps its existing interruption message", () => {
   assert.equal(transportFailure("connection_lost"), "网络连接已中断，远程输入已停止。");
 });

@@ -211,6 +211,7 @@ export function HostVoiceShare() {
         if (generation.current !== endedOperation || peerRef.current !== targetPeer) return;
         setAudioSource(null);
         setActiveMicrophoneId("");
+        setRequestedSource(retrySource);
         setState("error");
         setMessage("音频轨道已结束；分享已停止。请检查设备或选择器后手动重试，不会自动重试。");
       });
@@ -431,6 +432,7 @@ export function HostVoiceShare() {
         targetPeer.setVoiceSource(null);
         void targetPeer.stopVoiceShare().catch(() => undefined);
         setAudioSource(null);
+        setRequestedSource("system");
         setState("error");
         setSwitchingMicrophone(false);
         setMessage(systemAudioFailure(new Error(code)) + " 捕获已停止；不会自动重试。");
