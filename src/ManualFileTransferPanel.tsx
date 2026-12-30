@@ -102,6 +102,10 @@ export function ManualFileTransfer({
     if (current?.status === "completed") {
       setSelectedFiles(previous => previous.filter(item => item.requestId !== activeOutgoingRequestId));
       setActiveOutgoingRequestId(undefined);
+      const incomingActive = progress.some(item => item.direction === "incoming" &&
+        (item.status === "offered" || item.status === "accepted" || item.status === "sending"));
+      if (selectedFiles.filter(item => item.requestId !== activeOutgoingRequestId).length === 0 && !incomingActive)
+        clearManualRecoverySnapshot();
       return;
     }
     if (current && (current.status === "declined" || current.status === "cancelled" || current.status === "expired" || current.status === "failed")) {
@@ -268,7 +272,11 @@ export function ManualFileTransfer({
   }
 
   function removeQueuedFile(id: number) {
-    setSelectedFiles(previous => previous.filter(item => item.id !== id));
+    const remaining = selectedFiles.filter(item => item.id !== id);
+    setSelectedFiles(remaining);
+    const incomingActive = progress.some(item => item.direction === "incoming" &&
+      (item.status === "offered" || item.status === "accepted" || item.status === "sending"));
+    if (remaining.length === 0 && !incomingActive) clearManualRecoverySnapshot();
     setSendNotice("");
   }
 
