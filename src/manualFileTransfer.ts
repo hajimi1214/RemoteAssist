@@ -490,7 +490,7 @@ export class ManualFileTransfer {
         if (this.suspended) continue;
         if (this.outgoing !== transfer || !this.sendData(chunk, chunk.byteLength, transferChannel)) {
           if (this.outgoing === transfer && transferChannel !== this.channel && transfer.transferredBytes === 0 &&
-              transferChannel.readyState !== "open" && !this.closed && !this.suspended) {
+              this.channel.readyState === "open" && !this.closed && !this.suspended) {
             transferChannel = this.channel;
             continue;
           }

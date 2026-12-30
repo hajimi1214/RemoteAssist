@@ -19,6 +19,7 @@ class FakeDataChannel {
   ordered = true;
   bufferedAmount: number;
   maxBufferedAmount: number;
+  throwOnSend = false;
   readonly sent: SentData[] = [];
   bufferedAmountLowThreshold = 0;
   private readonly listeners = new Map<string, Set<() => void>>();
@@ -29,6 +30,7 @@ class FakeDataChannel {
   }
 
   send(data: string | Blob | ArrayBuffer | ArrayBufferView): void {
+    if (this.throwOnSend) throw new Error("synthetic data channel send failure");
     const bytes = typeof data === "string" ? new TextEncoder().encode(data).byteLength : data instanceof ArrayBuffer ? data.byteLength : data instanceof Blob ? data.size : data.byteLength;
     this.bufferedAmount += bytes;
     this.maxBufferedAmount = Math.max(this.maxBufferedAmount, this.bufferedAmount);
@@ -187,6 +189,30 @@ test("a legacy peer closing the bulk channel before the first chunk falls back s
   bulk.readyState="closed";
   await waitFor(()=>senderControl.sent.some(data=>data instanceof ArrayBuffer)&&messageOfType(senderControl,"file_finish")!==undefined);
   assert.equal(bulk.sent.length,0);
+  const chunk=senderControl.sent.find((data):data is ArrayBuffer=>data instanceof ArrayBuffer);
+  assert.ok(chunk);
+  assert.equal(receiver.handleMessage(chunk),true);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  assert.equal(await received[0]?.blob.text(),"AAAAA");
+  sender.close();
+  receiver.close();
+});
+
+test("a bulk channel send failure before the first chunk falls back to reliable input",async()=>{
+  const senderControl=new FakeDataChannel();
+  const bulk=new FakeDataChannel();
+  bulk.throwOnSend=true;
+  const receiverControl=new FakeDataChannel();
+  const received:ManualReceivedFile[]=[];
+  const sender=new ManualFileTransfer(senderControl.asChannel(),"file-session","host",{},bulk.asChannel());
+  const receiver=new ManualFileTransfer(receiverControl.asChannel(),"file-session","controller",{onReceived:file=>{received.push(file);}});
+  const requestId=sender.sendFile(fakeFile("bulk-send-failure.txt",5,"text/plain"));
+  assert.ok(requestId);
+  assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_offer"))),true);
+  assert.equal(receiver.accept(requestId),true);
+  assert.equal(sender.handleMessage(JSON.stringify(messageOfType(receiverControl,"file_accept"))),true);
+  await waitFor(()=>senderControl.sent.some(data=>data instanceof ArrayBuffer)&&messageOfType(senderControl,"file_finish")!==undefined);
+  assert.equal(bulk.sent.length,0,"the failed optional bulk send does not leak a partial chunk");
   const chunk=senderControl.sent.find((data):data is ArrayBuffer=>data instanceof ArrayBuffer);
   assert.ok(chunk);
   assert.equal(receiver.handleMessage(chunk),true);
