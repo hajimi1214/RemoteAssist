@@ -5,6 +5,7 @@ export const MAX_MANUAL_FILE_NAME_BYTES = 255;
 export const MAX_MANUAL_FILE_MIME_TYPE_CHARS = 128;
 export const MAX_MANUAL_FILE_REQUEST_ID = 2_147_483_647;
 export const MANUAL_FILE_OFFER_TIMEOUT_MS = 30_000;
+export const MANUAL_FILE_COMPLETION_TIMEOUT_MS = 15_000;
 
 export type ManualFileRole = "host" | "controller";
 export type ManualFileTransferStatus = "offered" | "accepted" | "sending" | "completed" | "declined" | "cancelled" | "expired" | "failed";
@@ -55,7 +56,8 @@ interface OutgoingTransfer {
   offerTimer?: number;
   accepted: boolean;
   awaitingCompletion: boolean;
-  completionTimer?: number;
+  completionTimer?: ReturnType<typeof setTimeout>;
+  completionGeneration: number;
 }
 
 interface IncomingTransfer {
@@ -242,7 +244,7 @@ export class ManualFileTransfer {
     if (this.closed || this.suspended || this.outgoing || this.channel.readyState !== "open" || !validFileMetadata(file)) return undefined;
     const requestId = this.allocateRequestId();
     const offer: ManualFileOffer = { requestId, requester: this.role, name: file.name, mimeType: file.type, size: file.size };
-    const transfer: OutgoingTransfer = { file, offer, transferredBytes: 0, accepted: false, awaitingCompletion: false };
+    const transfer: OutgoingTransfer = { file, offer, transferredBytes: 0, accepted: false, awaitingCompletion: false, completionGeneration: 0 };
     this.outgoing = transfer;
     if (!this.sendControl({ type: "file_offer", requester: this.role, requestId, name: offer.name, mimeType: offer.mimeType, size: offer.size })) {
       this.outgoing = undefined;
@@ -256,12 +258,14 @@ export class ManualFileTransfer {
   suspend(): void {
     if (this.closed || this.suspended) return;
     this.suspended = true;
+    if (this.outgoing?.awaitingCompletion) this.clearCompletionTimer(this.outgoing);
     this.resumeSignal = new Promise(resolve => { this.resolveResume = resolve; });
   }
 
   resume(): void {
     if (this.closed || !this.suspended) return;
     this.suspended = false;
+    if (this.outgoing?.awaitingCompletion) this.startCompletionTimer(this.outgoing);
     const resolve = this.resolveResume;
     this.resolveResume = undefined;
     this.resumeSignal = undefined;
@@ -301,7 +305,7 @@ export class ManualFileTransfer {
     if (this.closed || !validRequestId(requestId)) return false;
     const outgoing = this.outgoing;
     if (outgoing?.offer.requestId === requestId && (requester === undefined || requester === outgoing.offer.requester)) {
-      if (outgoing.completionTimer !== undefined) window.clearTimeout(outgoing.completionTimer);
+      this.clearCompletionTimer(outgoing);
       this.clearOfferExpiry(outgoing.offerTimer);
       outgoing.offerTimer = undefined;
       this.outgoing = undefined;
@@ -328,7 +332,7 @@ export class ManualFileTransfer {
     this.resolveResume = undefined;
     this.resumeSignal = undefined;
     resolve?.();
-    if (this.outgoing?.completionTimer !== undefined) clearTimeout(this.outgoing.completionTimer);
+    if (this.outgoing) this.clearCompletionTimer(this.outgoing);
     this.clearOfferExpiry(this.outgoing?.offerTimer);
     this.clearOfferExpiry(this.incoming?.offerTimer);
     this.outgoing = undefined;
@@ -369,7 +373,7 @@ export class ManualFileTransfer {
   private handleCancel(requester: ManualFileRole, requestId: number, reason?: ManualFileFailureReason): boolean {
     const outgoing = this.outgoing;
     if (requester === this.role && outgoing?.offer.requestId === requestId) {
-      if (outgoing.completionTimer !== undefined) clearTimeout(outgoing.completionTimer);
+      this.clearCompletionTimer(outgoing);
       this.clearOfferExpiry(outgoing.offerTimer);
       outgoing.offerTimer = undefined;
       this.outgoing = undefined;
@@ -419,7 +423,7 @@ export class ManualFileTransfer {
   private handleComplete(requester: ManualFileRole, requestId: number): boolean {
     const transfer = this.outgoing;
     if (requester !== this.role || !transfer?.awaitingCompletion || transfer.offer.requestId !== requestId) return false;
-    if (transfer.completionTimer !== undefined) clearTimeout(transfer.completionTimer);
+    this.clearCompletionTimer(transfer);
     this.outgoing = undefined;
     this.notifyProgress(transfer.offer, "outgoing", "completed", transfer.transferredBytes);
     return true;
@@ -487,12 +491,7 @@ export class ManualFileTransfer {
       }
       transfer.awaitingCompletion = true;
       this.notifyProgress(transfer.offer, "outgoing", "accepted", transfer.transferredBytes);
-      transfer.completionTimer = setTimeout(() => {
-        if (this.outgoing !== transfer || !transfer.awaitingCompletion) return;
-        this.outgoing = undefined;
-        transfer.completionTimer = undefined;
-        this.notifyProgress(transfer.offer, "outgoing", "failed", transfer.transferredBytes);
-      }, 15_000);
+      this.startCompletionTimer(transfer);
     } catch {
       if (this.outgoing === transfer) this.failOutgoing(transfer);
     }
@@ -500,7 +499,7 @@ export class ManualFileTransfer {
 
   private failOutgoing(transfer: OutgoingTransfer): void {
     if (this.outgoing !== transfer) return;
-    if (transfer.completionTimer !== undefined) clearTimeout(transfer.completionTimer);
+    this.clearCompletionTimer(transfer);
     this.clearOfferExpiry(transfer.offerTimer);
     transfer.offerTimer = undefined;
     this.outgoing = undefined;
@@ -512,6 +511,24 @@ export class ManualFileTransfer {
     const requestId = this.nextRequestId;
     this.nextRequestId = requestId >= MAX_MANUAL_FILE_REQUEST_ID ? 1 : requestId + 1;
     return requestId;
+  }
+
+  private startCompletionTimer(transfer: OutgoingTransfer): void {
+    this.clearCompletionTimer(transfer);
+    const generation = transfer.completionGeneration;
+    transfer.completionTimer = setTimeout(() => {
+      if (this.outgoing !== transfer || !transfer.awaitingCompletion || transfer.completionGeneration !== generation) return;
+      this.outgoing = undefined;
+      transfer.completionTimer = undefined;
+      transfer.completionGeneration++;
+      this.notifyProgress(transfer.offer, "outgoing", "failed", transfer.transferredBytes);
+    }, MANUAL_FILE_COMPLETION_TIMEOUT_MS);
+  }
+
+  private clearCompletionTimer(transfer: OutgoingTransfer): void {
+    transfer.completionGeneration++;
+    if (transfer.completionTimer !== undefined) clearTimeout(transfer.completionTimer);
+    transfer.completionTimer = undefined;
   }
 
   private serializeControl(payload: FileControlPayload): SerializedControl | undefined {

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   MANUAL_FILE_BUFFER_LIMIT_BYTES,
   MANUAL_FILE_CHUNK_BYTES,
+  MANUAL_FILE_COMPLETION_TIMEOUT_MS,
   MAX_MANUAL_FILE_BYTES,
   MAX_MANUAL_FILE_MIME_TYPE_CHARS,
   MAX_MANUAL_FILE_NAME_BYTES,
@@ -323,6 +324,53 @@ test("closing a suspended transfer wakes the sender without sending another chun
   sender.close();
   await new Promise(resolve => setTimeout(resolve, 25));
   assert.equal(senderChannel.sent.some(data => data instanceof ArrayBuffer), false);
+});
+
+test("the completion timeout pauses across suspension and ignores a stale callback after resume", async () => {
+  const originalSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  const originalClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+  let nextTimerId = 0;
+  const timers = new Map<number, { callback: () => void; delayMs: number }>();
+  const callbacks = new Map<number, () => void>();
+  Object.defineProperty(globalThis, "setTimeout", { configurable: true, value: ((callback: () => void, delayMs: number) => {
+    const id = ++nextTimerId;
+    timers.set(id, { callback, delayMs });
+    callbacks.set(id, callback);
+    return id;
+  }) as typeof setTimeout });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, value: ((id: number) => { timers.delete(id); }) as typeof clearTimeout });
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const sender = new ManualFileTransfer(channel.asChannel(), "file-session", "host", { onProgress: value => progress.push(value) });
+  try {
+    const requestId = sender.sendFile(fakeFile("resume-ack.txt", 1));
+    assert.equal(requestId, 1);
+    assert.equal(sender.handleMessage(protocolMessage("file_accept", "host", requestId)), true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(messageOfType(channel, "file_finish"));
+    const firstTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS)?.[0];
+    assert.ok(firstTimer);
+
+    sender.suspend();
+    assert.equal(timers.has(firstTimer), false, "suspension pauses the completion timeout");
+    callbacks.get(firstTimer)?.();
+    assert.equal(progress.at(-1)?.status, "accepted", "a queued pre-suspension callback cannot fail the transfer");
+
+    sender.resume();
+    const resumedTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS)?.[0];
+    assert.ok(resumedTimer);
+    callbacks.get(firstTimer)?.();
+    assert.equal(progress.at(-1)?.status, "accepted", "the stale timer cannot fail a resumed transfer");
+    assert.equal(sender.handleMessage(protocolMessage("file_complete", "host", requestId)), true);
+    assert.equal(progress.at(-1)?.status, "completed");
+    assert.equal(timers.has(resumedTimer), false, "completion clears the resumed timeout");
+  } finally {
+    sender.close();
+    if (originalSetTimeout) Object.defineProperty(globalThis, "setTimeout", originalSetTimeout);
+    else Reflect.deleteProperty(globalThis, "setTimeout");
+    if (originalClearTimeout) Object.defineProperty(globalThis, "clearTimeout", originalClearTimeout);
+    else Reflect.deleteProperty(globalThis, "clearTimeout");
+  }
 });
 
 test("an unanswered outgoing offer expires and releases the single-transfer slot", () => {
