@@ -141,7 +141,7 @@ test("ending a control session for Settings preserves only its scoped media diag
   assert.match(source, /snapshot\.failureNotice \|\| \"本次设备连接已结束。\"/);
   assert.match(source, /sessionRecoveryNotice\.message/);
   assert.match(source, /setSessionRecoveryNotice\(\{ userId: snapshot\.userId, serviceAddress: snapshot\.serviceAddress, message: recoveryMessage }\)/);
-  assert.match(source, /setSessionRecoveryNotice\(null\)/);
+  assert.match(source, /clearSessionRecoveryNotice/);
   assert.match(source, /auth\.user\.id === sessionDiagnosticSnapshot\.userId && currentServiceAddress === sessionDiagnosticSnapshot\.serviceAddress/);
   assert.match(source, /if \(next !== \"Settings\"\) setSessionDiagnosticSnapshot\(null\)/);
   assert.match(source, /setSessionDiagnosticSnapshot\(\{[\s\S]*?sample: sample \? \{ \.\.\.sample \} : null/);
@@ -161,8 +161,8 @@ test("the diagnostic snapshot offers only explicit fresh-code or manual device-l
   assert.match(freshCodeAction, /setPendingDeviceSearch\(snapshot\.recovery\.searchQuery \|\| undefined\)/);
   assert.match(freshCodeAction, /navigate\(\"My Devices\"\)/);
   assert.doesNotMatch(freshCodeAction, /onJoin|connectDevice|connect\s*\(|submit/i);
-  assert.match(source, /onJoin=\{code=>\{setSessionRecoveryNotice\(null\);/);
-  assert.match(source, /function connectDevice\(item:Device\)[\s\S]*?setSessionRecoveryNotice\(null\)/);
+  assert.match(source, /onJoin=\{code=>\{clearSessionRecoveryNotice\(\);/);
+  assert.match(source, /function connectDevice\(item:Device\)[\s\S]*?clearSessionRecoveryNotice\(\);/);
 });
 
 test("manually leaving a failed connection preserves its safe failure summary for the retry destination", () => {
@@ -172,5 +172,5 @@ test("manually leaving a failed connection preserves its safe failure summary fo
   assert.match(source, /onDisconnect=\{\(\)=>\{disconnect\(\"Stopped by controller\",\s*generationRef\.current,\s*true\);onBack\(controlFailureNotice\);\}\}/);
   assert.doesNotMatch(source, /failureNotice \|\| \(serviceStatus === \"Connected\" \? \"连接已建立，但尚未收到远程画面首帧。\"/);
   assert.match(source, /function sessionRecoveryMessage\(failureNotice: string,[\s\S]*?failureNotice \|\| "本次连接未能继续。"/);
-  assert.match(source, /setSessionRecoveryNotice\(null\);setPromptForNewAssistCode\(false\)/);
+  assert.match(source, /clearSessionRecoveryNotice\(\);setPromptForNewAssistCode\(false\)/);
 });

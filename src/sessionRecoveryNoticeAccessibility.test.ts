@@ -23,7 +23,7 @@ test("session recovery notice remains an explicit manual recovery message", () =
   const end = source.indexOf("</div>}", start);
   const notice = source.slice(start, end);
   assert.match(notice, /sessionRecoveryNotice\.message/);
-  assert.match(notice, /setSessionRecoveryNotice\(null\)/);
+  assert.match(notice, /clearSessionRecoveryNotice/);
   assert.doesNotMatch(notice, /connectDevice|onJoin|自动连接|自动重连/);
 });
 
@@ -36,4 +36,7 @@ test("late session callbacks cannot restore a notice after the control session l
   assert.match(handler, /assistCodeRef\.current !== null/);
   assert.match(handler, /targetDeviceRef\.current !== null/);
   assert.match(handler, /!sessionStillBound/);
+  assert.match(handler, /expectedEpoch = sessionRecoveryEpoch/);
+  assert.match(handler, /expectedEpoch !== sessionRecoveryEpochRef\.current/);
+  assert.match(handler, /sessionRecoveryEpochRef\.current \+= 1/);
 });
