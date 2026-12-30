@@ -2,6 +2,7 @@ import { connectionRouteDetails, connectionSample } from "./connectionQuality.ts
 import type { ConnectionSample, IceCandidateType } from "./connectionQuality.ts";
 import type { CaptureTimingSummary } from "./captureTiming.ts";
 import type { VideoPresentationSummary } from "./videoPresentation.ts";
+import type { AdaptiveBitratePressure } from "./adaptiveBitratePressure.ts";
 
 export interface VideoTelemetry {
   direction: "send" | "receive";
@@ -51,11 +52,13 @@ export interface VideoTelemetry {
   encoderTargetKbps?: number;
   /** Browser encoder target as a percentage of the active configured ceiling. */
   encoderTargetRatioPercent?: number;
+  adaptiveBitratePressure?: AdaptiveBitratePressure;
   remoteTargetBitrateKbps?: number;
   remoteAppliedBitrateKbps?: number;
   remoteTargetFps?: number;
   remoteEncoderTargetKbps?: number;
   remoteEncoderTargetRatioPercent?: number;
+  remoteAdaptiveBitratePressure?: AdaptiveBitratePressure;
   remoteSendQueueMs?: number;
   remoteReceiveJitterBufferMs?: number;
   remoteReceiveFreezeDelta?: number;

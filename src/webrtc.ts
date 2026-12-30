@@ -29,6 +29,8 @@ import { rampVideoBitrateIncrease } from "./adaptiveBitrateRamp.ts";
 import { REMOTE_PRESENTATION_RATE_MAX_AGE_MS, RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
 import { RemoteJitterBitratePolicy } from "./remoteJitterPacing.ts";
 import { RemotePacketLossBitratePolicy } from "./remotePacketLossPacing.ts";
+import { activeBitratePressure, parseAdaptiveBitratePressure } from "./adaptiveBitratePressure.ts";
+import type { AdaptiveBitratePressure, BitrateCeilings } from "./adaptiveBitratePressure.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
@@ -159,6 +161,7 @@ interface SenderEncodingSummary {
   appliedBitrateKbps?: number;
   encoderTargetKbps?: number;
   encoderTargetRatioPercent?: number;
+  adaptiveBitratePressure?: AdaptiveBitratePressure;
   sendQueueMs?: number;
   receiveJitterBufferMs?: number;
   receiveFreezeDelta?: number;
@@ -202,6 +205,7 @@ function parseSenderEncodingSummary(value: unknown): SenderEncodingSummary | und
     appliedBitrateKbps:bounded(sample.appliedBitrateKbps,100_000),
     encoderTargetKbps:bounded(sample.encoderTargetKbps,100_000),
     encoderTargetRatioPercent:bounded(sample.encoderTargetRatioPercent,1_000),
+    adaptiveBitratePressure:parseAdaptiveBitratePressure(sample.adaptiveBitratePressure),
     sendQueueMs:bounded(sample.sendQueueMs,60_000),
     receiveJitterBufferMs:bounded(sample.receiveJitterBufferMs,60_000),
     receiveFreezeDelta:typeof sample.receiveFreezeDelta==="number"&&Number.isSafeInteger(sample.receiveFreezeDelta)&&sample.receiveFreezeDelta>=0&&sample.receiveFreezeDelta<=1_000?sample.receiveFreezeDelta:undefined,
@@ -1062,7 +1066,7 @@ export class HostPeer extends SessionPeer {
               ? this.latestSenderEncoding
               : undefined;
             this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
-              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,sendQueueMs:senderEncoding.sendQueueMs,receiveJitterBufferMs:senderEncoding.receiveJitterBufferMs,receiveFreezeDelta:senderEncoding.receiveFreezeDelta,receiveDroppedFramePercent:senderEncoding.receiveDroppedFramePercent}}:{})});
+              ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,adaptiveBitratePressure:senderEncoding.adaptiveBitratePressure,sendQueueMs:senderEncoding.sendQueueMs,receiveJitterBufferMs:senderEncoding.receiveJitterBufferMs,receiveFreezeDelta:senderEncoding.receiveFreezeDelta,receiveDroppedFramePercent:senderEncoding.receiveDroppedFramePercent}}:{})});
           }
         }).catch(error=>{
           // A failed authenticated keepalive means the native authorization lease
@@ -1371,10 +1375,18 @@ export class HostPeer extends SessionPeer {
   private limitSenderBitrate(requested:number,now:number):number{
     if(!Number.isFinite(requested)||requested<=0)return requested;
     const minimum=Math.min(MIN_VIDEO_SENDER_BITRATE,requested);
-    const bandwidthCeiling=this.bitrateCeiling.current??requested;
-    const jitterCeiling=this.remoteJitterBitrate.limit(requested,now);
-    const packetLossCeiling=this.remotePacketLossBitrate.limit(requested,now);
+    const { bandwidth, remoteJitter, packetLoss }=this.senderBitrateCeilings(requested,now);
+    const bandwidthCeiling=bandwidth??requested;
+    const jitterCeiling=remoteJitter??requested;
+    const packetLossCeiling=packetLoss??requested;
     return Math.max(minimum,Math.min(requested,bandwidthCeiling,jitterCeiling,packetLossCeiling));
+  }
+  private senderBitrateCeilings(requested:number,now:number):BitrateCeilings {
+    return {
+      bandwidth:this.bitrateCeiling.current,
+      remoteJitter:this.remoteJitterBitrate.limit(requested,now),
+      packetLoss:this.remotePacketLossBitrate.limit(requested,now),
+    };
   }
   private async updateVideoProfile():Promise<boolean>{
     if(this.closed||!this.videoSender||!this.videoTrack)return false;
@@ -1465,7 +1477,9 @@ export class HostPeer extends SessionPeer {
           : undefined;
         this.encoderEfficiency.observe({powerEfficient:telemetry.encoderPowerEfficient,targetRatio});
         const target=sessionEncoding(this.qualityMode,this.effectiveVideoQuality(),targetSettings,this.preference);
-        target.maxBitrate=this.limitSenderBitrate(target.maxBitrate,observedAt);
+        const requestedTargetBitrate=target.maxBitrate;
+        telemetry.adaptiveBitratePressure=activeBitratePressure(requestedTargetBitrate,this.senderBitrateCeilings(requestedTargetBitrate,observedAt));
+        target.maxBitrate=this.limitSenderBitrate(requestedTargetBitrate,observedAt);
         target.maxFramerate=this.remotePresentationRate.limit(target.maxFramerate,observedAt);
         this.encoderFramePacing.observe({targetFps:target.maxFramerate,encodeMs:telemetry.encodeMs,droppedFramePercent:telemetry.droppedFramePercent,sendQueueMs:telemetry.sendQueueMs},observedAt);
         target.maxFramerate=this.encoderFramePacing.limit(target.maxFramerate,observedAt);
@@ -1510,6 +1524,7 @@ export class HostPeer extends SessionPeer {
           appliedBitrateKbps:telemetry.appliedBitrateKbps,
           encoderTargetKbps:telemetry.encoderTargetKbps,
           encoderTargetRatioPercent:telemetry.encoderTargetRatioPercent,
+          adaptiveBitratePressure:telemetry.adaptiveBitratePressure,
           sendQueueMs:typeof telemetry.sendQueueMs==="number"&&Number.isFinite(telemetry.sendQueueMs)&&telemetry.sendQueueMs>=0&&telemetry.sendQueueMs<=60_000?telemetry.sendQueueMs:undefined,
           receiveJitterBufferMs:freshRemoteReceiveFeedback?.jitterBufferMs,
           receiveFreezeDelta:freshRemoteReceiveFeedback?.freezeDelta,
@@ -2761,6 +2776,7 @@ export class ControllerPeer extends SessionPeer {
           telemetry.remoteAppliedBitrateKbps=this.latestRemoteSenderEncoding.appliedBitrateKbps;
           telemetry.remoteEncoderTargetKbps=this.latestRemoteSenderEncoding.encoderTargetKbps;
           telemetry.remoteEncoderTargetRatioPercent=this.latestRemoteSenderEncoding.encoderTargetRatioPercent;
+          telemetry.remoteAdaptiveBitratePressure=this.latestRemoteSenderEncoding.adaptiveBitratePressure;
           if(this.latestRemoteSenderEncoding.sendQueueMs!==undefined)telemetry.remoteSendQueueMs=this.latestRemoteSenderEncoding.sendQueueMs;
           if(this.latestRemoteSenderEncoding.receiveJitterBufferMs!==undefined)telemetry.remoteReceiveJitterBufferMs=this.latestRemoteSenderEncoding.receiveJitterBufferMs;
           if(this.latestRemoteSenderEncoding.receiveFreezeDelta!==undefined)telemetry.remoteReceiveFreezeDelta=this.latestRemoteSenderEncoding.receiveFreezeDelta;

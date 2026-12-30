@@ -14,6 +14,7 @@ import { LatestFrame } from "./pointerMoveFrame.ts";
 import type { QualityMode } from "./qualityMode";
 import { readPreference, writePreference } from "./preferenceStore";
 import { createDiagnosticReport } from "./diagnosticReport.ts";
+import { adaptiveBitratePressureLabel } from "./adaptiveBitratePressure.ts";
 import { disconnectAfterReleasingInput, FirstFramePlaybackRetryGate, firstFrameRecoveryActions } from "./firstFrameTimeoutRecovery.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
 import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, requestVideoPlaybackWhenMetadata, watchForFirstVideoFrame } from "./videoReadiness.ts";
@@ -74,8 +75,8 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile,se
     <div><dt>实际分辨率</dt><dd>{sample.width&&sample.height?`${sample.width} × ${sample.height}`:"待测量"}</dd></div>
     <div><dt>{sample.direction==="send"?"编码帧率":"解码帧率"}</dt><dd>{metric(sample.fps,"fps")}</dd></div>
     <div><dt>{sample.direction==="send"?"视频发送码率":"视频接收码率"}</dt><dd>{metric(sample.bitrateKbps,"kbps")}</dd></div>
-    {sample.direction==="send"&&<><div><dt>活动发送目标上限</dt><dd>{metric(sample.targetBitrateKbps,"kbps")}</dd></div><div><dt>浏览器编码器目标估计</dt><dd>{metric(sample.encoderTargetKbps,"kbps")}</dd></div><div><dt>编码器目标 / 活动上限</dt><dd>{metric(sample.encoderTargetRatioPercent,"%",1)}</dd></div></>}
-    {sample.direction==="receive"&&sample.remoteTargetFps!=null&&<div><dt>电脑端配置帧率目标</dt><dd>{metric(sample.remoteTargetFps,"fps")}</dd></div>}
+    {sample.direction==="send"&&<><div><dt>活动发送目标上限</dt><dd>{metric(sample.targetBitrateKbps,"kbps")}</dd></div><div><dt>浏览器编码器目标估计</dt><dd>{metric(sample.encoderTargetKbps,"kbps")}</dd></div><div><dt>编码器目标 / 活动上限</dt><dd>{metric(sample.encoderTargetRatioPercent,"%",1)}</dd></div><div><dt>自动码率压力</dt><dd>{adaptiveBitratePressureLabel(sample.adaptiveBitratePressure)}</dd></div></>}
+    {sample.direction==="receive"&&(sample.remoteTargetFps!=null||sample.remoteAdaptiveBitratePressure!=null)&&<><div><dt>电脑端配置帧率目标</dt><dd>{metric(sample.remoteTargetFps,"fps")}</dd></div><div><dt>电脑端自动码率压力</dt><dd>{adaptiveBitratePressureLabel(sample.remoteAdaptiveBitratePressure)}</dd></div></>}
     {sample.direction==="receive"&&sample.remoteTargetBitrateKbps!=null&&<><div><dt>电脑端活动发送目标上限</dt><dd>{metric(sample.remoteTargetBitrateKbps,"kbps")}</dd></div><div><dt>电脑端浏览器编码器目标</dt><dd>{metric(sample.remoteEncoderTargetKbps,"kbps")}</dd></div><div><dt>电脑端编码目标 / 活动上限</dt><dd>{metric(sample.remoteEncoderTargetRatioPercent,"%",1)}</dd></div></>}
     <div><dt>网络往返时间</dt><dd>{metric(sample.rttMs==null?undefined:Math.round(sample.rttMs),"ms")}</dd></div>
     <div><dt>连接发起至首帧呈现</dt><dd>{sample.firstFrameTimingFallback ? "已呈现（回退检测，耗时未测量）" : metric(sample.connectToFirstPresentedFrameMs,"ms")}</dd></div>

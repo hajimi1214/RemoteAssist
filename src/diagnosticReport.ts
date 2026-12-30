@@ -3,6 +3,7 @@ import { connectionHealth } from "./connectionHealth.ts";
 import { isIceCandidateType } from "./connectionQuality.ts";
 import { serviceProfileLabel } from "./serviceProfile.ts";
 import type { ServiceProfile } from "./serviceProfile.ts";
+import { adaptiveBitratePressureLabel } from "./adaptiveBitratePressure.ts";
 
 function number(value: number | undefined, unit: string, digits = 1): string {
   return value == null || !Number.isFinite(value) ? "不可用" : `${Number(value.toFixed(digits))} ${unit}`;
@@ -86,6 +87,8 @@ export function createDiagnosticReport(
     `累计冻结次数：${number(sample.freezes, "次", 0)}`,
     `编码目标上限：${number(sample.targetFps, "fps", 0)} / ${number(sample.targetBitrateKbps, "kbps", 0)}`,
     `浏览器已应用发送上限：${number(sample.appliedBitrateKbps, "kbps", 0)}`,
+    `本机自动码率压力：${adaptiveBitratePressureLabel(sample.adaptiveBitratePressure)}`,
+    `对端自动码率压力：${adaptiveBitratePressureLabel(sample.remoteAdaptiveBitratePressure)}`,
     ...(healthAdvice ? [`连接健康级别：${healthAdvice.severity}`, `连接健康提示：${healthAdvice.title} · ${healthAdvice.detail}`] : []),
   ];
   if (sample.captureTiming) {

@@ -169,6 +169,12 @@ test("diagnostic export labels remote RTCP packet loss separately",()=>{
   assert.match(report,/丢包：1 %/);
   assert.match(report,/远端反馈丢包：8.4 %/);
 });
+
+test("diagnostic export distinguishes active automatic bitrate pressure from browser encoder estimates",()=>{
+  const report=createDiagnosticReport({direction:"receive",route:"P2P",remoteTargetBitrateKbps:6_000,remoteAppliedBitrateKbps:6_000,remoteAdaptiveBitratePressure:"remote-jitter"},"0.16.0-alpha");
+  assert.match(report,/对端自动码率压力：远端抖动压力/);
+  assert.match(report,/对端电脑已应用发送上限：6000 kbps/);
+});
 test("diagnostic export includes the same safe health advice shown in the connection panel",()=>{
   const report=createDiagnosticReport({direction:"receive",route:"P2P",remoteTargetFps:60,presentation:{samples:20,presentedFrames:20,fps:30,intervalP50Ms:33.3,intervalP95Ms:35}},"0.16.0-alpha");
   assert.match(report,/连接健康级别：warning/);

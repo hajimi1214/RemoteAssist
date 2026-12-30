@@ -1309,6 +1309,7 @@ test("host telemetry reports browser encoder target relative to the active bandw
       fireTimeouts(1_500);
       await settle();
       assert.equal(telemetry.at(-1)?.targetBitrateKbps, 320);
+      assert.equal(telemetry.at(-1)?.adaptiveBitratePressure,"bandwidth","the 80-percent capacity ceiling is below the requested video profile");
       assert.equal(telemetry.at(-1)?.targetFps, 60,"host telemetry retains the requested frame-rate ceiling separately from the applied capture rate in the pong summary");
       assert.equal(telemetry.at(-1)?.encoderTargetKbps, 200);
       assert.equal(telemetry.at(-1)?.encoderTargetRatioPercent, 62.5);
@@ -1329,6 +1330,7 @@ test("host telemetry reports browser encoder target relative to the active bandw
       assert.equal(senderEncoding?.receiveJitterBufferMs,160,"host pong exposes fresh receiver buffer pressure for diagnostics");
       assert.equal(senderEncoding?.receiveFreezeDelta,1);
       assert.equal(senderEncoding?.receiveDroppedFramePercent,12);
+      assert.equal(senderEncoding?.adaptiveBitratePressure,"bandwidth","the authenticated heartbeat carries the current host bitrate-pressure summary");
     } finally {
       host?.close();
       if (performanceNow) Object.defineProperty(performance, "now", performanceNow);
