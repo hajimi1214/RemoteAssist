@@ -100,7 +100,7 @@ export function connectionRouteLabel(status: string, route: "P2P" | "TURN Relay"
 }
 
 export function shouldOfferConnectionDiagnostics(reason: string): boolean {
-  return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed"].includes(reason);
+  return ["negotiation_timeout", "negotiation_failed", "media_network_failed", "display_switch_failed", "connection_lost"].includes(reason);
 }
 
 export function transportFailure(reason:string):string {
