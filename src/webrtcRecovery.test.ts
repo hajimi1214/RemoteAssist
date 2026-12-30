@@ -2536,6 +2536,11 @@ test("controller does not republish receive telemetry after the current video tr
       await settle();
       assert.equal(samples.length,afterEnd,"old peer statistics cannot repopulate telemetry after the video track ends");
       assert.equal(samples.at(-1),null,"the ended track leaves diagnostics cleared");
+      const replacement={kind:"video" as const,readyState:"live" as MediaStreamTrackState,muted:false} as MediaStreamTrack;
+      pc.ontrack?.({track:replacement,receiver:fakeVideoReceiver(new Map()),streams:[{id:"replacement-after-end"} as unknown as MediaStream]} as unknown as RTCTrackEvent);
+      fireTimeouts(2_000);
+      await settle();
+      assert.ok(samples.at(-1)!==null,"the polling loop resumes telemetry when a replacement video track arrives");
     }finally{controller.close();}
   });
 });
