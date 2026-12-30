@@ -292,6 +292,8 @@ try {
     Assert-ManageFixture ($selected.Calls[0].arguments.EnvFile -ceq [System.IO.Path]::GetFullPath($envFile) -and $selected.Calls[0].arguments.ComposeFile -ceq [System.IO.Path]::GetFullPath($composeFile)) "Selected-service start did not preserve the selected deployment paths."
     Assert-ManageFixture ((@($selected.Calls[0].arguments.Service) -join ",") -ceq "signaling,caddy") "Selected-service start did not trim and normalize the requested services."
     Assert-ManageFixture ($selected.RemainingResponses -eq 0) "Selected-service start did not consume the menu selection, service list, and exit selection."
+    $selectedText = [string]::Join("`n", [string[]]@($selected.Output | ForEach-Object { [string]$_ }))
+    Assert-ManageFixture ($selectedText.Contains("Selected services started. Next choose Status to confirm health; no other services were started.")) "Selected-service start did not expose its explicit next-step result."
     Write-Host "PASS menu selection delegates one normalized service list with the selected deployment paths"
 
     foreach ($case in @(

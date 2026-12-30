@@ -233,6 +233,7 @@ function Invoke-ManageAction([string]$SelectedAction) {
         ComposeFile = $ComposeFile
         Service = $services
       }
+      Write-Host "Selected services started. Next choose Status to confirm health; no other services were started."
     }
     "Status" {
       $selectedHealthCheckUrl = $HealthCheckUrl
