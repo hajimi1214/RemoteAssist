@@ -1,4 +1,5 @@
 export const MANUAL_FILE_RECOVERY_STORAGE_KEY = "remoteassist.manualFileTransferRecovery";
+export const MANUAL_FILE_RECOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type ManualFileRecoverySnapshot = {
   pendingCount: number;
@@ -38,9 +39,11 @@ export function parseManualFileRecovery(value: string | null): ManualFileRecover
   }
 }
 
-export function readManualFileRecovery(storage: Pick<Storage, "getItem"> | null): ManualFileRecoverySnapshot | null {
+export function readManualFileRecovery(storage: Pick<Storage, "getItem"> | null, now = Date.now()): ManualFileRecoverySnapshot | null {
   try {
-    return parseManualFileRecovery(storage?.getItem(MANUAL_FILE_RECOVERY_STORAGE_KEY) ?? null);
+    const snapshot = parseManualFileRecovery(storage?.getItem(MANUAL_FILE_RECOVERY_STORAGE_KEY) ?? null);
+    if (!snapshot || !Number.isSafeInteger(now) || now < snapshot.capturedAt || now - snapshot.capturedAt > MANUAL_FILE_RECOVERY_MAX_AGE_MS) return null;
+    return snapshot;
   } catch {
     return null;
   }
