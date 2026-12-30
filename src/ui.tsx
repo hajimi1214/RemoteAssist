@@ -38,7 +38,7 @@ function captureTimingValue(p50?: number, p95?: number, p99?: number, max?: numb
   return `${values.join(" / ")} ms`;
 }
 
-export function ConnectionDiagnostics({sample,version="未知",serviceProfile,serviceVersion,onManualPlaybackRetry,manualPlaybackRetryAvailable=false,manualPlaybackRetryPending=false}: {sample:VideoTelemetry|null;version?:string;serviceProfile?:ServiceProfile;serviceVersion?:string|null;onManualPlaybackRetry?:()=>void;manualPlaybackRetryAvailable?:boolean;manualPlaybackRetryPending?:boolean}) {
+export function ConnectionDiagnostics({sample,version="未知",serviceProfile,serviceVersion,failureNotice,onManualPlaybackRetry,manualPlaybackRetryAvailable=false,manualPlaybackRetryPending=false}: {sample:VideoTelemetry|null;version?:string;serviceProfile?:ServiceProfile;serviceVersion?:string|null;failureNotice?:string;onManualPlaybackRetry?:()=>void;manualPlaybackRetryAvailable?:boolean;manualPlaybackRetryPending?:boolean}) {
   const [history,setHistory]=useState<TrendPoint[]>([]);
   const [updated,setUpdated]=useState(0);
   const [copyState,setCopyState]=useState<"idle"|"copied"|"unavailable">("idle");
@@ -56,7 +56,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile,se
     window.clearTimeout(copyFeedbackTimer.current);
     copyFeedbackTimer.current=undefined;
     let report:string|null=null;
-    try{report=createDiagnosticReport(sample,version,undefined,serviceProfile,serviceVersion);await navigator.clipboard.writeText(report);if(copyAttempt.current!==attempt)return;setFallbackReport(null);setCopyState("copied");}
+    try{report=createDiagnosticReport(sample,version,undefined,serviceProfile,serviceVersion,failureNotice);await navigator.clipboard.writeText(report);if(copyAttempt.current!==attempt)return;setFallbackReport(null);setCopyState("copied");}
     catch{if(copyAttempt.current!==attempt)return;if(report!==null)setFallbackReport(report);setCopyState("unavailable");}
     copyFeedbackTimer.current=window.setTimeout(()=>{copyFeedbackTimer.current=undefined;setCopyState("idle");},1800);
   };

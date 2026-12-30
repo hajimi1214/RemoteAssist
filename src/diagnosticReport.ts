@@ -8,16 +8,24 @@ function number(value: number | undefined, unit: string, digits = 1): string {
   return value == null || !Number.isFinite(value) ? "不可用" : `${Number(value.toFixed(digits))} ${unit}`;
 }
 
+function safeFailureNotice(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const notice = value.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 256);
+  return notice || undefined;
+}
+
 export function createDiagnosticReport(
   sample: VideoTelemetry,
   version: string,
   generatedAt: Date = new Date(),
   serviceProfile?: ServiceProfile,
-  serviceVersion?: string | null
+  serviceVersion?: string | null,
+  failureNotice?: string
 ): string {
   const safeServiceVersion = serviceVersion && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(serviceVersion)
     ? serviceVersion
     : "未知";
+  const sanitizedFailureNotice = safeFailureNotice(failureNotice);
   const remoteLoss = sample.remotePacketLossPercent;
   const remoteJitter = sample.remoteJitterMs;
   const hasSenderNetworkPressure = sample.direction === "send" &&
@@ -35,6 +43,7 @@ export function createDiagnosticReport(
     `信令服务版本：${safeServiceVersion}`,
     `服务类别：${serviceProfile === undefined ? "未知" : serviceProfileLabel(serviceProfile)}`,
     "服务类别按配置地址推断，不代表已验证服务的部署位置或可达性。",
+    ...(sanitizedFailureNotice ? [`本次连接结束提示：${sanitizedFailureNotice}`] : []),
     `采样方向：${sample.direction === "send" ? "发送端" : "接收端"}`,
     `传输路径：${route}`,
     `ICE 候选类型（本机 / 远端）：${candidateTypes}`,

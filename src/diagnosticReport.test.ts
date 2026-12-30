@@ -146,6 +146,18 @@ test("diagnostic export labels unavailable samples instead of inventing zero", (
   assert.match(report, /远端反馈丢包：不可用/);
 });
 
+test("diagnostic export includes a bounded sanitized connection-end notice", () => {
+  const report = createDiagnosticReport({ direction: "receive", route: "P2P" }, "0.16.0-alpha", undefined, undefined, null, `  网络中断\r\n请手动重连\t${"x".repeat(300)}`);
+  const line = report.split("\n").find(value => value.startsWith("本次连接结束提示："));
+  assert.equal(line, `本次连接结束提示：网络中断  请手动重连 ${"x".repeat(244)}`);
+  assert.doesNotMatch(line ?? "", /[\r\n\t]/);
+});
+
+test("diagnostic export omits an empty connection-end notice", () => {
+  const report = createDiagnosticReport({ direction: "receive", route: "P2P" }, "0.16.0-alpha", undefined, undefined, null, " \u0000\n");
+  assert.doesNotMatch(report, /本次连接结束提示：/);
+});
+
 test("diagnostic export distinguishes preferred jitter-buffer target from measured residence",()=>{
   const report=createDiagnosticReport({direction:"receive",route:"P2P",jitterBufferMs:22,jitterBufferTargetMs:30},"0.16.0-alpha");
   assert.match(report,/接收缓冲停留：22 ms/);
