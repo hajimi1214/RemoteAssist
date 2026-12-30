@@ -95,9 +95,10 @@ test("SettingsPage opens a selectable safe diagnostic after clipboard failure", 
 
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   let copiedText = "";
+  let rejectClipboardWrites = true;
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
-    value: { clipboard: { writeText: async (text: string) => { copiedText = text; throw new Error("SYNTHETIC_SETTINGS_CLIPBOARD_FAILURE"); } } },
+    value: { clipboard: { writeText: async (text: string) => { copiedText = text; if (rejectClipboardWrites) throw new Error("SYNTHETIC_SETTINGS_CLIPBOARD_FAILURE"); } } },
   });
 
   try {
@@ -123,6 +124,15 @@ test("SettingsPage opens a selectable safe diagnostic after clipboard failure", 
     assert.ok(textarea, "opened fallback should make the diagnostic textarea available");
     assert.equal(textarea.props.readOnly, true, "diagnostic text must remain read-only");
     assert.equal(textarea.props.value, copiedText, "manual fallback must show the same report sent to the clipboard");
+    const retryButton = fallbackElements.find(element => element.type === "button" && textContent(element).includes("再次复制服务诊断"));
+    assert.ok(retryButton, "clipboard failure should offer an explicit diagnostic retry");
+    rejectClipboardWrites = false;
+    retryButton.props.onClick();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const recoveredTree = renderComponent();
+    const recoveredDetails = elements(recoveredTree).find(element => element.type === "details" && element.props.className === "settings-service-diagnostic");
+    assert.equal(recoveredDetails?.props.open, false, "successful retry closes the expanded fallback");
+    assert.ok(elements(recoveredTree).some(element => element.props?.role === "status" && textContent(element).includes("已复制服务诊断。")), "successful retry announces the copy result");
 
     let selected = 0;
     textarea.props.onFocus({ currentTarget: { select: () => { selected++; } } });
