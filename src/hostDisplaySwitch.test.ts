@@ -179,15 +179,17 @@ for (const { label, value } of invalidDisplayEpochs) {
 
 test("valid uint32 inputEpoch is accepted with a throttled and adopted replacement", async () => {
   const events: string[] = [];
-  const selectedDisplay = { inputEpoch: 0xffff_ffff, displayId: "synthetic-display" };
+  const selectedDisplay = { id: "native-id-not-forwarded", name: "Office", width: 2560, height: 1440, isPrimary: false, inputEpoch: 0xffff_ffff };
   const capture = syntheticCapture(events, "new");
   let preparedStream: MediaStream | undefined;
   let preparedEpoch: number | undefined;
+  let preparedSharedDisplay: unknown;
   const peer: HostDisplaySwitchPeer = {
     async switchDisplay<Result>(prepare: () => Promise<{ stream: MediaStream; displayEpoch: number; result: Result }>): Promise<Result> {
       const prepared = await prepare();
       preparedStream = prepared.stream;
       preparedEpoch = prepared.displayEpoch;
+      preparedSharedDisplay = (prepared as { sharedDisplay?: unknown }).sharedDisplay;
       return prepared.result;
     },
   };
@@ -206,5 +208,6 @@ test("valid uint32 inputEpoch is accepted with a throttled and adopted replaceme
   assert.equal(result, selectedDisplay);
   assert.equal(preparedStream, capture.stream);
   assert.equal(preparedEpoch, 0xffff_ffff);
+  assert.deepEqual(preparedSharedDisplay,{name:"Office",width:2560,height:1440,isPrimary:false});
   assert.deepEqual(events, ["old.stop", "new.rate:5", "new.adopt"]);
 });

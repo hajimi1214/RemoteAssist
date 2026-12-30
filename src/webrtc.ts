@@ -31,6 +31,8 @@ import { RemoteJitterBitratePolicy } from "./remoteJitterPacing.ts";
 import { RemotePacketLossBitratePolicy } from "./remotePacketLossPacing.ts";
 import { activeBitratePressure, parseAdaptiveBitratePressure } from "./adaptiveBitratePressure.ts";
 import type { AdaptiveBitratePressure, BitrateCeilings } from "./adaptiveBitratePressure.ts";
+import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
+import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
@@ -107,6 +109,7 @@ export interface PeerCallbacks {
   onGameSupport?: (supported: boolean) => void;
   onDisplaySwitchSupport?: (supported: boolean) => void;
   onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;
+  onSharedDisplay?: (display: SharedDisplaySummary) => void;
   onDisplayPresented?: (display: { cutoverId: number; epoch: number; streamId: string }) => Promise<void> | void;
   onInputStatus?: (status: { reason: "limited" | "rejected" | "paused"; rejected: number }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
@@ -123,6 +126,7 @@ export interface PeerOptions {
 }
 type DisplaySwitchPresentation = { cutoverId: number; epoch: number; streamId: string };
 type PendingDisplaySwitch = DisplaySwitchPresentation & {
+  sharedDisplay?: SharedDisplaySummary;
   answerApplied: boolean;
   presentationReceived: boolean;
   completing: boolean;
@@ -841,7 +845,7 @@ export class HostPeer extends SessionPeer {
     this.captureTimingAt=performance.now();
     this.captureTimingRevision++;
   }
-  async switchDisplay<Result>(prepare:()=>Promise<{stream:MediaStream;displayEpoch:number;result:Result}>):Promise<Result>{
+  async switchDisplay<Result>(prepare:()=>Promise<{stream:MediaStream;displayEpoch:number;result:Result;sharedDisplay?:SharedDisplaySummary}>):Promise<Result>{
     if(this.closed||!this.transportReady||!this.displaySwitchSupported||this.displaySwitch||
         !this.pc||this.pc.signalingState!=="stable"||this.displaySwitchPreparing)throw new Error("display_switch_unavailable");
     if(this.displaySwitchCounter>=MAX_DISPLAY_SWITCHES_PER_SESSION)throw new Error("display_switch_limit");
@@ -877,7 +881,7 @@ export class HostPeer extends SessionPeer {
         applyH264VideoCodecPreference(transceiver,typeof RTCRtpSender!=="undefined"?RTCRtpSender.getCapabilities?.("video")?.codecs:null,
           typeof RTCRtpReceiver!=="undefined"?RTCRtpReceiver.getCapabilities?.("video")?.codecs:null);
       }catch{}
-      const pending:PendingDisplaySwitch={cutoverId,epoch:prepared.displayEpoch,streamId:prepared.stream.id,
+      const pending:PendingDisplaySwitch={cutoverId,epoch:prepared.displayEpoch,streamId:prepared.stream.id,sharedDisplay:normalizeSharedDisplaySummary(prepared.sharedDisplay),
         answerApplied:false,presentationReceived:false,completing:false,resolve,reject};
       this.lastDisplayEpoch=prepared.displayEpoch;
       pending.timeout=window.setTimeout(()=>{
@@ -904,7 +908,7 @@ export class HostPeer extends SessionPeer {
       await this.callbacks.onDisplayPresented?.({cutoverId:pending.cutoverId,epoch:pending.epoch,streamId:pending.streamId});
       if(this.closed||this.displaySwitch!==pending)throw new Error("display_switch_cancelled");
       if(!this.sendControl({type:"display_switch_resumed",sessionToken:this.options.inputSessionToken,
-          cutoverId:pending.cutoverId,epoch:pending.epoch,streamId:pending.streamId}))
+          cutoverId:pending.cutoverId,epoch:pending.epoch,streamId:pending.streamId,sharedDisplay:pending.sharedDisplay}))
         throw new Error("display_switch_resume_failed");
       window.clearTimeout(pending.timeout);
       this.displaySwitch=undefined;
@@ -2145,6 +2149,8 @@ export class ControllerPeer extends SessionPeer {
           this.expectedDisplay?.cutoverId===parsed.cutoverId&&this.expectedDisplay?.streamId===parsed.streamId){
             this.displayCutoverPendingId=undefined;
             this.expectedDisplay=undefined;
+            const sharedDisplay=normalizeSharedDisplaySummary(parsed.sharedDisplay);
+            if(sharedDisplay)this.callbacks.onSharedDisplay?.(sharedDisplay);
             this.callbacks.onDisplaySwitchStatus?.("resumed");
             return;
           }

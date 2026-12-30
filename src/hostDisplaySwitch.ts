@@ -1,9 +1,12 @@
+import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
+import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
+
 export type SelectedHostDisplay = { inputEpoch: number };
 
 export type HostDisplayCapture = { stream: MediaStream; stop(): void; setFrameRate(fps: number): void };
 
 export interface HostDisplaySwitchPeer {
-  switchDisplay<Result>(prepare: () => Promise<{ stream: MediaStream; displayEpoch: number; result: Result }>): Promise<Result>;
+  switchDisplay<Result>(prepare: () => Promise<{ stream: MediaStream; displayEpoch: number; result: Result; sharedDisplay?: SharedDisplaySummary }>): Promise<Result>;
 }
 
 export async function switchHostDisplay<Display extends SelectedHostDisplay>(options: {
@@ -40,6 +43,6 @@ export async function switchHostDisplay<Display extends SelectedHostDisplay>(opt
     }
     capture.setFrameRate(5);
     options.adoptCapture(capture);
-    return { stream: capture.stream, displayEpoch: display.inputEpoch, result: display };
+    return { stream: capture.stream, displayEpoch: display.inputEpoch, result: display, sharedDisplay: normalizeSharedDisplaySummary(display) };
   });
 }

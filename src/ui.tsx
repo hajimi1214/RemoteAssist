@@ -19,6 +19,7 @@ import { disconnectAfterReleasingInput, FirstFramePlaybackRetryGate, firstFrameR
 import type { ServiceProfile } from "./serviceProfile.ts";
 import { createVideoReadiness, FIRST_FRAME_TIMEOUT_MESSAGE, requestVideoPlayback, requestVideoPlaybackWhenMetadata, watchForFirstVideoFrame } from "./videoReadiness.ts";
 import type { VideoReadiness } from "./videoReadiness.ts";
+import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 
 export function QualityPreference({value,onChange}: {value:VideoPreference;onChange:(value:VideoPreference)=>void}) {
   const options=[{id:"auto",title:"自动平衡",detail:"随网络调整清晰度与帧率",icon:"grid"},{id:"text",title:"文字优先",detail:"适合代码、文档与表格",icon:"monitor"},{id:"motion",title:"流畅优先",detail:"适合滚动、演示与动态画面",icon:"arrow"}] as const;
@@ -164,12 +165,12 @@ const screenTools = [
 ] as const;
 type ScreenTool = (typeof screenTools)[number]["id"];
 
-export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameReady, onRetryPlayback, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange, displaySwitching = false }: {
+export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameReady, onRetryPlayback, onPointer, onKey, onWheel, onRelease, onDisconnect, onExitFullscreen, onMobileAction, textSupported, gameInputSupported = false, onGameMouse = () => false, autoFullscreen = true, deviceName = "远程电脑", telemetry = null, latency = null, qualityMode = "auto", onQualityModeChange, displaySwitching = false, sharedDisplay = null }: {
   onMobileAction: (action: MobileAction) => boolean; textSupported: boolean; autoFullscreen?: boolean; deviceName?: string;
   onExitFullscreen?: () => void;
   gameInputSupported?: boolean; onGameMouse?: (action:{type:"mouse_relative"|"mouse_down"|"mouse_up";payload:Record<string,unknown>})=>boolean;
   videoRef: RefObject<HTMLVideoElement | null>; connected: boolean; sessionKey?: string; status: string; onFrameReady?: (sessionKey: string) => void; onRetryPlayback?: () => void; telemetry?: VideoTelemetry | null; latency?: number | null;
-  qualityMode?: QualityMode; onQualityModeChange?: (mode:QualityMode)=>void; displaySwitching?: boolean;
+  qualityMode?: QualityMode; onQualityModeChange?: (mode:QualityMode)=>void; displaySwitching?: boolean; sharedDisplay?: SharedDisplaySummary|null;
   onPointer: (type: "mouse_move" | "mouse_down" | "mouse_up", ev: PointerEvent<HTMLVideoElement>) => void;
   onKey: (type: "key_down" | "key_up", ev: KeyboardEvent<HTMLVideoElement>) => void;
   onWheel: (ev: WheelEvent) => void; onRelease: () => void; onDisconnect: () => void;
@@ -490,6 +491,7 @@ export function RemoteScreen({ videoRef, connected, sessionKey, status, onFrameR
       <section id={`${helpId}-pane-link`} role="tabpanel" aria-labelledby={`${helpId}-tab-link`} tabIndex={0} className="screen-tool-pane" hidden={tool!=="link"}>
         <div className="screen-stream-summary"><Icon name="monitor"/><span><strong>{actualResolution}</strong><small>{route} · {telemetry?.codec??"编码协商中"}</small></span></div>
         <dl className="screen-live-metrics" aria-label="连接与画面统计">
+          {sharedDisplay&&<div><dt>主机确认共享屏幕</dt><dd>{sharedDisplay.name||"未命名显示器"} · {sharedDisplay.width} × {sharedDisplay.height}{sharedDisplay.isPrimary?" · 主显示器":""}</dd></div>}
           <div><dt>解码帧率</dt><dd>{measured(telemetry?.fps,"fps",1)}</dd></div>
           <div><dt>实际码率</dt><dd>{measured(telemetry?.bitrateKbps,"kbps")}</dd></div><div><dt>网络往返</dt><dd>{measured(measuredRtt,"ms")}</dd></div>
           <div><dt>间隔丢弃帧</dt><dd>{measured(telemetry?.framesDropped,"帧")}</dd></div><div><dt>间隔丢包率</dt><dd>{measured(telemetry?.packetLossPercent,"%",1)}</dd></div>

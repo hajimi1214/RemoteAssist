@@ -4437,7 +4437,8 @@ test("host display cutover waits for matching presentation, answer, and callback
       const nextTrack={kind:"video" as const,readyState:"live" as const,contentHint:"",getSettings:()=>({width:1280,height:720,frameRate:60})} as unknown as MediaStreamTrack;
       const nextStream={id:"display-stream-new",getTracks:()=>[nextTrack],getVideoTracks:()=>[nextTrack]} as unknown as MediaStream;
       let switchFailure:unknown;
-      const switching=started.host.switchDisplay(async()=>({stream:nextStream,displayEpoch:12,result:"new-display"})).then(result=>{switchResolved=true;return result;},error=>{switchFailure=error;throw error;});
+      const sharedDisplay={name:"DISPLAY2",width:2560,height:1440,isPrimary:false};
+      const switching=started.host.switchDisplay(async()=>({stream:nextStream,displayEpoch:12,result:"new-display",sharedDisplay})).then(result=>{switchResolved=true;return result;},error=>{switchFailure=error;throw error;});
       void switching.catch(()=>undefined);
       await until(()=>switchFailure!==undefined||socket.sent.some(message=>message.type==="offer"&&
         (message.payload as {displaySwitch?:unknown}).displaySwitch!==undefined));
@@ -4484,8 +4485,11 @@ test("host display cutover waits for matching presentation, answer, and callback
       assert.equal(await switching,"new-display");
       assert.deepEqual(lifecycle,["display-presented-start","display-presented-complete","display-switch-resumed"]);
       assert.equal(switchResolved,true);
-      assert.equal(started.input.sent.some(message=>message.type==="display_switch_resumed"&&
-        message.cutoverId===descriptor.cutoverId&&message.epoch===descriptor.epoch&&message.streamId===descriptor.streamId),true);
+      const resumed=started.input.sent.find(message=>message.type==="display_switch_resumed");
+      assert.equal(resumed?.cutoverId,descriptor.cutoverId);
+      assert.equal(resumed?.epoch,descriptor.epoch);
+      assert.equal(resumed?.streamId,descriptor.streamId);
+      assert.deepEqual(resumed?.sharedDisplay,sharedDisplay,"the controller receives only a sanitized display label after the new frame handshake");
     }finally{
       finishDisplayCallback();
       started.host.close();
@@ -4496,7 +4500,8 @@ test("host display cutover waits for matching presentation, answer, and callback
 test("controller blocks input through display cutover until the matching resumed message",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
-    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{},
+    const sharedDisplays:Array<{name:string;width:number;height:number;isPrimary:boolean}>=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{onSharedDisplay:display=>sharedDisplays.push(display)},
       {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
     const inputEvent={type:"key_down" as const,sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}};
     try{
@@ -4532,7 +4537,9 @@ test("controller blocks input through display cutover until the matching resumed
       assert.equal(controller.sendInput(inputEvent),false,"the acknowledgement does not unblock input before host resume");
       assert.equal(input.sent.some(message=>message.type==="key_down"),false);
 
-      input.onmessage?.({data:JSON.stringify({type:"display_switch_resumed",sessionToken:"controller-token",...descriptor})} as MessageEvent);
+      const sharedDisplay={name:"DISPLAY2",width:2560,height:1440,isPrimary:false};
+      input.onmessage?.({data:JSON.stringify({type:"display_switch_resumed",sessionToken:"controller-token",...descriptor,sharedDisplay})} as MessageEvent);
+      assert.deepEqual(sharedDisplays,[sharedDisplay],"a matching authenticated post-frame resume exposes the current shared display");
       assert.equal(controller.sendInput(inputEvent),true,"matching host resume reopens input");
       const delivered=input.sent.find(message=>message.type==="key_down")!;
       assert.equal((delivered.payload as {displayEpoch?:number}).displayEpoch,descriptor.epoch,
