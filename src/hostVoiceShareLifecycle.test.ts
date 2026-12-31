@@ -29,3 +29,10 @@ test("host voice track recovery is generation guarded, respects manual mute, and
   assert.ok(installSource.includes('track.removeEventListener("unmute", onUnmute)'));
   assert.ok(installSource.includes("setSourceTemporarilyMuted(false)"));
 });
+
+test("host input-device refresh reports an unlisted active microphone without switching it",()=>{
+  assert.ok(source.includes("activeMicrophoneIsMissing(activeMicrophoneIdRef.current, choices)"));
+  assert.ok(source.includes("audioSourceRef.current === \"microphone\""));
+  assert.ok(source.includes("activeMicrophoneMissing && <p className=\"field-hint\" role=\"status\" aria-live=\"polite\">"));
+  assert.ok(source.includes("不会自动切换。</p>}"));
+});

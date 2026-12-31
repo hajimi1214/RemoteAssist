@@ -40,6 +40,10 @@ export function listAudioInputChoices(devices: readonly Pick<MediaDeviceInfo, "d
     }));
 }
 
+export function activeMicrophoneIsMissing(activeDeviceId: string, choices: readonly Pick<AudioInputChoice, "deviceId">[]): boolean {
+  return activeDeviceId.length > 0 && !choices.some(choice => choice.deviceId === activeDeviceId);
+}
+
 export function microphoneConstraints(deviceId: string): MediaStreamConstraints {
   return {
     audio: deviceId ? { deviceId: { exact: deviceId } } : true,

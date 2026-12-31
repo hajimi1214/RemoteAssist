@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
-import { browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
+import { activeMicrophoneIsMissing, browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
 import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 import { takeDisplayAudioTrack } from "./displayAudioSource";
 import { startNativeSystemAudio, systemAudioFailureMessage, type NativeSystemAudioSession } from "./nativeSystemAudio";
@@ -102,6 +102,8 @@ export function HostVoiceShare() {
   const systemVolumeControl = useRef<NativeSystemAudioSession["setGainPercent"] | null>(null);
   const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
   const [audioSource, setAudioSource] = useState<"microphone" | "display" | "system" | null>(null);
+  const audioSourceRef = useRef(audioSource);
+  audioSourceRef.current = audioSource;
   const [sourceTemporarilyMuted, setSourceTemporarilyMuted] = useState(false);
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display" | "system">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
@@ -111,6 +113,9 @@ export function HostVoiceShare() {
     readPreferredMicrophoneId(browserMicrophonePreferenceStorage()),
   );
   const [activeMicrophoneId, setActiveMicrophoneId] = useState("");
+  const activeMicrophoneIdRef = useRef(activeMicrophoneId);
+  activeMicrophoneIdRef.current = activeMicrophoneId;
+  const [activeMicrophoneMissing, setActiveMicrophoneMissing] = useState(false);
   const [switchingMicrophone, setSwitchingMicrophone] = useState(false);
   const [microphoneListMessage, setMicrophoneListMessage] = useState("可手动刷新输入设备；麦克风权限只会在点击开启时请求。");
   const [refreshingMicrophones, setRefreshingMicrophones] = useState(false);
@@ -141,6 +146,7 @@ export function HostVoiceShare() {
       if (microphoneRefreshGeneration.current !== operation || peerRef.current !== currentPeer) return;
       const choices = listAudioInputChoices(devices);
       setMicrophoneInputs(choices);
+      setActiveMicrophoneMissing(audioSourceRef.current === "microphone" && activeMicrophoneIsMissing(activeMicrophoneIdRef.current, choices));
       setMicrophoneListMessage(choices.length > 0
         ? `发现 ${choices.length} 个可选麦克风；设备名可能受系统权限影响。`
         : "未发现可列出的麦克风；可尝试系统默认设备或检查系统权限。");
@@ -157,7 +163,9 @@ export function HostVoiceShare() {
     generation.current++;
     setState("off");
     setAudioSource(null);
+    setActiveMicrophoneMissing(false);
     setSourceTemporarilyMuted(false);
+    setActiveMicrophoneMissing(false);
     setRequestedSource("microphone");
     setMicrophoneInputs([]);
     setSelectedMicrophoneId(readPreferredMicrophoneId(browserMicrophonePreferenceStorage()));
@@ -274,6 +282,7 @@ export function HostVoiceShare() {
       if (generation.current === operation && peerRef.current === peer) {
         setAudioSource("microphone");
         setActiveMicrophoneId(selectedMicrophoneId);
+        setActiveMicrophoneMissing(false);
         setRequestedSource("microphone");
       }
       void refreshMicrophoneInputs();
@@ -314,6 +323,7 @@ export function HostVoiceShare() {
         setAudioSource("microphone");
         setActiveMicrophoneId(selectedMicrophoneId);
         setRequestedSource("microphone");
+        setActiveMicrophoneMissing(false);
       }
     } catch (error) {
       stream?.getTracks().forEach(track => track.stop());
@@ -557,6 +567,7 @@ export function HostVoiceShare() {
     </label>
     <button type="button" className="secondary-action" disabled={refreshingMicrophones || state === "requesting" || state === "stopping" || switchingMicrophone} onClick={() => void refreshMicrophoneInputs()}>{refreshingMicrophones ? "正在刷新麦克风…" : "刷新麦克风列表"}</button>
     <small>{microphoneListMessage} 当前输入：{activeMicrophoneLabel}。{audioSource === "display" ? "可以手动切换回所选麦克风；应用不会自动切换音频来源。" : "选择不同设备后可手动切换；应用不会自动切换麦克风。"}</small>
+    {activeMicrophoneMissing && <p className="field-hint" role="status" aria-live="polite">当前使用的麦克风已不在设备列表中；活动轨道可能继续工作或已静音。请选择仍可用的输入设备并点击“切换到所选麦克风”，不会自动切换。</p>}
     {audioSource === "system" && (state === "on" || state === "muted") && <label className="field-hint">系统声音发送音量：{systemVolumePercent}%
       <input type="range" min={0} max={200} step={5} value={systemVolumePercent} disabled={switchingMicrophone} onChange={event => {
         const next = Number(event.currentTarget.value);

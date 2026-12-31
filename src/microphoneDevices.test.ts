@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { listAudioInputChoices, microphoneConstraints, MICROPHONE_INPUT_PREFERENCE_KEY, readPreferredMicrophoneId, writePreferredMicrophoneId } from "./microphoneDevices.ts";
+import { activeMicrophoneIsMissing, listAudioInputChoices, microphoneConstraints, MICROPHONE_INPUT_PREFERENCE_KEY, readPreferredMicrophoneId, writePreferredMicrophoneId } from "./microphoneDevices.ts";
 
 test("lists only selectable audio inputs and substitutes labels hidden before permission", () => {
   const choices = listAudioInputChoices([
@@ -19,6 +19,13 @@ test("lists only selectable audio inputs and substitutes labels hidden before pe
 test("uses the system default until a user selects a specific microphone", () => {
   assert.deepEqual(microphoneConstraints(""), { audio: true, video: false });
   assert.deepEqual(microphoneConstraints("mic-2"), { audio: { deviceId: { exact: "mic-2" } }, video: false });
+});
+
+test("detects an unplugged active microphone without treating the system default as missing",()=>{
+  const choices=[{deviceId:"mic-1",label:"Built-in microphone"},{deviceId:"mic-2",label:"USB microphone"}];
+  assert.equal(activeMicrophoneIsMissing("mic-2",choices),false);
+  assert.equal(activeMicrophoneIsMissing("mic-3",choices),true);
+  assert.equal(activeMicrophoneIsMissing("",choices),false);
 });
 
 test("remembers only a bounded microphone choice and tolerates unavailable storage", () => {
