@@ -5,6 +5,19 @@ export type RemoteAudioElement = Pick<HTMLAudioElement, "muted" | "srcObject" | 
   sinkId?: string;
 };
 
+type RemoteAudioOutputRouteQueue = { generation: number; attachmentGeneration: number; tail: Promise<void> };
+const remoteAudioOutputRouteQueues = new WeakMap<object, RemoteAudioOutputRouteQueue>();
+
+function outputRouteQueueFor(element: RemoteAudioElement): RemoteAudioOutputRouteQueue {
+  const key = element as object;
+  let queue = remoteAudioOutputRouteQueues.get(key);
+  if (!queue) {
+    queue = { generation: 0, attachmentGeneration: 0, tail: Promise.resolve() };
+    remoteAudioOutputRouteQueues.set(key, queue);
+  }
+  return queue;
+}
+
 export class RemoteAudioPlaybackAttemptGate {
   private generation = 0;
   private activeAttempt: number | null = null;
@@ -40,8 +53,7 @@ export class RemoteAudioPlaybackAttemptGate {
 export class RemoteAudioPlayback {
   private stream: RemoteAudioStream | null = null;
   private generation = 0;
-  private outputGeneration = 0;
-  private outputTail: Promise<void> = Promise.resolve();
+  private readonly outputRouteQueue: RemoteAudioOutputRouteQueue;
   private userEnabled = false;
   private mutedByRemote = false;
   private manualRecoveryOffered = false;
@@ -49,13 +61,15 @@ export class RemoteAudioPlayback {
   private pendingPlayAttemptGeneration: number | null = null;
 
   constructor(private readonly element: RemoteAudioElement) {
+    this.outputRouteQueue = outputRouteQueueFor(element);
     this.element.muted = true;
   }
 
   attach(stream: RemoteAudioStream | null): void {
     if (this.stream === stream) return;
     this.generation++;
-    this.outputGeneration++;
+    this.outputRouteQueue.generation++;
+    this.outputRouteQueue.attachmentGeneration++;
     this.stream = stream;
     this.userEnabled = false;
     this.mutedByRemote = false;
@@ -74,22 +88,24 @@ export class RemoteAudioPlayback {
   async setOutputDevice(sinkId: string): Promise<boolean> {
     const stream = this.stream;
     if (!stream || typeof this.element.setSinkId !== "function") return false;
-    const generation = ++this.outputGeneration;
-    const operation = this.outputTail.catch(() => undefined).then(async () => {
-      if (generation !== this.outputGeneration || stream !== this.stream) return false;
+    const queue = this.outputRouteQueue;
+    const generation = ++queue.generation;
+    const attachmentGeneration = queue.attachmentGeneration;
+    const operation = queue.tail.catch(() => undefined).then(async () => {
+      if (generation !== queue.generation || stream !== this.stream) return false;
       const previousSinkId = this.element.sinkId;
       try {
         await this.element.setSinkId!(sinkId);
       } catch {
         return false;
       }
-      if (generation === this.outputGeneration && stream === this.stream) return true;
-      if (stream !== this.stream && previousSinkId !== undefined && this.element.sinkId === sinkId) {
+      if (generation === queue.generation && attachmentGeneration === queue.attachmentGeneration && stream === this.stream) return true;
+      if (attachmentGeneration !== queue.attachmentGeneration && previousSinkId !== undefined && this.element.sinkId === sinkId) {
         try { await this.element.setSinkId!(previousSinkId); } catch {}
       }
       return false;
     });
-    this.outputTail = operation.then(() => undefined, () => undefined);
+    queue.tail = operation.then(() => undefined, () => undefined);
     return operation;
   }
 

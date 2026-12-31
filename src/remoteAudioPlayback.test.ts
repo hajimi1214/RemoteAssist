@@ -417,6 +417,44 @@ test("concurrent output selections apply the latest requested device last", asyn
   assert.equal(element.sinkId, "headset-2", "an older async selection cannot overwrite the user's latest choice");
 });
 
+test("output selections remain serialized across playback instances sharing one audio element",async()=>{
+  const element=new FakeAudioElement();
+  const pending:Array<{sinkId:string;resolve:()=>void}>=[];
+  let activeCalls=0;
+  let maximumActiveCalls=0;
+  const waitForPendingCount=async(count:number)=>{
+    for(let attempt=0;attempt<20&&pending.length<count;attempt++)await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.ok(pending.length>=count,`expected at least ${count} serialized sink operations`);
+  };
+  element.setSinkId=async sinkId=>{
+    activeCalls++;
+    maximumActiveCalls=Math.max(maximumActiveCalls,activeCalls);
+    try{
+      await new Promise<void>(resolve=>pending.push({sinkId,resolve:()=>{element.sinkId=sinkId;resolve();}}));
+    }finally{activeCalls--;}
+  };
+  const firstPlayback=new RemoteAudioPlayback(element);
+  firstPlayback.attach(audioStream().stream);
+  const first=firstPlayback.setOutputDevice("headset-1");
+  await waitForPendingCount(1);
+  assert.deepEqual(pending.map(request=>request.sinkId),["headset-1"]);
+  const secondPlayback=new RemoteAudioPlayback(element);
+  secondPlayback.attach(audioStream().stream);
+  const second=secondPlayback.setOutputDevice("headset-2");
+  assert.deepEqual(pending.map(request=>request.sinkId),["headset-1"],"a new track queues its route change behind the old browser request");
+  pending[0]!.resolve();
+  await waitForPendingCount(2);
+  assert.deepEqual(pending.map(request=>request.sinkId),["headset-1","default"],"the invalidated old choice restores the prior route before the new selection");
+  pending[1]!.resolve();
+  assert.equal(await first,false);
+  await waitForPendingCount(3);
+  assert.deepEqual(pending.map(request=>request.sinkId),["headset-1","default","headset-2"]);
+  pending[2]!.resolve();
+  assert.equal(await second,true);
+  assert.equal(element.sinkId,"headset-2");
+  assert.equal(maximumActiveCalls,1,"only one setSinkId call runs for the shared audio element");
+});
+
 test("audio UI attempt invalidation prevents an older playback promise from replacing newer track state", () => {
   const gate = new RemoteAudioPlaybackAttemptGate();
   const first = gate.begin();
