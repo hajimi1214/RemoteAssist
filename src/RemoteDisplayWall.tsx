@@ -85,6 +85,8 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const [viewportPlaybackDeferred, setViewportPlaybackDeferred] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
+  const [fullscreenPending, setFullscreenPending] = useState(false);
+  const fullscreenPendingRef = useRef(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
   const [keyFrameRequestNotice, setKeyFrameRequestNotice] = useState<string | null>(null);
   const keyFrameRecoveryAttemptRef = useRef(0);
@@ -544,13 +546,23 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
 
   const toggleLocalFullscreen = () => {
     const figure = figureRef.current;
-    if (!figure) return;
-    if (document.fullscreenElement === figure) {
-      void document.exitFullscreen().then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true));
-      return;
+    if (!figure || fullscreenPendingRef.current) return;
+    const shouldEnter = document.fullscreenElement !== figure;
+    if (shouldEnter && document.fullscreenElement) return;
+    fullscreenPendingRef.current = true;
+    setFullscreenPending(true);
+    setFullscreenFailed(false);
+    try {
+      const operation = shouldEnter ? figure.requestFullscreen() : document.exitFullscreen();
+      void operation.then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true)).finally(() => {
+        fullscreenPendingRef.current = false;
+        setFullscreenPending(false);
+      });
+    } catch {
+      fullscreenPendingRef.current = false;
+      setFullscreenPending(false);
+      setFullscreenFailed(true);
     }
-    if (document.fullscreenElement) return;
-    void figure.requestFullscreen().then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true));
   };
 
   useEffect(() => {
@@ -593,8 +605,8 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)} · {hostBitrateStatus(display.hostMaxBitrateKbps)}</p>
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
-    <figcaption>{display.label}{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" aria-pressed={localFullscreenActive} disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={toggleLocalFullscreen}>{localFullscreenActive ? "退出本地全屏" : "本地全屏观看"}</button></figcaption>
-    {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
+    <figcaption>{display.label}{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" aria-pressed={localFullscreenActive} aria-busy={fullscreenPending} disabled={fullscreenPending || (Boolean(document.fullscreenElement) && !localFullscreenActive)} onClick={toggleLocalFullscreen}>{fullscreenPending ? "正在切换全屏…" : localFullscreenActive ? "退出本地全屏" : "本地全屏观看"}</button></figcaption>
+    {fullscreenFailed && <p role="status" aria-live="polite">WebView 未能切换副屏本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;
 }
 
