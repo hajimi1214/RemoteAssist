@@ -2599,11 +2599,13 @@ test("host serializes overlapping shared-display sender parameter updates",async
       await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
       await adding;
       pc.deferVideoParameterWrites=true;
+      const initialWriteCount=pc.appliedVideoBitrates.length;
       host.setPreference("text");
-      host.setPreference("auto");
       for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
       assert.equal(pc.deferredVideoParameterWrites.length,1,"the first profile write is held by the synthetic sender");
       assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      host.setPreference("motion");
+      host.setPreference("auto");
       pc.deferredVideoParameterWrites.shift()!();
       for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
       assert.equal(pc.deferredVideoParameterWrites.length,1,"the latest profile is applied after the in-flight write");
@@ -2617,6 +2619,7 @@ test("host serializes overlapping shared-display sender parameter updates",async
       await settle();
       assert.equal(pc.activeVideoParameterWrites,0);
       assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      assert.ok(pc.appliedVideoBitrates.length-initialWriteCount<=4,"primary and secondary senders apply the in-flight and final profile without replaying the intermediate secondary profile");
     }finally{host.close();}
   });
 });

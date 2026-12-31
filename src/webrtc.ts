@@ -730,6 +730,9 @@ abstract class SessionPeer {
   }
 }
 
+type SharedDisplaySenderState={displayEpoch:number;streamId:string;stream:MediaStream;track:MediaStreamTrack;sender:RTCRtpSender;presentationRate:RemotePresentationRatePolicy;lastPresentationSequence:number;lastPresentationVisibility?:{sequence:number;visible:boolean};receiverDroppedFramePercent?:number;manuallyPaused?:boolean;appliedEncoding?:string;appliedMaxFramerate?:number;appliedMaxBitrate?:number;lastKeyFrameRequestAt?:number};
+type SharedDisplayParameterUpdate={desired:{shared:SharedDisplaySenderState;key:string;encoding:ReturnType<typeof sharedDisplayEncoding>};revision:number;settled:boolean;promise:Promise<boolean>};
+
 export class HostPeer extends SessionPeer {
   private manualFileTransfer?: ManualFileTransfer;
   private fileChannel?: RTCDataChannel;
@@ -752,8 +755,8 @@ export class HostPeer extends SessionPeer {
   private videoTrack?: MediaStreamTrack;
   private primaryStreamId?: string;
   private videoTransceiver?: RTCRtpTransceiver;
-  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; lastPresentationVisibility?:{sequence:number;visible:boolean}; receiverDroppedFramePercent?:number; manuallyPaused?:boolean; appliedEncoding?: string; appliedMaxFramerate?: number; appliedMaxBitrate?: number; lastKeyFrameRequestAt?: number }>();
-  private readonly sharedDisplayParameterUpdates = new Map<string, Promise<void>>();
+  private readonly sharedDisplaySenders = new Map<string, SharedDisplaySenderState>();
+  private readonly sharedDisplayParameterUpdates = new Map<string, SharedDisplayParameterUpdate>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
   private sharedDisplayPreparing = false;
@@ -1738,21 +1741,36 @@ export class HostPeer extends SessionPeer {
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
-        const previous=this.sharedDisplayParameterUpdates.get(slotId)??Promise.resolve();
-        const update=previous.catch(()=>{}).then(async()=>{
-          if(this.closed||this.sharedDisplaySenders.get(slotId)!==shared||shared.track.readyState!=="live"){applied=false;return;}
-          const parameters=shared.sender.getParameters();
-          if(!parameters.encodings?.length){applied=false;return;}
-          Object.assign(parameters.encodings[0],encoding);
-          await shared.sender.setParameters(parameters);
-          if(this.sharedDisplaySenders.get(slotId)===shared&&shared.track.readyState==="live"){
-            shared.appliedEncoding=key;
-            shared.appliedMaxFramerate=encoding.maxFramerate;
-            shared.appliedMaxBitrate=encoding.maxBitrate;
-          }else applied=false;
-        });
+        const existingUpdate=this.sharedDisplayParameterUpdates.get(slotId);
+        if(existingUpdate&&!existingUpdate.settled){
+          existingUpdate.desired={shared,key,encoding};
+          existingUpdate.revision++;
+          if(!await existingUpdate.promise)applied=false;
+          return;
+        }
+        if(existingUpdate)this.sharedDisplayParameterUpdates.delete(slotId);
+        const update:SharedDisplayParameterUpdate={desired:{shared,key,encoding},revision:1,settled:false,promise:Promise.resolve(true)};
         this.sharedDisplayParameterUpdates.set(slotId,update);
-        try{await update;}finally{if(this.sharedDisplayParameterUpdates.get(slotId)===update)this.sharedDisplayParameterUpdates.delete(slotId);}
+        update.promise=(async()=>{
+          let appliedRevision=0;
+          while(appliedRevision!==update.revision){
+            const revision=update.revision;
+            const desired=update.desired;
+            appliedRevision=revision;
+            if(this.closed||this.sharedDisplaySenders.get(slotId)!==desired.shared||desired.shared.track.readyState!=="live")return false;
+            if(desired.key===desired.shared.appliedEncoding)continue;
+            const parameters=desired.shared.sender.getParameters();
+            if(!parameters.encodings?.length)return false;
+            Object.assign(parameters.encodings[0],desired.encoding);
+            await desired.shared.sender.setParameters(parameters);
+            if(this.sharedDisplaySenders.get(slotId)!==desired.shared||desired.shared.track.readyState!=="live")return false;
+            desired.shared.appliedEncoding=desired.key;
+            desired.shared.appliedMaxFramerate=desired.encoding.maxFramerate;
+            desired.shared.appliedMaxBitrate=desired.encoding.maxBitrate;
+          }
+          return true;
+        })().finally(()=>{update.settled=true;});
+        try{if(!await update.promise)applied=false;}finally{if(this.sharedDisplayParameterUpdates.get(slotId)===update)this.sharedDisplayParameterUpdates.delete(slotId);}
       }catch{applied=false;}
     }));
     if(this.sharedDisplayBudgetOverride===streamCount)this.sharedDisplayBudgetApplied=applied;
