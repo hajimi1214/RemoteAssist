@@ -17,7 +17,7 @@ function Assert-PortablePackage([string]$ArchivePath, [string]$ExpectedExecutabl
   }
   New-Item -ItemType Directory -Path $ExtractPath -Force | Out-Null
   Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractPath
-  foreach ($relativePath in @("RemoteAssist.exe", "README-Portable.txt", "LICENSE", "LICENSES.md", "docs/third-party-components.csv", "docs/third-party-licenses/MPL-2.0.txt")) {
+  foreach ($relativePath in @("RemoteAssist.exe", "README-Portable.txt", "README-Portable-zh-CN.md", "LICENSE", "LICENSES.md", "docs/third-party-components.csv", "docs/third-party-licenses/MPL-2.0.txt")) {
     if (!(Test-Path -LiteralPath (Join-Path $ExtractPath $relativePath) -PathType Leaf)) {
       throw "Portable package is missing $relativePath."
     }
@@ -28,6 +28,17 @@ function Assert-PortablePackage([string]$ArchivePath, [string]$ExpectedExecutabl
   $readme = Get-Content -LiteralPath (Join-Path $ExtractPath "README-Portable.txt") -Raw
   foreach ($requiredText in @("WebView2 Runtime", "unsigned", "explicit user action", "not stored beside")) {
     if ($readme -notmatch [Regex]::Escape($requiredText)) { throw "Portable README is missing the $requiredText limitation or instruction." }
+  }
+  $quickstartSource = Join-Path (Split-Path -Parent $PSScriptRoot) "docs/windows-portable-quickstart-zh-CN.md"
+  if ((Get-FileHash -LiteralPath (Join-Path $ExtractPath "README-Portable-zh-CN.md") -Algorithm SHA256).Hash -cne
+      (Get-FileHash -LiteralPath $quickstartSource -Algorithm SHA256).Hash) {
+    throw "Packaged Chinese first-use guide differs from the reviewed source document."
+  }
+  $quickstart = Get-Content -LiteralPath (Join-Path $ExtractPath "README-Portable-zh-CN.md") -Raw
+  $manualAction = [string]([char]0x624B) + [char]0x52A8
+  $serviceTest = [string]([char]0x6D4B) + [char]0x8BD5
+  if ($quickstart -notmatch $manualAction -or $quickstart -notmatch $serviceTest) {
+    throw "Packaged Chinese guide is missing its manual service-validation steps."
   }
   Write-Host "PASS portable ZIP contents, executable bytes, runtime guidance and checksum"
 }

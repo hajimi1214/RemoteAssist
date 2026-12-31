@@ -34,6 +34,7 @@ if (!(Test-WindowsX64Executable $executable)) { throw "Portable input is not a W
 $requiredFiles = @(
   @{ Source = (Join-Path $root "LICENSE"); Relative = "LICENSE" },
   @{ Source = (Join-Path $root "LICENSES.md"); Relative = "LICENSES.md" },
+  @{ Source = (Join-Path $root "docs/windows-portable-quickstart-zh-CN.md"); Relative = "README-Portable-zh-CN.md" },
   @{ Source = (Join-Path $root "docs/third-party-components.csv"); Relative = "docs/third-party-components.csv" },
   @{ Source = (Join-Path $root "docs/third-party-licenses/MPL-2.0.txt"); Relative = "docs/third-party-licenses/MPL-2.0.txt" }
 )
