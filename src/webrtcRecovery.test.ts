@@ -2491,6 +2491,9 @@ test("host adds and explicitly removes one secondary sender without replacing th
       host.setPreference("auto");
       await settle();
       assert.equal(captureFrameRates.length,secondaryRateCallbacks,"unchanged secondary pacing does not resend redundant native capture settings");
+      host.setPreference("text");
+      await settle();
+      assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:15},"secondary capture follows the lower primary frame-rate profile");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);
