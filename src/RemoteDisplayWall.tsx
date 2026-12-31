@@ -52,13 +52,31 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
   const [keyFrameRequestNotice, setKeyFrameRequestNotice] = useState<string | null>(null);
+  const keyFrameRecoveryAttemptRef = useRef(0);
+  const keyFrameRecoveryTimerRef = useRef<number | undefined>(undefined);
+  const keyFrameRecoveryPollRef = useRef<number | undefined>(undefined);
+  const keyFrameFrameCallbackRef = useRef<number | undefined>(undefined);
+
+  const clearKeyFrameRecoveryObservation = useCallback((clearNotice: boolean) => {
+    keyFrameRecoveryAttemptRef.current++;
+    if (keyFrameRecoveryTimerRef.current !== undefined) window.clearTimeout(keyFrameRecoveryTimerRef.current);
+    if (keyFrameRecoveryPollRef.current !== undefined) window.clearInterval(keyFrameRecoveryPollRef.current);
+    const video = videoRef.current;
+    if (video && keyFrameFrameCallbackRef.current !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+      video.cancelVideoFrameCallback(keyFrameFrameCallbackRef.current);
+    }
+    keyFrameRecoveryTimerRef.current = undefined;
+    keyFrameRecoveryPollRef.current = undefined;
+    keyFrameFrameCallbackRef.current = undefined;
+    if (clearNotice) setKeyFrameRequestNotice(null);
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     let active = true;
-    setKeyFrameRequestNotice(null);
+    clearKeyFrameRecoveryObservation(true);
     const playWhenVisible = () => {
       const attempt = ++playbackAttemptRef.current;
       if (document.visibilityState === "hidden") {
@@ -75,7 +93,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
       if (document.visibilityState === "hidden") {
         playbackAttemptRef.current++;
         video.pause();
-        setKeyFrameRequestNotice(null);
+        clearKeyFrameRecoveryObservation(true);
         return;
       }
       playWhenVisible();
@@ -86,12 +104,13 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     playWhenVisible();
     return () => {
       active = false;
+      clearKeyFrameRecoveryObservation(false);
       playbackAttemptRef.current++;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
     };
-  }, [display.stream]);
+  }, [clearKeyFrameRecoveryObservation, display.stream]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -130,10 +149,46 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     });
   };
   const requestDisplayKeyFrame = () => {
+    if (document.visibilityState === "hidden") {
+      setKeyFrameRequestNotice("页面处于后台，未发送副屏刷新请求。回到页面后可手动重试。");
+      return;
+    }
+    clearKeyFrameRecoveryObservation(false);
+    const video = videoRef.current;
+    let baselineFrames: number | undefined;
+    if (video && typeof video.getVideoPlaybackQuality === "function") {
+      try { baselineFrames = video.getVideoPlaybackQuality().totalVideoFrames; } catch { baselineFrames = undefined; }
+    }
     const accepted=onRequestKeyFrame?.(display.slotId)===true;
-    setKeyFrameRequestNotice(accepted
-      ? "已向主机请求刷新此副屏关键帧；当前画面是否恢复仍需观察。"
-      : "请求未发送或暂不可用；副屏共享未改变，你可以稍后手动重试。");
+    if (!accepted) {
+      setKeyFrameRequestNotice("请求未发送或暂不可用；副屏共享未改变，你可以稍后手动重试。");
+      return;
+    }
+    const attempt=++keyFrameRecoveryAttemptRef.current;
+    const finish=(recovered:boolean|null)=>{
+      if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+      clearKeyFrameRecoveryObservation(false);
+      setKeyFrameRequestNotice(recovered===true
+        ? "检测到副屏新帧，画面已更新。"
+        : recovered===false
+          ? "请求已发送，但未检测到新帧；稍后可手动重试或检查连接。"
+          : "请求已发送，但当前 WebView 无法确认新帧；可手动重试或检查连接。");
+    };
+    setKeyFrameRequestNotice("已请求刷新副屏，等待实际呈现的新帧…");
+    let observingNewFrames=false;
+    if (video && typeof video.requestVideoFrameCallback === "function") {
+      try { keyFrameFrameCallbackRef.current=video.requestVideoFrameCallback(()=>finish(true)); observingNewFrames=true; }
+      catch { keyFrameFrameCallbackRef.current=undefined; }
+    }
+    if (!observingNewFrames && video && baselineFrames !== undefined && typeof video.getVideoPlaybackQuality === "function") {
+      keyFrameRecoveryPollRef.current=window.setInterval(()=>{
+        try {
+          if (video.getVideoPlaybackQuality().totalVideoFrames>baselineFrames!) finish(true);
+        } catch { finish(null); }
+      },250);
+      observingNewFrames=true;
+    }
+    keyFrameRecoveryTimerRef.current=window.setTimeout(()=>finish(observingNewFrames?false:null),6_000);
   };
 
   const enterLocalFullscreen = () => {
@@ -173,7 +228,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
-    {onRequestKeyFrame&&<button type="button" className="secondary-action" onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
+    {onRequestKeyFrame&&<button type="button" className="secondary-action" disabled={keyFrameRequestNotice?.startsWith("已请求刷新副屏")===true} onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
     <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>

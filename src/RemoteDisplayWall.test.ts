@@ -88,7 +88,10 @@ test("clears the playback-blocked status when the video starts playing", () => {
 test("secondary-display refresh is manual, scoped to its slot, and never claims recovery",()=>{
   assert.ok(componentSource.includes("画面卡住？手动请求刷新副屏"));
   assert.ok(componentSource.includes("onRequestKeyFrame?.(display.slotId)===true"));
-  assert.ok(componentSource.includes("当前画面是否恢复仍需观察。"));
+  assert.ok(componentSource.includes("检测到副屏新帧，画面已更新。"));
+  assert.ok(componentSource.includes("未检测到新帧；稍后可手动重试"));
+  assert.ok(componentSource.includes("当前 WebView 无法确认新帧"));
+  assert.ok(componentSource.includes("requestVideoFrameCallback(()=>finish(true)"));
   assert.ok(appSource.includes("requestSharedDisplayKeyFrame(slotId)"));
   assert.equal(componentSource.includes("onRequestKeyFrame(display.slotId)"),false,"a keyframe is not requested without an explicit button action");
 });
@@ -114,7 +117,7 @@ test("pauses muted secondary playback while the document is hidden", () => {
   assert.ok(componentSource.includes("<video ref={videoRef} autoPlay muted playsInline"));
   assert.match(
     playbackEffect,
-    /const onVisibilityChange = \(\) => \{\s*if \(document\.visibilityState === \"hidden\"\) \{\s*playbackAttemptRef\.current\+\+;\s*video\.pause\(\);\s*setKeyFrameRequestNotice\(null\);\s*return;\s*\}\s*playWhenVisible\(\);\s*\};/,
+    /const onVisibilityChange = \(\) => \{\s*if \(document\.visibilityState === \"hidden\"\) \{\s*playbackAttemptRef\.current\+\+;\s*video\.pause\(\);\s*clearKeyFrameRecoveryObservation\(true\);\s*return;\s*\}\s*playWhenVisible\(\);\s*\};/,
   );
 });
 
