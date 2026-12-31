@@ -35,6 +35,15 @@ test("keeps the total secondary budget proportional at low primary bitrates", ()
   assert.equal(first.maxBitrate + second.maxBitrate, Math.floor(64_000 * 0.35));
 });
 
+test("reallocates a paused display's unused bitrate to the active display within the shared budget", () => {
+  const active = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 5_000_000, {}, 2, false, 1);
+  const paused = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 5_000_000, {}, 2, true, 1);
+
+  assert.equal(active.maxBitrate, 1_600_000);
+  assert.equal(paused.maxBitrate, 150_000);
+  assert.equal(active.maxBitrate + paused.maxBitrate, Math.floor(5_000_000 * 0.35));
+});
+
 test("bounds malformed profile inputs without mutating the caller", () => {
   const base = { maxBitrate: Number.NaN, maxFramerate: Number.POSITIVE_INFINITY, scaleResolutionDownBy: Number.NaN };
   assert.deepEqual(sharedDisplayEncoding(base, Number.NaN), {

@@ -2645,6 +2645,18 @@ test("host adds and explicitly removes two secondary senders without replacing t
          {slotId:"secondary-1",displayEpoch:7,maxFramerate:15,maxBitrateKbps:1400},
          {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1400},
       ],"the status follows the applied sender maxFramerate change");
+      input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:4,presentationVisible:true,
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:1,fps:0,visible:false}]})} as MessageEvent);
+      await settle();
+      const pausedDisplayRates=(await queryAppliedFrameRates(5) as Array<{slotId:string;maxFramerate:number;maxBitrateKbps:number}>|undefined)??[];
+      const pausedDisplay=pausedDisplayRates.find(rate=>rate.slotId==="secondary-1");
+      const activeDisplay=pausedDisplayRates.find(rate=>rate.slotId==="secondary-2");
+      assert.equal(pausedDisplay?.maxFramerate,1);
+      assert.ok(pausedDisplay&&activeDisplay&&activeDisplay.maxBitrateKbps>pausedDisplay.maxBitrateKbps,
+        "the visible display receives the paused display's spare bitrate budget");
+      const primaryBudgetKbps=Math.floor((host as unknown as {appliedMaxBitrate:number}).appliedMaxBitrate*0.35/1000);
+      assert.ok(pausedDisplayRates.reduce((total,rate)=>total+rate.maxBitrateKbps,0)<=primaryBudgetKbps+2,
+        "reallocation remains within the total 35 percent budget");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);

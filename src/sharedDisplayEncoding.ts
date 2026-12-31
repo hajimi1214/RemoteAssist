@@ -19,6 +19,7 @@ export function sharedDisplayEncoding(
   source: { width?: number; height?: number } = {},
   streamCount = 1,
   manuallyPaused = false,
+  activeStreamCount = streamCount,
 ): Required<SharedDisplayEncodingInput> {
   const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : FALLBACK_PRIMARY_BITRATE;
   const safeStreamCount = Number.isSafeInteger(streamCount) && streamCount > 0
@@ -28,7 +29,16 @@ export function sharedDisplayEncoding(
     ? base.maxBitrate!
     : MAX_SHARED_DISPLAY_BITRATE;
   const sharedBudget = Math.floor(safePrimaryBitrate * 0.35);
-  const maxBitrate = Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, Math.floor(sharedBudget / safeStreamCount));
+  const safeActiveStreamCount = Number.isSafeInteger(activeStreamCount) && activeStreamCount >= 0
+    ? Math.min(safeStreamCount, activeStreamCount)
+    : safeStreamCount;
+  const pausedStreamCount = safeStreamCount - safeActiveStreamCount;
+  const pausedBitrate = Math.min(MANUALLY_PAUSED_SHARED_DISPLAY_BITRATE, Math.floor(sharedBudget / safeStreamCount));
+  const activeBitrateBudget = Math.max(0, sharedBudget - pausedStreamCount * pausedBitrate);
+  const perStreamBitrateBudget = manuallyPaused
+    ? pausedBitrate
+    : Math.floor(activeBitrateBudget / Math.max(1, safeActiveStreamCount));
+  const maxBitrate = Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, perStreamBitrateBudget);
   const requestedFramerate = Number.isFinite(base.maxFramerate) && (base.maxFramerate ?? 0) > 0
     ? base.maxFramerate!
     : MAX_SHARED_DISPLAY_FRAMERATE;

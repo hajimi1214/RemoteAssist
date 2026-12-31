@@ -1680,6 +1680,9 @@ export class HostPeer extends SessionPeer {
   }
   private async applySharedDisplayProfiles(primaryBitrate: number, primaryFramerate: number, streamCount=this.sharedDisplayBudgetOverride??this.sharedDisplaySenders.size): Promise<boolean> {
     const quality=this.effectiveVideoQuality();
+    const pausedStreamCount=[...this.sharedDisplaySenders.values()]
+      .filter(shared=>shared.track.readyState==="live"&&shared.manuallyPaused===true).length;
+    const activeStreamCount=Math.max(0,streamCount-pausedStreamCount);
     let applied=true;
     await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
       if(this.closed||shared.track.readyState!=="live")return;
@@ -1688,7 +1691,7 @@ export class HostPeer extends SessionPeer {
         const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
         base.maxFramerate=Math.min(base.maxFramerate,primaryFramerate);
         base.maxFramerate=shared.presentationRate.limit(base.maxFramerate,performance.now());
-        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true);
+        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,activeStreamCount);
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
