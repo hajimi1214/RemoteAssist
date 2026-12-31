@@ -542,9 +542,14 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     },6_000);
   };
 
-  const enterLocalFullscreen = () => {
+  const toggleLocalFullscreen = () => {
     const figure = figureRef.current;
-    if (!figure || document.fullscreenElement) return;
+    if (!figure) return;
+    if (document.fullscreenElement === figure) {
+      void document.exitFullscreen().then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true));
+      return;
+    }
+    if (document.fullscreenElement) return;
     void figure.requestFullscreen().then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true));
   };
 
@@ -588,7 +593,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)} · {hostBitrateStatus(display.hostMaxBitrateKbps)}</p>
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
-    <figcaption>{display.label}{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
+    <figcaption>{display.label}{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" aria-pressed={localFullscreenActive} disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={toggleLocalFullscreen}>{localFullscreenActive ? "退出本地全屏" : "本地全屏观看"}</button></figcaption>
     {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;
 }

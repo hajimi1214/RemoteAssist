@@ -168,13 +168,15 @@ test("ignores stale playback promises after visibility or stream changes", () =>
   assert.ok(componentSource.includes("attempt !== playbackAttemptRef.current"));
 });
 
-test("offers an explicit local fullscreen action and follows browser fullscreen state", () => {
-  assert.ok(componentSource.includes("onClick={enterLocalFullscreen}"));
+test("offers explicit local fullscreen enter and exit actions without controlling the peer", () => {
+  assert.ok(componentSource.includes("onClick={toggleLocalFullscreen}"));
+  assert.ok(componentSource.includes("aria-pressed={localFullscreenActive}"));
   assert.ok(componentSource.includes("figure.requestFullscreen()"));
+  assert.ok(componentSource.includes("document.exitFullscreen()"));
   assert.ok(componentSource.includes("document.addEventListener(\"fullscreenchange\", updateFullscreenState)"));
   assert.ok(componentSource.includes("document.removeEventListener(\"fullscreenchange\", updateFullscreenState)"));
-  assert.ok(componentSource.includes("按 Esc 退出"));
-  const fullscreenStart = componentSource.indexOf("const enterLocalFullscreen = () => {");
+  assert.ok(componentSource.includes("退出本地全屏"));
+  const fullscreenStart = componentSource.indexOf("const toggleLocalFullscreen = () => {");
   const fullscreenEnd = componentSource.indexOf("\n  };", fullscreenStart);
   const fullscreenHandler = componentSource.slice(fullscreenStart, fullscreenEnd);
   assert.equal(/peer|sendInput|connect/i.test(fullscreenHandler), false);
