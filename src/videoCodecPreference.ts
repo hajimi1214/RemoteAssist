@@ -9,7 +9,10 @@ export function h264PreferredVideoCodecs<SenderCodec extends VideoCodecCapabilit
   const validReceiverCodecs = receiverCodecs.filter(codec => normalizedMimeType(codec) !== "");
   const h264 = validReceiverCodecs
     .filter(codec => normalizedMimeType(codec) === "video/h264")
-    .sort((left, right) => h264HardwarePreferenceScore(left) - h264HardwarePreferenceScore(right));
+    .sort((left, right) => {
+      const preferenceScore = h264HardwarePreferenceScore(left) - h264HardwarePreferenceScore(right);
+      return preferenceScore || h264LevelIdc(right) - h264LevelIdc(left);
+    });
   if (h264.length === 0) return;
   return [...h264, ...validReceiverCodecs.filter(codec => normalizedMimeType(codec) !== "video/h264")];
 }
@@ -25,11 +28,25 @@ function h264HardwarePreferenceScore(codec: VideoCodecCapability | null | undefi
 }
 
 function hasConstrainedBaselineProfile(fmtp: string): boolean {
-  const value = fmtp.split(";").map(parameter => parameter.trim()).find(parameter => {
-    const separator = parameter.indexOf("=");
-    return separator >= 0 && parameter.slice(0, separator).trim() === "profile-level-id";
-  })?.split("=").slice(1).join("=").trim();
+  const value = fmtpParameterValue(fmtp, "profile-level-id");
   return typeof value === "string" && /^[0-9a-f]{6}$/.test(value) && value.startsWith("42e0");
+}
+
+function h264LevelIdc(codec: VideoCodecCapability | null | undefined): number {
+  const fmtp = typeof codec?.sdpFmtpLine === "string" ? codec.sdpFmtpLine.toLowerCase() : "";
+  const value = fmtpParameterValue(fmtp, "profile-level-id");
+  return typeof value === "string" && /^[0-9a-f]{6}$/.test(value)
+    ? Number.parseInt(value.slice(4), 16)
+    : -1;
+}
+
+function fmtpParameterValue(fmtp: string, name: string): string | undefined {
+  const parameter = fmtp.split(";").map(value => value.trim()).find(value => {
+    const separator = value.indexOf("=");
+    return separator >= 0 && value.slice(0, separator).trim() === name;
+  });
+  if (parameter === undefined) return undefined;
+  return parameter.slice(parameter.indexOf("=") + 1).trim();
 }
 
 function hasFmtpParameter(fmtp: string, name: string, expected: string): boolean {
