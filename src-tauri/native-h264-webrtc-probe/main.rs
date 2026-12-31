@@ -1,0 +1,355 @@
+use std::error::Error;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
+use webrtc::api::setting_engine::SettingEngine;
+use webrtc::api::{APIBuilder, API};
+use webrtc::ice::candidate::candidate_base::unmarshal_candidate;
+use webrtc::ice::candidate::{Candidate, CandidateType};
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
+use webrtc::ice_transport::ice_candidate_type::RTCIceCandidateType;
+use webrtc::ice_transport::ice_protocol::RTCIceProtocol;
+use webrtc::interceptor::registry::Registry;
+use webrtc::media::Sample;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtp::codecs::h264::H264Packet;
+use webrtc::rtp::packetizer::Depacketizer;
+use webrtc::rtp_transceiver::rtp_codec::{
+    RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType,
+};
+use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
+use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+use webrtc::track::track_remote::TrackRemote;
+
+type ProbeResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const CLOCK_RATE: u32 = 90_000;
+const PAYLOAD_TYPE: u8 = 102;
+const DEADLINE: Duration = Duration::from_secs(12);
+const TIMESTAMP_DELTAS: [u32; 2] = [3_600, 1_800];
+
+fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(failure.into())
+    }
+}
+
+fn h264() -> RTCRtpCodecCapability {
+    RTCRtpCodecCapability {
+        mime_type: MIME_TYPE_H264.into(),
+        clock_rate: CLOCK_RATE,
+        sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+            .into(),
+        ..Default::default()
+    }
+}
+
+fn loopback_api() -> ProbeResult<API> {
+    let mut media = MediaEngine::default();
+    media.register_codec(
+        RTCRtpCodecParameters {
+            capability: h264(),
+            payload_type: PAYLOAD_TYPE,
+            ..Default::default()
+        },
+        RTPCodecType::Video,
+    )?;
+    let interceptors = register_default_interceptors(Registry::new(), &mut media)?;
+
+    let mut settings = SettingEngine::default();
+    settings.set_network_types(vec![NetworkType::Udp4]);
+    settings.set_include_loopback_candidate(true);
+    settings.set_ip_filter(Box::new(|ip| ip == LOOPBACK));
+    settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+    Ok(APIBuilder::new()
+        .with_media_engine(media)
+        .with_interceptor_registry(interceptors)
+        .with_setting_engine(settings)
+        .build())
+}
+
+fn verify_loopback_sdp(description: &RTCSessionDescription) -> ProbeResult<()> {
+    let sdp = description.unmarshal()?;
+    let mut candidates = 0;
+    for attribute in sdp.attributes.iter().chain(
+        sdp.media_descriptions
+            .iter()
+            .flat_map(|media| &media.attributes),
+    ) {
+        if attribute.key == "candidate" {
+            let value = attribute
+                .value
+                .as_deref()
+                .ok_or("missing ICE candidate value")?;
+            let candidate =
+                unmarshal_candidate(value).map_err(|_| "invalid local ICE candidate")?;
+            require(
+                candidate.candidate_type() == CandidateType::Host
+                    && candidate.network_type() == NetworkType::Udp4
+                    && candidate.address().parse::<IpAddr>() == Ok(LOOPBACK)
+                    && candidate.port() != 0,
+                "ICE SDP contains a candidate other than IPv4 loopback UDP host",
+            )?;
+            candidates += 1;
+        }
+    }
+    require(
+        candidates > 0,
+        "no IPv4 loopback host ICE candidate gathered",
+    )
+}
+
+async fn gather(
+    peer: &RTCPeerConnection,
+    description: RTCSessionDescription,
+) -> ProbeResult<RTCSessionDescription> {
+    let mut done = peer.gathering_complete_promise().await;
+    peer.set_local_description(description).await?;
+    done.recv().await;
+    let description = peer.local_description().await.ok_or("missing local SDP")?;
+    verify_loopback_sdp(&description)?;
+    Ok(description)
+}
+
+async fn connect(sender: &RTCPeerConnection, receiver: &RTCPeerConnection) -> ProbeResult<()> {
+    receiver
+        .set_remote_description(gather(sender, sender.create_offer(None).await?).await?)
+        .await?;
+    sender
+        .set_remote_description(gather(receiver, receiver.create_answer(None).await?).await?)
+        .await?;
+    loop {
+        use RTCPeerConnectionState::{Closed, Connected, Failed};
+        let states = [sender.connection_state(), receiver.connection_state()];
+        require(
+            !states.iter().any(|state| matches!(state, Closed | Failed)),
+            "peer connection failed",
+        )?;
+        if states == [Connected, Connected] {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    for peer in [sender, receiver] {
+        let transport = peer.sctp().transport();
+        let pair = transport
+            .ice_transport()
+            .get_selected_candidate_pair()
+            .await
+            .ok_or("no selected ICE pair")?;
+        for candidate in [pair.local, pair.remote] {
+            require(
+                candidate.typ == RTCIceCandidateType::Host
+                    && candidate.protocol == RTCIceProtocol::Udp
+                    && candidate.address.parse::<IpAddr>() == Ok(LOOPBACK)
+                    && candidate.port != 0,
+                "selected ICE pair is not IPv4 loopback UDP host/host",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn samples() -> [Sample; 3] {
+    let mut large_idr = vec![0, 0, 0, 1, 0x65];
+    large_idr.resize(2_405, 0x5a);
+    [
+        Sample {
+            data: large_idr.into(),
+            duration: Duration::from_millis(40),
+            ..Default::default()
+        },
+        Sample {
+            data: (&[0, 0, 0, 1, 0x41, 0x88, 0x54, 0x80][..]).into(),
+            duration: Duration::from_millis(20),
+            ..Default::default()
+        },
+        Sample {
+            data: (&[0, 0, 0, 1, 0x41, 0x9a, 0x46, 0x80][..]).into(),
+            duration: Duration::from_millis(40),
+            ..Default::default()
+        },
+    ]
+}
+
+async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<[usize; 3]> {
+    let codec = track.codec();
+    require(
+        codec
+            .capability
+            .mime_type
+            .eq_ignore_ascii_case(MIME_TYPE_H264)
+            && codec.capability.clock_rate == CLOCK_RATE
+            && codec
+                .capability
+                .sdp_fmtp_line
+                .split(';')
+                .any(|item| item.trim() == "packetization-mode=1")
+            && codec.payload_type == PAYLOAD_TYPE,
+        "did not negotiate H.264 at 90 kHz in packetization mode 1",
+    )?;
+
+    let mut counts = [0; 3];
+    let mut previous_timestamp: Option<u32> = None;
+    let mut previous_sequence: Option<u16> = None;
+    for (index, sample) in expected.iter().enumerate() {
+        let fragmented = index == 0;
+        let mut timestamp = None;
+        let mut reconstructed = Vec::new();
+        let mut depacketizer = H264Packet::default();
+        loop {
+            let (packet, _) = track.read_rtp().await?;
+            let header = packet.header;
+            let count = &mut counts[index];
+            *count += 1;
+            require(
+                *count <= 8,
+                "too many RTP packets without an access-unit marker",
+            )?;
+            require(
+                header.version == 2
+                    && header.payload_type == PAYLOAD_TYPE
+                    && header.ssrc == track.ssrc(),
+                "unexpected RTP stream header",
+            )?;
+            if let Some(sequence) = previous_sequence.replace(header.sequence_number) {
+                require(
+                    sequence.wrapping_add(1) == header.sequence_number,
+                    "RTP sequence discontinuity",
+                )?;
+            }
+            require(
+                *timestamp.get_or_insert(header.timestamp) == header.timestamp,
+                "RTP timestamp changed before the access-unit marker",
+            )?;
+
+            if fragmented {
+                require(
+                    packet.payload.len() > 2 && packet.payload[0] & 0x1f == 28,
+                    "large IDR was not split into H.264 FU-A packets",
+                )?;
+                let fu_header = packet.payload[1];
+                require(
+                    fu_header & 0x1f == 5
+                        && (fu_header & 0x80 != 0) == (*count == 1)
+                        && (fu_header & 0x40 != 0) == header.marker,
+                    "FU-A start/end bits do not match access-unit boundaries",
+                )?;
+            } else {
+                require(
+                    *count == 1 && header.marker,
+                    "small access unit must have one marked RTP packet",
+                )?;
+            }
+            reconstructed.extend_from_slice(&depacketizer.depacketize(&packet.payload)?);
+            if header.marker {
+                require(
+                    !fragmented || *count > 1,
+                    "large access unit had no continuation packet",
+                )?;
+                require(
+                    reconstructed.as_slice() == sample.data.as_ref(),
+                    "RTP did not round-trip the Annex-B bytes",
+                )?;
+                if let Some(previous) = previous_timestamp.replace(header.timestamp) {
+                    require(
+                        header.timestamp.wrapping_sub(previous) == TIMESTAMP_DELTAS[index - 1],
+                        "unexpected 90 kHz RTP timestamp delta",
+                    )?;
+                }
+                break;
+            }
+        }
+    }
+    Ok(counts)
+}
+
+async fn exchange(
+    sender: &RTCPeerConnection,
+    receiver: &RTCPeerConnection,
+) -> ProbeResult<[usize; 3]> {
+    let (remote_track, mut incoming) = mpsc::channel(1);
+    receiver.on_track(Box::new(move |track, _, _| {
+        let _ = remote_track.try_send(track);
+        Box::pin(async {})
+    }));
+    let track = Arc::new(TrackLocalStaticSample::new(
+        h264(),
+        "synthetic-h264".into(),
+        "loopback".into(),
+    ));
+    let transceiver = sender
+        .add_transceiver_from_track(
+            track.clone(),
+            Some(RTCRtpTransceiverInit {
+                direction: RTCRtpTransceiverDirection::Sendonly,
+                send_encodings: Vec::new(),
+            }),
+        )
+        .await?;
+    let rtp_sender = transceiver.sender().await;
+    let drain_rtcp = tokio::spawn(async move { while rtp_sender.read_rtcp().await.is_ok() {} });
+
+    let result = async {
+        timeout(DEADLINE, connect(sender, receiver))
+            .await
+            .map_err(|_| "loopback ICE/DTLS negotiation timed out")??;
+        timeout(DEADLINE, async {
+            let expected = samples();
+            for sample in &expected {
+                track.write_sample(sample).await?;
+            }
+            let remote = incoming
+                .recv()
+                .await
+                .ok_or("remote track was not delivered")?;
+            verify_rtp(&remote, &expected).await
+        })
+        .await
+        .map_err(|_| "H.264 RTP write/receive timed out")?
+    }
+    .await;
+    drain_rtcp.abort();
+    result
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ProbeResult<()> {
+    let sender = loopback_api()?
+        .new_peer_connection(RTCConfiguration::default())
+        .await?;
+    let receiver = loopback_api()?
+        .new_peer_connection(RTCConfiguration::default())
+        .await?;
+    let exchange_result = exchange(&sender, &receiver).await;
+    let close_result = timeout(Duration::from_secs(3), async {
+        tokio::join!(sender.close(), receiver.close())
+    })
+    .await;
+    let counts = exchange_result?;
+    let (sender_closed, receiver_closed) = close_result.map_err(|_| "peer shutdown timed out")?;
+    sender_closed?;
+    receiver_closed?;
+    println!(
+        "PASS: two native peers; ICE UDP host/host on 127.0.0.1; H.264/90000 packetization-mode=1"
+    );
+    println!("PASS: 3 Annex-B access units byte-exact over RTP; packets per unit = {counts:?}; final-packet markers verified");
+    println!(
+        "PASS: RTP timestamp deltas = {TIMESTAMP_DELTAS:?} ticks; no decoding or capture performed"
+    );
+    Ok(())
+}

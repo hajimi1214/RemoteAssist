@@ -1,0 +1,19 @@
+[package]
+name = "remoteassist-native-h264-webrtc-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "native-h264-webrtc-probe"
+path = "main.rs"
+
+[dependencies]
+tokio = { version = "=1.55.1", features = ["macros", "rt", "sync", "time"] }
+webrtc = "=0.17.5"
+
+[profile.dev]
+debug = 0
+incremental = false
