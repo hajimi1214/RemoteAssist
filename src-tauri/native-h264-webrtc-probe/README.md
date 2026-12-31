@@ -22,7 +22,7 @@ The access units are deliberately synthetic byte sequences, not independently ge
 
 ## Accept one exported MFT access unit
 
-The RTP probe accepts one bounded Annex-B input unit with --annex-b <path>. It reads at most 16 MiB after a file-size precheck and sends the bytes as the first sample in the existing loopback scenario. The receiver must reconstruct those bytes exactly before the probe reports success; two small synthetic units follow to retain timestamp/marker checks. The input must be a disposable file created by the isolated MFT probe's explicit --encode-synthetic --write-annex-b mode. scripts/test-native-h264-mft-rtp-bridge.ps1 runs both probes and removes its GUID-scoped temporary output directory on success or failure. This is not a decoder test or production integration.
+The RTP probe accepts one bounded Annex-B input unit with --annex-b <path>. It reads at most 16 MiB after a file-size precheck and sends the bytes as the first sample in the existing loopback scenario. The receiver must reconstruct those bytes exactly before the probe reports success; two small synthetic units follow to retain timestamp/marker checks. For this input, the first sample is paced at the MFT probe's configured 60 fps (1,500 RTP ticks at 90 kHz); the default synthetic scenario retains its prior 40 ms first sample. The input must be a disposable file created by the isolated MFT probe's explicit --encode-synthetic --write-annex-b mode. scripts/test-native-h264-mft-rtp-bridge.ps1 runs both probes and removes its GUID-scoped temporary output directory on success or failure. This is not a decoder test or production integration.
 
 ## Recorded local result
 

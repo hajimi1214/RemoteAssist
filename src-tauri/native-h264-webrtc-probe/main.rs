@@ -38,7 +38,6 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const CLOCK_RATE: u32 = 90_000;
 const PAYLOAD_TYPE: u8 = 102;
 const DEADLINE: Duration = Duration::from_secs(12);
-const TIMESTAMP_DELTAS: [u32; 2] = [3_600, 1_800];
 
 fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
     if condition {
@@ -168,6 +167,11 @@ async fn connect(sender: &RTCPeerConnection, receiver: &RTCPeerConnection) -> Pr
 fn samples(encoded_first: Option<Vec<u8>>) -> [Sample; 3] {
     let mut large_idr = vec![0, 0, 0, 1, 0x65];
     large_idr.resize(2_405, 0x5a);
+    let first_duration = if encoded_first.is_some() {
+        Duration::from_nanos(16_666_667)
+    } else {
+        Duration::from_millis(40)
+    };
     let first_access_unit = match encoded_first {
         Some(encoded) => encoded.into(),
         None => large_idr.into(),
@@ -175,7 +179,7 @@ fn samples(encoded_first: Option<Vec<u8>>) -> [Sample; 3] {
     [
         Sample {
             data: first_access_unit,
-            duration: Duration::from_millis(40),
+            duration: first_duration,
             ..Default::default()
         },
         Sample {
@@ -188,6 +192,17 @@ fn samples(encoded_first: Option<Vec<u8>>) -> [Sample; 3] {
             duration: Duration::from_millis(40),
             ..Default::default()
         },
+    ]
+}
+
+fn rtp_ticks_for_duration(duration: Duration) -> u32 {
+    ((duration.as_nanos() * u128::from(CLOCK_RATE)) / 1_000_000_000) as u32
+}
+
+fn sample_timestamp_deltas(samples: &[Sample; 3]) -> [u32; 2] {
+    [
+        rtp_ticks_for_duration(samples[0].duration),
+        rtp_ticks_for_duration(samples[1].duration),
     ]
 }
 
@@ -272,7 +287,8 @@ async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<
                 )?;
                 if let Some(previous) = previous_timestamp.replace(header.timestamp) {
                     require(
-                        header.timestamp.wrapping_sub(previous) == TIMESTAMP_DELTAS[index - 1],
+                        header.timestamp.wrapping_sub(previous)
+                            == rtp_ticks_for_duration(expected[index - 1].duration),
                         "unexpected 90 kHz RTP timestamp delta",
                     )?;
                 }
@@ -287,7 +303,7 @@ async fn exchange(
     sender: &RTCPeerConnection,
     receiver: &RTCPeerConnection,
     encoded_first: Option<Vec<u8>>,
-) -> ProbeResult<[usize; 3]> {
+) -> ProbeResult<([usize; 3], [u32; 2])> {
     let (remote_track, mut incoming) = mpsc::channel(1);
     receiver.on_track(Box::new(move |track, _, _| {
         let _ = remote_track.try_send(track);
@@ -323,7 +339,8 @@ async fn exchange(
                 .recv()
                 .await
                 .ok_or("remote track was not delivered")?;
-            verify_rtp(&remote, &expected).await
+            let counts = verify_rtp(&remote, &expected).await?;
+            Ok((counts, sample_timestamp_deltas(&expected)))
         })
         .await
         .map_err(|_| "H.264 RTP write/receive timed out")?
@@ -365,7 +382,7 @@ async fn main() -> ProbeResult<()> {
         tokio::join!(sender.close(), receiver.close())
     })
     .await;
-    let counts = exchange_result?;
+    let (counts, timestamp_deltas) = exchange_result?;
     let (sender_closed, receiver_closed) = close_result.map_err(|_| "peer shutdown timed out")?;
     sender_closed?;
     receiver_closed?;
@@ -375,7 +392,7 @@ async fn main() -> ProbeResult<()> {
     println!("PASS: 3 Annex-B access units byte-exact over RTP; packets per unit = {counts:?}; final-packet markers verified");
     println!("PASS: optional first access unit may come from one MFT-exported synthetic sample; no decode, desktop capture, or production path is exercised");
     println!(
-        "PASS: RTP timestamp deltas = {TIMESTAMP_DELTAS:?} ticks; no decoding or capture performed"
+        "PASS: RTP timestamp deltas = {timestamp_deltas:?} ticks; no decoding or capture performed"
     );
     Ok(())
 }
