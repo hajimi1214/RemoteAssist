@@ -559,7 +559,9 @@ test("closing a session reports active file transfers as cancelled exactly once"
   assert.deepEqual(incomingProgress.map(progress => progress.status), ["offered", "cancelled"]);
 });
 
-test("the completion timeout pauses across suspension and ignores a stale callback after resume", async () => {
+test("the completion timeout preserves its remaining budget across suspensions and ignores stale callbacks", async (context) => {
+  let now = 100;
+  context.mock.method(performance, "now", () => now);
   const originalSetTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
   const originalClearTimeout = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
   let nextTimerId = 0;
@@ -584,19 +586,31 @@ test("the completion timeout pauses across suspension and ignores a stale callba
     const firstTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS)?.[0];
     assert.ok(firstTimer);
 
+    now += 4_000;
     sender.suspend();
     assert.equal(timers.has(firstTimer), false, "suspension pauses the completion timeout");
     callbacks.get(firstTimer)?.();
     assert.equal(progress.at(-1)?.status, "accepted", "a queued pre-suspension callback cannot fail the transfer");
 
+    now += 60_000;
     sender.resume();
-    const resumedTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS)?.[0];
+    const resumedTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS - 4_000)?.[0];
     assert.ok(resumedTimer);
     callbacks.get(firstTimer)?.();
     assert.equal(progress.at(-1)?.status, "accepted", "the stale timer cannot fail a resumed transfer");
+
+    now += 3_000;
+    sender.suspend();
+    now += 60_000;
+    sender.resume();
+    const finalTimer = [...timers.entries()].find(([, value]) => value.delayMs === MANUAL_FILE_COMPLETION_TIMEOUT_MS - 7_000)?.[0];
+    assert.ok(finalTimer);
+    callbacks.get(resumedTimer)?.();
     assert.equal(sender.handleMessage(protocolMessage("file_complete", "host", requestId)), true);
     assert.equal(progress.at(-1)?.status, "completed");
-    assert.equal(timers.has(resumedTimer), false, "completion clears the resumed timeout");
+    assert.equal(timers.has(finalTimer), false, "completion clears the current timeout");
+    callbacks.get(finalTimer)?.();
+    assert.equal(progress.at(-1)?.status, "completed", "no timer may overwrite a completed transfer");
   } finally {
     sender.close();
     if (originalSetTimeout) Object.defineProperty(globalThis, "setTimeout", originalSetTimeout);
