@@ -94,6 +94,8 @@ test("secondary-display refresh is manual, slot-scoped, and reports observed evi
   assert.ok(componentSource.includes("addtrack"));
   assert.ok(componentSource.includes("removetrack"));
   assert.ok(componentSource.includes("isCurrentLiveDisplayTrack(display.stream, requestedTrack)"));
+  assert.ok(componentSource.includes("safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames)"));
+  assert.ok(componentSource.includes("video.cancelVideoFrameCallback(keyFrameFrameCallbackRef.current)"));
   assert.match(componentSource, /requestVideoFrameCallback\([\s\S]{0,160}finish\(true\)/);
   assert.ok(appSource.includes("requestSharedDisplayKeyFrame(slotId)"));
   assert.equal(componentSource.includes("onRequestKeyFrame(display.slotId)"),false,"a keyframe is not requested without an explicit button action");

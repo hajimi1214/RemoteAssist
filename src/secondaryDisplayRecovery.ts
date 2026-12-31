@@ -6,3 +6,12 @@ export function isCurrentLiveDisplayTrack(stream: MediaStream, expectedTrack: Me
     return false;
   }
 }
+
+export function safeVideoFrameCount(read: () => number): number | undefined {
+  try {
+    const count = read();
+    return Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+  } catch {
+    return undefined;
+  }
+}

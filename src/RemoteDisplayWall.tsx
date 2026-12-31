@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { localPlaybackSummary } from "./localPlaybackMetrics.ts";
-import { isCurrentLiveDisplayTrack } from "./secondaryDisplayRecovery.ts";
+import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
 import "./remoteDisplayWall.css";
 
 export type RemoteDisplayWallItem = {
@@ -176,10 +176,11 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     let baselineFrames: number | undefined;
     try {
       requestedTrack = display.stream.getVideoTracks().find(track => track.readyState === "live");
-      if (video && typeof video.getVideoPlaybackQuality === "function") baselineFrames = video.getVideoPlaybackQuality().totalVideoFrames;
     } catch {
       requestedTrack = undefined;
-      baselineFrames = undefined;
+    }
+    if (video && typeof video.getVideoPlaybackQuality === "function") {
+      baselineFrames = safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames);
     }
     if (!video || !requestedTrack) {
       setKeyFrameRequestNotice("当前副屏轨道不可用，未发送刷新请求。");
