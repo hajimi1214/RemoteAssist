@@ -15,6 +15,7 @@ export interface VideoTelemetry {
   captureTiming?: CaptureTimingSummary;
   presentation?: VideoPresentationSummary;
   codec?: string;
+  codecProfileLevel?: string;
   encoderImplementation?: string;
   encoderPowerEfficient?: boolean;
   encoderObservationChanged?: boolean;
@@ -81,6 +82,16 @@ function dimension(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+function h264ProfileLevel(fmtp: string): string | undefined {
+  const values=fmtp.split(";").map(parameter=>{
+    const separator=parameter.indexOf("=");
+    return separator<0?undefined:{name:parameter.slice(0,separator).trim().toLowerCase(),value:parameter.slice(separator+1).trim().toLowerCase()};
+  }).filter((parameter):parameter is {name:string;value:string}=>parameter?.name==="profile-level-id");
+  if(values.length!==1||! /^[0-9a-f]{6}$/.test(values[0]!.value))return undefined;
+  const value=values[0]!.value;
+  return value+" · level_idc "+Number.parseInt(value.slice(4),16);
+}
+
 const MAX_STATS_INTERVAL_MS = 10_000;
 
 // Store counters only, never addresses, SDP, video frames, or input contents.
@@ -89,7 +100,7 @@ export class VideoStatsSampler {
   private next: Record<VideoDirection, Map<string, Counters>> = { send: new Map(), receive: new Map() };
   private previousRemoteInbound = new Map<string, RemoteInboundCounters>();
   private nextRemoteInbound = new Map<string, RemoteInboundCounters>();
-  private previousEncoderObservation?: { codec?: string; implementation?: string; powerEfficient?: boolean };
+  private previousEncoderObservation?: { codec?: string; codecProfileLevel?: string; implementation?: string; powerEfficient?: boolean };
   private encoderObservationChanges = 0;
   private lastSampleTimestamp = new Map<VideoDirection, number>();
 
@@ -158,6 +169,8 @@ export class VideoStatsSampler {
     let encoderEfficiencyConflict = false;
     let decoderEfficiencyConflict = false;
     let codecObservation: string | undefined;
+    let codecProfileLevelObservation: string | undefined;
+    let codecProfileLevelConflict = false;
     let encoderImplementationObservation: string | undefined;
     let decoderImplementationObservation: string | undefined;
     let codecConflict = false;
@@ -246,6 +259,12 @@ export class VideoStatsSampler {
           if(codecObservation===undefined)codecObservation=name;
           else if(codecObservation!==name)codecConflict=true;
         }
+        if(codec.mimeType.trim().toLowerCase()==="video/h264") {
+          const profileLevel=typeof codec.sdpFmtpLine==="string"?h264ProfileLevel(codec.sdpFmtpLine):undefined;
+          if(profileLevel===undefined)codecProfileLevelConflict=true;
+          else if(codecProfileLevelObservation===undefined)codecProfileLevelObservation=profileLevel;
+          else if(codecProfileLevelObservation!==profileLevel)codecProfileLevelConflict=true;
+        }
       }
       const implementation=direction==="send"?report.encoderImplementation:report.decoderImplementation;
       if(typeof implementation==="string"&&implementation.length>0){
@@ -285,18 +304,21 @@ export class VideoStatsSampler {
       if(encoderEfficiencyObservation!==undefined&&!encoderEfficiencyConflict)result.encoderPowerEfficient=encoderEfficiencyObservation;
       if(remoteJitterMs!==undefined)result.remoteJitterMs=Math.round(remoteJitterMs*10)/10;
       const previous=this.previousEncoderObservation;
-      const codec=result.codec,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
-      const hasObservation=codec!==undefined||implementation!==undefined||powerEfficient!==undefined;
+      if(codecProfileLevelObservation!==undefined&&!codecProfileLevelConflict)result.codecProfileLevel=codecProfileLevelObservation;
+      const codec=result.codec,codecProfileLevel=result.codecProfileLevel,implementation=result.encoderImplementation,powerEfficient=result.encoderPowerEfficient;
+      const hasObservation=codec!==undefined||codecProfileLevel!==undefined||implementation!==undefined||powerEfficient!==undefined;
       if(hasObservation){
         if(previous){
           result.encoderObservationChanged=
             (codec!==undefined&&previous.codec!==undefined&&codec!==previous.codec)||
+            (codecProfileLevel!==undefined&&previous.codecProfileLevel!==undefined&&codecProfileLevel!==previous.codecProfileLevel)||
             (implementation!==undefined&&previous.implementation!==undefined&&implementation!==previous.implementation)||
             (powerEfficient!==undefined&&previous.powerEfficient!==undefined&&powerEfficient!==previous.powerEfficient);
           if(result.encoderObservationChanged)this.encoderObservationChanges++;
         }
         this.previousEncoderObservation={
           codec:codec??previous?.codec,
+          codecProfileLevel:codecProfileLevel??previous?.codecProfileLevel,
           implementation:implementation??previous?.implementation,
           powerEfficient:powerEfficient??previous?.powerEfficient,
         };
@@ -305,6 +327,7 @@ export class VideoStatsSampler {
     }
     if(direction==="receive"){
       if(codecObservation!==undefined&&!codecConflict)result.codec=codecObservation;
+      if(codecProfileLevelObservation!==undefined&&!codecProfileLevelConflict)result.codecProfileLevel=codecProfileLevelObservation;
       if(decoderImplementationObservation!==undefined&&!decoderImplementationConflict)result.decoderImplementation=decoderImplementationObservation;
     }
     if(direction==="receive"&&decoderEfficiencyObservation!==undefined&&!decoderEfficiencyConflict)result.decoderPowerEfficient=decoderEfficiencyObservation;

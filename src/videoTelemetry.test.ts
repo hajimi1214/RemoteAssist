@@ -283,6 +283,26 @@ test("reports browser codec implementation when the stats implementation exposes
   assert.equal(received.decoderPowerEfficient,true);
 });
 
+test("reports a sanitized H.264 profile-level only when one unambiguous codec is observed",()=>{
+  const valid=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,codecId:"h264"}],
+    ["h264",{id:"h264",type:"codec",mimeType:"video/H264",sdpFmtpLine:"packetization-mode=1; profile-level-id=42E01F"}]]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(valid,"send").codecProfileLevel,"42e01f · level_idc 31");
+
+  const malformed=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,codecId:"h264"}],
+    ["h264",{id:"h264",type:"codec",mimeType:"video/H264",sdpFmtpLine:"profile-level-id=42e0\nsecret"}]]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(malformed,"send").codecProfileLevel,undefined);
+});
+
+test("omits H.264 profile-level when multiple active codecs disagree",()=>{
+  const stats=new Map([
+    ["outbound-a",{id:"outbound-a",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,codecId:"h264-a"}],
+    ["outbound-b",{id:"outbound-b",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,codecId:"h264-b"}],
+    ["h264-a",{id:"h264-a",type:"codec",mimeType:"video/H264",sdpFmtpLine:"profile-level-id=42e01f"}],
+    ["h264-b",{id:"h264-b",type:"codec",mimeType:"video/H264",sdpFmtpLine:"profile-level-id=42e00d"}],
+  ]) as unknown as RTCStatsReport;
+  assert.equal(new VideoStatsSampler().sample(stats,"send").codecProfileLevel,undefined);
+});
+
 test("preserves only explicit browser-reported encoder efficiency booleans",()=>{
   const sample=(value:unknown)=>{
     const stats=new Map([["send",{id:"send",type:"outbound-rtp",kind:"video",timestamp:1,bytesSent:1,powerEfficientEncoder:value}]]) as unknown as RTCStatsReport;

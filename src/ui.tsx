@@ -70,6 +70,7 @@ export function ConnectionDiagnostics({sample,version="未知",serviceProfile,se
     <div className="trend-grid">{(["rttMs","bitrateKbps"] as const).map(field=><figure key={field}><figcaption><span>{field==="rttMs"?"网络往返趋势":"视频码率趋势"}</span><strong>{metric(field==="rttMs"?sample.rttMs==null?undefined:Math.round(sample.rttMs):sample.bitrateKbps,field==="rttMs"?"ms":"kbps")}</strong></figcaption><svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label={`${field==="rttMs"?"网络往返":"视频码率"}最近 ${history.length} 个采样，缺测不连线`}><path d="M0 36H100M0 20H100" className="trend-guide"/>{trendSegments(history,field).map((points,index)=><polyline key={index} points={points} className="trend-line"/>)}</svg><small>最近最多 30 个采样 · 自适应纵轴</small></figure>)}</div>
     <p>最近采样间隔的统计，仅保留在本机内存。编解码耗时为单帧平均值，不等于端到端操作延迟。</p><dl>
     <div><dt>编码格式</dt><dd>{sample.codec??"协商中"}</dd></div>
+    {sample.codecProfileLevel&&<div><dt>浏览器报告 H.264 profile/level</dt><dd>{sample.codecProfileLevel}</dd></div>}
     {sample.direction==="send"&&<><div><dt>浏览器报告编码器</dt><dd>{sample.encoderImplementation??"暂不可用"}</dd></div><div><dt>浏览器报告编码器能效</dt><dd>{sample.encoderPowerEfficient==null?"暂不可用":sample.encoderPowerEfficient?"高能效报告（不等同硬件验收）":"未报告高能效（不等同软件编码结论）"}</dd></div></>}
     {sample.direction==="receive"&&<div><dt>浏览器报告解码器</dt><dd>{sample.decoderImplementation??"暂不可用"}</dd></div>}
     <div><dt>ICE 候选类型（本机 / 远端）</dt><dd>{localCandidateType} / {remoteCandidateType}</dd></div>
