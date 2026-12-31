@@ -151,6 +151,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     if (!video) return;
     let previousTotalFrames: number | undefined;
     let previousSampleAt: number | undefined;
+    let samplingTimer: number | undefined;
     const resetRateBaseline = () => {
       previousTotalFrames = undefined;
       previousSampleAt = undefined;
@@ -183,18 +184,27 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
         setLocalMetrics("本地呈现统计不可用。");
       }
     };
-    sample();
-    const timer = window.setInterval(sample, 2_000);
+    const startSampling = () => {
+      if (samplingTimer !== undefined || document.visibilityState === "hidden") return;
+      sample();
+      samplingTimer = window.setInterval(sample, 2_000);
+    };
+    const stopSampling = () => {
+      if (samplingTimer !== undefined) window.clearInterval(samplingTimer);
+      samplingTimer = undefined;
+      resetRateBaseline();
+    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") sample();
-      else resetRateBaseline();
+      if (document.visibilityState === "visible") startSampling();
+      else stopSampling();
     };
     const onStreamTracksChanged = () => resetTrackPresentation();
+    startSampling();
     document.addEventListener("visibilitychange", onVisibilityChange);
     display.stream.addEventListener("addtrack", onStreamTracksChanged);
     display.stream.addEventListener("removetrack", onStreamTracksChanged);
     return () => {
-      window.clearInterval(timer);
+      stopSampling();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       display.stream.removeEventListener("addtrack", onStreamTracksChanged);
       display.stream.removeEventListener("removetrack", onStreamTracksChanged);

@@ -186,6 +186,12 @@ test("shows local WebView frame-drop observations without labeling them network 
   assert.ok(appSource.includes("clearSharedDisplayPresentation(slotId,streamId)"));
   assert.ok(componentSource.includes("resetRateBaseline();"));
   assert.ok(componentSource.includes("window.setInterval(sample, 2_000)"));
+  assert.ok(componentSource.includes("let samplingTimer: number | undefined;"));
+  assert.ok(componentSource.includes("samplingTimer !== undefined || document.visibilityState ==="));
+  assert.ok(componentSource.includes("samplingTimer = window.setInterval(sample, 2_000);"));
+  assert.ok(componentSource.includes("if (samplingTimer !== undefined) window.clearInterval(samplingTimer);"));
+  assert.ok(componentSource.includes('if (document.visibilityState === "visible") startSampling();'));
+  assert.ok(componentSource.includes("else stopSampling();"));
   assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));
   assert.ok(componentSource.includes("aria-live=\"off\""));
   assert.ok(metricsSource.includes("dropped / total"));
