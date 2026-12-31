@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { localPlaybackSummary } from "./localPlaybackMetrics.ts";
+import { isCurrentLiveDisplayTrack } from "./secondaryDisplayRecovery.ts";
 import "./remoteDisplayWall.css";
 
 export type RemoteDisplayWallItem = {
@@ -98,17 +99,33 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
       }
       playWhenVisible();
     };
+    const onStreamTracksChanged = () => clearKeyFrameRecoveryObservation(true);
     setPlaybackBlocked(false);
     video.srcObject = display.stream;
     document.addEventListener("visibilitychange", onVisibilityChange);
+    display.stream.addEventListener("addtrack", onStreamTracksChanged);
+    display.stream.addEventListener("removetrack", onStreamTracksChanged);
     playWhenVisible();
     return () => {
       active = false;
       clearKeyFrameRecoveryObservation(false);
       playbackAttemptRef.current++;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      display.stream.removeEventListener("addtrack", onStreamTracksChanged);
+      display.stream.removeEventListener("removetrack", onStreamTracksChanged);
       video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
+    };
+  }, [clearKeyFrameRecoveryObservation, display.stream]);
+
+  useEffect(() => {
+    const stream = display.stream;
+    const invalidateKeyFrameRecovery = () => clearKeyFrameRecoveryObservation(true);
+    stream.addEventListener("addtrack", invalidateKeyFrameRecovery);
+    stream.addEventListener("removetrack", invalidateKeyFrameRecovery);
+    return () => {
+      stream.removeEventListener("addtrack", invalidateKeyFrameRecovery);
+      stream.removeEventListener("removetrack", invalidateKeyFrameRecovery);
     };
   }, [clearKeyFrameRecoveryObservation, display.stream]);
 
@@ -155,21 +172,36 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     }
     clearKeyFrameRecoveryObservation(false);
     const video = videoRef.current;
+    let requestedTrack: MediaStreamTrack | undefined;
     let baselineFrames: number | undefined;
-    if (video && typeof video.getVideoPlaybackQuality === "function") {
-      try { baselineFrames = video.getVideoPlaybackQuality().totalVideoFrames; } catch { baselineFrames = undefined; }
+    try {
+      requestedTrack = display.stream.getVideoTracks().find(track => track.readyState === "live");
+      if (video && typeof video.getVideoPlaybackQuality === "function") baselineFrames = video.getVideoPlaybackQuality().totalVideoFrames;
+    } catch {
+      requestedTrack = undefined;
+      baselineFrames = undefined;
     }
-    const accepted=onRequestKeyFrame?.(display.slotId)===true;
-    if (!accepted) {
-      setKeyFrameRequestNotice("请求未发送或暂不可用；副屏共享未改变，你可以稍后手动重试。");
+    if (!video || !requestedTrack) {
+      setKeyFrameRequestNotice("当前副屏轨道不可用，未发送刷新请求。");
       return;
     }
     const attempt=++keyFrameRecoveryAttemptRef.current;
+    const accepted=onRequestKeyFrame?.(display.slotId)===true;
+    if (!accepted) {
+      if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+      setKeyFrameRequestNotice("请求未发送或暂不可用；副屏共享未改变，你可以稍后手动重试。");
+      return;
+    }
+    if (attempt!==keyFrameRecoveryAttemptRef.current) return;
     const finish=(recovered:boolean|null)=>{
       if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+      if (!isCurrentLiveDisplayTrack(display.stream, requestedTrack)) {
+        clearKeyFrameRecoveryObservation(true);
+        return;
+      }
       clearKeyFrameRecoveryObservation(false);
       setKeyFrameRequestNotice(recovered===true
-        ? "检测到副屏新帧，画面已更新。"
+        ? "观察到副屏新帧；请确认画面是否恢复。"
         : recovered===false
           ? "请求已发送，但未检测到新帧；稍后可手动重试或检查连接。"
           : "请求已发送，但当前 WebView 无法确认新帧；可手动重试或检查连接。");
@@ -177,18 +209,25 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
     setKeyFrameRequestNotice("已请求刷新副屏，等待实际呈现的新帧…");
     let observingNewFrames=false;
     if (video && typeof video.requestVideoFrameCallback === "function") {
-      try { keyFrameFrameCallbackRef.current=video.requestVideoFrameCallback(()=>finish(true)); observingNewFrames=true; }
+      try { keyFrameFrameCallbackRef.current=video.requestVideoFrameCallback(()=>{
+        if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+        finish(true);
+      }); observingNewFrames=true; }
       catch { keyFrameFrameCallbackRef.current=undefined; }
     }
     if (!observingNewFrames && video && baselineFrames !== undefined && typeof video.getVideoPlaybackQuality === "function") {
       keyFrameRecoveryPollRef.current=window.setInterval(()=>{
+        if (attempt!==keyFrameRecoveryAttemptRef.current) return;
         try {
           if (video.getVideoPlaybackQuality().totalVideoFrames>baselineFrames!) finish(true);
         } catch { finish(null); }
       },250);
       observingNewFrames=true;
     }
-    keyFrameRecoveryTimerRef.current=window.setTimeout(()=>finish(observingNewFrames?false:null),6_000);
+    keyFrameRecoveryTimerRef.current=window.setTimeout(()=>{
+      if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+      finish(observingNewFrames?false:null);
+    },6_000);
   };
 
   const enterLocalFullscreen = () => {

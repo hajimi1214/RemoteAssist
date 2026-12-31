@@ -85,13 +85,16 @@ test("clears the playback-blocked status when the video starts playing", () => {
   assert.ok(componentSource.includes("onPlaying={() => setPlaybackBlocked(false)}"));
 });
 
-test("secondary-display refresh is manual, scoped to its slot, and never claims recovery",()=>{
+test("secondary-display refresh is manual, slot-scoped, and reports observed evidence only",()=>{
   assert.ok(componentSource.includes("画面卡住？手动请求刷新副屏"));
   assert.ok(componentSource.includes("onRequestKeyFrame?.(display.slotId)===true"));
-  assert.ok(componentSource.includes("检测到副屏新帧，画面已更新。"));
+  assert.ok(componentSource.includes("观察到副屏新帧；请确认画面是否恢复。"));
   assert.ok(componentSource.includes("未检测到新帧；稍后可手动重试"));
   assert.ok(componentSource.includes("当前 WebView 无法确认新帧"));
-  assert.ok(componentSource.includes("requestVideoFrameCallback(()=>finish(true)"));
+  assert.ok(componentSource.includes("addtrack"));
+  assert.ok(componentSource.includes("removetrack"));
+  assert.ok(componentSource.includes("isCurrentLiveDisplayTrack(display.stream, requestedTrack)"));
+  assert.match(componentSource, /requestVideoFrameCallback\([\s\S]{0,160}finish\(true\)/);
   assert.ok(appSource.includes("requestSharedDisplayKeyFrame(slotId)"));
   assert.equal(componentSource.includes("onRequestKeyFrame(display.slotId)"),false,"a keyframe is not requested without an explicit button action");
 });
