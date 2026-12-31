@@ -219,6 +219,18 @@ export function App() {
   const journal=useSessionJournal(auth?.user.id);
   const directHost=useDirectHost(auth,device,signaling,!assistHostActive);
   const [directHostFileRecoverySummary,setDirectHostFileRecoverySummary]=useState<ManualFileRecoverySummary|null>(null);
+  const ignoreUnscopedDirectHostRecoveryRef=useRef(false);
+  const directHostFileRecoverySessionKey=`direct-host:${directHost.displaySessionGeneration}`;
+  const updateDirectHostFileRecoverySummary=useCallback((summary:ManualFileRecoverySummary,sourceSessionKey?:string)=>{
+    if(sourceSessionKey!==undefined){
+      if(!directHost.active||sourceSessionKey!==directHostFileRecoverySessionKey)return;
+      ignoreUnscopedDirectHostRecoveryRef.current=false;
+      setDirectHostFileRecoverySummary(summary);
+      return;
+    }
+    if(directHost.active||directHostWasActiveRef.current||ignoreUnscopedDirectHostRecoveryRef.current)return;
+    setDirectHostFileRecoverySummary(summary);
+  },[directHost.active,directHostFileRecoverySessionKey]);
   const [directHostEndedNotice,setDirectHostEndedNotice]=useState(false);
   const directHostWasActiveRef=useRef(directHost.active);
   const [directHostDisplayPreferencePending,setDirectHostDisplayPreferencePending]=useState(false);
@@ -243,8 +255,12 @@ export function App() {
       setDirectHostDisplayPreferencePending(false);
       setDirectHostDisplaySwitchFailurePending(false);
       setDirectHostDisplaySwitchPending(false);
-      if(wasActive)setDirectHostEndedNotice(true);
+      if(wasActive){
+        ignoreUnscopedDirectHostRecoveryRef.current=true;
+        setDirectHostEndedNotice(true);
+      }
     }else if(!wasActive){
+      ignoreUnscopedDirectHostRecoveryRef.current=false;
       setDirectHostEndedNotice(false);
     }
   },[directHost.active,directHost.receivedFile]);
@@ -1228,7 +1244,7 @@ export function App() {
           {directHost.active && <>{directHost.displayPickerSupported&&<HostDisplayPicker supported listDisplays={directHost.listDisplays} selectDisplay={directHost.selectDisplay} onDisplayPreferenceStateChange={setDirectHostDisplayPreferencePending} onDisplaySwitchFailureChange={setDirectHostDisplaySwitchFailurePending} onDisplaySwitchPendingChange={setDirectHostDisplaySwitchPending} clearPreferenceEpoch={directHostDisplayPreferenceClearEpoch}/>}<ManualClipboardText mode="host" supported={directHost.clipboardTextSupported&&!directHost.recovering} recovering={directHost.recovering} recipientLabel="控制端" fieldLabel="发送给控制端的文本" onSend={directHost.sendClipboardText} result={directHost.clipboardResult} proposal={directHost.clipboardProposal} senderLabel="控制端" proposalNotice={directHost.clipboardProposalNotice} onDecision={directHost.respondClipboardProposal} onCopied={()=>setNotice("对方发送的文本已复制到这台电脑。")} onDismiss={directHost.clearClipboardProposal}/></>}
           {(directHost.active||directHost.receivedFile||directHostEndedNotice)&&<>
             <RecoveryCenter firstFrameWaiting={false} videoRecovery={null} videoRetryPending={false} fileRecovery={directHostFileRecoverySummary} connectionEnded={directHostEndedNotice} displayPreferencePending={directHost.active && directHostDisplayPreferencePending} displaySwitchFailurePending={directHost.active && directHostDisplaySwitchFailurePending} displaySwitchPending={directHost.active && directHostDisplaySwitchPending} onClearDisplayPreference={clearDirectHostDisplayPreference} onClearConnectionEndNotice={clearDirectHostEndedNotice} onRetryVideo={()=>{}} onClearVideo={()=>{}} onClearFile={()=>{setDirectHostFileRecoverySummary(null);if(typeof window!=="undefined")clearManualFileRecovery(window.sessionStorage,window);}}/>
-            {(directHost.active||directHost.receivedFile)&&<ManualFileTransfer supported={directHost.fileTransferSupported&&directHost.active&&!directHost.recovering} recovering={directHost.recovering} canAccept={!directHost.receivedFile} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} onRequestResend={directHost.requestFileResend} resendRequest={directHost.fileResendRequest} onClearResendRequest={directHost.clearFileResendRequest} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile} onRecoveryStateChange={setDirectHostFileRecoverySummary}/>}
+            {(directHost.active||directHost.receivedFile)&&<ManualFileTransfer supported={directHost.fileTransferSupported&&directHost.active&&!directHost.recovering} recovering={directHost.recovering} canAccept={!directHost.receivedFile} sessionKey={directHost.active?directHostFileRecoverySessionKey:undefined} recipientLabel="控制端" onSend={directHost.sendFile} onAccept={directHost.acceptFileTransfer} onDecline={directHost.declineFileTransfer} onCancel={directHost.cancelFileTransfer} onRequestResend={directHost.requestFileResend} resendRequest={directHost.fileResendRequest} onClearResendRequest={directHost.clearFileResendRequest} offer={directHost.fileOffer} progress={directHost.fileProgress} received={directHost.receivedFile} onClearReceived={directHost.clearReceivedFile} onRecoveryStateChange={updateDirectHostFileRecoverySummary}/>}
           </>}
         {directHost.active&&directHost.telemetry&&<ConnectionDiagnostics sample={directHost.telemetry} version={appVersion} serviceProfile={serviceProfile} serviceVersion={currentServiceVersion}/>}
         </>}

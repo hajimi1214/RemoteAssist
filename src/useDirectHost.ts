@@ -611,6 +611,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   }
 
   function clearFileTransferState() {
+    displaySessionGenerationRef.current++;
+    setDisplaySessionGeneration(displaySessionGenerationRef.current);
     setRecovering(false);
     displaySessionTokenRef.current = null;
     displaySessionRef.current = null;
@@ -623,6 +625,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   }
 
   function finishFileTransferState() {
+    displaySessionGenerationRef.current++;
+    setDisplaySessionGeneration(displaySessionGenerationRef.current);
     setRecovering(false);
     displaySessionTokenRef.current = null;
     displaySessionRef.current = null;
@@ -708,6 +712,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     fileResendRequest,
     receivedFile,
     displayPickerSupported,
+    displaySessionGeneration,
     listDisplays,
     selectDisplay,
     sendFile,

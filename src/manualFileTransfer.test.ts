@@ -15,6 +15,7 @@ import type { ManualFileProgress, ManualReceivedFile } from "./manualFileTransfe
 
 const panelSource = readFileSync(new URL("./ManualFileTransferPanel.tsx", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const directHostSource = readFileSync(new URL("./useDirectHost.ts", import.meta.url), "utf8");
 
 test("file recovery callbacks carry a session key and ignore stale unscoped callbacks after disconnect", () => {
   assert.ok(panelSource.includes("onRecoveryStateChange?.({") && panelSource.includes("}, sessionKey);"));
@@ -25,6 +26,16 @@ test("file recovery callbacks carry a session key and ignore stale unscoped call
   assert.ok(appSource.includes("onRecoveryStateChange={updateManualFileRecoverySummary}"));
   assert.ok(appSource.includes("const updateManualFileRecoverySummary = useCallback("));
   assert.ok(appSource.includes("setManualFileRecoverySummary(summary);") && appSource.includes("}, []);"));
+});
+
+test("direct-host file recovery is session-scoped and preserves initial unscoped snapshots", () => {
+  assert.match(directHostSource, /displaySessionGenerationRef\.current\+\+/);
+  assert.ok(directHostSource.includes("displaySessionGeneration,"));
+  assert.ok(appSource.includes("sessionKey={directHost.active?directHostFileRecoverySessionKey:undefined}"));
+  assert.ok(appSource.includes("onRecoveryStateChange={updateDirectHostFileRecoverySummary}"));
+  assert.ok(appSource.includes("if(!directHost.active||sourceSessionKey!==directHostFileRecoverySessionKey)return;"));
+  assert.ok(appSource.includes("directHostWasActiveRef.current||ignoreUnscopedDirectHostRecoveryRef.current"));
+  assert.ok(appSource.includes("if(!directHost.receivedFile)setDirectHostFileRecoverySummary(null)"));
 });
 
 type SentData = string | ArrayBuffer;
