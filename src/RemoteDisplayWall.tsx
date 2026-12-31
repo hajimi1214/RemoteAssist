@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
-import { localPlaybackSummary } from "./localPlaybackMetrics.ts";
+import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
 import "./remoteDisplayWall.css";
 
@@ -132,22 +132,50 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+    let previousTotalFrames: number | undefined;
+    let previousSampleAt: number | undefined;
+    const resetRateBaseline = () => {
+      previousTotalFrames = undefined;
+      previousSampleAt = undefined;
+    };
     const sample = () => {
-      if (document.visibilityState === "hidden" || typeof video.getVideoPlaybackQuality !== "function") return;
+      if (document.visibilityState === "hidden") {
+        resetRateBaseline();
+        return;
+      }
+      if (typeof video.getVideoPlaybackQuality !== "function") {
+        resetRateBaseline();
+        return;
+      }
       try {
         const quality = video.getVideoPlaybackQuality();
-        setLocalMetrics(localPlaybackSummary(quality.totalVideoFrames, quality.droppedVideoFrames) ?? "本地呈现统计不可用。");
+        const sampledAt = performance.now();
+        const fps = previousTotalFrames !== undefined && previousSampleAt !== undefined
+          ? localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)
+          : undefined;
+        setLocalMetrics(localPlaybackSummary(quality.totalVideoFrames, quality.droppedVideoFrames, fps) ?? "本地呈现统计不可用。");
+        previousTotalFrames = quality.totalVideoFrames;
+        previousSampleAt = sampledAt;
       } catch {
+        resetRateBaseline();
         setLocalMetrics("本地呈现统计不可用。");
       }
     };
     sample();
     const timer = window.setInterval(sample, 2_000);
-    const onVisibilityChange = () => { if (document.visibilityState === "visible") sample(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") sample();
+      else resetRateBaseline();
+    };
+    const onStreamTracksChanged = () => resetRateBaseline();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    display.stream.addEventListener("addtrack", onStreamTracksChanged);
+    display.stream.addEventListener("removetrack", onStreamTracksChanged);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      display.stream.removeEventListener("addtrack", onStreamTracksChanged);
+      display.stream.removeEventListener("removetrack", onStreamTracksChanged);
     };
   }, [display.stream]);
 

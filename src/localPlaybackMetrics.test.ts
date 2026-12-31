@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { localPlaybackSummary } from "./localPlaybackMetrics.ts";
+import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 
 test("formats local presentation and dropped-frame statistics", () => {
   assert.equal(localPlaybackSummary(100, 3), "本地呈现 100 帧；丢帧 3（3%）");
@@ -15,4 +15,17 @@ test("rejects malformed or impossible browser counters", () => {
   for (const [total, dropped] of [[-1, 0], [3, -1], [4, 5], [1.5, 0], [Number.NaN, 0], [Number.MAX_SAFE_INTEGER + 1, 0]]) {
     assert.equal(localPlaybackSummary(total, dropped), undefined);
   }
+});
+
+test("calculates local presented FPS and preserves a zero-frame stall sample", () => {
+  assert.equal(localPlaybackFrameRate(120, 60, 2_000), 30);
+  assert.equal(localPlaybackFrameRate(60, 60, 2_000), 0);
+  assert.equal(localPlaybackSummary(120, 0, 30), "本地呈现 120 帧；丢帧 0（0%）；本地呈现 30.0 FPS");
+});
+
+test("rejects invalid playback rate windows", () => {
+  assert.equal(localPlaybackFrameRate(2, 3, 2_000), undefined);
+  assert.equal(localPlaybackFrameRate(2, 1, 0), undefined);
+  assert.equal(localPlaybackFrameRate(Number.NaN, 1, 2_000), undefined);
+  assert.equal(localPlaybackFrameRate(2, 1, Number.POSITIVE_INFINITY), undefined);
 });
