@@ -392,6 +392,19 @@ test("suspension blocks queued keyboard and wheel input until release-all resume
   await gate.accept({...base,type:"key_down",payload:{key:"a",code:"KeyA"}});
 });
 
+test("host pause remains fail-closed after transport release-all until the host resumes it",async()=>{
+  const commands:string[]=[];
+  const gate=new InputEventGate("session-secret",()=>true,120,async command=>{commands.push(command);});
+  const base={sessionToken:"session-secret",ts:Date.now()};
+  await gate.setHostPaused(true);
+  await assert.rejects(gate.accept({...base,type:"key_down",payload:{key:"a",code:"KeyA"}}),/input_host_paused/);
+  await gate.accept({...base,type:"release_all"});
+  await assert.rejects(gate.accept({...base,type:"mouse_wheel",payload:{deltaX:0,deltaY:120}}),/input_host_paused/);
+  await gate.setHostPaused(false);
+  await gate.accept({...base,type:"key_down",payload:{key:"a",code:"KeyA"}});
+  assert.deepEqual(commands,["release_remote_inputs","release_remote_inputs","send_input_event"]);
+});
+
 test("an unsequenced release-all resumes pointer ordering after suspension",async()=>{
   const commands:Array<{command:string;args?:Record<string,unknown>}> = [];
   const gate=new InputEventGate("session-secret",()=>true,120,async(command,args)=>{commands.push({command,args});});

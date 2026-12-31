@@ -69,6 +69,8 @@ type RunningAssist = {
   activityOwner: symbol;
   socket: WebSocket;
   peer?: HostPeer;
+  inputGate?: InputEventGate;
+  hostInputPaused?: boolean;
   capture?: HostDisplayCapture;
   sharedCaptures?: Map<string, HostDisplayCapture>;
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
@@ -114,6 +116,7 @@ export function useCodeAssistHost(
   const [error, setError] = useState("");
   const [waitingForReady, setWaitingForReady] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  const [hostInputPaused, setHostInputPaused] = useState(false);
   const [clipboardProposal, setClipboardProposal] = useState<ClipboardTextProposal | null>(null);
   const [clipboardProposalNotice, setClipboardProposalNotice] = useState("");
   const [clipboardTextSupported, setClipboardTextSupported] = useState(false);
@@ -302,6 +305,7 @@ export function useCodeAssistHost(
         setBusy(false);
         setWaitingForReady(false);
         setRecovering(false);
+        setHostInputPaused(false);
         setClipboardProposal(null);
         setClipboardProposalNotice("");
         latestClipboardProposalIdRef.current = null;
@@ -572,6 +576,7 @@ export function useCodeAssistHost(
       }
       current.capture = capture;
       const gate = new InputEventGate(accepted.controllerToken, () => !current.stopped && running.current === current);
+      current.inputGate = gate;
       const callbacks: PeerCallbacks = {
         onCaptureFrameRate: fps => current.capture?.setFrameRate(fps),
         onSharedDisplayCaptureFrameRate: (slotId,fps) => current.sharedCaptures?.get(slotId)?.setFrameRate(fps),
@@ -788,5 +793,34 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, fileTransferSupported, fileOffer, fileProgress, fileResendRequest, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, requestFileResend, clearFileResendRequest, clearReceivedFile, start, stop, stopForServerSwitch };
+  async function setRemoteInputPaused(paused: boolean): Promise<boolean> {
+    const current = running.current;
+    if (!current || !isLive(current) || !current.inputGate || !current.peer) return false;
+    if (current.hostInputPaused === paused) return true;
+    if (paused) {
+      current.hostInputPaused = true;
+      setHostInputPaused(true);
+      try {
+        await current.inputGate.setHostPaused(true);
+      } catch {
+        current.hostInputPaused = false;
+        if (mounted.current) setHostInputPaused(false);
+        return false;
+      }
+      if (!isLive(current)) return false;
+      current.peer.setHostInputPaused(true);
+      return true;
+    }
+    try {
+      await current.inputGate.setHostPaused(false);
+    } catch {
+      return false;
+    }
+    current.hostInputPaused = false;
+    if (mounted.current) setHostInputPaused(false);
+    if (isLive(current)) current.peer.setHostInputPaused(false);
+    return true;
+  }
+
+  return { code, busy, waitingForReady, recovering, controllerName, error, hostInputPaused, setRemoteInputPaused, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, fileTransferSupported, fileOffer, fileProgress, fileResendRequest, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, requestFileResend, clearFileResendRequest, clearReceivedFile, start, stop, stopForServerSwitch };
 }

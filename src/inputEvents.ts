@@ -70,6 +70,7 @@ const validInputTypes = new Set<string>([
   "key_down", "key_up", "text_input", "clipboard_text", "quality_mode", "release_all",
   "ping", "pong", "disconnect",
 ]);
+const hostPauseBlockedInputTypes = new Set<InputEventType>(["mouse_move", "mouse_relative", "mouse_down", "mouse_up", "mouse_wheel", "key_down", "key_up", "text_input"]);
 
 export class InputEventGate {
   private hits: number[] = [];
@@ -86,6 +87,7 @@ export class InputEventGate {
   private overflowRevocationStarted = false;
   private disconnected = false;
   private suspended = false;
+  private hostPaused = false;
   private suspensionPromise?: Promise<void>;
   private pendingPointerEvent?: RemoteInputEvent;
   private pointerDrain?: Promise<void>;
@@ -111,12 +113,26 @@ export class InputEventGate {
     return this.suspensionPromise;
   }
 
+  async setHostPaused(paused: boolean): Promise<void> {
+    if (this.disconnected) throw new Error("input_not_authorized");
+    if (this.hostPaused === paused) return;
+    this.hostPaused = paused;
+    this.pendingPointerEvent = undefined;
+    if (paused) {
+      this.pointerOrder.suspend();
+      await this.deliverInOrder("release_remote_inputs", { sessionToken: this.expectedSessionToken }, true, true);
+      return;
+    }
+    if (!this.suspended) this.pointerOrder.resume();
+  }
+
   async accept(raw: unknown, onClipboardText?: (text: string, requestId: number) => void): Promise<void> {
     if (this.disconnected) throw new Error("input_not_authorized");
     const event = this.parse(raw);
     if (this.suspended && !["release_all", "ping", "pong", "quality_mode", "disconnect"].includes(event.type)) {
       throw new Error("input_suspended");
     }
+    if (this.hostPaused && hostPauseBlockedInputTypes.has(event.type)) throw new Error("input_host_paused");
     if (event.type === "quality_mode") return;
     if (event.type === "ping") {
       await this.deliverInOrder("renew_input_lease", { sessionToken: event.sessionToken });
@@ -144,7 +160,7 @@ export class InputEventGate {
       await this.deliverInOrder("release_remote_inputs", { sessionToken: event.sessionToken }, true, true);
       this.suspended = false;
       this.suspensionPromise = undefined;
-      this.pointerOrder.resume();
+      if (!this.hostPaused) this.pointerOrder.resume();
       return;
     }
     if (event.type === "mouse_move" || event.type === "mouse_relative") {
@@ -215,6 +231,7 @@ export class InputEventGate {
     this.pendingNativeEvents++;
     const delivery = this.deliveryTail.catch(() => undefined).then(async () => {
       if (requiresLiveAuthorization && !this.isAuthorized()) throw new Error("input_not_authorized");
+      if (this.hostPaused && eventType && hostPauseBlockedInputTypes.has(eventType as InputEventType)) throw new Error("input_host_paused");
       const result = await this.deliver(command, args);
       afterDelivery?.();
       return result;

@@ -399,7 +399,7 @@ function SignedInRemoteAssist({ auth, device, signaling, promptForNewAssistCode 
           {inviteCopyFailed&&codeVisible&&<p role="alert" className="field-hint">复制协助信息失败，请重试或手动分享服务地址和操控码。</p>}
           {!codeConsumed&&!codeExpired&&!expiryUnavailable&&<p className="field-hint" role="status" aria-live="polite">操控码已就绪，等待协助者输入。连接尚未建立；你可以随时结束本次远程协助。</p>}
           {codeConsumed
-            ? <><div className="field-hint" role="status" aria-live="polite"><strong>协助状态</strong><span>{host?.controllerName}</span></div>{hostRecoveryNotice && <p className="field-hint">{hostRecoveryNotice}</p>}</>
+             ? <><div className="field-hint" role="status" aria-live="polite"><strong>协助状态</strong><span>{host?.controllerName}</span></div>{hostRecoveryNotice && <p className="field-hint">{hostRecoveryNotice}</p>}<div className="field-hint host-input-pause-control" role="group" aria-label="远程输入控制"><p role="status" aria-live="polite">{host?.hostInputPaused ? "已暂停远程输入；画面仍可观看，恢复需要你手动点击。" : "远程输入当前可用；你可以暂时暂停输入而不结束画面共享。"}</p><button type="button" className="secondary-action" disabled={host.recovering} onClick={()=>void host.setRemoteInputPaused(!host.hostInputPaused)}>{host?.hostInputPaused ? "恢复远程输入" : "暂停远程输入（保留画面）"}</button></div></>
             : codeExpired
               ? <p role="status">操控码已过期，不能再使用。可以直接重新生成新码。</p>
               : expiryUnavailable

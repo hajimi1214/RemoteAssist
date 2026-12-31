@@ -1,11 +1,12 @@
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
-export type InputNoticeReason = "limited" | "rejected" | "paused";
+export type InputNoticeReason = "limited" | "rejected" | "paused" | "host_paused";
 export type InputNoticeUpdate = string | ((current: string) => string);
 
 export const INPUT_RATE_LIMIT_NOTICE = "输入频率较高，已降低鼠标发送频率并合并移动；稳定后将自动恢复。";
 export const INPUT_REJECTED_NOTICE = "部分输入未送达电脑，请查看连接状态。";
 export const INPUT_PAUSED_NOTICE = "连接正在恢复，远程输入暂时暂停；恢复后再继续操作，请勿重复点击。";
+export const INPUT_HOST_PAUSED_NOTICE = "主机已暂停远程输入；画面仍可观看，等待主机手动恢复。";
 export const INPUT_RELEASED_AFTER_DISCONNECT_NOTICE = "连接已结束，远程输入已释放。需要继续时请手动重新连接；不会自动重连。";
 
 export function shouldAnnounceInputReleaseNotice(sessionId: string | null, announcedSessionId: string | null, reason: string): boolean {
@@ -30,6 +31,10 @@ export class InputNoticeLifetime {
     }
     if (reason === "paused") {
       this.updateNotice(INPUT_PAUSED_NOTICE);
+      return;
+    }
+    if (reason === "host_paused") {
+      this.updateNotice(INPUT_HOST_PAUSED_NOTICE);
       return;
     }
     this.updateNotice(INPUT_RATE_LIMIT_NOTICE);

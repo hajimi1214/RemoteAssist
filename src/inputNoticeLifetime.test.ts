@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
+import { INPUT_HOST_PAUSED_NOTICE, INPUT_PAUSED_NOTICE, INPUT_RATE_LIMIT_NOTICE, INPUT_REJECTED_NOTICE, INPUT_RELEASED_AFTER_DISCONNECT_NOTICE, InputNoticeLifetime, shouldAnnounceInputReleaseNotice } from "./inputNoticeLifetime.ts";
 import { POINTER_RATE_LIMIT_RECOVERY_MS } from "./transportTiming.ts";
 
 function noticeHarness() {
@@ -46,6 +46,14 @@ test("a recovery pause remains visible until the transport reports connected",()
   assert.equal(harness.timers.size,0);
   harness.lifetime.clear();
   assert.equal(harness.notice(),"");
+});
+
+test("a host pause uses a distinct manual-resume notice",()=>{
+  const harness=noticeHarness();
+  harness.lifetime.report("host_paused");
+  assert.equal(harness.notice(),INPUT_HOST_PAUSED_NOTICE);
+  assert.notEqual(harness.notice(),INPUT_PAUSED_NOTICE);
+  assert.equal(harness.timers.size,0);
 });
 
 test("disconnect clear cancels pending notice expiry",()=>{

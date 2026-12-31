@@ -1761,7 +1761,11 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
             setQualityNotice(`电脑端画质状态：${displayedMode}${sample.applied?" · 参数已应用":" · 编码参数由浏览器管理"}${waitingForManual}`);
           }
         }),
-        onInputStatus: sample => forCurrentGeneration(() => inputNoticeLifetimeRef.current?.report(sample.reason)),
+        onInputStatus: sample => forCurrentGeneration(() => {
+          if (sample.hostPaused === true) inputNoticeLifetimeRef.current?.report("host_paused");
+          else if (sample.hostPaused === false) inputNoticeLifetimeRef.current?.clear();
+          else inputNoticeLifetimeRef.current?.report(sample.reason);
+        }),
         onDisplaySwitchStatus: switchStatus => forCurrentGeneration(() => setDisplaySwitching(switchStatus==="switching")),
         onSharedDisplay: display => forCurrentGeneration(() => setSharedDisplay(display)),
         onTextSupport: supported => forCurrentGeneration(() => setTextSupported(supported)),

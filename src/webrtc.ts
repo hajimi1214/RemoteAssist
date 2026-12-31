@@ -161,7 +161,7 @@ export interface PeerCallbacks {
   onSharedDisplayCaptureFrameRate?: (slotId: string, fps: number) => void;
   onSharedDisplay?: (display: SharedDisplaySummary) => void;
   onDisplayPresented?: (display: { cutoverId: number; epoch: number; streamId: string }) => Promise<void> | void;
-  onInputStatus?: (status: { reason: "limited" | "rejected" | "paused"; rejected: number }) => void;
+  onInputStatus?: (status: { reason: "limited" | "rejected" | "paused"; rejected: number; hostPaused?: boolean }) => void;
   onQualityControl?: (status: { supported: boolean; mode: QualityMode; applied?: boolean; automatic?: boolean }) => void;
   onFailure?: (reason: string) => void;
 }
@@ -1454,6 +1454,10 @@ export class HostPeer extends SessionPeer {
     if(!this.pendingClipboardTextRequests.delete(requestId))return false;
     return this.sendClipboardTextExpiration(this.options.inputSessionToken,requestId,"host");
   }
+  setHostInputPaused(paused:boolean):boolean{
+    if(this.closed||!this.transportReady||!this.inputSessionToken)return false;
+    return this.sendControl({type:"input_status",sessionId:this.sessionId,sessionToken:this.inputSessionToken,reason:"paused",rejected:0,hostPaused:paused});
+  }
   sendClipboardText(text:string):number|undefined{
     const token=this.options.inputSessionToken;
     if(!token||!validClipboardTransferText(text)||!this.clipboardTextSupported||this.closed||!this.transportReady||
@@ -1531,6 +1535,7 @@ export class HostPeer extends SessionPeer {
       this.sendControl({type:"input_status",sessionId:this.sessionId,...status});
       return;
     }
+    if(reason==="input_host_paused")return;
     this.rejectedInputs++;
     if(performance.now()-this.lastInputWarning<1000)return;
     this.lastInputWarning=performance.now();
@@ -2561,8 +2566,9 @@ export class ControllerPeer extends SessionPeer {
             this.callbacks.onQualityControl?.({supported:true,mode:parsed.mode,applied:parsed.applied===true,automatic:automatic&&(parsed.mode==="auto"||parsed.mode==="economy")});return;
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
+            if(parsed.hostPaused!==undefined&&typeof parsed.hostPaused!=="boolean")return;
             if(parsed.reason==="limited"){this.pointerRateLimitBackoff.noteLimited(performance.now());this.applyPointerPacing();}
-            if((parsed.reason==="limited"||parsed.reason==="rejected"||parsed.reason==="paused")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number});
+            if((parsed.reason==="limited"||parsed.reason==="rejected"||parsed.reason==="paused")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number,hostPaused:parsed.hostPaused as boolean|undefined});
             return;
           }
           if(parsed?.type!=="pong"||parsed.sessionToken!==this.sessionToken||!this.heartbeat)return;

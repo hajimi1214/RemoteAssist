@@ -3506,6 +3506,31 @@ test("native input backlog ends the host session with an explicit reconnect reas
   });
 });
 
+test("host input pause status is sent only after the authenticated input channel is ready",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const hostToken="host-session-token";
+    const host=new HostPeer("session",hostToken,new FakeSocket() as unknown as WebSocket,[],{}, {
+      inputSessionToken:hostToken,
+      loadIceServers:async()=>[],
+      createPeerConnection:configuration=>{Object.assign(pc.configuration,configuration);return pc as unknown as RTCPeerConnection;},
+    });
+    try{
+      assert.equal(host.setHostInputPaused(true),false);
+      await host.start(hostStreamWithTrack().stream,new InputEventGate(hostToken,()=>true));
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\\r\\na=ice-ufrag:controller-pause\\r\\n"}});
+      pc.emitState("connected");
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      assert.equal(host.setHostInputPaused(true),true);
+      assert.equal(host.setHostInputPaused(false),true);
+      assert.deepEqual(input.sent.filter(message=>message.type==="input_status").map(message=>({type:message.type,sessionId:message.sessionId,sessionToken:message.sessionToken,reason:message.reason,rejected:message.rejected,hostPaused:message.hostPaused})),[
+        {type:"input_status",sessionId:"session",sessionToken:hostToken,reason:"paused",rejected:0,hostPaused:true},
+        {type:"input_status",sessionId:"session",sessionToken:hostToken,reason:"paused",rejected:0,hostPaused:false},
+      ]);
+    }finally{host.close();}
+  });
+});
+
 test("controller reserves event budget for reliable input edges and restores pointer pacing",async()=>{
   await withBrowserGlobals(async()=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");
@@ -3550,8 +3575,10 @@ test("controller surfaces a host recovery pause without treating it as a rejecti
       await controller.handleSignal(offer("session","host-input-paused"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
-      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0})} as MessageEvent);
-      assert.deepEqual(statuses,[{reason:"paused",rejected:0}]);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:true})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:false})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:"yes"})} as MessageEvent);
+      assert.deepEqual(statuses,[{reason:"paused",rejected:0,hostPaused:true},{reason:"paused",rejected:0,hostPaused:false}]);
       assert.equal(pc.closed,false);
     }finally{controller.close();}
   });
