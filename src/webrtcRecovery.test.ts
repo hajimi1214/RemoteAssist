@@ -3575,9 +3575,10 @@ test("controller surfaces a host recovery pause without treating it as a rejecti
       await controller.handleSignal(offer("session","host-input-paused"));
       pc.emitState("connected");
       const input=pc.channels.find(channel=>channel.label==="input")!;
-      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:true})} as MessageEvent);
-      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:false})} as MessageEvent);
-      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",reason:"paused",rejected:0,hostPaused:"yes"})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",sessionToken:"controller-token",reason:"paused",rejected:0,hostPaused:true})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",sessionToken:"controller-token",reason:"paused",rejected:0,hostPaused:false})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",sessionToken:"wrong-token",reason:"paused",rejected:0,hostPaused:true})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"input_status",sessionId:"session",sessionToken:"controller-token",reason:"paused",rejected:0,hostPaused:"yes"})} as MessageEvent);
       assert.deepEqual(statuses,[{reason:"paused",rejected:0,hostPaused:true},{reason:"paused",rejected:0,hostPaused:false}]);
       assert.equal(pc.closed,false);
     }finally{controller.close();}

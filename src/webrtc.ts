@@ -2567,6 +2567,7 @@ export class ControllerPeer extends SessionPeer {
           }
           if(parsed?.type==="input_status"&&parsed.sessionId===this.sessionId){
             if(parsed.hostPaused!==undefined&&typeof parsed.hostPaused!=="boolean")return;
+            if(parsed.hostPaused!==undefined&&parsed.sessionToken!==this.sessionToken)return;
             if(parsed.reason==="limited"){this.pointerRateLimitBackoff.noteLimited(performance.now());this.applyPointerPacing();}
             if((parsed.reason==="limited"||parsed.reason==="rejected"||parsed.reason==="paused")&&Number.isSafeInteger(parsed.rejected)&&(parsed.rejected as number)>=0)this.callbacks.onInputStatus?.({reason:parsed.reason,rejected:parsed.rejected as number,hostPaused:parsed.hostPaused as boolean|undefined});
             return;
