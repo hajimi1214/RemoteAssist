@@ -280,6 +280,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     {displays?.length === 0 && !loading && <p className="field-hint" role="status" aria-live="polite">没有发现可共享的显示器。请点击“选择共享显示器”重试。</p>}
     {selectionPending && <p className="field-hint" role="status" aria-live="polite">正在切换共享显示器…</p>}
     {displays && displays.length > 0 && <div className="relay-preflight-actions" role="group" aria-label="可共享显示器">
+      <button type="button" className="link-button" disabled={!supported || loading || selectionPending || sharingId !== null} onClick={() => void loadDisplays()}>{loading ? "正在刷新列表…" : "刷新本机显示器列表"}</button>
       {displays.map(display => {
         const selected = currentDisplay?.id === display.id;
         const wasLastSelected = lastSelectedId === display.id && !selected;
