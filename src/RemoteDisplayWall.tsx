@@ -9,6 +9,7 @@ export type RemoteDisplayWallItem = {
 
 export type RemoteDisplayWallProps = {
   displays: readonly RemoteDisplayWallItem[];
+  displayEnded?: boolean;
 };
 
 type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
@@ -93,14 +94,20 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   </figure>;
 }
 
-export function RemoteDisplayWall({ displays }: RemoteDisplayWallProps) {
+export function RemoteDisplayWall({ displays, displayEnded = false }: RemoteDisplayWallProps) {
   const endedStreams = useRef(new WeakSet<MediaStream>());
-  const [, setStreamRevision] = useState(0);
+  const [streamEnded, setStreamEnded] = useState(false);
   const markStreamEnded = useCallback((stream: MediaStream) => {
     if (endedStreams.current.has(stream)) return;
     endedStreams.current.add(stream);
-    setStreamRevision(revision => revision + 1);
+    setStreamEnded(true);
   }, []);
+
+  useEffect(() => {
+    if (displays.some(display => isLiveDisplay(display) && !endedStreams.current.has(display.stream))) {
+      setStreamEnded(false);
+    }
+  }, [displays]);
 
   const liveDisplays = displays.filter(isLiveDisplay).filter(display => !endedStreams.current.has(display.stream));
   const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS);
@@ -108,7 +115,7 @@ export function RemoteDisplayWall({ displays }: RemoteDisplayWallProps) {
 
   return <section aria-label="远程副屏">
     {visibleDisplays.map((display, index) => <RemoteDisplayTile key={`${display.slotId}:${index}`} display={display} onStreamEnded={markStreamEnded} />)}
-    {visibleDisplays.length === 0 && <p role="status" aria-live="polite">暂无可观看的副屏。</p>}
+    {visibleDisplays.length === 0 && <p role="status" aria-live="polite">{displayEnded || streamEnded ? "副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。" : "暂无可观看的副屏。"}</p>}
     {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}
   </section>;
 }

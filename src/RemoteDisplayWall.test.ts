@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const componentSource = readFileSync(new URL("./RemoteDisplayWall.tsx", import.meta.url), "utf8");
+const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 test("accepts slot, stream, label, and optional state as wall input", () => {
   for (const contract of [
@@ -75,4 +76,17 @@ test("manual playback retry calls only video.play and is wired to the fallback b
 
 test("clears the playback-blocked status when the video starts playing", () => {
   assert.ok(componentSource.includes("onPlaying={() => setPlaybackBlocked(false)}"));
+});
+
+test("keeps a polite manual re-share status after the final secondary stream ends", () => {
+  assert.ok(componentSource.includes("displayEnded || streamEnded"));
+  assert.ok(componentSource.includes("副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。"));
+  assert.ok(componentSource.includes("<p role=\"status\" aria-live=\"polite\">{displayEnded || streamEnded"));
+  assert.ok(appSource.includes("remoteDisplayStreams.length>0||remoteDisplayStatus===\"ended\""));
+  assert.ok(appSource.includes("displayEnded={remoteDisplayStatus===\"ended\"}"));
+});
+
+test("clears stale end status on a new share and resets it when the session ends", () => {
+  assert.ok(componentSource.includes("setStreamEnded(false)"));
+  assert.ok(appSource.includes("setRemoteDisplayStatus(\"idle\")"));
 });
