@@ -262,13 +262,15 @@ export function useCodeAssistHost(
         undefined,
         { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: current.requestId });
       if (!isLive(current)) throw new Error("display_session_unavailable");
-      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
-      if (!isLive(current)) throw new Error("display_session_unavailable");
+      capture.setFrameRate(30);
       current.sharedCaptures ??= new Map();
       current.sharedCaptures.set(slot.slotId, capture);
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      if (!isLive(current)) throw new Error("display_session_unavailable");
       return slot;
     } catch (error) {
       capture?.stop();
+      current.sharedCaptures?.delete(slot.slotId);
       if (isLive(current)) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }).catch(() => false);
       throw error;
     }
@@ -572,6 +574,7 @@ export function useCodeAssistHost(
       const gate = new InputEventGate(accepted.controllerToken, () => !current.stopped && running.current === current);
       const callbacks: PeerCallbacks = {
         onCaptureFrameRate: fps => current.capture?.setFrameRate(fps),
+        onSharedDisplayCaptureFrameRate: (slotId,fps) => current.sharedCaptures?.get(slotId)?.setFrameRate(fps),
         onDisplaySwitchSupport: supported => {
           if (isLive(current)) setDisplayPickerSupported(supported);
         },

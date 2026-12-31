@@ -392,6 +392,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         session.gate = gate;
         const callbacks: PeerCallbacks = {
           onCaptureFrameRate: fps => session.capture?.setFrameRate(fps),
+          onSharedDisplayCaptureFrameRate: (slotId,fps) => session.sharedCaptures?.get(slotId)?.setFrameRate(fps),
           onDisplaySwitchSupport: supported => {
             if (live(session)) setDisplayPickerSupported(supported);
           },
@@ -724,13 +725,15 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         undefined,
         { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: session.requestId });
       if (!isLive()) throw new Error("display_session_unavailable");
-      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
-      if (!isLive()) throw new Error("display_session_unavailable");
+      capture.setFrameRate(30);
       session.sharedCaptures ??= new Map();
       session.sharedCaptures.set(slot.slotId, capture);
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      if (!isLive()) throw new Error("display_session_unavailable");
       return slot;
     } catch (error) {
       capture?.stop();
+      session.sharedCaptures?.delete(slot.slotId);
       if (isLive()) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }).catch(() => false);
       throw error;
     }

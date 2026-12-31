@@ -624,7 +624,7 @@ test("remote ICE deduplication history remains bounded",async()=>{
   });
 });
 
-async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false, onClipboardText?: (text:string,requestId:number) => void, onDisplayPresented?: (display:{cutoverId:number;epoch:number;streamId:string}) => Promise<void> | void) {
+async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures: string[] = [], onTelemetry?: (sample: VideoTelemetry) => void, onCaptureFrameRate?: (fps: number) => void, gameInput = false, onClipboardText?: (text:string,requestId:number) => void, onDisplayPresented?: (display:{cutoverId:number;epoch:number;streamId:string}) => Promise<void> | void, onSharedDisplayCaptureFrameRate?: (slotId:string,fps:number) => void) {
   const token = "host-session-token";
   const host = new HostPeer("session", token, socket as unknown as WebSocket, [], {
     onFailure: reason => failures.push(reason),
@@ -632,6 +632,7 @@ async function startedHost(pc: FakePeerConnection, socket: FakeSocket, failures:
     onCaptureFrameRate,
     onClipboardText,
     onDisplayPresented,
+    onSharedDisplayCaptureFrameRate,
   }, {
     inputSessionToken: token,
     gameInput,
@@ -2467,7 +2468,9 @@ test("host adds and explicitly removes one secondary sender without replacing th
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
     const socket=new FakeSocket();
-    const {host,token,delivered}=await startedHost(pc,socket);
+    const captureFrameRates:Array<{slotId:string;fps:number}>=[];
+    const {host,token,delivered}=await startedHost(pc,socket,[],undefined,undefined,false,undefined,undefined,
+      (slotId,fps)=>captureFrameRates.push({slotId,fps}));
     let stopped=false;
     const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{stopped=true;}} as unknown as MediaStreamTrack;
     const stream={id:"secondary-stream",getVideoTracks:()=>[track]} as unknown as MediaStream;
@@ -2483,6 +2486,7 @@ test("host adds and explicitly removes one secondary sender without replacing th
       assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,2,"primary and secondary have separate send-only transceivers");
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"secondary frame pacing stays capped while the primary retains the session profile");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"secondary bitrate stays bounded below the primary profile ceiling");
+      assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:30},"the slot-scoped native capture follows its sender cap");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);

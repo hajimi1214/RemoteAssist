@@ -122,6 +122,7 @@ export interface PeerCallbacks {
   onGameSupport?: (supported: boolean) => void;
   onDisplaySwitchSupport?: (supported: boolean) => void;
   onDisplaySwitchStatus?: (status: "switching" | "resumed" | "cancelled") => void;
+  onSharedDisplayCaptureFrameRate?: (slotId: string, fps: number) => void;
   onSharedDisplay?: (display: SharedDisplaySummary) => void;
   onDisplayPresented?: (display: { cutoverId: number; epoch: number; streamId: string }) => Promise<void> | void;
   onInputStatus?: (status: { reason: "limited" | "rejected" | "paused"; rejected: number }) => void;
@@ -1550,12 +1551,13 @@ export class HostPeer extends SessionPeer {
   }
   private async applySharedDisplayProfiles(primaryBitrate: number): Promise<void> {
     const quality=this.effectiveVideoQuality();
-    await Promise.all([...this.sharedDisplaySenders.values()].map(async shared=>{
+    await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
       if(this.closed||shared.track.readyState!=="live")return;
       try{
         const settings=shared.track.getSettings();
         const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
         const encoding=sharedDisplayEncoding(base,primaryBitrate,settings);
+        this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
         const parameters=shared.sender.getParameters();
         if(!parameters.encodings?.length)return;
         Object.assign(parameters.encodings[0],encoding);
