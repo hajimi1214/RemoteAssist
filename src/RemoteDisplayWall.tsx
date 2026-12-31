@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
+import { MAX_CAPTURE_FPS } from "./framePacing.ts";
 import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
 import "./remoteDisplayWall.css";
+
+function hostFrameRateStatus(value:unknown):string {
+  if(typeof value!=="number"||!Number.isFinite(value)||value<1||value>MAX_CAPTURE_FPS)return "主机应用发送上限：等待确认";
+  return `主机已应用发送上限：${value.toFixed(1)} FPS`;
+}
 
 export type RemoteDisplayWallItem = {
   slotId: string;
   stream: MediaStream | null;
   label: string;
   state?: string;
+  hostMaxFramerate?: number;
 };
 
 export type RemoteDisplayWallProps = {
@@ -308,6 +315,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
     {onRequestKeyFrame&&<button type="button" className="secondary-action" disabled={keyFrameRequestNotice?.startsWith("已请求刷新副屏")===true} onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
+    <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)}</p>
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
     <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
     {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}

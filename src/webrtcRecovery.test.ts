@@ -2423,7 +2423,8 @@ test("an explicitly negotiated secondary display stays separate from main input 
     const pc=new FakePeerConnection({iceServers:[]});
     const primaryStreams:MediaStream[]=[];
     const secondarySnapshots:unknown[]=[];
-    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+    const controllerToken="controller-token";
+    const controller=new ControllerPeer("session",controllerToken,new FakeSocket() as unknown as WebSocket,[],{
       onRemoteStream:stream=>primaryStreams.push(stream),
       onRemoteDisplayStreams:displays=>secondarySnapshots.push(displays),
     },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
@@ -2468,13 +2469,40 @@ test("an explicitly negotiated secondary display stays separate from main input 
         {slotId:"secondary-2",displayEpoch:5,stream:secondSideStream},
       ]);
       const input=pc.channels.find(channel=>channel.label==="input")!;
+      (controller as unknown as {heartbeat:{acknowledge:(probeId:unknown,now:number)=>number|null}}).heartbeat={acknowledge:()=>1};
+      const sendRateStatus=(probeId:number,sharedDisplayFrameRates:unknown,sessionToken=controllerToken)=>{
+        input.onmessage?.({data:JSON.stringify({type:"pong",sessionToken,probeId,sharedDisplayFrameRates})} as MessageEvent);
+      };
+      sendRateStatus(1,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:30}],"wrong-session");
+      sendRateStatus(1,[{slotId:"unknown-slot",displayEpoch:4,maxFramerate:30},{slotId:"secondary-1",displayEpoch:3,maxFramerate:30}]);
+      sendRateStatus(2,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:0},{slotId:"secondary-2",displayEpoch:5,maxFramerate:121}]);
+      assert.equal(secondarySnapshots.length,2,"foreign sessions, unknown slots, stale epochs and invalid caps are ignored");
+      sendRateStatus(3,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:30},{slotId:"secondary-2",displayEpoch:5,maxFramerate:15}]);
+      assert.deepEqual(secondarySnapshots.at(-1),[
+        {slotId:"secondary-1",displayEpoch:4,stream:sideStream,hostMaxFramerate:30},
+        {slotId:"secondary-2",displayEpoch:5,stream:secondSideStream,hostMaxFramerate:15},
+      ],"only exact active slot epochs receive the fixed numeric host cap");
+      sendRateStatus(2,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:60},{slotId:"secondary-2",displayEpoch:5,maxFramerate:60}]);
+      assert.equal(secondarySnapshots.length,3,"a delayed older heartbeat cannot roll back current caps");
+      sendRateStatus(4,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:30}]);
+      assert.deepEqual(secondarySnapshots.at(-1),[
+        {slotId:"secondary-1",displayEpoch:4,stream:sideStream,hostMaxFramerate:30},
+        {slotId:"secondary-2",displayEpoch:5,stream:secondSideStream},
+      ],"a fresh host snapshot clears a cap omitted for a live slot");
+      sendRateStatus(5,undefined);
+      assert.deepEqual(secondarySnapshots.at(-1),[
+        {slotId:"secondary-1",displayEpoch:4,stream:sideStream},
+        {slotId:"secondary-2",displayEpoch:5,stream:secondSideStream},
+      ],"a host without a current cap clears all prior cap observations");
       input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"wrong-session",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
-      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:3,streamId:sideStream.id})} as MessageEvent);
-      assert.equal(secondarySnapshots.length,2,"foreign session and stale epoch removals are ignored");
-      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
-      assert.deepEqual(secondarySnapshots.at(-1),[{slotId:"secondary-2",displayEpoch:5,stream:secondSideStream}],"removing one slot preserves the other display");
-      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-2",displayEpoch:5,streamId:secondSideStream.id})} as MessageEvent);
-      assert.deepEqual(secondarySnapshots.at(-1),[]);
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:controllerToken,slotId:"secondary-1",displayEpoch:3,streamId:sideStream.id})} as MessageEvent);
+      assert.equal(secondarySnapshots.length,5,"foreign session and stale epoch removals are ignored");
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:controllerToken,slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
+      assert.deepEqual(secondarySnapshots.at(-1),[{slotId:"secondary-2",displayEpoch:5,stream:secondSideStream}],"removing one slot clears only its rate and preserves the other display");
+      sendRateStatus(4,[{slotId:"secondary-1",displayEpoch:4,maxFramerate:30}]);
+      assert.equal(secondarySnapshots.length,6,"a late status cannot recreate a removed slot");
+      controller.close();
+      assert.deepEqual(secondarySnapshots.at(-1),[],"session close clears all retained per-slot cap state");
     }finally{controller.close();}
   });
 });
@@ -2512,6 +2540,12 @@ test("host adds and explicitly removes two secondary senders without replacing t
     const secondTrack={kind:"video",readyState:"live",getSettings:()=>({width:1920,height:1080,frameRate:60}),stop:()=>{secondStopped=true;}} as unknown as MediaStreamTrack;
     const secondStream={id:"secondary-stream-2",getVideoTracks:()=>[secondTrack]} as unknown as MediaStream;
     const primaryCollisionStream={id:"primary-stream",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    const input=pc.channels.find(channel=>channel.label==="input")!;
+    const queryAppliedFrameRates=async(probeId:number)=>{
+      input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId})} as MessageEvent);
+      await settle();
+      return input.sent.filter(message=>message.type==="pong").at(-1)?.sharedDisplayFrameRates;
+    };
     try{
       await assert.rejects(host.addSharedDisplay("primary-collision",6,primaryCollisionStream),/display_stream_conflict/);
       const added=host.addSharedDisplay("secondary-1",7,stream);
@@ -2526,6 +2560,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"secondary frame pacing stays capped while the primary retains the session profile");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"secondary bitrate stays bounded below the primary profile ceiling");
       assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:30},"the slot-scoped native capture follows its sender cap");
+      assert.deepEqual(await queryAppliedFrameRates(1),[{slotId:"secondary-1",displayEpoch:7,maxFramerate:30}],"the authenticated pong reports the successfully applied sender cap for its exact slot epoch");
       await assert.rejects(host.addSharedDisplay("secondary-duplicate",9,stream),/display_stream_conflict/);
       const secondAddStart=pc.negotiationSteps.length;
       const addedSecond=host.addSharedDisplay("secondary-2",8,secondStream);
@@ -2543,6 +2578,10 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,3,"a third secondary sender is rejected before adding a transceiver");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=1_400_000,"the 35 percent primary bitrate budget is divided across both secondary senders");
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:30},{slotId:"secondary-2",fps:30}]);
+      assert.deepEqual(await queryAppliedFrameRates(2),[
+        {slotId:"secondary-1",displayEpoch:7,maxFramerate:30},
+        {slotId:"secondary-2",displayEpoch:8,maxFramerate:30},
+      ],"the pong keeps independent slot and epoch identities");
       const secondaryRateCallbacks=captureFrameRates.length;
       host.setPreference("auto");
       await settle();
@@ -2550,13 +2589,19 @@ test("host adds and explicitly removes two secondary senders without replacing t
       host.setPreference("text");
       await settle();
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:15},{slotId:"secondary-2",fps:15}],"both secondary captures follow the lower primary frame-rate profile");
+      assert.deepEqual(await queryAppliedFrameRates(3),[
+        {slotId:"secondary-1",displayEpoch:7,maxFramerate:15},
+        {slotId:"secondary-2",displayEpoch:8,maxFramerate:15},
+      ],"the status follows the applied sender maxFramerate change");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);
       assert.equal(host.hasSharedDisplay("secondary-2",8),true,"stopping one display preserves the other slot");
       assert.equal(await host.removeSharedDisplay("secondary-2",8),true);
       assert.equal(secondStopped,true);
+      assert.equal(await queryAppliedFrameRates(4),undefined,"removed slots are omitted from later session status");
       assert.ok(pc.channels.find(channel=>channel.label==="input")?.sent.some(message=>message.type==="display_slot_removed"&&message.slotId==="secondary-1"&&message.displayEpoch===7));
+      delivered.length=0;
       pc.channels.find(channel=>channel.label==="input")?.onmessage?.({data:JSON.stringify({type:"key_down",sessionToken:token,ts:Date.now(),payload:{key:"a",code:"KeyA"}})} as MessageEvent);
       await settle();
       assert.deepEqual(delivered,["send_input_event"],"secondary removal leaves the primary input gate active");

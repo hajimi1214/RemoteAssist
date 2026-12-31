@@ -19,6 +19,7 @@ test("accepts slot, stream, label, and optional state as wall input", () => {
     "stream: MediaStream | null;",
     "label: string;",
     "state?: string;",
+    "hostMaxFramerate?: number;",
     "displays: readonly RemoteDisplayWallItem[];",
   ]) assert.ok(componentSource.includes(contract), `missing contract: ${contract}`);
 });
@@ -188,4 +189,12 @@ test("shows local WebView frame-drop observations without labeling them network 
   assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));
   assert.ok(componentSource.includes("aria-live=\"off\""));
   assert.ok(metricsSource.includes("dropped / total"));
+});
+
+test("shows a fixed host-applied cap separately from local presentation FPS",()=>{
+  assert.ok(componentSource.includes("主机已应用发送上限："));
+  assert.ok(componentSource.includes("主机应用发送上限：等待确认"));
+  assert.ok(componentSource.includes("className=\"remote-display-host-limit\" aria-live=\"off\""));
+  assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));
+  assert.ok(appSource.includes("hostMaxFramerate:display.hostMaxFramerate"));
 });
