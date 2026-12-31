@@ -111,6 +111,41 @@ test("continuous system-audio packets keep the current cursor until queue overfl
   assert.ok(Math.abs(render() - 0.1) < 0.00001, "a normal packet arrival must not replay the old packet");
 });
 
+test("audio resampling restarts at phase zero after an underrun", () => {
+  let registeredProcessor: (new () => {
+    port: { onmessage: ((event: { data: unknown }) => void) | null };
+    process(inputs: unknown[], outputs: Float32Array[][]): boolean;
+  }) | undefined;
+  class FakeAudioWorkletProcessor {
+    port: { onmessage: ((event: { data: unknown }) => void) | null } = { onmessage: null };
+  }
+
+  runInNewContext(nativeSystemAudioProcessorSource, {
+    AudioWorkletProcessor: FakeAudioWorkletProcessor,
+    registerProcessor: (_name: string, processor: typeof FakeAudioWorkletProcessor) => {
+      registeredProcessor = processor as unknown as typeof registeredProcessor;
+    },
+    sampleRate: 44_100,
+    Float32Array,
+  });
+
+  assert.ok(registeredProcessor);
+  const processor = new registeredProcessor();
+  processor.port.onmessage?.({ data: { type: "format", sampleRate: 96_000, channels: 1, channelMask: 0 } });
+  const sendPacket = (samples: number[]) => processor.port.onmessage?.({ data: { type: "samples", samples: Float32Array.from(samples) } });
+  const render = () => {
+    const left = new Float32Array(1);
+    const right = new Float32Array(1);
+    processor.process([], [[left, right]]);
+    return left[0];
+  };
+
+  sendPacket([0.1, 0.2]);
+  assert.ok(Math.abs(render() - 0.1) < 0.00001);
+  sendPacket([0.2, 0.3]);
+  assert.ok(Math.abs(render() - 0.2) < 0.00001, "the first recovered frame does not extrapolate with the previous segment phase");
+});
+
 test("an oversized system-audio packet keeps only its newest bounded frame window", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
