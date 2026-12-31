@@ -79,6 +79,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const [manuallyPaused, setManuallyPaused] = useState(false);
   const [playbackResuming, setPlaybackResuming] = useState(false);
   const [resumeAwaitingFrame, setResumeAwaitingFrame] = useState(false);
+  const [viewportPlaybackDeferred, setViewportPlaybackDeferred] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
@@ -275,10 +276,12 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       clearResumeFrameObservation();
       if (!viewportVisible) {
         viewportResumePendingRef.current = true;
+        setViewportPlaybackDeferred(true);
         video.pause();
         presentationRateReporterRef.current?.(display.slotId, display.stream.id, 0, false);
         return;
       }
+      setViewportPlaybackDeferred(false);
       if (manuallyPausedRef.current || document.visibilityState === "hidden") return;
       void video.play().then(() => {
         if (attempt !== playbackAttemptRef.current || videoRef.current !== video || document.visibilityState === "hidden" ||
@@ -401,6 +404,10 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     const video = videoRef.current;
     if (!video) return;
     if (playbackPendingRef.current) return;
+    if (!viewportVisibleRef.current) {
+      setViewportPlaybackDeferred(true);
+      return;
+    }
     const attempt = ++playbackAttemptRef.current;
     clearResumeFrameObservation();
     if (document.visibilityState === "hidden") {
@@ -547,6 +554,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   return <figure ref={figureRef} className="remote-display-tile">
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频当前无法播放。</p>}
+    {viewportPlaybackDeferred && <p role="status" aria-live="polite">副屏当前位于视口外，本机播放已暂停；返回可见区域后可手动继续。</p>}
     {playbackBlocked && !manuallyPaused && <button type="button" className="secondary-action" disabled={playbackResuming} onClick={retryPlayback}>手动播放副屏画面</button>}
     <button type="button" className="secondary-action" disabled={playbackResuming} onClick={manuallyPaused ? retryPlayback : pauseLocalPlayback}>{manuallyPaused ? "继续本机副屏播放" : "暂停本机副屏播放"}</button>
     {resumeAwaitingFrame && <p role="status" aria-live="polite">播放请求已接受，等待副屏新帧；发送端仍维持低负载。</p>}
