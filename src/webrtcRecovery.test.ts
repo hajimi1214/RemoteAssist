@@ -2628,12 +2628,12 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,3,"two secondary senders remain isolated from the primary");
       await assert.rejects(host.addSharedDisplay("secondary-3",9,stream),/display_share_unavailable/);
       assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,3,"a third secondary sender is rejected before adding a transceiver");
-      assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=1_400_000,"the 35 percent primary bitrate budget is divided across both secondary senders");
+      assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"each resolution-weighted secondary bitrate stays within the per-stream cap");
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:30},{slotId:"secondary-2",fps:30}]);
       assert.deepEqual(await queryAppliedFrameRates(2),[
-         {slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:1400},
-         {slotId:"secondary-2",displayEpoch:8,maxFramerate:30,maxBitrateKbps:1400},
-      ],"the pong keeps independent slot and epoch identities");
+         {slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:861},
+         {slotId:"secondary-2",displayEpoch:8,maxFramerate:30,maxBitrateKbps:1939},
+      ],"the pong reports resolution-weighted bitrate within independent slot identities");
       const secondaryRateCallbacks=captureFrameRates.length;
       host.setPreference("auto");
       await settle();
@@ -2642,8 +2642,8 @@ test("host adds and explicitly removes two secondary senders without replacing t
       await settle();
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:15},{slotId:"secondary-2",fps:15}],"both secondary captures follow the lower primary frame-rate profile");
       assert.deepEqual(await queryAppliedFrameRates(3),[
-         {slotId:"secondary-1",displayEpoch:7,maxFramerate:15,maxBitrateKbps:1400},
-         {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1400},
+         {slotId:"secondary-1",displayEpoch:7,maxFramerate:15,maxBitrateKbps:861},
+         {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1939},
       ],"the status follows the applied sender maxFramerate change");
       input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:4,presentationVisible:true,
         sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:1,fps:0,visible:false}]})} as MessageEvent);
