@@ -278,6 +278,27 @@ test("legacy file_finish without a digest still delivers the complete file", asy
   }
 });
 
+test("a retained file completion ACK goes ahead of stale queued control after recovery", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    transfer.receiver.suspend();
+    assert.equal(transfer.receiver.handleMessage(offerMessage(99)), true, "a competing offer is declined while suspended");
+    assert.equal(transfer.receiver.handleMessage(transfer.chunk), true);
+    assert.equal(transfer.receiver.handleMessage(JSON.stringify(transfer.finish)), true);
+    await waitFor(() => transfer.received.length === 1);
+    assert.equal(transfer.received.length, 1, "the completed file is retained before ACK delivery");
+
+    transfer.receiver.resume();
+    const controls = jsonMessages(transfer.receiverChannel);
+    assert.deepEqual(controls.map(message => message.type), ["file_accept", "file_complete", "file_decline"]);
+    assert.equal(transfer.sender.handleMessage(JSON.stringify(controls[1])), true);
+    assert.equal(transfer.senderProgress.at(-1)?.status, "completed");
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
+
 test("offers require the session and peer role, explicit consent, and complete bounded receipt", async () => {
   const senderChannel = new FakeDataChannel();
   const receiverChannel = new FakeDataChannel();

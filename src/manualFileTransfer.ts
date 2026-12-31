@@ -661,7 +661,14 @@ export class ManualFileTransfer {
     if (!serialized) return false;
     const key = `${payload.type}:${payload.requester}:${payload.requestId}`;
     if (!this.queuedControlMessages.has(key) && this.queuedControlMessages.size >= 32) return false;
-    this.queuedControlMessages.set(key, serialized);
+    if (payload.type === "file_complete") {
+      const queued = [...this.queuedControlMessages.entries()].filter(([queuedKey]) => queuedKey !== key);
+      this.queuedControlMessages.clear();
+      this.queuedControlMessages.set(key, serialized);
+      for (const [queuedKey, queuedMessage] of queued) this.queuedControlMessages.set(queuedKey, queuedMessage);
+    } else {
+      this.queuedControlMessages.set(key, serialized);
+    }
     void this.flushControlMessages();
     return true;
   }
