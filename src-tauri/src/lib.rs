@@ -20,6 +20,7 @@ mod system_audio;
 compile_error!("the lan-test feature must only be used in a debug build");
 
 const MAX_EVENT_AGE_MS: u64 = 30_000;
+const MAX_SHARED_DISPLAY_SLOTS: usize = 2;
 const MAX_EVENTS_PER_SECOND: usize = 120;
 const INPUT_LEASE: Duration = Duration::from_secs(8);
 const INITIAL_INPUT_LEASE: Duration = Duration::from_secs(30);
@@ -1632,7 +1633,7 @@ async fn add_shared_display(
             if active_capture.current_display().id == display_id {
                 return Err("display_already_shared".into());
             }
-            if capture.shared_displays.len() >= 1 {
+            if capture.shared_displays.len() >= MAX_SHARED_DISPLAY_SLOTS {
                 return Err("display_limit".into());
             }
             if capture
@@ -1677,7 +1678,7 @@ async fn add_shared_display(
             state_capture.active.as_ref().ok_or("capture_ended")?;
         if active_token != &session_token
             || active_capture.current_display().id == display_id
-            || state_capture.shared_displays.len() >= 1
+            || state_capture.shared_displays.len() >= MAX_SHARED_DISPLAY_SLOTS
         {
             return Err("capture_ended".into());
         }

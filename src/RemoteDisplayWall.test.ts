@@ -21,12 +21,12 @@ test("accepts slot, stream, label, and optional state as wall input", () => {
   ]) assert.ok(componentSource.includes(contract), `missing contract: ${contract}`);
 });
 
-test("shows one live stream and reports omitted overflow with fixed text", () => {
+test("shows the configured live-stream cap and reports omitted overflow with fixed text", () => {
   for (const contract of [
-    "const MAX_VISIBLE_DISPLAYS = 1;",
+    "const MAX_VISIBLE_DISPLAYS = MAX_SHARED_DISPLAY_STREAMS;",
     "liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS)",
     "liveDisplays.length > MAX_VISIBLE_DISPLAYS",
-    "const OMITTED_DISPLAY_STATUS = \"最多显示一个副屏；其余副屏已省略。\";",
+    "const OMITTED_DISPLAY_STATUS = \"最多同时显示两块副屏；其余副屏已省略。\";",
     "{hasOmittedDisplays &&",
   ]) assert.ok(componentSource.includes(contract), `missing overflow behavior: ${contract}`);
 });

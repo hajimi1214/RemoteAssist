@@ -34,6 +34,7 @@ import type { AdaptiveBitratePressure, BitrateCeilings } from "./adaptiveBitrate
 import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import { sharedDisplayEncoding } from "./sharedDisplayEncoding.ts";
+import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
@@ -714,10 +715,14 @@ export class HostPeer extends SessionPeer {
   };
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
+  private primaryStreamId?: string;
   private videoTransceiver?: RTCRtpTransceiver;
   private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; appliedEncoding?: string }>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
+  private sharedDisplayPreparing = false;
+  private sharedDisplayBudgetOverride?: number;
+  private sharedDisplayBudgetApplied?: boolean;
   private voiceSender?: RTCRtpSender;
   private voiceTrack?: MediaStreamTrack;
   private voiceSource: VoiceSource | null = null;
@@ -922,14 +927,32 @@ export class HostPeer extends SessionPeer {
     const pc=this.pc;
     const track=stream.getVideoTracks().find(value=>value.readyState==="live");
     if(this.sharedDisplayAdditions>=MAX_SHARED_DISPLAY_ADD_ATTEMPTS)throw new Error("display_share_limit");
-    if(this.closed||!this.transportReady||!pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||
+    if(this.closed||!this.transportReady||!pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||this.sharedDisplayPreparing||
         this.displaySwitch||this.displaySwitchPreparing||this.activeRecoveryGeneration()!==undefined||
-        this.sharedDisplaySenders.size>=1||!this.options.inputSessionToken||
+        this.sharedDisplaySenders.size>=MAX_SHARED_DISPLAY_STREAMS||!this.options.inputSessionToken||
         !validDisplaySlotId(slotId)||!Number.isSafeInteger(displayEpoch)||displayEpoch<1||displayEpoch>0xffff_ffff||
         !stream.id||stream.id.length>128||!track)throw new Error("display_share_unavailable");
     if(this.sharedDisplaySenders.has(slotId))throw new Error("display_slot_exists");
-    const transceiver=pc.addTransceiver(track,{direction:"sendonly",streams:[stream],
-      sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
+    if(stream.id===this.primaryStreamId||track===this.videoTrack||[...this.sharedDisplaySenders.values()].some(shared=>shared.streamId===stream.id||shared.track===track))
+      throw new Error("display_stream_conflict");
+    const nextSharedDisplayCount=this.sharedDisplaySenders.size+1;
+    const settings=track.getSettings();
+    const initialEncoding=sessionEncoding(this.qualityMode,this.policy.current,settings,this.preference);
+    initialEncoding.maxFramerate=Math.min(initialEncoding.maxFramerate,this.appliedMaxFramerate??initialEncoding.maxFramerate);
+    if(this.sharedDisplaySenders.size>0){
+      this.sharedDisplayPreparing=true;
+      let budgetApplied=false;
+      try{budgetApplied=await this.applyProjectedSharedDisplayBudget(nextSharedDisplayCount);}
+      finally{this.sharedDisplayPreparing=false;}
+      if(!budgetApplied){void this.applyVideoProfile();throw new Error("display_share_budget_unavailable");}
+      if(this.closed||this.pc!==pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||
+          this.activeRecoveryGeneration()!==undefined||this.sharedDisplaySenders.size+1!==nextSharedDisplayCount){
+        void this.applyVideoProfile();
+        throw new Error("display_share_unavailable");
+      }
+    }
+    const boundedInitialEncoding=sharedDisplayEncoding(initialEncoding,this.appliedMaxBitrate??initialEncoding.maxBitrate,settings,nextSharedDisplayCount);
+    const transceiver=pc.addTransceiver(track,{direction:"sendonly",streams:[stream],sendEncodings:[boundedInitialEncoding]});
     try{
       applyH264VideoCodecPreference(transceiver,typeof RTCRtpSender!=="undefined"?RTCRtpSender.getCapabilities?.("video")?.codecs:null,
         typeof RTCRtpReceiver!=="undefined"?RTCRtpReceiver.getCapabilities?.("video")?.codecs:null);
@@ -971,6 +994,7 @@ export class HostPeer extends SessionPeer {
       this.sharedDisplaySenders.delete(slotId);
       try{transceiver.stop();}catch{}
       track.stop();
+      void this.applyVideoProfile();
       throw error;
     }
     await this.applyVideoProfile();
@@ -982,6 +1006,7 @@ export class HostPeer extends SessionPeer {
     try{await shared.sender.replaceTrack(null);}catch{return false;}
     this.sharedDisplaySenders.delete(slotId);
     shared.track.stop();
+    void this.applyVideoProfile();
     return true;
   }
   hasSharedDisplay(slotId: string, displayEpoch: number): boolean {
@@ -1007,6 +1032,7 @@ export class HostPeer extends SessionPeer {
   }
   async start(stream:MediaStream,gate:InputEventGate):Promise<void>{
     if(this.closed||this.pc)return;
+    this.primaryStreamId=stream.id;
     this.inputGate=gate;
     this.inputSessionToken=this.options.inputSessionToken;
     this.beginNegotiation();
@@ -1481,6 +1507,17 @@ export class HostPeer extends SessionPeer {
     this.applyingProfile=drain();
     return this.applyingProfile;
   }
+  private async applyProjectedSharedDisplayBudget(streamCount:number):Promise<boolean>{
+    this.sharedDisplayBudgetOverride=streamCount;
+    this.sharedDisplayBudgetApplied=undefined;
+    try{
+      const primaryApplied=await this.applyVideoProfile();
+      return primaryApplied&&this.sharedDisplayBudgetApplied===true;
+    }finally{
+      this.sharedDisplayBudgetOverride=undefined;
+      this.sharedDisplayBudgetApplied=undefined;
+    }
+  }
   private limitSenderBitrate(requested:number,now:number):number{
     if(!Number.isFinite(requested)||requested<=0)return requested;
     const minimum=Math.min(MIN_VIDEO_SENDER_BITRATE,requested);
@@ -1549,25 +1586,29 @@ export class HostPeer extends SessionPeer {
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.appliedMaxFramerate=encoding.maxFramerate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed){const now=performance.now();this.setCaptureFrameRate(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");}return false;}
   }
-  private async applySharedDisplayProfiles(primaryBitrate: number, primaryFramerate: number): Promise<void> {
+  private async applySharedDisplayProfiles(primaryBitrate: number, primaryFramerate: number, streamCount=this.sharedDisplayBudgetOverride??this.sharedDisplaySenders.size): Promise<boolean> {
     const quality=this.effectiveVideoQuality();
+    let applied=true;
     await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
       if(this.closed||shared.track.readyState!=="live")return;
       try{
         const settings=shared.track.getSettings();
         const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
         base.maxFramerate=Math.min(base.maxFramerate,primaryFramerate);
-        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings);
+        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount);
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
         const parameters=shared.sender.getParameters();
-        if(!parameters.encodings?.length)return;
+        if(!parameters.encodings?.length){applied=false;return;}
         Object.assign(parameters.encodings[0],encoding);
         await shared.sender.setParameters(parameters);
         if(this.sharedDisplaySenders.get(slotId)===shared)shared.appliedEncoding=key;
-      }catch{/* A secondary sender must not downgrade or interrupt primary input/video. */}
+        else applied=false;
+      }catch{applied=false;}
     }));
+    if(this.sharedDisplayBudgetOverride===streamCount)this.sharedDisplayBudgetApplied=applied;
+    return applied;
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
@@ -2063,7 +2104,9 @@ export class ControllerPeer extends SessionPeer {
     const streamId = add.streamId;
     const existing = this.remoteDisplaySlots.get(slotId);
     if (existing && existing.displayEpoch >= displayEpoch) return false;
-    if (!existing && this.remoteDisplaySlots.size >= 1) return false;
+    if (this.remoteVideoStream?.id === streamId) return false;
+    if (this.remoteDisplaySlotsByStream.has(streamId)) return false;
+    if (!existing && this.remoteDisplaySlots.size >= MAX_SHARED_DISPLAY_STREAMS) return false;
     if (existing) this.removeRemoteDisplay(slotId, existing.displayEpoch, existing.streamId);
     this.remoteDisplaySlots.set(slotId, { displayEpoch, streamId });
     this.remoteDisplaySlotsByStream.set(streamId, { slotId, displayEpoch });
@@ -2080,6 +2123,8 @@ export class ControllerPeer extends SessionPeer {
   private removeRemoteDisplay(slotId: string, displayEpoch: number, streamId: string): boolean {
     const slot = this.remoteDisplaySlots.get(slotId);
     if (!slot || slot.displayEpoch !== displayEpoch || slot.streamId !== streamId) return false;
+    const mapped = this.remoteDisplaySlotsByStream.get(streamId);
+    if (!mapped || mapped.slotId !== slotId || mapped.displayEpoch !== displayEpoch) return false;
     this.remoteDisplaySlots.delete(slotId);
     this.remoteDisplaySlotsByStream.delete(streamId);
     slot.stream?.getTracks().forEach(track => { if (track.readyState !== "ended") track.stop(); });

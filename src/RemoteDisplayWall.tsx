@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 
 export type RemoteDisplayWallItem = {
   slotId: string;
@@ -16,8 +17,8 @@ type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
   stream: MediaStream;
 };
 
-const MAX_VISIBLE_DISPLAYS = 1;
-const OMITTED_DISPLAY_STATUS = "最多显示一个副屏；其余副屏已省略。";
+const MAX_VISIBLE_DISPLAYS = MAX_SHARED_DISPLAY_STREAMS;
+const OMITTED_DISPLAY_STATUS = "最多同时显示两块副屏；其余副屏已省略。";
 
 function isLiveDisplay(display: RemoteDisplayWallItem): display is LiveRemoteDisplayWallItem {
   if (typeof display.slotId !== "string" || typeof display.label !== "string") return false;
@@ -144,7 +145,7 @@ export function RemoteDisplayWall({ displays, displayEnded = false }: RemoteDisp
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
   return <section aria-label="远程副屏">
-    {visibleDisplays.map((display, index) => <RemoteDisplayTile key={`${display.slotId}:${index}`} display={display} onStreamEnded={markStreamEnded} />)}
+    {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} />)}
     {visibleDisplays.length === 0 && <p role="status" aria-live="polite">{displayEnded || streamEnded ? "副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。" : "暂无可观看的副屏。"}</p>}
     {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}
   </section>;

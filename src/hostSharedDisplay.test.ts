@@ -75,11 +75,29 @@ test("additional display sharing and stopping have explicit click entry points o
   const lifecycleSource = pickerSource.slice(0, pickerSource.indexOf("  async function loadDisplays()"));
 
   assert.match(pickerSource, /onClick=\{\(\) => void shareAdditionalDisplayFromClick\(display\)\}/);
-  assert.match(pickerSource, /onClick=\{\(\) => void stopAdditionalDisplayFromClick\(\)\}/);
+  assert.match(pickerSource, /onClick=\{\(\) => void stopAdditionalDisplayFromClick\(sharedSlot\)\}/);
   assert.match(pickerSource, /setSharingLimitReached\(true\)/);
   assert.match(pickerSource, /sharingLimitReached/);
   assert.doesNotMatch(lifecycleSource, /shareAdditionalDisplayFromClick|stopAdditionalDisplayFromClick/);
-  assert.match(pickerSource, /const \[sharedSlot, setSharedSlot\] = useState<HostSharedDisplaySlot \| null>\(null\)/);
+  assert.match(pickerSource, /const \[sharedSlots, setSharedSlots\] = useState<HostSharedDisplaySlot\[\]>\(\[\]\)/);
+  assert.match(pickerSource, /sharedSlots.length >= MAX_SHARED_DISPLAY_STREAMS/);
+  assert.match(pickerSource, /sharedSlots.map\(sharedSlot =>/);
+});
+
+test("keeps the concurrent secondary display cap aligned across host, receiver, and native capture", () => {
+  const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
+  const peerSource = readFileSync(new URL("./webrtc.ts", import.meta.url), "utf8");
+  const rustSource = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  const limitsSource = readFileSync(new URL("./sharedDisplayLimits.ts", import.meta.url), "utf8");
+
+  assert.match(limitsSource, /MAX_SHARED_DISPLAY_STREAMS = 2/);
+  assert.match(pickerSource, /sharedSlots.length >= MAX_SHARED_DISPLAY_STREAMS/);
+  assert.match(peerSource, /sharedDisplaySenders.size>=MAX_SHARED_DISPLAY_STREAMS/);
+  assert.match(peerSource, /remoteDisplaySlots.size >= MAX_SHARED_DISPLAY_STREAMS/);
+  assert.ok(peerSource.includes("this.applyProjectedSharedDisplayBudget(nextSharedDisplayCount)"));
+  assert.ok(peerSource.includes("const boundedInitialEncoding=sharedDisplayEncoding(initialEncoding,this.appliedMaxBitrate??initialEncoding.maxBitrate,settings,nextSharedDisplayCount);"));
+  assert.match(rustSource, /const MAX_SHARED_DISPLAY_SLOTS: usize = 2/);
+  assert.equal((rustSource.match(/shared_displays\.len\(\) >= MAX_SHARED_DISPLAY_SLOTS/g) ?? []).length, 2);
 });
 
 test("session-key changes invalidate requests and clear session-scoped display state", () => {
@@ -97,7 +115,7 @@ test("session-key changes invalidate requests and clear session-scoped display s
     /setSelectingId\(null\)/,
     /setListError\(""\)/,
     /setSelectionError\(""\)/,
-    /setSharedSlot\(null\)/,
+    /setSharedSlots\(\[\]\)/,
     /setSharingId\(null\)/,
     /setSharingError\(""\)/,
     /setSharingLimitReached\(false\)/,
@@ -116,12 +134,12 @@ test("late shared-display results stop their old slot without updating the new s
   assert.match(shareLifecycle, /shareAdditionalDisplayRef\.current === share && stopAdditionalDisplayRef\.current === stopAdditionalDisplay/);
   assert.match(
     shareLifecycle,
-    /if \(!isCurrentRequest\(\)\) \{\s*await stopAdditionalDisplay\(result\.slotId, result\.displayEpoch\);\s*return;\s*\}\s*setSharedSlot\(result\);/,
+    /if \(!isCurrentRequest\(\)\) \{\s*await stopAdditionalDisplay\(result\.slotId, result\.displayEpoch\);\s*return;\s*\}\s*setSharedSlots\(current => current\.some\(slot => slot\.slotId === result\.slotId\) \? current : \[\.\.\.current, result\]\);/,
     "a stale result is cleaned by the stop callback captured for its request before any slot is written",
   );
   assert.match(
     shareLifecycle,
-    /if \(isCurrentRequest\(\)\) \{[\s\S]*?setSharingError\([\s\S]*?if \(limitReached\) setSharingLimitReached\(true\);[\s\S]*?\}\s*\}\s*finally \{\s*if \(isCurrentRequest\(\)\) setSharingId\(null\);/,
+    /if \(isCurrentRequest\(\)\) \{[\s\S]*?setSharingError\([\s\S]*?if \(negotiationLimitReached\) setSharingLimitReached\(true\);[\s\S]*?\}\s*\}\s*finally \{\s*if \(isCurrentRequest\(\)\) setSharingId\(null\);/,
     "stale rejection and completion callbacks cannot write errors or busy state into a replacement session",
   );
 });

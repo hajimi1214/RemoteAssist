@@ -18,10 +18,27 @@ test("tracks the primary bitrate ceiling and source resolution for a secondary s
   });
 });
 
+test("divides one 35 percent primary bitrate budget across two shared displays", () => {
+  const first = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 8_000_000, {}, 2);
+  const second = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 8_000_000, {}, 2);
+
+  assert.equal(first.maxBitrate, 1_400_000);
+  assert.equal(second.maxBitrate, 1_400_000);
+  assert.ok(first.maxBitrate + second.maxBitrate <= Math.floor(8_000_000 * 0.35));
+});
+
+test("keeps the total secondary budget proportional at low primary bitrates", () => {
+  const first = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 64_000, {}, 2);
+  const second = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 64_000, {}, 2);
+
+  assert.equal(first.maxBitrate, 11_200);
+  assert.equal(first.maxBitrate + second.maxBitrate, Math.floor(64_000 * 0.35));
+});
+
 test("bounds malformed profile inputs without mutating the caller", () => {
   const base = { maxBitrate: Number.NaN, maxFramerate: Number.POSITIVE_INFINITY, scaleResolutionDownBy: Number.NaN };
   assert.deepEqual(sharedDisplayEncoding(base, Number.NaN), {
-    maxBitrate: 50_000,
+    maxBitrate: 17_500,
     maxFramerate: 30,
     scaleResolutionDownBy: 1.5,
   });

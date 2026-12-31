@@ -1,0 +1,1 @@
+export const MAX_SHARED_DISPLAY_STREAMS = 2;

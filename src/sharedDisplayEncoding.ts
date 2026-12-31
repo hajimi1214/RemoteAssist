@@ -1,10 +1,12 @@
+import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
+
 export type SharedDisplayEncodingInput = {
   maxBitrate?: number;
   maxFramerate?: number;
   scaleResolutionDownBy?: number;
 };
 
-const MIN_SHARED_DISPLAY_BITRATE = 50_000;
+const FALLBACK_PRIMARY_BITRATE = 50_000;
 const MAX_SHARED_DISPLAY_BITRATE = 2_000_000;
 const MAX_SHARED_DISPLAY_FRAMERATE = 30;
 const MAX_SHARED_DISPLAY_EDGE = 1920;
@@ -13,12 +15,17 @@ export function sharedDisplayEncoding(
   base: SharedDisplayEncodingInput,
   primaryBitrate: number,
   source: { width?: number; height?: number } = {},
+  streamCount = 1,
 ): Required<SharedDisplayEncodingInput> {
-  const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : MIN_SHARED_DISPLAY_BITRATE;
+  const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : FALLBACK_PRIMARY_BITRATE;
+  const safeStreamCount = Number.isSafeInteger(streamCount) && streamCount > 0
+    ? Math.min(MAX_SHARED_DISPLAY_STREAMS, streamCount)
+    : 1;
   const requestedBitrate = Number.isFinite(base.maxBitrate) && (base.maxBitrate ?? 0) > 0
     ? base.maxBitrate!
     : MAX_SHARED_DISPLAY_BITRATE;
-  const maxBitrate = Math.max(MIN_SHARED_DISPLAY_BITRATE, Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, Math.floor(safePrimaryBitrate * 0.35)));
+  const sharedBudget = Math.floor(safePrimaryBitrate * 0.35);
+  const maxBitrate = Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, Math.floor(sharedBudget / safeStreamCount));
   const requestedFramerate = Number.isFinite(base.maxFramerate) && (base.maxFramerate ?? 0) > 0
     ? base.maxFramerate!
     : MAX_SHARED_DISPLAY_FRAMERATE;

@@ -95,6 +95,7 @@ class FakePeerConnection {
       if (this.rejectVideoParameters) throw new Error("synthetic sender parameter rejection");
       const bitrate = parameters.encodings?.[0]?.maxBitrate;
       const framerate = parameters.encodings?.[0]?.maxFramerate;
+      this.negotiationSteps.push(`parameters:${bitrate ?? "none"}`);
       if (bitrate != null) this.appliedVideoBitrates.push(bitrate);
       if (typeof framerate === "number") this.appliedVideoFramerates.push(framerate);
     },
@@ -277,7 +278,7 @@ function hostStreamWithTrack() {
     contentHint: "",
     getSettings: () => ({ width: 1920, height: 1080, frameRate: 60 }),
   } as unknown as MediaStreamTrack;
-  return { stream: { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream, track };
+  return { stream: { id: "primary-stream", getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream, track };
 }
 
 function hostStream(): MediaStream {
@@ -2441,6 +2442,8 @@ test("an explicitly negotiated secondary display stays separate from main input 
     const mainStream={id:"main-stream",getVideoTracks:()=>[mainTrack],getTracks:()=>[mainTrack]} as unknown as MediaStream;
     const sideTrack=makeTrack();
     const sideStream={id:"side-stream",getVideoTracks:()=>[sideTrack],getTracks:()=>[sideTrack]} as unknown as MediaStream;
+    const secondSideTrack=makeTrack();
+    const secondSideStream={id:"side-stream-2",getVideoTracks:()=>[secondSideTrack],getTracks:()=>[secondSideTrack]} as unknown as MediaStream;
     try{
       await controller.handleSignal(offer("session","host-main"));
       pc.emitState("connected");
@@ -2452,19 +2455,49 @@ test("an explicitly negotiated secondary display stays separate from main input 
           displayAdd:{slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id}},
       });
       pc.ontrack?.({track:sideTrack,receiver:fakeVideoReceiver(),streams:[sideStream]} as unknown as RTCTrackEvent);
+      await controller.handleSignal({
+        type:"offer",sessionId:"session",ts:Date.now(),
+        payload:{type:"offer",sdp:"v=0\r\na=ice-ufrag:host-secondary-2\r\n",
+          displayAdd:{slotId:"secondary-2",displayEpoch:5,streamId:secondSideStream.id}},
+      });
+      pc.ontrack?.({track:secondSideTrack,receiver:fakeVideoReceiver(),streams:[secondSideStream]} as unknown as RTCTrackEvent);
       assert.deepEqual(primaryStreams,[mainStream],"secondary media never replaces the primary stream");
-      assert.deepEqual(secondarySnapshots.at(-1),[{slotId:"secondary-1",displayEpoch:4,stream:sideStream}]);
+      assert.deepEqual(secondarySnapshots.at(-1),[
+        {slotId:"secondary-1",displayEpoch:4,stream:sideStream},
+        {slotId:"secondary-2",displayEpoch:5,stream:secondSideStream},
+      ]);
       const input=pc.channels.find(channel=>channel.label==="input")!;
       input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"wrong-session",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
       input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:3,streamId:sideStream.id})} as MessageEvent);
-      assert.equal(secondarySnapshots.length,1,"foreign session and stale epoch removals are ignored");
+      assert.equal(secondarySnapshots.length,2,"foreign session and stale epoch removals are ignored");
       input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
+      assert.deepEqual(secondarySnapshots.at(-1),[{slotId:"secondary-2",displayEpoch:5,stream:secondSideStream}],"removing one slot preserves the other display");
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-2",displayEpoch:5,streamId:secondSideStream.id})} as MessageEvent);
       assert.deepEqual(secondarySnapshots.at(-1),[]);
     }finally{controller.close();}
   });
 });
 
-test("host adds and explicitly removes one secondary sender without replacing the primary sender",async()=>{
+test("controller allows two shared display slots and rejects a third",async()=>{
+  await withBrowserGlobals(async()=>{
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{},
+      {});
+    const acceptDisplay=(controller as unknown as {acceptRemoteDisplayAdd(value:unknown):boolean}).acceptRemoteDisplayAdd.bind(controller);
+    try{
+      (controller as unknown as {remoteVideoStream:MediaStream}).remoteVideoStream={id:"primary-stream"} as MediaStream;
+      assert.equal(acceptDisplay({slotId:"primary-collision",displayEpoch:1,streamId:"primary-stream"}),false);
+      assert.equal(acceptDisplay({slotId:"secondary-1",displayEpoch:1,streamId:"display-stream-1"}),true);
+      assert.equal(acceptDisplay({slotId:"secondary-2",displayEpoch:1,streamId:"display-stream-2"}),true);
+      const slots=(controller as unknown as {remoteDisplaySlots:Map<string,unknown>}).remoteDisplaySlots;
+      assert.equal(slots.size,2,"both authenticated display additions are retained by slot");
+      assert.equal(acceptDisplay({slotId:"secondary-3",displayEpoch:1,streamId:"display-stream-3"}),false);
+      assert.equal(acceptDisplay({slotId:"secondary-2",displayEpoch:2,streamId:"display-stream-1"}),false,"a stream ID cannot be bound to another slot");
+      assert.equal(slots.size,2,"over-limit and duplicate stream IDs leave accepted slots unchanged");
+    }finally{controller.close();}
+  });
+});
+
+test("host adds and explicitly removes two secondary senders without replacing the primary sender",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
     const socket=new FakeSocket();
@@ -2474,7 +2507,12 @@ test("host adds and explicitly removes one secondary sender without replacing th
     let stopped=false;
     const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{stopped=true;}} as unknown as MediaStreamTrack;
     const stream={id:"secondary-stream",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    let secondStopped=false;
+    const secondTrack={kind:"video",readyState:"live",getSettings:()=>({width:1920,height:1080,frameRate:60}),stop:()=>{secondStopped=true;}} as unknown as MediaStreamTrack;
+    const secondStream={id:"secondary-stream-2",getVideoTracks:()=>[secondTrack]} as unknown as MediaStream;
+    const primaryCollisionStream={id:"primary-stream",getVideoTracks:()=>[track]} as unknown as MediaStream;
     try{
+      await assert.rejects(host.addSharedDisplay("primary-collision",6,primaryCollisionStream),/display_stream_conflict/);
       const added=host.addSharedDisplay("secondary-1",7,stream);
       await settle();
       const offerMessage=socket.sent.find(message=>message.type==="offer"&&
@@ -2483,20 +2521,40 @@ test("host adds and explicitly removes one secondary sender without replacing th
       assert.deepEqual((offerMessage!.payload as Record<string,unknown>).displayAdd,{slotId:"secondary-1",displayEpoch:7,streamId:stream.id});
       await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
       await added;
-      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,2,"primary and secondary have separate send-only transceivers");
+      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,2,"primary and first secondary have separate send-only transceivers");
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"secondary frame pacing stays capped while the primary retains the session profile");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"secondary bitrate stays bounded below the primary profile ceiling");
       assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:30},"the slot-scoped native capture follows its sender cap");
+      await assert.rejects(host.addSharedDisplay("secondary-duplicate",9,stream),/display_stream_conflict/);
+      const secondAddStart=pc.negotiationSteps.length;
+      const addedSecond=host.addSharedDisplay("secondary-2",8,secondStream);
+      await settle();
+      const secondTransceiverStep=pc.negotiationSteps.indexOf("transceiver:video:sendonly",secondAddStart);
+      const rebudgetStep=pc.negotiationSteps.indexOf("parameters:1400000",secondAddStart);
+      assert.ok(rebudgetStep>=secondAddStart&&rebudgetStep<secondTransceiverStep,"existing secondary is rebudgeted before the second sender can transmit");
+      const secondOffer=socket.sent.find(message=>message.type==="offer"&&
+        ((message.payload as Record<string,unknown>|undefined)?.displayAdd as Record<string,unknown>|undefined)?.slotId==="secondary-2");
+      assert.ok(secondOffer,"a second explicitly selected display gets an independent SDP offer");
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary-2\r\n"}});
+      await addedSecond;
+      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,3,"two secondary senders remain isolated from the primary");
+      await assert.rejects(host.addSharedDisplay("secondary-3",9,stream),/display_share_unavailable/);
+      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,3,"a third secondary sender is rejected before adding a transceiver");
+      assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=1_400_000,"the 35 percent primary bitrate budget is divided across both secondary senders");
+      assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:30},{slotId:"secondary-2",fps:30}]);
       const secondaryRateCallbacks=captureFrameRates.length;
       host.setPreference("auto");
       await settle();
       assert.equal(captureFrameRates.length,secondaryRateCallbacks,"unchanged secondary pacing does not resend redundant native capture settings");
       host.setPreference("text");
       await settle();
-      assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:15},"secondary capture follows the lower primary frame-rate profile");
+      assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:15},{slotId:"secondary-2",fps:15}],"both secondary captures follow the lower primary frame-rate profile");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);
+      assert.equal(host.hasSharedDisplay("secondary-2",8),true,"stopping one display preserves the other slot");
+      assert.equal(await host.removeSharedDisplay("secondary-2",8),true);
+      assert.equal(secondStopped,true);
       assert.ok(pc.channels.find(channel=>channel.label==="input")?.sent.some(message=>message.type==="display_slot_removed"&&message.slotId==="secondary-1"&&message.displayEpoch===7));
       pc.channels.find(channel=>channel.label==="input")?.onmessage?.({data:JSON.stringify({type:"key_down",sessionToken:token,ts:Date.now(),payload:{key:"a",code:"KeyA"}})} as MessageEvent);
       await settle();

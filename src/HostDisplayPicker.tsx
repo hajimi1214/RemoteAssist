@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection, normalizeHostSharedDisplaySlot } from "./hostDisplayPickerModel";
+import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { browserHostDisplayPreferenceStorage, clearLastHostDisplayId, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection, HostSharedDisplaySlot } from "./hostDisplayPickerModel";
 
@@ -30,7 +31,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   const [lastSelectedId, setLastSelectedId] = useState(() => readLastHostDisplayId(browserHostDisplayPreferenceStorage()));
   const [listError, setListError] = useState("");
   const [selectionError, setSelectionError] = useState("");
-  const [sharedSlot, setSharedSlot] = useState<HostSharedDisplaySlot | null>(null);
+  const [sharedSlots, setSharedSlots] = useState<HostSharedDisplaySlot[]>([]);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [sharingError, setSharingError] = useState("");
   const [sharingLimitReached, setSharingLimitReached] = useState(false);
@@ -63,7 +64,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     setSelectingId(null);
     setListError("");
     setSelectionError("");
-    setSharedSlot(null);
+    setSharedSlots([]);
     setSharingId(null);
     setSharingError("");
     setSharingLimitReached(false);
@@ -170,7 +171,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   }
 
   async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
-    if (!supported || selectingId !== null || loading || sharingId !== null || sharedSlot?.display.id === display.id) return;
+    if (!supported || selectingId !== null || loading || sharingId !== null || sharedSlots.some(slot => slot.display.id === display.id)) return;
     if (currentDisplay?.id === display.id) {
       setSelectionError("");
       return;
@@ -203,7 +204,11 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   async function shareAdditionalDisplayFromClick(display: HostDisplayPickerDisplay) {
     const share = shareAdditionalDisplay;
     if (!supported || !share || !stopAdditionalDisplay || loading || selectionPending || sharingId !== null ||
-        sharedSlot || currentDisplay?.id === display.id) return;
+        sharedSlots.some(slot => slot.display.id === display.id) || currentDisplay?.id === display.id) return;
+    if (sharedSlots.length >= MAX_SHARED_DISPLAY_STREAMS) {
+      setSharingError(`同时只读共享最多 ${MAX_SHARED_DISPLAY_STREAMS} 块副屏；请先停止一块再重试。`);
+      return;
+    }
     const request = ++requestEpoch.current;
     const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
       shareAdditionalDisplayRef.current === share && stopAdditionalDisplayRef.current === stopAdditionalDisplay;
@@ -216,22 +221,26 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
         await stopAdditionalDisplay(result.slotId, result.displayEpoch);
         return;
       }
-      setSharedSlot(result);
+      setSharedSlots(current => current.some(slot => slot.slotId === result.slotId) ? current : [...current, result]);
     } catch (error) {
-      const limitReached = error instanceof Error && error.message === "display_share_limit";
+      const negotiationLimitReached = error instanceof Error && error.message === "display_share_limit";
+      const concurrentLimitReached = error instanceof Error && error.message === "display_limit";
       if (isCurrentRequest()) {
-        setSharingError(limitReached ? "本次连接的副屏协商次数已达上限；请结束后手动重新连接。" : "副屏共享未建立；主屏控制保持不变。请确认后手动重试。");
-        if (limitReached) setSharingLimitReached(true);
+        setSharingError(negotiationLimitReached
+          ? "本次连接的副屏协商次数已达上限；请结束后手动重新连接。"
+          : concurrentLimitReached
+            ? `同时只读共享最多 ${MAX_SHARED_DISPLAY_STREAMS} 块副屏；停止一块后可手动重试。`
+            : "副屏共享未建立；主屏控制保持不变。请确认后手动重试。");
+        if (negotiationLimitReached) setSharingLimitReached(true);
       }
     } finally {
       if (isCurrentRequest()) setSharingId(null);
     }
   }
 
-  async function stopAdditionalDisplayFromClick() {
-    const shared = sharedSlot;
+  async function stopAdditionalDisplayFromClick(shared: HostSharedDisplaySlot) {
     const stop = stopAdditionalDisplay;
-    if (!shared || !stop || sharingId !== null) return;
+    if (!sharedSlots.some(slot => slot.slotId === shared.slotId && slot.displayEpoch === shared.displayEpoch) || !stop || sharingId !== null) return;
     const request = ++requestEpoch.current;
     const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
       stopAdditionalDisplayRef.current === stop;
@@ -240,7 +249,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     try {
       const removed = await stop(shared.slotId, shared.displayEpoch);
       if (!isCurrentRequest()) return;
-      if (removed) setSharedSlot(null);
+      if (removed) setSharedSlots(current => current.filter(slot => slot.slotId !== shared.slotId || slot.displayEpoch !== shared.displayEpoch));
       else setSharingError("副屏状态已变化；请刷新列表后确认。");
     } catch {
       if (isCurrentRequest()) setSharingError("无法停止副屏共享；主屏仍保持当前状态。请手动重试。");
@@ -257,7 +266,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending || sharingId !== null}>
     <div className="relay-preflight-copy">
       <h4>共享显示器</h4>
-      <p>只有点击“选择共享显示器”后才会读取列表；选择具体显示器后才会切换共享目标。同时只读共享最多一块副屏，需主机明确点击启动，且会增加采集与编码负载。</p>
+      <p>只有点击“选择共享显示器”后才会读取列表；切换主显示器或共享副屏都需主机明确点击。最多同时只读共享 {MAX_SHARED_DISPLAY_STREAMS} 块副屏，每块都会增加采集与编码负载。</p>
     </div>
     <div className="relay-preflight-actions">
       <button id="host-display-picker-open" type="button" className="secondary-action" disabled={!supported || loading || selectionPending || sharingId !== null} onClick={() => void loadDisplays()}>
@@ -275,7 +284,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
         const selected = currentDisplay?.id === display.id;
         const wasLastSelected = lastSelectedId === display.id && !selected;
         const label = displayLabel(display);
-        const shared = sharedSlot?.display.id === display.id;
+        const shared = sharedSlots.some(slot => slot.display.id === display.id);
         return <div key={display.id} className="relay-preflight-actions">
           <button
             type="button"
@@ -288,13 +297,13 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
             {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : wasLastSelected ? " · 上次手动选择" : shared ? " · 副屏共享中" : ""}
           </button>
           {shareAdditionalDisplay && !shared && <button type="button" className="secondary-action"
-            disabled={!supported || loading || selectionPending || sharingId !== null || selected || !!sharedSlot || sharingLimitReached}
+            disabled={!supported || loading || selectionPending || sharingId !== null || selected || shared || sharedSlots.length >= MAX_SHARED_DISPLAY_STREAMS || sharingLimitReached}
             onClick={() => void shareAdditionalDisplayFromClick(display)}>{sharingId === display.id ? "正在启动副屏…" : "同时只读共享"}</button>}
         </div>;
       })}
     </div>}
     {currentDisplay && <p className="field-hint" role="status" aria-live="polite">当前共享显示器：{displayLabel(currentDisplay)}</p>}
-    {sharedSlot && <p className="field-hint" role="status" aria-live="polite">副屏只读共享中：{displayLabel(sharedSlot.display)} <button type="button" className="link-button" disabled={sharingId !== null} onClick={() => void stopAdditionalDisplayFromClick()}>{sharingId === sharedSlot.display.id ? "正在停止…" : "停止副屏共享"}</button></p>}
+    {sharedSlots.map(sharedSlot => <p key={`${sharedSlot.slotId}:${sharedSlot.displayEpoch}`} className="field-hint" role="status" aria-live="polite">副屏只读共享中：{displayLabel(sharedSlot.display)} <button type="button" className="link-button" disabled={sharingId !== null} onClick={() => void stopAdditionalDisplayFromClick(sharedSlot)}>{sharingId === sharedSlot.display.id ? "正在停止…" : "停止副屏共享"}</button></p>)}
     {sharingError && <p className="field-hint" role="alert">{sharingError}</p>}
     {selectionError && <p className="field-hint" role="alert">{selectionError}</p>}
   </section>;
