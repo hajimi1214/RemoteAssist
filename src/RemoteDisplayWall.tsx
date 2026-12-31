@@ -40,9 +40,12 @@ type RemoteDisplayTileProps = {
 };
 
 function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
+  const figureRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackAttemptRef = useRef(0);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [fullscreenFailed, setFullscreenFailed] = useState(false);
+  const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -97,6 +100,12 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     });
   };
 
+  const enterLocalFullscreen = () => {
+    const figure = figureRef.current;
+    if (!figure || document.fullscreenElement) return;
+    void figure.requestFullscreen().then(() => setFullscreenFailed(false)).catch(() => setFullscreenFailed(true));
+  };
+
   useEffect(() => {
     const stream = display.stream;
     const tracks = stream.getVideoTracks();
@@ -117,11 +126,19 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     };
   }, [display.stream, onStreamEnded]);
 
-  return <figure>
+  useEffect(() => {
+    const updateFullscreenState = () => setLocalFullscreenActive(document.fullscreenElement === figureRef.current);
+    document.addEventListener("fullscreenchange", updateFullscreenState);
+    updateFullscreenState();
+    return () => document.removeEventListener("fullscreenchange", updateFullscreenState);
+  }, []);
+
+  return <figure ref={figureRef}>
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
-    <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>}</figcaption>
+    <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
+    {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;
 }
 
