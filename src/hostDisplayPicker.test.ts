@@ -64,6 +64,9 @@ test("last display choice is a visible suggestion and only changes after a click
   assert.match(pickerSource, /const isRefresh = displays !== null/);
   assert.ok(pickerSource.includes('显示器列表已更新：发现 ${result.displays.length} 台；本次未执行切屏。'));
   assert.ok(pickerSource.includes('role="status" aria-live="polite">{listRefreshNotice}</p>'));
+  assert.match(pickerSource, /async function selectDisplayFromClick[\s\S]*?setListRefreshNotice\(""\)/);
+  assert.match(pickerSource, /async function shareAdditionalDisplayFromClick[\s\S]*?setListRefreshNotice\(""\)/);
+  assert.match(pickerSource, /async function stopAdditionalDisplayFromClick[\s\S]*?setListRefreshNotice\(""\)/);
   assert.ok(pickerSource.includes('setListRefreshNotice("")'));
   assert.match(pickerSource, /上次手动选择；需手动点击切换/);
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);

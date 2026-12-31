@@ -179,6 +179,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
 
   async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
     if (!supported || selectingId !== null || loading || sharingId !== null || sharedSlots.some(slot => slot.display.id === display.id)) return;
+    setListRefreshNotice("");
     if (currentDisplay?.id === display.id) {
       setSelectionError("");
       return;
@@ -212,6 +213,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     const share = shareAdditionalDisplay;
     if (!supported || !share || !stopAdditionalDisplay || loading || selectionPending || sharingId !== null ||
         sharedSlots.some(slot => slot.display.id === display.id) || currentDisplay?.id === display.id) return;
+    setListRefreshNotice("");
     if (sharedSlots.length >= MAX_SHARED_DISPLAY_STREAMS) {
       setSharingError(`同时只读共享最多 ${MAX_SHARED_DISPLAY_STREAMS} 块副屏；请先停止一块再重试。`);
       return;
@@ -248,6 +250,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   async function stopAdditionalDisplayFromClick(shared: HostSharedDisplaySlot) {
     const stop = stopAdditionalDisplay;
     if (!sharedSlots.some(slot => slot.slotId === shared.slotId && slot.displayEpoch === shared.displayEpoch) || !stop || sharingId !== null) return;
+    setListRefreshNotice("");
     const request = ++requestEpoch.current;
     const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
       stopAdditionalDisplayRef.current === stop;
