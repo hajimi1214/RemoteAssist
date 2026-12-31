@@ -3047,6 +3047,52 @@ test("controller explicitly requests an authenticated recovery keyframe when rea
   });
 });
 
+test("controller manually requests a keyframe for the selected secondary display only",async()=>{
+  await withBrowserGlobals(async()=>{
+  const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{});
+  const input=new FakeChannel("input");
+  const track={kind:"video",readyState:"live",stop:()=>{}} as unknown as MediaStreamTrack;
+  const stream={id:"secondary-stream",active:true,getVideoTracks:()=>[track],getTracks:()=>[track]} as unknown as MediaStream;
+  const state=controller as unknown as {
+    transportReady:boolean;inputChannel:RTCDataChannel;presentationVisible:boolean;heartbeat:{probe:(now:number)=>number};
+    remoteDisplaySlots:Map<string,{displayEpoch:number;streamId:string;stream?:MediaStream}>;
+  };
+  state.transportReady=true;state.inputChannel=input as unknown as RTCDataChannel;state.presentationVisible=true;state.heartbeat={probe:()=>17};
+  state.remoteDisplaySlots.set("secondary-1",{displayEpoch:1,streamId:stream.id!,stream});
+  try{
+    assert.equal(controller.requestSharedDisplayKeyFrame("unknown-slot"),false);
+    assert.equal(controller.requestSharedDisplayKeyFrame("secondary-1"),true);
+    assert.equal(controller.requestSharedDisplayKeyFrame("secondary-1"),false,"the same display is rate limited");
+    assert.equal(input.sent.length,1);
+    assert.deepEqual(input.sent[0],{type:"ping",sessionToken:"controller-token",ts:input.sent[0]?.ts,probeId:17,requestKeyFrame:true,sharedDisplaySlotId:"secondary-1"});
+  }finally{controller.close();}
+  });
+});
+
+test("host routes secondary-display keyframe requests without requesting the primary frame",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const started=await startedHost(pc,new FakeSocket());
+    const calls:Array<{encodingOptions?:Array<{keyFrame?:boolean}>}> = [];
+    const sender={getParameters:()=>({encodings:[{}]}),setParameters:async(_parameters:RTCRtpSendParameters,options?:{encodingOptions?:Array<{keyFrame?:boolean}>})=>{calls.push(options??{});}};
+    const track={kind:"video",readyState:"live",stop:()=>{}} as unknown as MediaStreamTrack;
+    const hostState=started.host as unknown as {sharedDisplaySenders:Map<string,unknown>};
+    hostState.sharedDisplaySenders.set("secondary-1",{displayEpoch:1,streamId:"secondary-stream",stream:{} as MediaStream,track,sender});
+    const primaryKeyFrameCalls=pc.keyFrameOptionCalls.length;
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:9,requestKeyFrame:true,sharedDisplaySlotId:"secondary-1"})} as MessageEvent);
+      await settle();
+      assert.equal(calls.length,1);
+      assert.deepEqual(calls[0]?.encodingOptions,[{keyFrame:true}]);
+      assert.equal(pc.keyFrameOptionCalls.length,primaryKeyFrameCalls,"the primary sender remains untouched");
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:10,requestKeyFrame:true,sharedDisplaySlotId:"unknown-slot"})} as MessageEvent);
+      await settle();
+      assert.equal(calls.length,1,"unknown display requests fail closed");
+      assert.equal(pc.keyFrameOptionCalls.length,primaryKeyFrameCalls,"invalid display requests do not fall back to the primary sender");
+    }finally{started.host.close();}
+  });
+});
+
 test("controller requests one bounded keyframe when the initial video track connects without a frame",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

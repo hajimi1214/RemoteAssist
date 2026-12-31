@@ -13,6 +13,7 @@ export type RemoteDisplayWallItem = {
 export type RemoteDisplayWallProps = {
   displays: readonly RemoteDisplayWallItem[];
   displayEnded?: boolean;
+  onRequestKeyFrame?: (slotId: string) => boolean;
 };
 
 type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
@@ -39,9 +40,10 @@ function isLiveDisplay(display: RemoteDisplayWallItem): display is LiveRemoteDis
 type RemoteDisplayTileProps = {
   display: LiveRemoteDisplayWallItem;
   onStreamEnded: (stream: MediaStream) => void;
+  onRequestKeyFrame?: (slotId: string) => boolean;
 };
 
-function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
+function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: RemoteDisplayTileProps) {
   const figureRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackAttemptRef = useRef(0);
@@ -49,12 +51,14 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
+  const [keyFrameRequestNotice, setKeyFrameRequestNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
     let active = true;
+    setKeyFrameRequestNotice(null);
     const playWhenVisible = () => {
       const attempt = ++playbackAttemptRef.current;
       if (document.visibilityState === "hidden") {
@@ -71,6 +75,7 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
       if (document.visibilityState === "hidden") {
         playbackAttemptRef.current++;
         video.pause();
+        setKeyFrameRequestNotice(null);
         return;
       }
       playWhenVisible();
@@ -124,6 +129,12 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
       if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
     });
   };
+  const requestDisplayKeyFrame = () => {
+    const accepted=onRequestKeyFrame?.(display.slotId)===true;
+    setKeyFrameRequestNotice(accepted
+      ? "已向主机请求刷新此副屏关键帧；当前画面是否恢复仍需观察。"
+      : "请求未发送或暂不可用；副屏共享未改变，你可以稍后手动重试。");
+  };
 
   const enterLocalFullscreen = () => {
     const figure = figureRef.current;
@@ -162,13 +173,15 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
+    {onRequestKeyFrame&&<button type="button" className="secondary-action" onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
+    {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
     <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
     {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;
 }
 
-export function RemoteDisplayWall({ displays, displayEnded = false }: RemoteDisplayWallProps) {
+export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKeyFrame }: RemoteDisplayWallProps) {
   const endedStreams = useRef(new WeakSet<MediaStream>());
   const [streamEnded, setStreamEnded] = useState(false);
   const markStreamEnded = useCallback((stream: MediaStream) => {
@@ -188,7 +201,7 @@ export function RemoteDisplayWall({ displays, displayEnded = false }: RemoteDisp
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
   return <section className="remote-display-wall" aria-label="远程副屏">
-    {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} />)}
+    {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} onRequestKeyFrame={onRequestKeyFrame} />)}
     {visibleDisplays.length === 0 && <p role="status" aria-live="polite">{displayEnded || streamEnded ? "副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。" : "暂无可观看的副屏。"}</p>}
     {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}
   </section>;
