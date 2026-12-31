@@ -220,7 +220,7 @@ export function ManualFileTransfer({
       persisted: recoverySnapshot !== null,
       resendWaiting: resendPending !== null || resendRequest !== null,
     }, sessionKey);
-  }, [onRecoveryStateChange, progress, recoverySnapshot, resendPending, resendRequest, selectedFiles]);
+  }, [onRecoveryStateChange, progress, recoverySnapshot, resendPending, resendRequest, selectedFiles, sessionKey]);
 
   useEffect(() => {
     if (!resendRequest) {
