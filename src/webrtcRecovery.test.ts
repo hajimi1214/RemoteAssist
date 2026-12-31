@@ -2657,8 +2657,14 @@ test("host adds and explicitly removes two secondary senders without replacing t
       const primaryBudgetKbps=Math.floor((host as unknown as {appliedMaxBitrate:number}).appliedMaxBitrate*0.35/1000);
       assert.ok(pausedDisplayRates.reduce((total,rate)=>total+rate.maxBitrateKbps,0)<=primaryBudgetKbps+2,
         "reallocation remains within the total 35 percent budget");
+      input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:6,presentationVisible:true,
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:2,fps:15,visible:true}]})} as MessageEvent);
+      await settle();
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
+      assert.deepEqual(await queryAppliedFrameRates(7),[
+        {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:2000},
+      ],"removing one active display releases its bitrate allocation to the remaining display");
       assert.equal(stopped,true);
       assert.equal(host.hasSharedDisplay("secondary-2",8),true,"stopping one display preserves the other slot");
       assert.equal(await host.removeSharedDisplay("secondary-2",8),true);
