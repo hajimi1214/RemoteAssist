@@ -43,6 +43,7 @@ type RunningSession = {
   cleanup?: Promise<void>;
   cancelReady?: () => void;
   gate?: InputEventGate;
+  hostInputPaused?: boolean;
   peerSignalingAvailable?: boolean;
   recoveryDeadline?: number;
   recoveryAttempted?: boolean;
@@ -116,6 +117,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
   const nativeClearPendingRef = useRef(hasInitialCleanup);
   const pendingCleanupRef = useRef<Promise<void> | null>(null);
   const [paused, setPaused] = useState(hasInitialCleanup);
+  const [hostInputPaused, setHostInputPaused] = useState(false);
 
   function clearClipboardRequestTimer() {
     window.clearTimeout(clipboardRequestTimerRef.current);
@@ -200,6 +202,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
         onCleanupSucceeded: () => {
           if (activeRequestId.current === session?.requestId) activeRequestId.current = undefined;
           if (displaySessionRef.current === session) displaySessionRef.current = null;
+          if (!disposed) setHostInputPaused(false);
           nativeClearPendingRef.current = false;
           nativeClearFailedRef.current = false;
           if (!disposed) setState(previous => markDirectHostInactive(previous));
@@ -642,6 +645,35 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     setFileResendRequest(null);
   }
 
+  async function setRemoteInputPaused(pausedInput: boolean): Promise<boolean> {
+    const session = displaySessionRef.current;
+    if (!session || session.stopped || !session.gate || !session.peer) return false;
+    if (session.hostInputPaused === pausedInput) return true;
+    if (pausedInput) {
+      session.hostInputPaused = true;
+      setHostInputPaused(true);
+      try {
+        await session.gate.setHostPaused(true);
+      } catch {
+        session.hostInputPaused = false;
+        setHostInputPaused(false);
+        return false;
+      }
+      if (session.stopped || displaySessionRef.current !== session) return false;
+      session.peer.setHostInputPaused(true);
+      return true;
+    }
+    try {
+      await session.gate.setHostPaused(false);
+    } catch {
+      return false;
+    }
+    session.hostInputPaused = false;
+    setHostInputPaused(false);
+    if (!session.stopped && displaySessionRef.current === session) session.peer.setHostInputPaused(false);
+    return true;
+  }
+
   function sendFile(file: File) {
     if (!fileTransferSupportedRef.current) return undefined;
     return clipboardPeerRef.current?.sendFile(file);
@@ -800,6 +832,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     clearFileResendRequest,
     clearReceivedFile,
     paused,
+    hostInputPaused,
+    setRemoteInputPaused,
     pause: () => {
       switchingRef.current = true;
       setPaused(true);
