@@ -792,12 +792,34 @@ func validWSMessage(msg wsMessage, sessionID, token string) bool {
 	if msg.SessionID != sessionID || msg.SessionToken != token || msg.Timestamp <= 0 {
 		return false
 	}
+	if msg.TransportID != nil {
+		if msg.Type != "offer" && msg.Type != "answer" && msg.Type != "ice" {
+			return false
+		}
+		if !validWSTransportID(*msg.TransportID) {
+			return false
+		}
+	}
 	switch msg.Type {
 	case "offer", "answer", "ice", "ping", "pong", "disconnect":
 		return msg.Payload != nil || msg.Type == "disconnect" || msg.Type == "ping" || msg.Type == "pong"
 	default:
 		return false
 	}
+}
+
+func validWSTransportID(value string) bool {
+	if len(value) == 0 || len(value) > 32 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		character := value[index]
+		if character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || index > 0 && character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
@@ -887,6 +909,7 @@ type wsMessage struct {
 	SessionID    string          `json:"sessionId"`
 	SessionToken string          `json:"sessionToken,omitempty"`
 	Timestamp    int64           `json:"ts"`
+	TransportID  *string         `json:"transportId,omitempty"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
 }
 

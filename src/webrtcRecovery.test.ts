@@ -294,6 +294,38 @@ function offer(sessionId: string, ufrag: string): Parameters<ControllerPeer["han
   return { type: "offer", sessionId, ts: Date.now(), payload: { type: "offer", sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` } };
 }
 
+test("primary browser peer ignores offers addressed to another transport",async()=>{
+  await withBrowserGlobals(async()=>{
+    let created=0;
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{},
+      {createPeerConnection:()=>{created++;return new FakePeerConnection({iceServers:[]}) as unknown as RTCPeerConnection;}});
+    try{
+      await controller.handleSignal({...offer("session","native-video"),transportId:"native-video"});
+      assert.equal(created,0,"foreign transport SDP never reaches the primary peer");
+      await controller.handleSignal({...offer("session","invalid-id"),transportId:"Native"});
+      assert.equal(created,0,"malformed transport IDs fail closed");
+      await controller.handleSignal(offer("session","primary"));
+      assert.equal(created,1,"legacy signalling without a transport id remains primary");
+    }finally{controller.close();}
+  });
+});
+
+test("secondary transport never treats a missing legacy id as native-video",async()=>{
+  await withBrowserGlobals(async()=>{
+    let created=0;
+    const socket=new FakeSocket();
+    const controller=new ControllerPeer("session","controller-token",socket as unknown as WebSocket,[],{},
+      {createPeerConnection:()=>{created++;return new FakePeerConnection({iceServers:[]}) as unknown as RTCPeerConnection;}},"native-video");
+    try{
+      await controller.handleSignal(offer("session","primary"));
+      assert.equal(created,0,"legacy SDP defaults to primary even for a secondary peer");
+      await controller.handleSignal({...offer("session","native-video"),transportId:"native-video"});
+      assert.equal(created,1,"the secondary peer accepts only its own transport ID");
+      assert.equal(socket.sent.find(message=>message.type==="answer")?.transportId,"native-video","responses retain the transport identity");
+    }finally{controller.close();}
+  });
+});
+
 test("host pre-negotiates sendonly audio and replaces the microphone track without a new offer",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

@@ -65,6 +65,9 @@ function validDisplaySlotId(value: unknown): value is string {
 }
 
 type SharedDisplayPresentationSample={slotId:string;displayEpoch?:number;sequence:number;fps:number;visible?:boolean};
+function validSignalTransportId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 32 && /^[a-z0-9][a-z0-9-]*$/.test(value);
+}
 function parseSharedDisplayPresentation(value:unknown):SharedDisplayPresentationSample[]|undefined {
   if(!Array.isArray(value)||value.length>MAX_SHARED_DISPLAY_STREAMS)return;
   const samples:SharedDisplayPresentationSample[]=[];
@@ -110,6 +113,7 @@ export interface SignalMessage {
   sessionId: string;
   sessionToken?: string;
   ts: number;
+  transportId?: string;
   resumed?: boolean;
   peerConnected?: boolean;
   payload?: unknown;
@@ -431,7 +435,8 @@ abstract class SessionPeer {
     protected ws: WebSocket,
     protected readonly iceServers: IceServer[],
     protected readonly callbacks: PeerCallbacks = {},
-    protected readonly options: PeerOptions = {}
+    protected readonly options: PeerOptions = {},
+    protected readonly transportId = "primary"
   ) {}
 
   async handleSignal(msg: SignalMessage): Promise<void> {
@@ -445,6 +450,8 @@ abstract class SessionPeer {
     }
     if(msg.type==="peer_resumed"){this.setPeerSignalingAvailable(true);return;}
     if(!["offer","answer","ice"].includes(msg.type))return;
+    const transportId=msg.transportId??"primary";
+    if(!validSignalTransportId(transportId)||transportId!==this.transportId)return;
     if(++this.queuedSignals>128){this.queuedSignals--;this.fail("signaling_overload");return;}
     this.signals=this.signals.then(async()=>{if(!this.closed)await this.processSignal(msg);})
       .catch(()=>{if(!this.closed)this.fail("negotiation_failed");})
@@ -663,7 +670,8 @@ abstract class SessionPeer {
     if(this.ws.readyState!==WebSocket.OPEN){this.fail("signaling_unavailable");return false;}
     try {
       if(this.ws.bufferedAmount>256*1024){this.fail("signaling_congested");return false;}
-      this.ws.send(JSON.stringify({type,sessionId:this.sessionId,sessionToken:this.sessionToken,ts:Date.now(),payload}));
+      this.ws.send(JSON.stringify({type,sessionId:this.sessionId,sessionToken:this.sessionToken,ts:Date.now(),
+        ...(this.transportId!=="primary"?{transportId:this.transportId}:{}),payload}));
       return true;
     } catch { this.fail("signaling_unavailable");return false; }
   }
