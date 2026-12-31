@@ -9,6 +9,8 @@ import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import { hasFreshSecondaryDisplayFrame, isSecondaryDisplayViewportVisible, SECONDARY_DISPLAY_VIEWPORT_THRESHOLD } from "./secondaryDisplayViewport.ts";
 import "./remoteDisplayWall.css";
 
+const SECONDARY_DISPLAY_RESUME_FRAME_TIMEOUT_MS = 5_000;
+
 function hostFrameRateStatus(value:unknown):string {
   if(typeof value!=="number"||!Number.isFinite(value)||value<1||value>MAX_CAPTURE_FPS)return "主机应用发送上限：等待确认";
   return `主机已应用发送上限：${value.toFixed(1)} FPS`;
@@ -79,6 +81,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const [manuallyPaused, setManuallyPaused] = useState(false);
   const [playbackResuming, setPlaybackResuming] = useState(false);
   const [resumeAwaitingFrame, setResumeAwaitingFrame] = useState(false);
+  const [resumeFrameTimedOut, setResumeFrameTimedOut] = useState(false);
   const [viewportPlaybackDeferred, setViewportPlaybackDeferred] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
@@ -94,6 +97,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const resumeFrameTrackRef = useRef<MediaStreamTrack | undefined>(undefined);
   const resumeFrameReasonRef = useRef<"manual" | "viewport" | undefined>(undefined);
   const resumeFrameCallbackRef = useRef<number | undefined>(undefined);
+  const resumeFrameTimeoutRef = useRef<number | undefined>(undefined);
   const viewportVisibleRef = useRef(true);
   const viewportResumePendingRef = useRef(false);
   const presentationRateReporterRef = useRef(onReportPresentationRate);
@@ -115,16 +119,21 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
 
   const clearResumeFrameObservation = useCallback((updateState = true) => {
     const video = videoRef.current;
+    if (resumeFrameTimeoutRef.current !== undefined) window.clearTimeout(resumeFrameTimeoutRef.current);
     if (video && resumeFrameCallbackRef.current !== undefined && typeof video.cancelVideoFrameCallback === "function") {
       try { video.cancelVideoFrameCallback(resumeFrameCallbackRef.current); } catch {}
     }
     resumeFrameCallbackRef.current = undefined;
+    resumeFrameTimeoutRef.current = undefined;
     resumeFrameBaselineRef.current = undefined;
     resumeMediaTimeBaselineRef.current = undefined;
     resumeFrameTrackRef.current = undefined;
     resumeFrameReasonRef.current = undefined;
     resumeAwaitingFrameRef.current = false;
-    if (updateState) setResumeAwaitingFrame(false);
+    if (updateState) {
+      setResumeAwaitingFrame(false);
+      setResumeFrameTimedOut(false);
+    }
   }, []);
 
   const confirmResumeAfterFrame = useCallback((attempt: number) => {
@@ -163,6 +172,14 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     resumeMediaTimeBaselineRef.current = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
     resumeAwaitingFrameRef.current = true;
     setResumeAwaitingFrame(true);
+    setResumeFrameTimedOut(false);
+    resumeFrameTimeoutRef.current = window.setTimeout(() => {
+      resumeFrameTimeoutRef.current = undefined;
+      if (attempt !== playbackAttemptRef.current || !resumeAwaitingFrameRef.current) return;
+      clearResumeFrameObservation();
+      setResumeFrameTimedOut(true);
+      setPlaybackBlocked(true);
+    }, SECONDARY_DISPLAY_RESUME_FRAME_TIMEOUT_MS);
     if (typeof video.requestVideoFrameCallback === "function") {
       const observeNextFrame = () => {
         try {
@@ -182,7 +199,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       observeNextFrame();
     }
     return true;
-  }, [confirmResumeAfterFrame, display.stream]);
+  }, [clearResumeFrameObservation, confirmResumeAfterFrame, display.stream]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -554,6 +571,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   return <figure ref={figureRef} className="remote-display-tile">
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频当前无法播放。</p>}
+    {resumeFrameTimedOut && <p role="status" aria-live="polite">恢复等待超时，尚未观察到副屏新帧；可手动请求刷新或稍后重试。</p>}
     {viewportPlaybackDeferred && <p role="status" aria-live="polite">副屏当前位于视口外，本机播放已暂停；返回可见区域后可手动继续。</p>}
     {playbackBlocked && !manuallyPaused && <button type="button" className="secondary-action" disabled={playbackResuming} onClick={retryPlayback}>手动播放副屏画面</button>}
     <button type="button" className="secondary-action" disabled={playbackResuming} onClick={manuallyPaused ? retryPlayback : pauseLocalPlayback}>{manuallyPaused ? "继续本机副屏播放" : "暂停本机副屏播放"}</button>

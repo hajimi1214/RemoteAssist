@@ -234,6 +234,8 @@ test("secondary playback can be paused locally and asks the host to reduce only 
   assert.ok(componentSource.includes("requestVideoFrameCallback((_now, metadata) =>"));
   assert.ok(componentSource.includes("hasFreshSecondaryDisplayFrame(resumeFrameBaselineRef.current, presentedFrames"));
   assert.ok(componentSource.includes("confirmResumeAfterFrame(attempt)"));
+  assert.ok(componentSource.includes("SECONDARY_DISPLAY_RESUME_FRAME_TIMEOUT_MS = 5_000"));
+  assert.ok(componentSource.includes("恢复等待超时，尚未观察到副屏新帧"));
   assert.ok(componentSource.includes("if (!viewportVisibleRef.current) {"));
   assert.ok(componentSource.includes("返回可见区域后可手动继续"));
   assert.ok(componentSource.includes("播放请求已接受，等待副屏新帧；发送端仍维持低负载。"));
