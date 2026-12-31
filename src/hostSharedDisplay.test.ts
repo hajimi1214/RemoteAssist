@@ -84,6 +84,14 @@ test("additional display sharing and stopping have explicit click entry points o
   assert.match(pickerSource, /sharedSlots.map\(sharedSlot =>/);
 });
 
+test("passes only selected display dimensions to each authenticated secondary sender", () => {
+  const directHostSource = readFileSync(new URL("./useDirectHost.ts", import.meta.url), "utf8");
+  const codeAssistHostSource = readFileSync(new URL("./useCodeAssistHost.ts", import.meta.url), "utf8");
+  const dimensionsArgument = "peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream, { width: slot.display.width, height: slot.display.height });";
+  assert.ok(directHostSource.includes(dimensionsArgument));
+  assert.ok(codeAssistHostSource.includes(dimensionsArgument));
+});
+
 test("keeps the concurrent secondary display cap aligned across host, receiver, and native capture", () => {
   const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
   const peerSource = readFileSync(new URL("./webrtc.ts", import.meta.url), "utf8");

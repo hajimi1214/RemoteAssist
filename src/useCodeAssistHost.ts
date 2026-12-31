@@ -268,7 +268,7 @@ export function useCodeAssistHost(
       capture.setFrameRate(30);
       current.sharedCaptures ??= new Map();
       current.sharedCaptures.set(slot.slotId, capture);
-      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream, { width: slot.display.width, height: slot.display.height });
       if (!isLive(current)) throw new Error("display_session_unavailable");
       return slot;
     } catch (error) {

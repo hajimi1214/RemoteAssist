@@ -4,6 +4,8 @@ import { MAX_CAPTURE_FPS } from "./framePacing.ts";
 import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
 import { RemoteDisplayLabelRegistry } from "./remoteDisplayLabels.ts";
+import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
+import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import "./remoteDisplayWall.css";
 
 function hostFrameRateStatus(value:unknown):string {
@@ -19,6 +21,7 @@ function hostBitrateStatus(value:unknown):string {
 export type RemoteDisplayWallItem = {
   slotId: string;
   stream: MediaStream | null;
+  displayDimensions?: SharedDisplayDimensions;
   state?: string;
   hostMaxFramerate?: number;
   hostMaxBitrateKbps?: number;
@@ -479,10 +482,14 @@ export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKey
   }, [displays]);
 
   const liveDisplays = displays.filter(isLiveDisplay).filter(display => !endedStreams.current.has(display.stream));
-  const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS).map(display => ({
-    ...display,
-    label: labelRegistry.labelFor(display.slotId),
-  }));
+  const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS).map(display => {
+    const displayDimensions = normalizeSharedDisplayDimensions(display.displayDimensions);
+    const resolution = displayDimensions ? ` · ${displayDimensions.width} × ${displayDimensions.height}` : "";
+    return {
+      ...display,
+      label: `${labelRegistry.labelFor(display.slotId)}${resolution}`,
+    };
+  });
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
   return <section className="remote-display-wall" aria-label="远程副屏">

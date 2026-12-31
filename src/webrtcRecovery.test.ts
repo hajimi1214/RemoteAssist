@@ -2547,14 +2547,33 @@ test("controller allows two shared display slots and rejects a third",async()=>{
     try{
       (controller as unknown as {remoteVideoStream:MediaStream}).remoteVideoStream={id:"primary-stream"} as MediaStream;
       assert.equal(acceptDisplay({slotId:"primary-collision",displayEpoch:1,streamId:"primary-stream"}),false);
-      assert.equal(acceptDisplay({slotId:"secondary-1",displayEpoch:1,streamId:"display-stream-1"}),true);
+      assert.equal(acceptDisplay({slotId:"invalid-dimensions",displayEpoch:1,streamId:"invalid-dimensions-stream",displayDimensions:{width:0,height:720}}),false);
+      assert.equal(acceptDisplay({slotId:"secondary-1",displayEpoch:1,streamId:"display-stream-1",displayDimensions:{width:2560,height:1440}}),true);
       assert.equal(acceptDisplay({slotId:"secondary-2",displayEpoch:1,streamId:"display-stream-2"}),true);
       const slots=(controller as unknown as {remoteDisplaySlots:Map<string,unknown>}).remoteDisplaySlots;
       assert.equal(slots.size,2,"both authenticated display additions are retained by slot");
+      assert.deepEqual(slots.get("secondary-1"),{displayEpoch:1,streamId:"display-stream-1",displayDimensions:{width:2560,height:1440}},"only validated resolution metadata is retained");
       assert.equal(acceptDisplay({slotId:"secondary-3",displayEpoch:1,streamId:"display-stream-3"}),false);
       assert.equal(acceptDisplay({slotId:"secondary-2",displayEpoch:2,streamId:"display-stream-1"}),false,"a stream ID cannot be bound to another slot");
       assert.equal(slots.size,2,"over-limit and duplicate stream IDs leave accepted slots unchanged");
     }finally{controller.close();}
+  });
+});
+
+test("publishes validated secondary display resolution without exposing display names",async()=>{
+  await withBrowserGlobals(async()=>{
+  const snapshots:unknown[]=[];
+  const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+    onRemoteDisplayStreams:displays=>snapshots.push(displays),
+  },{});
+  try{
+    const acceptDisplay=(controller as unknown as {acceptRemoteDisplayAdd(value:unknown):boolean}).acceptRemoteDisplayAdd.bind(controller);
+    const attachDisplay=(controller as unknown as {attachRemoteDisplayStream(slotId:string,displayEpoch:number,stream:MediaStream):void}).attachRemoteDisplayStream.bind(controller);
+    assert.equal(acceptDisplay({slotId:"secondary-resolution",displayEpoch:1,streamId:"resolution-stream",displayDimensions:{width:2560,height:1440}}),true);
+    const stream={id:"resolution-stream",getVideoTracks:()=>[],getTracks:()=>[]} as unknown as MediaStream;
+    attachDisplay("secondary-resolution",1,stream);
+    assert.deepEqual(snapshots.at(-1),[{slotId:"secondary-resolution",displayEpoch:1,stream,displayDimensions:{width:2560,height:1440}}]);
+  }finally{controller.close();}
   });
 });
 
@@ -2579,13 +2598,14 @@ test("host adds and explicitly removes two secondary senders without replacing t
       return input.sent.filter(message=>message.type==="pong").at(-1)?.sharedDisplayFrameRates;
     };
     try{
+      await assert.rejects(host.addSharedDisplay("invalid-dimensions",6,stream,{width:0,height:720}),/display_share_unavailable/);
       await assert.rejects(host.addSharedDisplay("primary-collision",6,primaryCollisionStream),/display_stream_conflict/);
-      const added=host.addSharedDisplay("secondary-1",7,stream);
+      const added=host.addSharedDisplay("secondary-1",7,stream,{width:1280,height:720});
       await settle();
       const offerMessage=socket.sent.find(message=>message.type==="offer"&&
         (message.payload as Record<string,unknown>|undefined)?.displayAdd!==undefined);
       assert.ok(offerMessage,"adding a display performs an explicit additional SDP offer");
-      assert.deepEqual((offerMessage!.payload as Record<string,unknown>).displayAdd,{slotId:"secondary-1",displayEpoch:7,streamId:stream.id});
+      assert.deepEqual((offerMessage!.payload as Record<string,unknown>).displayAdd,{slotId:"secondary-1",displayEpoch:7,streamId:stream.id,displayDimensions:{width:1280,height:720}},"only the shared display resolution is sent; its name is omitted");
       await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
       await added;
       assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,2,"primary and first secondary have separate send-only transceivers");
@@ -2595,7 +2615,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
        assert.deepEqual(await queryAppliedFrameRates(1),[{slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:2000}],"the authenticated pong reports the successfully applied sender cap for its exact slot epoch");
       await assert.rejects(host.addSharedDisplay("secondary-duplicate",9,stream),/display_stream_conflict/);
       const secondAddStart=pc.negotiationSteps.length;
-      const addedSecond=host.addSharedDisplay("secondary-2",8,secondStream);
+      const addedSecond=host.addSharedDisplay("secondary-2",8,secondStream,{width:1920,height:1080});
       await settle();
       const secondTransceiverStep=pc.negotiationSteps.indexOf("transceiver:video:sendonly",secondAddStart);
       const rebudgetStep=pc.negotiationSteps.indexOf("parameters:1400000",secondAddStart);

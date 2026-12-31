@@ -49,6 +49,10 @@ test("renders stable labels without exposing internal slot IDs", () => {
   assert.ok(componentSource.includes("aria-label={`${display.label}，只读副屏`}"));
   assert.ok(componentSource.includes("<figcaption>{display.label}"));
   assert.ok(componentSource.includes("labelRegistry.labelFor(display.slotId)"));
+  assert.ok(componentSource.includes("normalizeSharedDisplayDimensions(display.displayDimensions)"));
+  assert.ok(componentSource.includes(" · ${displayDimensions.width} × ${displayDimensions.height}"));
+  assert.ok(componentSource.includes(" · ${displayDimensions.width} × ${displayDimensions.height}"));
+  assert.ok(appSource.includes("displayDimensions:display.displayDimensions"));
   assert.equal(componentSource.includes("{display.label}（{display.slotId}）"), false);
   assert.ok(componentSource.includes("new RemoteDisplayLabelRegistry(), [displayEnded]"));
   assert.match(appSource, /remoteDisplayStreams\.map\(display=>\(\{slotId:display\.slotId,stream:display\.stream,/);

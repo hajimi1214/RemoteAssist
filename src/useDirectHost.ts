@@ -760,7 +760,7 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       capture.setFrameRate(30);
       session.sharedCaptures ??= new Map();
       session.sharedCaptures.set(slot.slotId, capture);
-      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream, { width: slot.display.width, height: slot.display.height });
       if (!isLive()) throw new Error("display_session_unavailable");
       return slot;
     } catch (error) {

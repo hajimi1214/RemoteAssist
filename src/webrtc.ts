@@ -33,6 +33,8 @@ import { activeBitratePressure, parseAdaptiveBitratePressure } from "./adaptiveB
 import type { AdaptiveBitratePressure, BitrateCeilings } from "./adaptiveBitratePressure.ts";
 import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
+import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
+import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import { sharedDisplayEncoding } from "./sharedDisplayEncoding.ts";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { readStatsWithTimeout } from "./statsReadGate.ts";
@@ -122,6 +124,7 @@ export interface RemoteDisplayStream {
   slotId: string;
   displayEpoch: number;
   stream: MediaStream;
+  displayDimensions?: SharedDisplayDimensions;
   hostMaxFramerate?: number;
   hostMaxBitrateKbps?: number;
 }
@@ -953,15 +956,16 @@ export class HostPeer extends SessionPeer {
       throw error;
     }finally{this.displaySwitchPreparing=false;}
   }
-  async addSharedDisplay(slotId: string, displayEpoch: number, stream: MediaStream): Promise<void> {
+  async addSharedDisplay(slotId: string, displayEpoch: number, stream: MediaStream, displayDimensions?: SharedDisplayDimensions): Promise<void> {
     const pc=this.pc;
     const track=stream.getVideoTracks().find(value=>value.readyState==="live");
+    const normalizedDisplayDimensions=displayDimensions===undefined?undefined:normalizeSharedDisplayDimensions(displayDimensions);
     if(this.sharedDisplayAdditions>=MAX_SHARED_DISPLAY_ADD_ATTEMPTS)throw new Error("display_share_limit");
     if(this.closed||!this.transportReady||!pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||this.sharedDisplayPreparing||
         this.displaySwitch||this.displaySwitchPreparing||this.activeRecoveryGeneration()!==undefined||
         this.sharedDisplaySenders.size>=MAX_SHARED_DISPLAY_STREAMS||!this.options.inputSessionToken||
         !validDisplaySlotId(slotId)||!Number.isSafeInteger(displayEpoch)||displayEpoch<1||displayEpoch>0xffff_ffff||
-        !stream.id||stream.id.length>128||!track)throw new Error("display_share_unavailable");
+        !stream.id||stream.id.length>128||!track||displayDimensions!==undefined&&!normalizedDisplayDimensions)throw new Error("display_share_unavailable");
     if(this.sharedDisplaySenders.has(slotId))throw new Error("display_slot_exists");
     if(stream.id===this.primaryStreamId||track===this.videoTrack||[...this.sharedDisplaySenders.values()].some(shared=>shared.streamId===stream.id||shared.track===track))
       throw new Error("display_stream_conflict");
@@ -1009,7 +1013,7 @@ export class HostPeer extends SessionPeer {
       const description=pc.localDescription;
       if(this.closed||this.pendingSharedDisplayAnswer!==pending||!description)throw new Error("display_share_cancelled");
       if(!this.sendSignal("offer",{type:description.type??offer.type,sdp:description.sdp??offer.sdp,
-          displayAdd:{slotId,displayEpoch,streamId:stream.id}}))throw new Error("display_share_signaling_failed");
+          displayAdd:{slotId,displayEpoch,streamId:stream.id,...(normalizedDisplayDimensions?{displayDimensions:normalizedDisplayDimensions}:{})}}))throw new Error("display_share_signaling_failed");
       offerSignaled=true;
       await completed;
     }catch(error){
@@ -1870,7 +1874,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
-  private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }>();
+  private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream; displayDimensions?: SharedDisplayDimensions; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }>();
   private readonly remoteDisplaySlotsByStream = new Map<string, { slotId: string; displayEpoch: number }>();
   private readonly lastSharedDisplayKeyFrameRequestAt=new Map<string,number>();
   private readonly sharedDisplayPresentation=new Map<string,{streamId:string;displayEpoch:number;sequence:number;fps:number;visible?:boolean;observedAt:number}>();
@@ -2232,8 +2236,9 @@ export class ControllerPeer extends SessionPeer {
   }
   private publishRemoteDisplayStreams(): void {
     this.callbacks.onRemoteDisplayStreams?.([...this.remoteDisplaySlots.entries()]
-      .filter((entry): entry is [string, { displayEpoch: number; streamId: string; stream: MediaStream; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }] => entry[1].stream !== undefined)
+      .filter((entry): entry is [string, { displayEpoch: number; streamId: string; stream: MediaStream; displayDimensions?: SharedDisplayDimensions; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }] => entry[1].stream !== undefined)
       .map(([slotId, value]) => ({ slotId, displayEpoch: value.displayEpoch, stream: value.stream,
+        ...(value.displayDimensions?{displayDimensions:value.displayDimensions}:{}),
         ...(value.hostMaxFramerate!==undefined?{hostMaxFramerate:value.hostMaxFramerate}:{}),
         ...(value.hostMaxBitrateKbps!==undefined?{hostMaxBitrateKbps:value.hostMaxBitrateKbps}:{}) })));
   }
@@ -2264,6 +2269,8 @@ export class ControllerPeer extends SessionPeer {
     if (!validDisplaySlotId(add.slotId) || !Number.isSafeInteger(add.displayEpoch) ||
         (add.displayEpoch as number) < 1 || (add.displayEpoch as number) > 0xffff_ffff ||
         typeof add.streamId !== "string" || add.streamId.length === 0 || add.streamId.length > 128) return false;
+    const displayDimensions=add.displayDimensions===undefined?undefined:normalizeSharedDisplayDimensions(add.displayDimensions);
+    if(add.displayDimensions!==undefined&&!displayDimensions)return false;
     const slotId = add.slotId;
     const displayEpoch = add.displayEpoch as number;
     const streamId = add.streamId;
@@ -2273,7 +2280,7 @@ export class ControllerPeer extends SessionPeer {
     if (this.remoteDisplaySlotsByStream.has(streamId)) return false;
     if (!existing && this.remoteDisplaySlots.size >= MAX_SHARED_DISPLAY_STREAMS) return false;
     if (existing) this.removeRemoteDisplay(slotId, existing.displayEpoch, existing.streamId);
-    this.remoteDisplaySlots.set(slotId, { displayEpoch, streamId });
+    this.remoteDisplaySlots.set(slotId, { displayEpoch, streamId, ...(displayDimensions?{displayDimensions}:{}) });
     this.remoteDisplaySlotsByStream.set(streamId, { slotId, displayEpoch });
     return true;
   }
