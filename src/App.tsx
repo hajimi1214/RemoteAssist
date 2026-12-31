@@ -39,6 +39,7 @@ import { shouldOfferQueueEconomyAction } from "./connectionHealth.ts";
 import { manualFileTransferConnectionState } from "./manualFileQueue.ts";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync.ts";
 import { clearManualFileRecovery } from "./manualFileRecovery.ts";
+import { applySessionScopedRecoveryUpdate } from "./sessionRecoveryUpdate";
 import { RecoveryCenter } from "./RecoveryCenter";
 import { shouldClearRecoveryOnSessionEnd } from "./recoveryCenterModel.ts";
 
@@ -222,14 +223,10 @@ export function App() {
   const ignoreUnscopedDirectHostRecoveryRef=useRef(false);
   const directHostFileRecoverySessionKey=`direct-host:${directHost.displaySessionGeneration}`;
   const updateDirectHostFileRecoverySummary=useCallback((summary:ManualFileRecoverySummary,sourceSessionKey?:string)=>{
-    if(sourceSessionKey!==undefined){
-      if(!directHost.active||sourceSessionKey!==directHostFileRecoverySessionKey)return;
-      ignoreUnscopedDirectHostRecoveryRef.current=false;
-      setDirectHostFileRecoverySummary(summary);
-      return;
-    }
-    if(directHost.active||directHostWasActiveRef.current||ignoreUnscopedDirectHostRecoveryRef.current)return;
-    setDirectHostFileRecoverySummary(summary);
+    const currentSessionKey=directHost.active?directHostFileRecoverySessionKey:undefined;
+    if(sourceSessionKey!==undefined&&sourceSessionKey===currentSessionKey)ignoreUnscopedDirectHostRecoveryRef.current=false;
+    const sessionEnded=ignoreUnscopedDirectHostRecoveryRef.current||(!directHost.active&&directHostWasActiveRef.current);
+    setDirectHostFileRecoverySummary(current=>applySessionScopedRecoveryUpdate(current,summary,currentSessionKey,sourceSessionKey,sessionEnded));
   },[directHost.active,directHostFileRecoverySessionKey]);
   const [directHostEndedNotice,setDirectHostEndedNotice]=useState(false);
   const directHostWasActiveRef=useRef(directHost.active);
@@ -1428,14 +1425,9 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
   }, []);
   const ignoreUnscopedFileRecoveryRef = useRef(false);
   const updateManualFileRecoverySummary = useCallback((summary: ManualFileRecoverySummary, sourceSessionKey?: string) => {
-    if (sourceSessionKey !== undefined) {
-      if (sessionRef.current?.id !== sourceSessionKey) return;
-      ignoreUnscopedFileRecoveryRef.current = false;
-      setManualFileRecoverySummary(summary);
-      return;
-    }
-    if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;
-    setManualFileRecoverySummary(summary);
+    const currentSessionKey=sessionRef.current?.id;
+    if(sourceSessionKey!==undefined&&sourceSessionKey===currentSessionKey)ignoreUnscopedFileRecoveryRef.current=false;
+    setManualFileRecoverySummary(current=>applySessionScopedRecoveryUpdate(current,summary,currentSessionKey,sourceSessionKey,ignoreUnscopedFileRecoveryRef.current));
   }, []);
   function clearManualQualityRequest(expected?:{id:number;mode:QualityMode}){
     if(expected&&manualQualityRequestRef.current!==expected)return false;
@@ -1732,6 +1724,7 @@ function ControlComputer({ auth, target, controller, joinCode, signaling, servic
       });
       if (!connectingRef.current || generationRef.current !== generation) { await signaling.disconnect(joined.id, joined.controllerToken).catch(() => undefined); return; }
       sessionRef.current = joined;
+      ignoreUnscopedFileRecoveryRef.current = false;
       firstFrameTimingRef.current = bindFirstFrameTiming(firstFrameTimingRef.current, joined.id);
       setSession({ id: joined.id, controllerToken: joined.controllerToken });
       setBusy(false);

@@ -21,11 +21,11 @@ test("file recovery callbacks carry a session key and ignore stale unscoped call
   assert.ok(panelSource.includes("onRecoveryStateChange?.({") && panelSource.includes("}, sessionKey);"));
   assert.ok(panelSource.includes("[onRecoveryStateChange, progress, recoverySnapshot, resendPending, resendRequest, selectedFiles, sessionKey]"));
   assert.ok(appSource.includes("const ignoreUnscopedFileRecoveryRef = useRef(false)"));
-  assert.ok(appSource.includes("if (sourceSessionKey !== undefined)") && appSource.includes("sessionRef.current?.id !== sourceSessionKey") && appSource.includes("if (sessionRef.current || ignoreUnscopedFileRecoveryRef.current) return;"));
+  assert.ok(appSource.includes("applySessionScopedRecoveryUpdate(current,summary,currentSessionKey,sourceSessionKey,ignoreUnscopedFileRecoveryRef.current)"));
   assert.ok(appSource.includes("ignoreUnscopedFileRecoveryRef.current = true;"));
   assert.ok(appSource.includes("onRecoveryStateChange={updateManualFileRecoverySummary}"));
   assert.ok(appSource.includes("const updateManualFileRecoverySummary = useCallback("));
-  assert.ok(appSource.includes("setManualFileRecoverySummary(summary);") && appSource.includes("}, []);"));
+  assert.ok(appSource.includes("setManualFileRecoverySummary(current=>applySessionScopedRecoveryUpdate("));
 });
 
 test("direct-host file recovery is session-scoped and preserves initial unscoped snapshots", () => {
@@ -33,8 +33,9 @@ test("direct-host file recovery is session-scoped and preserves initial unscoped
   assert.ok(directHostSource.includes("displaySessionGeneration,"));
   assert.ok(appSource.includes("sessionKey={directHost.active?directHostFileRecoverySessionKey:undefined}"));
   assert.ok(appSource.includes("onRecoveryStateChange={updateDirectHostFileRecoverySummary}"));
-  assert.ok(appSource.includes("if(!directHost.active||sourceSessionKey!==directHostFileRecoverySessionKey)return;"));
-  assert.ok(appSource.includes("directHostWasActiveRef.current||ignoreUnscopedDirectHostRecoveryRef.current"));
+  assert.ok(appSource.includes("applySessionScopedRecoveryUpdate(current,summary,currentSessionKey,sourceSessionKey,sessionEnded)"));
+  assert.ok(appSource.includes("setDirectHostFileRecoverySummary(current=>applySessionScopedRecoveryUpdate("));
+  assert.ok(appSource.includes("ignoreUnscopedDirectHostRecoveryRef.current||(!directHost.active&&directHostWasActiveRef.current)"));
   assert.ok(appSource.includes("if(!directHost.receivedFile)setDirectHostFileRecoverySummary(null)"));
 });
 
