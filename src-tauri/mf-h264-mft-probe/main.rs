@@ -118,14 +118,14 @@ impl Drop for LockedMediaBuffer<'_> {
 struct AnnexBStartCodeScanner {
     tail: [u8; 4],
     tail_length: usize,
-    found: bool,
+    has_sps: bool,
+    has_pps: bool,
+    has_idr: bool,
+    has_vcl: bool,
 }
 
 impl AnnexBStartCodeScanner {
     fn observe(&mut self, bytes: &[u8]) {
-        if self.found {
-            return;
-        }
         let previous_tail = self.tail;
         let previous_tail_length = self.tail_length;
         let mut boundary = [0u8; 8];
@@ -133,8 +133,8 @@ impl AnnexBStartCodeScanner {
         boundary[..previous_tail_length].copy_from_slice(&previous_tail[..previous_tail_length]);
         boundary[previous_tail_length..previous_tail_length + prefix_length]
             .copy_from_slice(&bytes[..prefix_length]);
-        self.found = contains_annex_b_h264_nal(&boundary[..previous_tail_length + prefix_length])
-            || contains_annex_b_h264_nal(bytes);
+        self.observe_nals(&boundary[..previous_tail_length + prefix_length]);
+        self.observe_nals(bytes);
         let copied_from_bytes = bytes.len().min(self.tail.len());
         let copied_from_tail = (self.tail.len() - copied_from_bytes).min(previous_tail_length);
         if copied_from_tail > 0 {
@@ -148,33 +148,40 @@ impl AnnexBStartCodeScanner {
         }
         self.tail_length = copied_from_tail + copied_from_bytes;
     }
-}
 
-fn contains_annex_b_h264_nal(bytes: &[u8]) -> bool {
-    let mut offset = 0;
-    while offset + 3 <= bytes.len() {
-        let start_code_length =
-            if offset + 4 <= bytes.len() && bytes[offset..offset + 4] == [0, 0, 0, 1] {
-                4
-            } else if bytes[offset..offset + 3] == [0, 0, 1] {
-                3
-            } else {
-                offset += 1;
-                continue;
-            };
-        let header_offset = offset + start_code_length;
-        if header_offset >= bytes.len() {
-            return false;
+    fn observe_nals(&mut self, bytes: &[u8]) {
+        let mut offset = 0;
+        while offset + 3 <= bytes.len() {
+            let start_code_length =
+                if offset + 4 <= bytes.len() && bytes[offset..offset + 4] == [0, 0, 0, 1] {
+                    4
+                } else if bytes[offset..offset + 3] == [0, 0, 1] {
+                    3
+                } else {
+                    offset += 1;
+                    continue;
+                };
+            let header_offset = offset + start_code_length;
+            if header_offset >= bytes.len() {
+                return;
+            }
+            let header = bytes[header_offset];
+            let nal_unit_type = header & 0x1f;
+            if header & 0x80 == 0 {
+                self.has_sps |= nal_unit_type == 7;
+                self.has_pps |= nal_unit_type == 8;
+                self.has_idr |= nal_unit_type == 5;
+                if (1..=5).contains(&nal_unit_type) && header_offset + 1 < bytes.len() {
+                    self.has_vcl = true;
+                }
+            }
+            offset = header_offset + 1;
         }
-        let header = bytes[header_offset];
-        let nal_unit_type = header & 0x1f;
-        if header & 0x80 == 0 && (1..=5).contains(&nal_unit_type) && header_offset + 1 < bytes.len()
-        {
-            return true;
-        }
-        offset = header_offset + 1;
     }
-    false
+
+    fn has_required_keyframe_nals(&self) -> bool {
+        self.has_sps && self.has_pps && self.has_idr && self.has_vcl
+    }
 }
 
 #[cfg(test)]
@@ -185,11 +192,13 @@ mod annex_b_tests {
     fn scanner_accepts_three_and_four_byte_annex_b_prefixes() {
         let mut three_byte = AnnexBStartCodeScanner::default();
         three_byte.observe(&[0, 0, 1, 0x65, 0x88]);
-        assert!(three_byte.found);
+        assert!(three_byte.has_vcl);
+        assert!(three_byte.has_idr);
 
         let mut four_byte = AnnexBStartCodeScanner::default();
         four_byte.observe(&[0, 0, 0, 1, 0x65, 0x88]);
-        assert!(four_byte.found);
+        assert!(four_byte.has_vcl);
+        assert!(four_byte.has_idr);
     }
 
     #[test]
@@ -200,21 +209,27 @@ mod annex_b_tests {
         scanner.observe(&[1]);
         scanner.observe(&[0x65]);
         scanner.observe(&[0x88]);
-        assert!(scanner.found);
+        assert!(scanner.has_idr);
+        assert!(scanner.has_vcl);
 
         let mut four_byte = AnnexBStartCodeScanner::default();
         four_byte.observe(&[0, 0]);
         four_byte.observe(&[0, 1]);
         four_byte.observe(&[0x65]);
         four_byte.observe(&[0x88]);
-        assert!(four_byte.found);
+        assert!(four_byte.has_idr);
+        assert!(four_byte.has_vcl);
     }
 
     #[test]
-    fn scanner_requires_a_vcl_nal_instead_of_parameter_sets() {
+    fn scanner_rejects_parameter_sets_without_idr_and_vcl() {
         let mut scanner = AnnexBStartCodeScanner::default();
         scanner.observe(&[0, 0, 1, 0x67, 0x00, 0, 0, 1, 0x68, 0x00]);
-        assert!(!scanner.found);
+        assert!(scanner.has_sps);
+        assert!(scanner.has_pps);
+        assert!(!scanner.has_idr);
+        assert!(!scanner.has_vcl);
+        assert!(!scanner.has_required_keyframe_nals());
     }
 
     #[test]
@@ -222,20 +237,43 @@ mod annex_b_tests {
         for header in [0x65, 0x41] {
             let mut scanner = AnnexBStartCodeScanner::default();
             scanner.observe(&[0, 0, 1, header, 0x88]);
-            assert!(scanner.found, "valid VCL NAL header {header:#04x}");
+            assert!(scanner.has_vcl, "valid VCL NAL header {header:#04x}");
+            assert_eq!(scanner.has_idr, header == 0x65);
         }
+    }
+
+    #[test]
+    fn scanner_recognizes_sps_pps_idr_and_vcl_across_output_chunks() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        for chunk in [
+            &[0][..],
+            &[0, 1, 0x67],
+            &[0x42, 0x00],
+            &[0, 0, 1, 0x68, 0xce],
+            &[0, 0, 1],
+            &[0x65],
+            &[0x88],
+        ] {
+            scanner.observe(chunk);
+        }
+
+        assert!(scanner.has_sps);
+        assert!(scanner.has_pps);
+        assert!(scanner.has_idr);
+        assert!(scanner.has_vcl);
+        assert!(scanner.has_required_keyframe_nals());
     }
 
     #[test]
     fn scanner_requires_vcl_payload_after_the_nal_header() {
         let mut header_only = AnnexBStartCodeScanner::default();
         header_only.observe(&[0, 0, 1, 0x65]);
-        assert!(!header_only.found);
+        assert!(!header_only.has_vcl);
 
         let mut split_payload = AnnexBStartCodeScanner::default();
         split_payload.observe(&[0, 0, 1, 0x65]);
         split_payload.observe(&[0x88]);
-        assert!(split_payload.found);
+        assert!(split_payload.has_vcl);
     }
 
     #[test]
@@ -249,7 +287,10 @@ mod annex_b_tests {
         ] {
             let mut scanner = AnnexBStartCodeScanner::default();
             scanner.observe(output);
-            assert!(!scanner.found, "invalid H.264 NAL header {output:?}");
+            assert!(!scanner.has_vcl, "invalid H.264 NAL header {output:?}");
+            assert!(!scanner.has_sps);
+            assert!(!scanner.has_pps);
+            assert!(!scanner.has_idr);
         }
     }
 }
@@ -374,6 +415,10 @@ struct SyntheticEncodeStats {
     output_samples: usize,
     output_bytes: u32,
     elapsed: Duration,
+    has_sps: bool,
+    has_pps: bool,
+    has_idr: bool,
+    has_vcl: bool,
 }
 
 impl SyntheticEncodeStats {
@@ -553,13 +598,20 @@ fn encode_synthetic_samples(
                     "MFT completed drain before all synthetic input was submitted and drain requested",
                 ));
             }
-            return if stats.output_bytes > 0 && annex_b_scanner.found {
+            stats.has_sps = annex_b_scanner.has_sps;
+            stats.has_pps = annex_b_scanner.has_pps;
+            stats.has_idr = annex_b_scanner.has_idr;
+            stats.has_vcl = annex_b_scanner.has_vcl;
+            return if stats.output_bytes > 0 && annex_b_scanner.has_required_keyframe_nals() {
                 stats.elapsed = started.elapsed();
                 Ok(stats)
             } else if stats.output_bytes > 0 {
                 Err(windows::core::Error::new(
                     E_FAIL,
-                    "MFT H.264 output did not contain an Annex B VCL NAL",
+                    format!(
+                        "MFT H.264 output lacks required keyframe NALs: sps={} pps={} idr={} vcl={}",
+                        stats.has_sps, stats.has_pps, stats.has_idr, stats.has_vcl
+                    ),
                 ))
             } else {
                 Err(windows::core::Error::new(
@@ -1398,7 +1450,7 @@ fn main() -> Result<()> {
                             synthetic_encoded_bytes = stats.output_bytes;
                             synthetic_output_samples = stats.output_samples;
                             let output_fps = stats.output_fps();
-                            println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_samples={} output_calls={process_output_calls} encoded_bytes={} wall_elapsed_ms={:.3} synthetic_mft_output_fps={output_fps:.3} output_fps_metric=returned_output_samples_per_wall_second wall_clock_scope=stream_start_through_drain_complete configured_input_fps={FRAME_RATE} unpaced_synthetic_input=true synthetic_input=true desktop_frames_acquired=0 desktop_performance_claimed=false physical_hardware_engine_not_verified=true", stats.output_samples, stats.output_bytes, stats.elapsed.as_secs_f64() * 1000.0);
+                            println!("synthetic_mft_encode=ok candidate_index={index} name={friendly_name:?} input_samples={process_input_calls} output_samples={} output_calls={process_output_calls} encoded_bytes={} sps={} pps={} idr={} vcl={} wall_elapsed_ms={:.3} synthetic_mft_output_fps={output_fps:.3} output_fps_metric=returned_output_samples_per_wall_second wall_clock_scope=stream_start_through_drain_complete configured_input_fps={FRAME_RATE} unpaced_synthetic_input=true synthetic_input=true desktop_frames_acquired=0 desktop_performance_claimed=false physical_hardware_engine_not_verified=true", stats.output_samples, stats.output_bytes, stats.has_sps, stats.has_pps, stats.has_idr, stats.has_vcl, stats.elapsed.as_secs_f64() * 1000.0);
                         }
                         Err(error) => {
                             println!("synthetic_mft_encode=failed candidate_index={index} input_calls={process_input_calls} output_calls={process_output_calls} error={error:?}");

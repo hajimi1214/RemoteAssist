@@ -4,6 +4,8 @@ The default no-argument run only enumerates hardware-flag H.264 MFTs, activates 
 
 When `--encode-synthetic` reaches `ProcessOutput`, the probe follows the negotiated output-stream allocation flags: an MFT that provides samples receives a null output sample; a caller-allocated stream receives a Media Foundation buffer sized and aligned from `MFT_OUTPUT_STREAM_INFO` (including the API's alignment-mask conversion). It reads per-stream status from `MFT_OUTPUT_DATA_BUFFER.dwStatus` and compares the enum values exactly as required by Media Foundation, accumulates output through `MFT_OUTPUT_DATA_BUFFER_INCOMPLETE` batches until the asynchronous drain-complete event, treats `MF_E_TRANSFORM_NEED_MORE_INPUT` as an empty drain result, and fails explicitly if the fixed negotiated output format changes or the MFT announces additional streams. This probe still does not feed encoded frames into RemoteAssist or WebRTC.
 
+For synthetic encode success, the output scanner requires Annex-B SPS, PPS, IDR and VCL NAL units across the drained output. The summary reports only these observed NAL classes and output counts; it does not validate full H.264 decoding, RTP packetization, WebView compatibility, physical encoder-engine utilization, or production capture integration.
+
 Run from the repository root in a Windows PowerShell session with a stable MSVC Rust toolchain installed:
 
 ```powershell
