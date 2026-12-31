@@ -9,6 +9,8 @@ export type SharedDisplayEncodingInput = {
 const FALLBACK_PRIMARY_BITRATE = 50_000;
 const MAX_SHARED_DISPLAY_BITRATE = 2_000_000;
 const MAX_SHARED_DISPLAY_FRAMERATE = 30;
+const MANUALLY_PAUSED_SHARED_DISPLAY_BITRATE = 150_000;
+const MANUALLY_PAUSED_SHARED_DISPLAY_FRAMERATE = 5;
 const MAX_SHARED_DISPLAY_EDGE = 1920;
 
 export function sharedDisplayEncoding(
@@ -16,6 +18,7 @@ export function sharedDisplayEncoding(
   primaryBitrate: number,
   source: { width?: number; height?: number } = {},
   streamCount = 1,
+  manuallyPaused = false,
 ): Required<SharedDisplayEncodingInput> {
   const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : FALLBACK_PRIMARY_BITRATE;
   const safeStreamCount = Number.isSafeInteger(streamCount) && streamCount > 0
@@ -37,8 +40,8 @@ export function sharedDisplayEncoding(
     ? base.scaleResolutionDownBy!
     : 1;
   return {
-    maxBitrate,
-    maxFramerate: Math.min(MAX_SHARED_DISPLAY_FRAMERATE, requestedFramerate),
+    maxBitrate: manuallyPaused ? Math.min(maxBitrate, MANUALLY_PAUSED_SHARED_DISPLAY_BITRATE) : maxBitrate,
+    maxFramerate: Math.min(MAX_SHARED_DISPLAY_FRAMERATE, manuallyPaused ? MANUALLY_PAUSED_SHARED_DISPLAY_FRAMERATE : MAX_SHARED_DISPLAY_FRAMERATE, requestedFramerate),
     scaleResolutionDownBy: Math.max(1.5, requestedScale, ...sourceScale),
   };
 }

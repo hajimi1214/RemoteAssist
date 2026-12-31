@@ -28,7 +28,7 @@ export type RemoteDisplayWallProps = {
   displays: readonly RemoteDisplayWallItem[];
   displayEnded?: boolean;
   onRequestKeyFrame?: (slotId: string) => boolean;
-  onReportPresentationRate?: (slotId: string, streamId: string, fps: number) => void;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean) => void;
   onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
@@ -57,7 +57,7 @@ type RemoteDisplayTileProps = {
   display: LiveRemoteDisplayWallItem;
   onStreamEnded: (stream: MediaStream) => void;
   onRequestKeyFrame?: (slotId: string) => boolean;
-  onReportPresentationRate?: (slotId: string, streamId: string, fps: number) => void;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean) => void;
   onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
@@ -65,7 +65,11 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const figureRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackAttemptRef = useRef(0);
+  const playbackPendingRef = useRef(false);
+  const manuallyPausedRef = useRef(false);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [manuallyPaused, setManuallyPaused] = useState(false);
+  const [playbackResuming, setPlaybackResuming] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
@@ -97,7 +101,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     clearKeyFrameRecoveryObservation(true);
     const playWhenVisible = () => {
       const attempt = ++playbackAttemptRef.current;
-      if (document.visibilityState === "hidden") {
+      if (document.visibilityState === "hidden" || manuallyPausedRef.current) {
         video.pause();
         return;
       }
@@ -110,6 +114,8 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         playbackAttemptRef.current++;
+        playbackPendingRef.current = false;
+        setPlaybackResuming(false);
         video.pause();
         clearKeyFrameRecoveryObservation(true);
         return;
@@ -165,6 +171,11 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
         resetRateBaseline();
         return;
       }
+      if (manuallyPausedRef.current) {
+        resetRateBaseline();
+        onReportPresentationRate?.(display.slotId, display.stream.id, 0, false);
+        return;
+      }
       if (typeof video.getVideoPlaybackQuality !== "function") {
         resetRateBaseline();
         return;
@@ -215,16 +226,47 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const retryPlayback = () => {
     const video = videoRef.current;
     if (!video) return;
+    if (playbackPendingRef.current) return;
     const attempt = ++playbackAttemptRef.current;
     if (document.visibilityState === "hidden") {
       video.pause();
       return;
     }
+    const resumingManualPause = manuallyPausedRef.current;
+    playbackPendingRef.current = resumingManualPause;
+    if (resumingManualPause) setPlaybackResuming(true);
     void video.play().then(() => {
-      if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(false);
+      if (attempt !== playbackAttemptRef.current || videoRef.current !== video || document.visibilityState === "hidden") {
+        video.pause();
+        return;
+      }
+      setPlaybackBlocked(false);
+      if (resumingManualPause) {
+        manuallyPausedRef.current = false;
+        setManuallyPaused(false);
+        onReportPresentationRate?.(display.slotId, display.stream.id, 30, true);
+      }
     }).catch(() => {
       if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+    }).finally(() => {
+      if (attempt === playbackAttemptRef.current) {
+        playbackPendingRef.current = false;
+        setPlaybackResuming(false);
+      }
     });
+  };
+  const pauseLocalPlayback = () => {
+    const video = videoRef.current;
+    if (!video || manuallyPausedRef.current) return;
+    manuallyPausedRef.current = true;
+    playbackAttemptRef.current++;
+    playbackPendingRef.current = false;
+    setPlaybackResuming(false);
+    setManuallyPaused(true);
+    setPlaybackBlocked(false);
+    clearKeyFrameRecoveryObservation(true);
+    video.pause();
+    onReportPresentationRate?.(display.slotId, display.stream.id, 0, false);
   };
   const requestDisplayKeyFrame = () => {
     if (document.visibilityState === "hidden") {
@@ -327,8 +369,10 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
 
   return <figure ref={figureRef} className="remote-display-tile">
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
-    {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
-    {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
+    {playbackBlocked && <p role="status" aria-live="polite">副屏视频当前无法播放。</p>}
+    {playbackBlocked && !manuallyPaused && <button type="button" className="secondary-action" disabled={playbackResuming} onClick={retryPlayback}>手动播放副屏画面</button>}
+    <button type="button" className="secondary-action" disabled={playbackResuming} onClick={manuallyPaused ? retryPlayback : pauseLocalPlayback}>{manuallyPaused ? "继续本机副屏播放" : "暂停本机副屏播放"}</button>
+    {manuallyPaused && <p role="status" aria-live="polite">本机已暂停此副屏；远端共享仍保持，主屏控制不变。</p>}
     {onRequestKeyFrame&&<button type="button" className="secondary-action" disabled={keyFrameRequestNotice?.startsWith("已请求刷新副屏")===true} onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)} · {hostBitrateStatus(display.hostMaxBitrateKbps)}</p>

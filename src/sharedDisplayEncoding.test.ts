@@ -44,3 +44,11 @@ test("bounds malformed profile inputs without mutating the caller", () => {
   });
   assert.ok(Number.isNaN(base.maxBitrate));
 });
+
+test("manually paused secondary displays keep a low bitrate and frame-rate ceiling", () => {
+  assert.deepEqual(sharedDisplayEncoding({ maxBitrate: 8_000_000, maxFramerate: 60, scaleResolutionDownBy: 1 }, 8_000_000, {}, 2, true), {
+    maxBitrate: 150_000,
+    maxFramerate: 5,
+    scaleResolutionDownBy: 1.5,
+  });
+});

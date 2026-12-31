@@ -60,13 +60,13 @@ test("renders identifiers as text in a non-interactive video element", () => {
   assert.equal(componentSource.includes("dangerouslySetInnerHTML"),false);
 });
 
-test("announces autoplay rejection and exposes an accessible manual playback action", () => {
-  const autoplayRejection = /void video\.play\(\)\.then\(\(\) => \{[\s\S]*?setPlaybackBlocked\(false\);[\s\S]*?\}\)\.catch\(\(\) => \{[\s\S]*?setPlaybackBlocked\(true\);[\s\S]*?\}\);/.test(componentSource);
+test("announces playback rejection and exposes an accessible manual playback action", () => {
+  const playbackRejection = /void video\.play\(\)\.then\(\(\) => \{[\s\S]*?setPlaybackBlocked\(false\);[\s\S]*?\}\)\.catch\(\(\) => \{[\s\S]*?setPlaybackBlocked\(true\);[\s\S]*?\}\);/.test(componentSource);
   const accessibleFallback = [
-    '<p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>',
-    '<button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>',
+    '<p role="status" aria-live="polite">副屏视频当前无法播放。</p>',
+    '<button type="button" className="secondary-action" disabled={playbackResuming} onClick={retryPlayback}>手动播放副屏画面</button>',
   ].every(contract => componentSource.includes(contract));
-  assert.ok(autoplayRejection && accessibleFallback, "autoplay rejection must expose a live status and an accessible manual retry");
+  assert.ok(playbackRejection && accessibleFallback, "playback rejection must expose a live status and an accessible manual retry");
 });
 
 test("manual playback retry calls only video.play and is wired to the fallback button", () => {
@@ -76,7 +76,7 @@ test("manual playback retry calls only video.play and is wired to the fallback b
     ? componentSource.slice(retryStart, retryEnd + 5).replace(/\s+/g, " " ).trim()
     : "";
   assert.ok(retryHandler.includes("video.play()"));
-  assert.ok(retryHandler.includes("attempt === playbackAttemptRef.current"));
+  assert.ok(retryHandler.includes("attempt !== playbackAttemptRef.current"));
   assert.ok(retryHandler.includes("video.pause()"));
   assert.equal(/peer|sendInput|connect/i.test(retryHandler), false);
   assert.equal(componentSource.includes("onClick={retryPlayback}"), true);
@@ -123,14 +123,14 @@ test("pauses muted secondary playback while the document is hidden", () => {
   assert.ok(componentSource.includes("<video ref={videoRef} autoPlay muted playsInline"));
   assert.match(
     playbackEffect,
-    /const onVisibilityChange = \(\) => \{\s*if \(document\.visibilityState === \"hidden\"\) \{\s*playbackAttemptRef\.current\+\+;\s*video\.pause\(\);\s*clearKeyFrameRecoveryObservation\(true\);\s*return;\s*\}\s*playWhenVisible\(\);\s*\};/,
+    /const onVisibilityChange = \(\) => \{[\s\S]*?document\.visibilityState === \"hidden\"[\s\S]*?video\.pause\(\)[\s\S]*?clearKeyFrameRecoveryObservation\(true\)[\s\S]*?return;[\s\S]*?playWhenVisible\(\);/,
   );
 });
 
 test("attempts local playback when the document becomes visible", () => {
   assert.match(
     playbackEffect,
-    /const playWhenVisible = \(\) => \{[\s\S]*?if \(document\.visibilityState === \"hidden\"\) \{[\s\S]*?return;\s*\}\s*void video\.play\(\)/,
+    /const playWhenVisible = \(\) => \{[\s\S]*?if \(document\.visibilityState === \"hidden\" \|\| manuallyPausedRef\.current\) \{[\s\S]*?return;\s*\}\s*void video\.play\(\)/,
   );
 });
 
@@ -182,7 +182,7 @@ test("shows local WebView frame-drop observations without labeling them network 
   assert.ok(componentSource.includes("localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)"));
   assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId,display.stream.id,fps)"));
   assert.ok(componentSource.includes("onResetPresentationRate?.(display.slotId, display.stream.id)"));
-  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps)"));
+  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible)"));
   assert.ok(appSource.includes("clearSharedDisplayPresentation(slotId,streamId)"));
   assert.ok(componentSource.includes("resetRateBaseline();"));
   assert.ok(componentSource.includes("window.setInterval(sample, 2_000)"));
@@ -210,4 +210,19 @@ test("shows the host-applied secondary bitrate budget separately from local pres
   assert.ok(componentSource.includes("hostMaxBitrateKbps?: number;"));
   assert.ok(componentSource.includes("hostBitrateStatus(display.hostMaxBitrateKbps)"));
   assert.ok(appSource.includes("hostMaxBitrateKbps:display.hostMaxBitrateKbps"));
+});
+
+test("secondary playback can be paused locally and asks the host to reduce only that display",()=>{
+  assert.ok(componentSource.includes("暂停本机副屏播放"));
+  assert.ok(componentSource.includes("继续本机副屏播放"));
+  assert.ok(componentSource.includes("playbackBlocked && !manuallyPaused"), "manual resume failure leaves only the single continue action");
+  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 0, false)"));
+  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 30, true)"));
+  assert.ok(componentSource.includes("if (manuallyPausedRef.current) {"));
+  assert.ok(componentSource.includes("manuallyPausedRef.current"));
+  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible)"));
+  const pauseStart=componentSource.indexOf("const pauseLocalPlayback = () => {");
+  const pauseEnd=componentSource.indexOf("\n  };",pauseStart);
+  const pauseHandler=componentSource.slice(pauseStart,pauseEnd);
+  assert.equal(/getTracks\(\)\.forEach\(track => track.stop\(\)\)/.test(pauseHandler),false,"pausing a tile cannot stop the remote share or session");
 });
