@@ -1,5 +1,8 @@
 use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::mem::ManuallyDrop;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -27,6 +30,7 @@ const HEIGHT: u32 = 720;
 const FRAME_RATE: u64 = 60;
 const HUNDRED_NANOSECONDS_PER_SECOND: i64 = 10_000_000;
 const SYNTHETIC_ENCODE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_EXPORTED_ACCESS_UNIT_BYTES: usize = 16 * 1024 * 1024;
 
 #[implement(IMFAsyncCallback)]
 struct MftEventCallback {
@@ -351,7 +355,11 @@ mod annex_b_tests {
     }
 }
 
-fn observe_encoded_sample(sample: &IMFSample, scanner: &mut AnnexBStartCodeScanner) -> Result<u32> {
+fn observe_encoded_sample(
+    sample: &IMFSample,
+    scanner: &mut AnnexBStartCodeScanner,
+    captured: Option<&mut Vec<u8>>,
+) -> Result<u32> {
     let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
     let mut data = ptr::null_mut();
     let mut maximum_length = 0u32;
@@ -379,7 +387,60 @@ fn observe_encoded_sample(sample: &IMFSample, scanner: &mut AnnexBStartCodeScann
     }
     let bytes = unsafe { std::slice::from_raw_parts(locked.data, locked.length) };
     scanner.observe(bytes);
+    if let Some(output) = captured {
+        let next_length = output
+            .len()
+            .checked_add(bytes.len())
+            .ok_or_else(|| windows::core::Error::new(E_FAIL, "MFT exported byte count overflow"))?;
+        if next_length > MAX_EXPORTED_ACCESS_UNIT_BYTES {
+            return Err(windows::core::Error::new(
+                E_FAIL,
+                "MFT exported access unit exceeds the 16 MiB probe limit",
+            ));
+        }
+        output.extend_from_slice(bytes);
+    }
     Ok(current_length)
+}
+
+fn write_encoded_access_unit(path: &Path, stats: &SyntheticEncodeStats) -> Result<()> {
+    if stats.output_samples != 1 {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            format!(
+                "RTP probe export requires exactly one MFT output sample, received {}",
+                stats.output_samples
+            ),
+        ));
+    }
+    let bytes = stats.encoded_access_unit.as_deref().ok_or_else(|| {
+        windows::core::Error::new(E_FAIL, "MFT access-unit capture was not enabled")
+    })?;
+    if bytes.is_empty() || bytes.len() > MAX_EXPORTED_ACCESS_UNIT_BYTES {
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            "MFT exported access unit is empty or exceeds the 16 MiB probe limit",
+        ));
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            windows::core::Error::new(
+                E_FAIL,
+                format!("cannot create MFT output without replacing an existing file: {error}"),
+            )
+        })?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(windows::core::Error::new(
+            E_FAIL,
+            format!("failed to persist MFT output access unit: {error}"),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -470,6 +531,7 @@ impl SyntheticInputProgress {
 struct SyntheticEncodeStats {
     output_samples: usize,
     output_bytes: u32,
+    encoded_access_unit: Option<Vec<u8>>,
     elapsed: Duration,
     has_sps: bool,
     has_pps: bool,
@@ -517,6 +579,7 @@ fn encode_synthetic_samples(
     samples: &[IMFSample],
     input_calls: &mut usize,
     output_calls: &mut usize,
+    capture_output: bool,
 ) -> Result<SyntheticEncodeStats> {
     let mut input_progress = SyntheticInputProgress::new(samples.len())?;
     let started = Instant::now();
@@ -540,7 +603,10 @@ fn encode_synthetic_samples(
     };
     unsafe { generator.BeginGetEvent(&callback, None::<&windows::core::IUnknown>)? };
     let deadline = started + SYNTHETIC_ENCODE_TIMEOUT;
-    let mut stats = SyntheticEncodeStats::default();
+    let mut stats = SyntheticEncodeStats {
+        encoded_access_unit: capture_output.then(Vec::new),
+        ..Default::default()
+    };
     let mut annex_b_scanner = AnnexBStartCodeScanner::default();
     let mut diagnostics = MftEventDiagnostics::default();
     while Instant::now() < deadline {
@@ -639,8 +705,11 @@ fn encode_synthetic_samples(
                     break;
                 }
                 if let Some(output_sample) = output_sample {
-                    let output_bytes =
-                        observe_encoded_sample(&output_sample, &mut annex_b_scanner)?;
+                    let output_bytes = observe_encoded_sample(
+                        &output_sample,
+                        &mut annex_b_scanner,
+                        stats.encoded_access_unit.as_mut(),
+                    )?;
                     stats.observe_output(output_bytes)?;
                 }
                 if output_status != MFT_OUTPUT_DATA_BUFFER_INCOMPLETE.0 as u32 {
@@ -1235,22 +1304,25 @@ fn open_nvidia_d3d11_device() -> Result<Option<(ID3D11Device, String, String, D3
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (surface_preflight, synthetic_frame_count) = match arguments.as_slice() {
-        [] => (false, 0),
-        [argument] if argument == "--surface-preflight" => (true, 0),
-        [argument] if argument == "--encode-synthetic" => (false, 1),
+    let (surface_preflight, synthetic_frame_count, export_path) = match arguments.as_slice() {
+        [] => (false, 0, None),
+        [argument] if argument == "--surface-preflight" => (true, 0, None),
+        [argument] if argument == "--encode-synthetic" => (false, 1, None),
+        [encode, export, path] if encode == "--encode-synthetic" && export == "--write-annex-b" => {
+            (false, 1, Some(PathBuf::from(path)))
+        }
         [argument] if argument == "--encode-synthetic-burst" => {
-            (false, gpu_surface::SYNTHETIC_BURST_FRAME_COUNT)
+            (false, gpu_surface::SYNTHETIC_BURST_FRAME_COUNT, None)
         }
         [argument] if argument == "--help" => {
-            println!("mf-h264-mft-probe [--surface-preflight | --encode-synthetic | --encode-synthetic-burst]");
+            println!("mf-h264-mft-probe [--surface-preflight | --encode-synthetic [--write-annex-b <new-path>] | --encode-synthetic-burst]");
             println!("Default only enumerates MFTs; surface preflight does not encode; encode-synthetic submits one synthetic sample; encode-synthetic-burst submits 60 timestamped synthetic samples at 60 fps, all referencing one target-local NV12 texture.");
             return Ok(());
         }
         _ => {
             return Err(windows::core::Error::new(
                 windows::Win32::Foundation::E_INVALIDARG,
-                "Expected no arguments, --surface-preflight, --encode-synthetic, or --encode-synthetic-burst",
+                "Expected no arguments, --surface-preflight, --encode-synthetic [--write-annex-b <new-path>], or --encode-synthetic-burst",
             ));
         }
     };
@@ -1502,8 +1574,17 @@ fn main() -> Result<()> {
                         &synthetic_samples,
                         &mut process_input_calls,
                         &mut process_output_calls,
+                        export_path.is_some(),
                     ) {
                         Ok(stats) => {
+                            if let Some(path) = export_path.as_deref() {
+                                if let Err(error) = write_encoded_access_unit(path, &stats) {
+                                    println!("synthetic_mft_export=failed error={error:?}");
+                                    synthetic_encode_error = Some(error);
+                                    continue;
+                                }
+                                println!("synthetic_mft_export=ok bytes={} output_samples=1 path={:?} synthetic_input=true desktop_frames_acquired=0", stats.encoded_access_unit.as_ref().map_or(0, Vec::len), path);
+                            }
                             synthetic_encoded_bytes = stats.output_bytes;
                             synthetic_output_samples = stats.output_samples;
                             let output_fps = stats.output_fps();

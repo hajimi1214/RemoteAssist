@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -164,12 +165,16 @@ async fn connect(sender: &RTCPeerConnection, receiver: &RTCPeerConnection) -> Pr
     Ok(())
 }
 
-fn samples() -> [Sample; 3] {
+fn samples(encoded_first: Option<Vec<u8>>) -> [Sample; 3] {
     let mut large_idr = vec![0, 0, 0, 1, 0x65];
     large_idr.resize(2_405, 0x5a);
+    let first_access_unit = match encoded_first {
+        Some(encoded) => encoded.into(),
+        None => large_idr.into(),
+    };
     [
         Sample {
-            data: large_idr.into(),
+            data: first_access_unit,
             duration: Duration::from_millis(40),
             ..Default::default()
         },
@@ -281,6 +286,7 @@ async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<
 async fn exchange(
     sender: &RTCPeerConnection,
     receiver: &RTCPeerConnection,
+    encoded_first: Option<Vec<u8>>,
 ) -> ProbeResult<[usize; 3]> {
     let (remote_track, mut incoming) = mpsc::channel(1);
     receiver.on_track(Box::new(move |track, _, _| {
@@ -309,7 +315,7 @@ async fn exchange(
             .await
             .map_err(|_| "loopback ICE/DTLS negotiation timed out")??;
         timeout(DEADLINE, async {
-            let expected = samples();
+            let expected = samples(encoded_first);
             for sample in &expected {
                 track.write_sample(sample).await?;
             }
@@ -327,15 +333,34 @@ async fn exchange(
     result
 }
 
+fn read_annex_b(path: &str) -> ProbeResult<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() == 0 || metadata.len() > 16 * 1024 * 1024 {
+        return Err("MFT input must be non-empty and no larger than 16 MiB".into());
+    }
+    let bytes = fs::read(path)?;
+    let has_annex_b_prefix = bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]);
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 || !has_annex_b_prefix {
+        return Err("MFT input must be an Annex-B access unit no larger than 16 MiB".into());
+    }
+    Ok(bytes)
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ProbeResult<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let encoded_first = match arguments.as_slice() {
+        [] => None,
+        [flag, path] if flag == "--annex-b" => Some(read_annex_b(path)?),
+        _ => return Err("expected no arguments or --annex-b <mft-output-path>".into()),
+    };
     let sender = loopback_api()?
         .new_peer_connection(RTCConfiguration::default())
         .await?;
     let receiver = loopback_api()?
         .new_peer_connection(RTCConfiguration::default())
         .await?;
-    let exchange_result = exchange(&sender, &receiver).await;
+    let exchange_result = exchange(&sender, &receiver, encoded_first).await;
     let close_result = timeout(Duration::from_secs(3), async {
         tokio::join!(sender.close(), receiver.close())
     })
@@ -348,6 +373,7 @@ async fn main() -> ProbeResult<()> {
         "PASS: two native peers; ICE UDP host/host on 127.0.0.1; H.264/90000 packetization-mode=1"
     );
     println!("PASS: 3 Annex-B access units byte-exact over RTP; packets per unit = {counts:?}; final-packet markers verified");
+    println!("PASS: optional first access unit may come from one MFT-exported synthetic sample; no decode, desktop capture, or production path is exercised");
     println!(
         "PASS: RTP timestamp deltas = {TIMESTAMP_DELTAS:?} ticks; no decoding or capture performed"
     );

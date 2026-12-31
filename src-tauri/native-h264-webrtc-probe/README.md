@@ -20,6 +20,10 @@ The probe restricts the webrtc-rs setting engine to UDPv4 and the IPv4 loopback 
 
 The access units are deliberately synthetic byte sequences, not independently generated or claimable as decodable pictures. A passing RTP check proves packetization, transport, and timestamp behavior only; it establishes neither successful H.264 decoding, Media Foundation/MFT output, hardware/GPU encoding, production integration, nor real-device/TLS behavior.
 
+## Accept one exported MFT access unit
+
+The RTP probe accepts one bounded Annex-B input unit with --annex-b <path>. It reads at most 16 MiB after a file-size precheck and sends the bytes as the first sample in the existing loopback scenario. The receiver must reconstruct those bytes exactly before the probe reports success; two small synthetic units follow to retain timestamp/marker checks. The input must be a disposable file created by the isolated MFT probe's explicit --encode-synthetic --write-annex-b mode. scripts/test-native-h264-mft-rtp-bridge.ps1 runs both probes and removes its GUID-scoped temporary output directory on success or failure. This is not a decoder test or production integration.
+
 ## Recorded local result
 
 On 2026-12-31, the isolated Windows x64 MSVC debug executable built and ran from the probe-local scratch area. One initial execution and 10 consecutive repeated executions passed; each run selected 127.0.0.1-only host candidates and reproduced the three Annex-B access units with RTP packet counts [3, 1, 1], matching markers, and timestamp deltas [3600, 1800]. The unstripped executable measured 16,674,304 bytes; the full isolated Cargo target measured approximately 834.5 MiB and the probe-local dependency cache approximately 172.0 MiB. Scratch build/cache output may be deleted safely and regenerated using the fetch/run commands above. No result above is decode, encode, hardware, desktop-capture, or production-path evidence.

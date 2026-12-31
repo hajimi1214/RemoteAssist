@@ -35,6 +35,10 @@ The opt-in `--encode-synthetic` mode first runs the cross-device shared-surface 
 
 `MFT_ENUM_FLAG_HARDWARE` candidates, activation, D3D manager binding and accepted media types identify a possible native path only. The prior host synthetic result proves that the NVIDIA H.264 MFT returned an encoded VCL sample before the stronger NAL gate; it does not prove the current gate has passed or independently prove use of the dedicated GPU Video Encode engine, zero-copy behavior, WebRTC integration, or performance improvement. Report only the exact local MFT evidence above; measure the selected GPU engine and compare against the browser/WebRTC path before making hardware-utilization or performance claims.
 
+## Offline synthetic MFT-to-RTP bridge
+
+The opt-in command --encode-synthetic --write-annex-b <new-path> exports exactly one validated output sample from one synthetic NV12 input. It refuses an existing destination and caps the captured access unit at 16 MiB. Pass that disposable file to the separate native RTP probe as --annex-b <path>. The loopback probe sends it as the first of three H.264 access units, checks byte-exact RTP reconstruction and marker boundaries, then sends two synthetic units to exercise timestamp continuity. The MFT output is still synthetic, and the loopback is still probe-only: this does not decode, acquire desktop frames, use the production capture/WebRTC path, verify a GPU hardware engine, or measure performance. The repository runner scripts/test-native-h264-mft-rtp-bridge.ps1 removes its GUID-scoped temporary output directory on success or failure.
+
 ## Optional synthetic GPU surface preflight
 
 ```powershell
