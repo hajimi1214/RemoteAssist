@@ -81,3 +81,47 @@ test("additional display sharing and stopping have explicit click entry points o
   assert.doesNotMatch(lifecycleSource, /shareAdditionalDisplayFromClick|stopAdditionalDisplayFromClick/);
   assert.match(pickerSource, /const \[sharedSlot, setSharedSlot\] = useState<HostSharedDisplaySlot \| null>\(null\)/);
 });
+
+test("session-key changes invalidate requests and clear session-scoped display state", () => {
+  const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
+  const sessionLifecycle = pickerSource.match(
+    /  useLayoutEffect\(\(\) => \{\s*if \(sessionKeyRef\.current === sessionKey\) return;[\s\S]*?\n  \}, \[sessionKey\]\);/,
+  )?.[0];
+
+  assert.match(pickerSource, /const sessionKeyRef = useRef\(sessionKey\);/, "the initial key is the lifecycle baseline");
+  assert.ok(sessionLifecycle, "session lifecycle must return before clearing unchanged initial state");
+  assert.match(sessionLifecycle, /sessionKeyRef\.current = sessionKey;\s*requestEpoch\.current\+\+;/);
+
+  for (const stateReset of [
+    /setLoading\(false\)/,
+    /setSelectingId\(null\)/,
+    /setListError\(""\)/,
+    /setSelectionError\(""\)/,
+    /setSharedSlot\(null\)/,
+    /setSharingId\(null\)/,
+    /setSharingError\(""\)/,
+    /setSharingLimitReached\(false\)/,
+  ]) {
+    assert.match(sessionLifecycle, stateReset, `session change must clear ${stateReset}`);
+  }
+});
+
+test("late shared-display results stop their old slot without updating the new session UI", () => {
+  const pickerSource = readFileSync(new URL("./HostDisplayPicker.tsx", import.meta.url), "utf8");
+  const shareStart = pickerSource.indexOf("  async function shareAdditionalDisplayFromClick(");
+  const shareEnd = pickerSource.indexOf("\n  async function stopAdditionalDisplayFromClick(", shareStart);
+  assert.ok(shareStart >= 0 && shareEnd > shareStart, "share request lifecycle must be present");
+  const shareLifecycle = pickerSource.slice(shareStart, shareEnd);
+
+  assert.match(shareLifecycle, /shareAdditionalDisplayRef\.current === share && stopAdditionalDisplayRef\.current === stopAdditionalDisplay/);
+  assert.match(
+    shareLifecycle,
+    /if \(!isCurrentRequest\(\)\) \{\s*await stopAdditionalDisplay\(result\.slotId, result\.displayEpoch\);\s*return;\s*\}\s*setSharedSlot\(result\);/,
+    "a stale result is cleaned by the stop callback captured for its request before any slot is written",
+  );
+  assert.match(
+    shareLifecycle,
+    /if \(isCurrentRequest\(\)\) \{[\s\S]*?setSharingError\([\s\S]*?if \(limitReached\) setSharingLimitReached\(true\);[\s\S]*?\}\s*\}\s*finally \{\s*if \(isCurrentRequest\(\)\) setSharingId\(null\);/,
+    "stale rejection and completion callbacks cannot write errors or busy state into a replacement session",
+  );
+});

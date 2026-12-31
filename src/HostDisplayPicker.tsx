@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection, normalizeHostSharedDisplaySlot } from "./hostDisplayPickerModel";
 import { browserHostDisplayPreferenceStorage, clearLastHostDisplayId, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
 import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection, HostSharedDisplaySlot } from "./hostDisplayPickerModel";
@@ -7,6 +7,7 @@ export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPicker
 
 export type HostDisplayPickerProps = {
   supported: boolean;
+  sessionKey?: string | number;
   listDisplays: () => Promise<HostDisplayPickerList>;
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
   shareAdditionalDisplay?: (id: string) => Promise<HostSharedDisplaySlot>;
@@ -21,7 +22,7 @@ function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, onDisplaySwitchPendingChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, onDisplaySwitchPendingChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,6 +35,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shar
   const [sharingError, setSharingError] = useState("");
   const [sharingLimitReached, setSharingLimitReached] = useState(false);
   const requestEpoch = useRef(0);
+  const sessionKeyRef = useRef(sessionKey);
   const mounted = useRef(true);
   const listDisplaysRef = useRef(listDisplays);
   const selectDisplayRef = useRef(selectDisplay);
@@ -50,6 +52,25 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shar
   preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
   displaySwitchFailureChangeRef.current = onDisplaySwitchFailureChange;
   displaySwitchPendingChangeRef.current = onDisplaySwitchPendingChange;
+
+  useLayoutEffect(() => {
+    if (sessionKeyRef.current === sessionKey) return;
+    sessionKeyRef.current = sessionKey;
+    requestEpoch.current++;
+    setDisplays(null);
+    setCurrentDisplay(null);
+    setLoading(false);
+    setSelectingId(null);
+    setListError("");
+    setSelectionError("");
+    setSharedSlot(null);
+    setSharingId(null);
+    setSharingError("");
+    setSharingLimitReached(false);
+    preferenceStateChangeRef.current?.(false);
+    displaySwitchFailureChangeRef.current?.(false);
+    displaySwitchPendingChangeRef.current?.(false);
+  }, [sessionKey]);
 
   useEffect(() => {
     if (clearPreferenceEpochRef.current === clearPreferenceEpoch) return;
