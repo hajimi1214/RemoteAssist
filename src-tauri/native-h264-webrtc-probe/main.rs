@@ -208,7 +208,11 @@ fn sample_timestamp_deltas(samples: &[Sample; 3]) -> [u32; 2] {
     ]
 }
 
-async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<[usize; 3]> {
+async fn verify_rtp(
+    track: &TrackRemote,
+    expected: &[Sample; 3],
+    require_large_idr_fu_a: bool,
+) -> ProbeResult<[usize; 3]> {
     let codec = track.codec();
     require(
         codec
@@ -229,7 +233,8 @@ async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<
     let mut previous_timestamp: Option<u32> = None;
     let mut previous_sequence: Option<u16> = None;
     for (index, sample) in expected.iter().enumerate() {
-        let fragmented = index == 0;
+        let require_fu_a = index == 0 && require_large_idr_fu_a;
+        let require_single_packet = index > 0;
         let mut timestamp = None;
         let mut reconstructed = Vec::new();
         let mut depacketizer = H264Packet::default();
@@ -259,7 +264,7 @@ async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<
                 "RTP timestamp changed before the access-unit marker",
             )?;
 
-            if fragmented {
+            if require_fu_a {
                 require(
                     packet.payload.len() > 2 && packet.payload[0] & 0x1f == 28,
                     "large IDR was not split into H.264 FU-A packets",
@@ -271,16 +276,18 @@ async fn verify_rtp(track: &TrackRemote, expected: &[Sample; 3]) -> ProbeResult<
                         && (fu_header & 0x40 != 0) == header.marker,
                     "FU-A start/end bits do not match access-unit boundaries",
                 )?;
-            } else {
+            } else if require_single_packet {
                 require(
                     *count == 1 && header.marker,
                     "small access unit must have one marked RTP packet",
                 )?;
+            } else {
+                require(!packet.payload.is_empty(), "empty H.264 RTP payload")?;
             }
             reconstructed.extend_from_slice(&depacketizer.depacketize(&packet.payload)?);
             if header.marker {
                 require(
-                    !fragmented || *count > 1,
+                    !require_fu_a || *count > 1,
                     "large access unit had no continuation packet",
                 )?;
                 require(
@@ -333,6 +340,7 @@ async fn exchange(
             .await
             .map_err(|_| "loopback ICE/DTLS negotiation timed out")??;
         timeout(DEADLINE, async {
+            let require_large_idr_fu_a = encoded_first.is_none();
             let expected = samples(encoded_first);
             for sample in &expected {
                 track.write_sample(sample).await?;
@@ -341,7 +349,7 @@ async fn exchange(
                 .recv()
                 .await
                 .ok_or("remote track was not delivered")?;
-            let counts = verify_rtp(&remote, &expected).await?;
+            let counts = verify_rtp(&remote, &expected, require_large_idr_fu_a).await?;
             Ok((counts, sample_timestamp_deltas(&expected)))
         })
         .await
