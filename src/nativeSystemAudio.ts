@@ -29,6 +29,7 @@ export function systemAudioFailureMessage(code: string) {
   if (code === "system_audio_device_unavailable") return "当前没有可用的默认播放设备；请连接或选择系统播放设备后手动重试。";
   if (code === "system_audio_busy") return "已有本机系统声音捕获仍在清理；请稍后手动重试。";
   if (code === "system_audio_packet_too_large") return "播放设备返回的单个音频数据包超过安全上限；系统声音捕获已停止。请手动重试或更换播放设备。";
+  if (code === "native_system_audio_stopped") return "本机系统声音捕获意外停止；当前不会自动重启，请手动重试或改用其他音频来源。";
   return "无法捕获本机系统声音；没有自动切换设备或重试。请确认播放设备后手动重试。";
 }
 
@@ -264,6 +265,7 @@ export async function startNativeSystemAudio(onFailure: (code: string) => void):
     if (message.type === "stopped" && !stopPromise) {
       rejectStarted(new Error("native_system_audio_stopped"));
       void sessionStop();
+      try { onFailure("native_system_audio_stopped"); } catch { }
     }
   };
 

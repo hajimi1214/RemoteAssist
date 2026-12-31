@@ -24,6 +24,14 @@ test("oversized system-audio packets provide a manual recovery explanation", () 
   assert.match(systemAudioFailureMessage("system_audio_packet_too_large"), /手动重试或更换播放设备/);
 });
 
+test("unexpected native stop reports a manual-recovery failure without treating user stop as failure", async () => {
+  const source = await import("node:fs/promises").then(fs => fs.readFile(new URL("./nativeSystemAudio.ts", import.meta.url), "utf8"));
+  assert.match(source, /message\.type === "stopped" && !stopPromise/);
+  assert.match(source, /onFailure\("native_system_audio_stopped"\)/);
+  assert.match(source, /if \(code === "native_system_audio_stopped"\)/);
+  assert.match(systemAudioFailureMessage("native_system_audio_stopped"), /不会自动重启/);
+});
+
 test("system audio worklet resets a partial packet cursor when dropping queued audio", () => {
   let registeredProcessor: (new () => {
     port: { onmessage: ((event: { data: unknown }) => void) | null };
