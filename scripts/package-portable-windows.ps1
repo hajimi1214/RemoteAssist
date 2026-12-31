@@ -74,7 +74,10 @@ connections are started only after an explicit user action. The application does
 change the service address or automatically connect. Credentials and application data use the
 current Windows user profile and are not stored beside this executable.
 
-Verify this archive with the adjacent SHA256 sidecar before use. This package is unsigned.
+Before extracting, compare the adjacent SHA256 sidecar with the archive in PowerShell:
+  Get-Content .RemoteAssist-Portable-Windows-x64.zip.sha256
+  Get-FileHash .RemoteAssist-Portable-Windows-x64.zip -Algorithm SHA256
+This package is unsigned; the sidecar is not a code signature.
 "@
   [System.IO.File]::WriteAllText((Join-Path $stage "README-Portable.txt"), $readme.TrimStart(), [System.Text.UTF8Encoding]::new($false))
   Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $temporaryArchive -CompressionLevel Optimal

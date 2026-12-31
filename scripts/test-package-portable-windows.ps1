@@ -26,7 +26,7 @@ function Assert-PortablePackage([string]$ArchivePath, [string]$ExpectedExecutabl
     throw "Portable executable bytes differ from the selected build output."
   }
   $readme = Get-Content -LiteralPath (Join-Path $ExtractPath "README-Portable.txt") -Raw
-  foreach ($requiredText in @("WebView2 Runtime", "unsigned", "explicit user action", "not stored beside")) {
+  foreach ($requiredText in @("WebView2 Runtime", "unsigned", "explicit user action", "not stored beside", "Get-Content", "Get-FileHash")) {
     if ($readme -notmatch [Regex]::Escape($requiredText)) { throw "Portable README is missing the $requiredText limitation or instruction." }
   }
   $quickstartSource = Join-Path (Split-Path -Parent $PSScriptRoot) "docs/windows-portable-quickstart-zh-CN.md"
@@ -37,7 +37,7 @@ function Assert-PortablePackage([string]$ArchivePath, [string]$ExpectedExecutabl
   $quickstart = Get-Content -LiteralPath (Join-Path $ExtractPath "README-Portable-zh-CN.md") -Raw
   $manualAction = [string]([char]0x624B) + [char]0x52A8
   $serviceTest = [string]([char]0x6D4B) + [char]0x8BD5
-  if ($quickstart -notmatch $manualAction -or $quickstart -notmatch $serviceTest) {
+  if ($quickstart -notmatch $manualAction -or $quickstart -notmatch $serviceTest -or $quickstart -notmatch "Get-FileHash") {
     throw "Packaged Chinese guide is missing its manual service-validation steps."
   }
   Write-Host "PASS portable ZIP contents, executable bytes, runtime guidance and checksum"

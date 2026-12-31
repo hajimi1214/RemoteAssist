@@ -5,7 +5,10 @@
 ## 校验并启动
 
 1. 从受信任的 GitHub Actions 成功工作流下载 ZIP 和同名 SHA-256 文件。artifact 有保留期限，下载前先确认来源与运行结果。
-2. 解压前按独立可信发布渠道提供的 SHA-256 期望值核对 ZIP。随包 sidecar 可帮助检测文件损坏；若 ZIP 与 sidecar 同源且一并被替换，它不能证明发布者身份，也不是代码签名。Windows SmartScreen 可能提示未知发布者。
+2. 解压前按独立可信发布渠道提供的 SHA-256 期望值核对 ZIP。随包 sidecar 可帮助检测文件损坏；若 ZIP 与 sidecar 同源且一并被替换，它不能证明发布者身份，也不是代码签名。在 PowerShell 中读取 sidecar 并计算 ZIP 哈希：
+   `Get-Content .RemoteAssist-Portable-Windows-x64.zip.sha256`
+   `Get-FileHash .RemoteAssist-Portable-Windows-x64.zip -Algorithm SHA256`
+   对比两个 64 位十六进制哈希；如果 ZIP 文件名不同，请相应替换命令中的文件名。确认与可信来源提供的期望哈希一致后再继续。Windows SmartScreen 可能提示未知发布者。
 3. 解压 ZIP，阅读包内 README-Portable.txt，再手动双击 RemoteAssist.exe。本地启动不会自动创建或加入远程会话。
 
 ## 手动配置服务
