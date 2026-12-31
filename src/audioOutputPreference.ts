@@ -3,6 +3,10 @@ export const AUDIO_OUTPUT_PREFERENCE_KEY = "remoteassist.audioOutputDevice";
 export type AudioOutputPreference = { deviceId: string; label: string };
 export type CurrentAudioOutput = { deviceId: string; label: string; message: string };
 
+export function activeAudioOutputIsMissing(deviceId: string, devices: readonly Pick<MediaDeviceInfo, "kind" | "deviceId">[]): boolean {
+  return deviceId.length > 0 && !devices.some(device => device.kind === "audiooutput" && device.deviceId === deviceId);
+}
+
 export function describeCurrentAudioOutput(deviceId: string | undefined, preferred: AudioOutputPreference | null): CurrentAudioOutput {
   const currentId = typeof deviceId === "string" && deviceId.length <= 256 ? deviceId : "";
   if (!currentId) return {

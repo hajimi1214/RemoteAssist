@@ -36,3 +36,17 @@ test("host input-device refresh reports an unlisted active microphone without sw
   assert.ok(source.includes("activeMicrophoneMissing && <p className=\"field-hint\" role=\"status\" aria-live=\"polite\">"));
   assert.ok(source.includes("不会自动切换。</p>}"));
 });
+
+test("remote output device changes report unavailable routes without automatic fallback",()=>{
+  const outputStart=source.indexOf("const onDeviceChange = () => {",source.indexOf("export function RemoteVoicePlayback"));
+  const outputEnd=source.indexOf("mediaDevices?.addEventListener?.(\"devicechange\", onDeviceChange)",outputStart);
+  assert.ok(outputStart>=0&&outputEnd>outputStart);
+  const handler=source.slice(outputStart,outputEnd);
+  assert.ok(handler.includes("activeAudioOutputIsMissing(selectedDeviceId, devices)"));
+  assert.ok(handler.includes("setOutputDeviceUnavailable(unavailable)"));
+  assert.ok(handler.includes("outputSelectionGeneration.current"));
+  assert.ok(handler.includes("outputDeviceRefreshGeneration.current"));
+  assert.ok(handler.includes("outputDeviceIdRef.current !== selectedDeviceId"));
+  assert.equal(handler.includes("setOutputDevice("),false);
+  assert.ok(source.includes("当前选择的音频输出未出现在可用列表中"));
+});

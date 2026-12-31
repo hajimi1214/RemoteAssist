@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AUDIO_OUTPUT_PREFERENCE_KEY, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput } from "./audioOutputPreference.ts";
+import { activeAudioOutputIsMissing, AUDIO_OUTPUT_PREFERENCE_KEY, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput } from "./audioOutputPreference.ts";
 
 test("stores a bounded output choice and clears it explicitly", () => {
   const values = new Map<string, string>();
@@ -42,4 +42,11 @@ test("describes the actual output route after a remote track replacement without
   const other = describeCurrentAudioOutput("speaker-9", preference);
   assert.equal(other.deviceId, "speaker-9");
   assert.equal(other.label, "当前已选择的输出设备", "device IDs are not shown in the interface");
+});
+
+test("detects an output route missing from enumeration without confusing inputs or the default route",()=>{
+  const devices=[{kind:"audiooutput",deviceId:"speaker-1"},{kind:"audioinput",deviceId:"mic-1"}];
+  assert.equal(activeAudioOutputIsMissing("speaker-1",devices),false);
+  assert.equal(activeAudioOutputIsMissing("speaker-2",devices),true);
+  assert.equal(activeAudioOutputIsMissing("",devices),false);
 });

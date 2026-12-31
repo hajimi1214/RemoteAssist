@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostPeer, VoiceSource } from "./webrtc";
 import { RemoteAudioPlayback, RemoteAudioPlaybackAttemptGate } from "./remoteAudioPlayback";
 import { activeMicrophoneIsMissing, browserMicrophonePreferenceStorage, listAudioInputChoices, microphoneConstraints, readPreferredMicrophoneId, writePreferredMicrophoneId, type AudioInputChoice } from "./microphoneDevices";
-import { browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
+import { activeAudioOutputIsMissing, browserAudioOutputPreferenceStorage, clearPreferredAudioOutput, describeCurrentAudioOutput, readPreferredAudioOutput, writePreferredAudioOutput, type AudioOutputPreference } from "./audioOutputPreference";
 import { takeDisplayAudioTrack } from "./displayAudioSource";
 import { startNativeSystemAudio, systemAudioFailureMessage, type NativeSystemAudioSession } from "./nativeSystemAudio";
 import { nativeDesktop } from "./platform";
@@ -603,9 +603,11 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
   const [preferredOutput, setPreferredOutput] = useState<AudioOutputPreference | null>(() => readPreferredAudioOutput(browserAudioOutputPreferenceStorage()));
   const [outputDeviceLabel, setOutputDeviceLabel] = useState(() => preferredOutput ? "上次选择：" + preferredOutput.label : "系统默认输出");
   const [outputDeviceMessage, setOutputDeviceMessage] = useState(() => preferredOutput ? "上次选择的输出不会自动切换；点击下方按钮后才会恢复。" : "对端声音默认使用系统输出；切换设备需要你手动选择。");
+  const [outputDeviceUnavailable, setOutputDeviceUnavailable] = useState(false);
   const [selectingOutput, setSelectingOutput] = useState(false);
   const outputDeviceIdRef = useRef("");
   const outputSelectionGeneration = useRef(0);
+  const outputDeviceRefreshGeneration = useRef(0);
 
   function updateTrackRecoveryPending(pending: boolean) {
     setTrackRecoveryPending(pending);
@@ -621,6 +623,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
     try { sinkId = (audio as HTMLAudioElement & { sinkId?: string }).sinkId; } catch { sinkId = undefined; }
     const outputRoute = describeCurrentAudioOutput(sinkId, preferredOutput);
     outputDeviceIdRef.current = outputRoute.deviceId;
+    setOutputDeviceUnavailable(false);
     setOutputDeviceLabel(outputRoute.label);
     setOutputDeviceMessage(outputRoute.message);
     const playback = new RemoteAudioPlayback(audio);
@@ -662,7 +665,26 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
     };
     const mediaDevices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
     const onDeviceChange = () => {
-      if (outputDeviceIdRef.current) setOutputDeviceMessage("系统音频设备列表发生变化；如无声音，请手动重新选择输出。不会自动切换。");
+      const selectedDeviceId = outputDeviceIdRef.current;
+      if (!selectedDeviceId) {
+        setOutputDeviceMessage("系统音频设备列表发生变化；默认路由未主动更改。");
+        return;
+      }
+      const selectionAttempt = outputSelectionGeneration.current;
+      const refreshAttempt = ++outputDeviceRefreshGeneration.current;
+      void mediaDevices?.enumerateDevices().then(devices => {
+        if (selectionAttempt !== outputSelectionGeneration.current || refreshAttempt !== outputDeviceRefreshGeneration.current ||
+            outputDeviceIdRef.current !== selectedDeviceId || playbackRef.current !== playback) return;
+        const unavailable = activeAudioOutputIsMissing(selectedDeviceId, devices);
+        setOutputDeviceUnavailable(unavailable);
+        setOutputDeviceMessage(unavailable
+          ? "当前选择的输出不在浏览器设备列表中；声音可能不可用。请手动重新选择输出或恢复系统默认，不会自动改路由。"
+          : "系统音频设备列表发生变化；如无声音，请手动重新选择输出。不会自动切换。");
+      }).catch(() => {
+        if (selectionAttempt === outputSelectionGeneration.current && refreshAttempt === outputDeviceRefreshGeneration.current &&
+            outputDeviceIdRef.current === selectedDeviceId && playbackRef.current === playback)
+          setOutputDeviceMessage("系统音频设备列表发生变化，但无法确认当前输出是否仍可用；请手动重新选择或恢复默认。不会自动切换。");
+      });
     };
     track.addEventListener("ended", onEnded);
     track.addEventListener("mute", onMute);
@@ -672,6 +694,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
     mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     return () => {
       outputSelectionGeneration.current++;
+      outputDeviceRefreshGeneration.current++;
       playbackAttemptGateRef.current?.invalidate();
       track.removeEventListener("ended", onEnded);
       track.removeEventListener("mute", onMute);
@@ -750,6 +773,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
       if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
       const label = selected.label.trim() || "所选输出设备";
       outputDeviceIdRef.current = selected.deviceId;
+      setOutputDeviceUnavailable(false);
       setOutputDeviceLabel(label);
       const nextPreference = { deviceId: selected.deviceId, label };
       setPreferredOutput(nextPreference);
@@ -777,6 +801,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
       }
       if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
       outputDeviceIdRef.current = preference.deviceId;
+      setOutputDeviceUnavailable(false);
       setOutputDeviceLabel(preference.label);
       setOutputDeviceMessage("已按你的点击恢复上次输出；不会自动开始播放。");
     } finally {
@@ -802,6 +827,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
       }
       if (attempt !== outputSelectionGeneration.current || playbackRef.current !== playback) return;
       outputDeviceIdRef.current = "";
+      setOutputDeviceUnavailable(false);
       setOutputDeviceLabel("系统默认输出");
       setPreferredOutput(null);
       clearPreferredAudioOutput(browserAudioOutputPreferenceStorage());
@@ -823,6 +849,7 @@ export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote =
     <button type="button" className="secondary-action" disabled={selectingOutput} onClick={() => void selectOutputDevice()}>{selectingOutput ? "等待输出设备选择…" : `选择音频输出（当前：${outputDeviceLabel}）`}</button>
     {preferredOutput && <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceIdRef.current === preferredOutput.deviceId} onClick={() => void restorePreferredOutput()}>{selectingOutput ? "正在恢复输出…" : "手动恢复上次输出（" + preferredOutput.label + "）"}</button>}
     <button type="button" className="secondary-action" disabled={selectingOutput || outputDeviceLabel === "系统默认输出"} onClick={() => void restoreDefaultOutput()}>恢复系统默认输出</button>
+    {outputDeviceUnavailable && <p className="field-hint" role="status" aria-live="polite">当前选择的音频输出未出现在可用列表中；请手动重新选择输出或恢复系统默认，不会自动切换。</p>}
     <p className="field-hint" {...recoveryOperationLiveRegion(selectingOutput ? "pending" : "complete")}>{outputDeviceMessage}</p>
     {playing
       ? <button ref={playbackActionRef} type="button" className="secondary-action" onClick={disable}>停止对端声音</button>
