@@ -41,7 +41,24 @@ test("renders identifiers as text in a non-interactive video element", () => {
   assert.ok(componentSource.includes("aria-label={`${display.label}，只读副屏`}"));
   assert.ok(componentSource.includes("{display.label}（{display.slotId}）"));
   assert.ok(componentSource.includes("controls={false} tabIndex={-1}"));
-  for (const interaction of ["onClick=", "onKeyDown=", "onPointerDown=", "dangerouslySetInnerHTML"]) {
-    assert.equal(componentSource.includes(interaction), false, `unexpected interaction: ${interaction}`);
+  const videoStart=componentSource.indexOf("<video");
+  const videoEnd=componentSource.indexOf(" />",videoStart);
+  assert.ok(videoStart>=0&&videoEnd>videoStart);
+  const videoElement=componentSource.slice(videoStart,videoEnd);
+  for (const interaction of ["onClick=", "onKeyDown=", "onPointerDown="]) {
+    assert.equal(videoElement.includes(interaction), false, `unexpected video interaction: ${interaction}`);
   }
+  assert.equal(componentSource.includes("dangerouslySetInnerHTML"),false);
+});
+
+test("provides an explicit manual playback retry when WebView autoplay is rejected", () => {
+  for (const contract of [
+    "void video.play().then(() => {",
+    "if (active) setPlaybackBlocked(true);",
+    "onPlaying={() => setPlaybackBlocked(false)}",
+    "副屏视频被 WebView 阻止自动播放。",
+    "onClick={retryPlayback}",
+    "void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true))",
+  ]) assert.ok(componentSource.includes(contract), `missing playback fallback contract: ${contract}`);
+  assert.ok(componentSource.includes("手动播放副屏画面"));
 });

@@ -39,16 +39,31 @@ type RemoteDisplayTileProps = {
 
 function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [playbackBlocked, setPlaybackBlocked] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
+    let active = true;
+    setPlaybackBlocked(false);
     video.srcObject = display.stream;
+    void video.play().then(() => {
+      if (active) setPlaybackBlocked(false);
+    }).catch(() => {
+      if (active) setPlaybackBlocked(true);
+    });
     return () => {
+      active = false;
       if (video.srcObject === display.stream) video.srcObject = null;
     };
   }, [display.stream]);
+
+  const retryPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true));
+  };
 
   useEffect(() => {
     const stream = display.stream;
@@ -71,7 +86,9 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   }, [display.stream, onStreamEnded]);
 
   return <figure>
-    <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} />
+    <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
+    {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
+    {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
     <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>}</figcaption>
   </figure>;
 }
