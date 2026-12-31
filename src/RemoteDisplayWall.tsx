@@ -40,6 +40,7 @@ type RemoteDisplayTileProps = {
 
 function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const playbackAttemptRef = useRef(0);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
 
   useEffect(() => {
@@ -47,15 +48,35 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     if (!video) return;
 
     let active = true;
+    const playWhenVisible = () => {
+      const attempt = ++playbackAttemptRef.current;
+      if (document.visibilityState === "hidden") {
+        video.pause();
+        return;
+      }
+      void video.play().then(() => {
+        if (active && attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(false);
+      }).catch(() => {
+        if (active && attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+      });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        playbackAttemptRef.current++;
+        video.pause();
+        return;
+      }
+      playWhenVisible();
+    };
     setPlaybackBlocked(false);
     video.srcObject = display.stream;
-    void video.play().then(() => {
-      if (active) setPlaybackBlocked(false);
-    }).catch(() => {
-      if (active) setPlaybackBlocked(true);
-    });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    playWhenVisible();
     return () => {
       active = false;
+      playbackAttemptRef.current++;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
     };
   }, [display.stream]);
@@ -63,7 +84,16 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   const retryPlayback = () => {
     const video = videoRef.current;
     if (!video) return;
-    void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true));
+    const attempt = ++playbackAttemptRef.current;
+    if (document.visibilityState === "hidden") {
+      video.pause();
+      return;
+    }
+    void video.play().then(() => {
+      if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(false);
+    }).catch(() => {
+      if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+    });
   };
 
   useEffect(() => {

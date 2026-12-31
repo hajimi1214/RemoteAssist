@@ -4,6 +4,11 @@ import test from "node:test";
 
 const componentSource = readFileSync(new URL("./RemoteDisplayWall.tsx", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const playbackEffectStart = componentSource.indexOf("const playWhenVisible = () => {");
+const playbackEffectEnd = componentSource.indexOf("}, [display.stream]);", playbackEffectStart);
+const playbackEffect = playbackEffectStart >= 0 && playbackEffectEnd > playbackEffectStart
+  ? componentSource.slice(playbackEffectStart, playbackEffectEnd)
+  : "";
 
 test("accepts slot, stream, label, and optional state as wall input", () => {
   for (const contract of [
@@ -53,7 +58,7 @@ test("renders identifiers as text in a non-interactive video element", () => {
 });
 
 test("announces autoplay rejection and exposes an accessible manual playback action", () => {
-  const autoplayRejection = /void video\.play\(\)\.then\(\(\) => \{\s*if \(active\) setPlaybackBlocked\(false\);\s*\}\)\.catch\(\(\) => \{\s*if \(active\) setPlaybackBlocked\(true\);\s*\}\);/.test(componentSource);
+  const autoplayRejection = /void video\.play\(\)\.then\(\(\) => \{[\s\S]*?setPlaybackBlocked\(false\);[\s\S]*?\}\)\.catch\(\(\) => \{[\s\S]*?setPlaybackBlocked\(true\);[\s\S]*?\}\);/.test(componentSource);
   const accessibleFallback = [
     '<p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>',
     '<button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>',
@@ -67,11 +72,11 @@ test("manual playback retry calls only video.play and is wired to the fallback b
   const retryHandler = retryStart >= 0 && retryEnd > retryStart
     ? componentSource.slice(retryStart, retryEnd + 5).replace(/\s+/g, " " ).trim()
     : "";
-  assert.equal(
-    `${retryHandler} ${componentSource.includes("onClick={retryPlayback}")}`,
-    "const retryPlayback = () => { const video = videoRef.current; if (!video) return; void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true)); }; true",
-    "manual retry must only retry local media playback and update its status",
-  );
+  assert.ok(retryHandler.includes("video.play()"));
+  assert.ok(retryHandler.includes("attempt === playbackAttemptRef.current"));
+  assert.ok(retryHandler.includes("video.pause()"));
+  assert.equal(/peer|sendInput|connect/i.test(retryHandler), false);
+  assert.equal(componentSource.includes("onClick={retryPlayback}"), true);
 });
 
 test("clears the playback-blocked status when the video starts playing", () => {
@@ -89,4 +94,45 @@ test("keeps a polite manual re-share status after the final secondary stream end
 test("clears stale end status on a new share and resets it when the session ends", () => {
   assert.ok(componentSource.includes("setStreamEnded(false)"));
   assert.ok(appSource.includes("setRemoteDisplayStatus(\"idle\")"));
+});
+
+test("registers a visibilitychange listener for secondary playback", () => {
+  assert.ok(playbackEffect.includes("document.addEventListener(\"visibilitychange\", onVisibilityChange);"));
+});
+
+test("pauses muted secondary playback while the document is hidden", () => {
+  assert.ok(componentSource.includes("<video ref={videoRef} autoPlay muted playsInline"));
+  assert.match(
+    playbackEffect,
+    /const onVisibilityChange = \(\) => \{\s*if \(document\.visibilityState === \"hidden\"\) \{\s*playbackAttemptRef\.current\+\+;\s*video\.pause\(\);\s*return;\s*\}\s*playWhenVisible\(\);\s*\};/,
+  );
+});
+
+test("attempts local playback when the document becomes visible", () => {
+  assert.match(
+    playbackEffect,
+    /const playWhenVisible = \(\) => \{[\s\S]*?if \(document\.visibilityState === \"hidden\"\) \{[\s\S]*?return;\s*\}\s*void video\.play\(\)/,
+  );
+});
+
+test("removes the visibilitychange listener when playback effect cleans up", () => {
+  assert.match(playbackEffect, /return \(\) => \{[\s\S]*?document\.removeEventListener\(\"visibilitychange\", onVisibilityChange\);/);
+});
+
+test("keeps hidden-view playback local without signaling or input side effects", () => {
+  assert.doesNotMatch(playbackEffect, /\b(?:signal|signaling|input|send|socket|dataChannel|peerConnection)\b/i);
+});
+
+test("pauses secondary video while hidden and resumes local playback when visible", () => {
+  assert.ok(componentSource.includes("document.addEventListener(\"visibilitychange\", onVisibilityChange)"));
+  assert.ok(componentSource.includes("if (document.visibilityState === \"hidden\") {"));
+  assert.ok(componentSource.includes("video.pause();"));
+  assert.ok(componentSource.includes("playWhenVisible();"));
+  assert.ok(componentSource.includes("document.removeEventListener(\"visibilitychange\", onVisibilityChange)"));
+  assert.ok(componentSource.includes("video.srcObject = null;"));
+  assert.equal(componentSource.includes("track.stop()"), false);
+});
+
+test("ignores stale playback promises after visibility or stream changes", () => {
+  assert.ok(componentSource.includes("attempt === playbackAttemptRef.current && videoRef.current === video"));
 });
