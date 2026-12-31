@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_CLIPBOARD_TRANSFER_BYTES, validClipboardTransferText } from "./clipboardTransfer";
 import { readManualClipboardText } from "./manualClipboardRead";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer";
-import { ClipboardSyncPoller, shouldRunClipboardSync, type ClipboardSyncStatus } from "./clipboardSync";
+import { ClipboardSyncPoller, shouldResetClipboardConsent, shouldRunClipboardSync, type ClipboardSyncStatus } from "./clipboardSync";
 
 type ComposerProps = {
   supported: boolean;
@@ -30,11 +30,14 @@ type ReceivedClipboardProposalProps = Omit<InboundProposalProps, "proposal"> & {
 type ControllerProps = ComposerProps & InboundProposalProps & { mode: "controller" };
 type HostProps = ComposerProps & InboundProposalProps & { mode: "host" };
 
-type ManualClipboardTextProps = (ControllerProps | HostProps) & { recovering?: boolean };
+type ManualClipboardTextProps = (ControllerProps | HostProps) & { recovering?: boolean; sessionKey?: string };
 
 export function ManualClipboardText(props: ManualClipboardTextProps) {
   const [syncEnabled, setSyncEnabled] = useState(false);
   const [autoApplyEnabled, setAutoApplyEnabled] = useState(false);
+  const [consentSessionKey, setConsentSessionKey] = useState(props.sessionKey);
+  const consentSessionCurrent = consentSessionKey === props.sessionKey;
+  const [sessionResetNotice, setSessionResetNotice] = useState("");
   const [syncNotice, setSyncNotice] = useState("");
   const syncRef = useRef<ClipboardSyncPoller | null>(null);
   const lastObservedSyncTextRef = useRef<string | undefined>(undefined);
@@ -42,11 +45,24 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
   sendRef.current = props.onSend;
 
   useEffect(() => {
-    if (!syncEnabled || !props.supported) {
+    if (!shouldResetClipboardConsent(consentSessionKey, props.sessionKey)) return;
+    syncRef.current?.stop();
+    syncRef.current = null;
+    lastObservedSyncTextRef.current = undefined;
+    setSyncEnabled(false);
+    setAutoApplyEnabled(false);
+    setSyncNotice("");
+    setSessionResetNotice("会话已更换；自动读取和自动写入剪贴板的授权已清除，需要在新会话中重新手动开启。");
+    setConsentSessionKey(props.sessionKey);
+  }, [consentSessionKey, props.sessionKey]);
+
+  useEffect(() => {
+    if (!consentSessionCurrent || !syncEnabled || !props.supported) {
       syncRef.current?.stop();
       syncRef.current = null;
       if (!syncEnabled) lastObservedSyncTextRef.current = undefined;
-      if (syncEnabled && !props.supported) setSyncNotice(props.recovering
+      if (!consentSessionCurrent) setSyncNotice("会话已更换；自动读取和自动写入剪贴板的授权已清除。");
+      else if (syncEnabled && !props.supported) setSyncNotice(props.recovering
         ? "连接正在恢复；剪贴板同步暂时暂停，恢复后只发送新的文本变化。"
         : "等待文本传输支持；同步尚未启动。");
       return;
@@ -93,19 +109,21 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
       if (lastObservedText !== undefined) lastObservedSyncTextRef.current = lastObservedText;
       if (syncRef.current === poller) syncRef.current = null;
     };
-  }, [props.supported, syncEnabled]);
+  }, [consentSessionCurrent, props.recovering, props.sessionKey, props.supported, syncEnabled]);
 
   return <>
     <ClipboardTextComposer supported={props.supported} recipientLabel={props.recipientLabel} fieldLabel={props.fieldLabel}
-      onSend={props.onSend} result={props.result} syncEnabled={syncEnabled} onSyncEnabledChange={setSyncEnabled}
+      onSend={props.onSend} result={props.result} syncEnabled={consentSessionCurrent && syncEnabled}
+      onSyncEnabledChange={enabled=>{if(consentSessionCurrent){setSyncEnabled(enabled);if(enabled)setSessionResetNotice("");}}}
       syncNotice={syncNotice} />
+    {sessionResetNotice && <p className="field-hint" role="status" aria-live="polite">{sessionResetNotice}</p>}
     {props.proposalNotice && <p className="field-hint" role="status" aria-live="polite">{props.proposalNotice}</p>}
     {props.proposal && <ReceivedClipboardProposal proposal={props.proposal} senderLabel={props.senderLabel}
       onDecision={props.onDecision} onCopied={props.onCopied} onDismiss={props.onDismiss}
-      autoCopy={autoApplyEnabled} onAutoCopied={text => syncRef.current?.ignoreText(text)} />}
+      autoCopy={consentSessionCurrent && autoApplyEnabled} onAutoCopied={text => syncRef.current?.ignoreText(text)} />}
     <label className="check-row clipboard-sync-toggle">
       <span><strong>收到文本后自动写入本机剪贴板</strong><small>仅在你开启此选项后生效；关闭时仍可逐条点击“复制到这台电脑”。</small></span>
-      <input type="checkbox" role="switch" checked={autoApplyEnabled} onChange={event => setAutoApplyEnabled(event.target.checked)} />
+      <input type="checkbox" role="switch" checked={consentSessionCurrent && autoApplyEnabled} onChange={event => {if(!consentSessionCurrent)return;setAutoApplyEnabled(event.target.checked);if(event.target.checked)setSessionResetNotice("");}} />
     </label>
   </>;
 }

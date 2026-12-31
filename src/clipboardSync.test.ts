@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ClipboardSyncPoller, clipboardTextSupportAfterConnection, shouldRunClipboardSync } from "./clipboardSync.ts";
+import { ClipboardSyncPoller, clipboardTextSupportAfterConnection, shouldResetClipboardConsent, shouldRunClipboardSync } from "./clipboardSync.ts";
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -17,6 +17,13 @@ test("clipboard capability remains available across recoverable connection state
   assert.equal(clipboardTextSupportAfterConnection(true, "connected"), true);
   assert.equal(clipboardTextSupportAfterConnection(false, "connected"), false, "connection readiness does not invent a capability before it is advertised");
   assert.equal(clipboardTextSupportAfterConnection(true, "failed"), false);
+});
+
+test("clipboard auto-sync consent is scoped to one session identity",()=>{
+  assert.equal(shouldResetClipboardConsent("session-a","session-a"),false);
+  assert.equal(shouldResetClipboardConsent("session-a","session-b"),true);
+  assert.equal(shouldResetClipboardConsent("session-a",undefined),true);
+  assert.equal(shouldResetClipboardConsent(undefined,"session-b"),true);
 });
 
 test("clipboard synchronization requires explicit enablement, support, visibility, and window focus", () => {

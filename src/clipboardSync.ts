@@ -19,6 +19,10 @@ export function shouldRunClipboardSync(enabled: boolean, supported: boolean, vis
   return enabled && supported && visible && focused;
 }
 
+export function shouldResetClipboardConsent(previousSessionKey: string | undefined, currentSessionKey: string | undefined): boolean {
+  return previousSessionKey !== currentSessionKey;
+}
+
 export type ClipboardSyncPollerOptions = {
   read: () => Promise<string>;
   send: (text: string) => number | undefined;
