@@ -49,13 +49,14 @@ test("quality requests stay bounded and rate limited",async()=>{
   await assert.rejects(gate.accept({...value,ts:0}),/timestamp/);
 });
 
-test("wheel input is clamped at the sender and oversized remote deltas are rejected",async()=>{
-  assert.deepEqual(wheelInput("session-secret",{deltaX:500,deltaY:-240}).payload,{deltaX:120,deltaY:-120});
+test("wheel input preserves high-resolution scroll within a finite sender and receiver bound",async()=>{
+  assert.deepEqual(wheelInput("session-secret",{deltaX:500,deltaY:-240}).payload,{deltaX:500,deltaY:-240});
   assert.deepEqual(wheelInput("session-secret",{deltaX:0,deltaY:3,deltaMode:1}).payload,{deltaX:0,deltaY:120},"three DOM lines normalize to one Windows wheel notch");
   assert.deepEqual(wheelInput("session-secret",{deltaX:-1,deltaY:0,deltaMode:2}).payload,{deltaX:-120,deltaY:0},"one DOM page normalizes to one Windows wheel notch");
   assert.deepEqual(wheelInput("session-secret",{deltaX:0,deltaY:12,deltaMode:0}).payload,{deltaX:0,deltaY:12},"pixel-mode touchpad deltas remain in pixel units");
+  assert.deepEqual(wheelInput("session-secret",{deltaX:5000,deltaY:-5000}).payload,{deltaX:4096,deltaY:-4096},"large wheel samples use the finite per-event bound");
   const gate=new InputEventGate("session-secret",()=>true,120,async()=>{});
-  await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:121,deltaY:0}}),/invalid_wheel_payload/);
+  await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:4097,deltaY:0}}),/invalid_wheel_payload/);
   await assert.rejects(gate.accept({type:"mouse_wheel",sessionToken:"session-secret",ts:Date.now(),payload:{deltaX:0,deltaY:Number.POSITIVE_INFINITY}}),/invalid_wheel_payload/);
 });
 
@@ -74,11 +75,18 @@ test("fractional wheel deltas accumulate per axis and reset across release or to
   assert.equal(reverse.sample("session-r",{deltaX:0,deltaY:-.6})?.payload?.deltaY,-1);
 });
 
-test("wheel accumulator preserves fractional remainder when emitting a bounded notch",()=>{
+test("wheel accumulator preserves fractional remainder across events",()=>{
   const accumulator=new WheelDeltaAccumulator();
   assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:119.5})?.payload?.deltaY,119);
   assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:120})?.payload?.deltaY,120);
   assert.equal(accumulator.sample("session-carry",{deltaX:0,deltaY:.5})?.payload?.deltaY,1);
+});
+
+test("wheel accumulator retains high-resolution units instead of dropping to one notch",()=>{
+  const accumulator=new WheelDeltaAccumulator();
+  assert.equal(accumulator.sample("session-large",{deltaX:0,deltaY:600})?.payload?.deltaY,600);
+  assert.equal(accumulator.sample("session-large",{deltaX:0,deltaY:-600})?.payload?.deltaY,-600);
+  assert.equal(accumulator.sample("session-large",{deltaX:0,deltaY:5000})?.payload?.deltaY,4096);
 });
 
 test("presentation visibility, stall and keyframe recovery are restricted to authorized keepalives",async()=>{

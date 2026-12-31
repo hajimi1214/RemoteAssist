@@ -38,7 +38,8 @@ export interface RemoteInputEvent {
 
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
-const maxWheelDelta = 120;
+const wheelDeltaPerNotch = 120;
+const maxWheelDelta = 4096;
 const reliableInputRateReserve = 15;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
 export const MAX_INPUT_EVENTS_PER_SECOND = 1_000;
@@ -322,7 +323,7 @@ export function inputFromPointer(
 }
 
 export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"deltaY"> & Partial<Pick<WheelEvent,"deltaMode">>): RemoteInputEvent {
-  const unitScale=ev.deltaMode===1?40:ev.deltaMode===2?maxWheelDelta:1;
+  const unitScale=ev.deltaMode===1?40:ev.deltaMode===2?wheelDeltaPerNotch:1;
   const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-maxWheelDelta,Math.min(maxWheelDelta,value*unitScale)):value;
   return {
     type: "mouse_wheel",

@@ -651,7 +651,10 @@ mod tests {
     fn wheel_delta_preserves_both_directions() {
         assert_eq!(wheel_delta(120.0) as i32, -120);
         assert_eq!(wheel_delta(-120.0) as i32, 120);
-        assert_eq!(wheel_delta(800.0) as i32, -120);
+        assert_eq!(wheel_delta(600.0) as i32, -600);
+        assert_eq!(wheel_delta(-600.0) as i32, 600);
+        assert_eq!(wheel_delta(5000.0) as i32, -4096);
+        assert_eq!(wheel_delta(-5000.0) as i32, 4096);
     }
 
     #[test]
@@ -2817,7 +2820,7 @@ fn text_input_units(payload: &serde_json::Value) -> Result<Vec<u16>, InputError>
 fn wheel_delta(delta: f64) -> u32 {
     // Win32 carries a signed wheel delta in an unsigned DWORD.
     // A direct float-to-u32 cast saturates negative scroll to zero.
-    (-delta).clamp(-120.0, 120.0) as i32 as u32
+    (-delta).clamp(-4096.0, 4096.0) as i32 as u32
 }
 
 #[cfg(windows)]
