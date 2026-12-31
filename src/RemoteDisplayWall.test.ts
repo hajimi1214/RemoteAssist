@@ -231,9 +231,9 @@ test("secondary playback can be paused locally and asks the host to reduce only 
   assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 0, false)"));
   assert.ok(componentSource.includes("presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true)"));
   assert.equal(componentSource.includes("display.stream.id, 30, true"), false, "manual resume does not overstate presentation FPS");
-  assert.ok(componentSource.includes("requestVideoFrameCallback(() =>"));
-  assert.ok(componentSource.includes("presentedFrames > resumeFrameBaselineRef.current"));
-  assert.ok(componentSource.includes("confirmManualResume(attempt)"));
+  assert.ok(componentSource.includes("requestVideoFrameCallback((_now, metadata) =>"));
+  assert.ok(componentSource.includes("hasFreshSecondaryDisplayFrame(resumeFrameBaselineRef.current, presentedFrames"));
+  assert.ok(componentSource.includes("confirmResumeAfterFrame(attempt)"));
   assert.ok(componentSource.includes("播放请求已接受，等待副屏新帧；发送端仍维持低负载。"));
   assert.ok(componentSource.includes("if (manuallyPausedRef.current) {"));
   assert.ok(componentSource.includes("manuallyPausedRef.current"));

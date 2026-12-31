@@ -6,6 +6,7 @@ import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDispl
 import { RemoteDisplayLabelRegistry } from "./remoteDisplayLabels.ts";
 import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
+import { hasFreshSecondaryDisplayFrame, isSecondaryDisplayViewportVisible, SECONDARY_DISPLAY_VIEWPORT_THRESHOLD } from "./secondaryDisplayViewport.ts";
 import "./remoteDisplayWall.css";
 
 function hostFrameRateStatus(value:unknown):string {
@@ -88,8 +89,12 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const keyFrameFrameCallbackRef = useRef<number | undefined>(undefined);
   const resumeAwaitingFrameRef = useRef(false);
   const resumeFrameBaselineRef = useRef<number | undefined>(undefined);
+  const resumeMediaTimeBaselineRef = useRef<number | undefined>(undefined);
   const resumeFrameTrackRef = useRef<MediaStreamTrack | undefined>(undefined);
+  const resumeFrameReasonRef = useRef<"manual" | "viewport" | undefined>(undefined);
   const resumeFrameCallbackRef = useRef<number | undefined>(undefined);
+  const viewportVisibleRef = useRef(true);
+  const viewportResumePendingRef = useRef(false);
   const presentationRateReporterRef = useRef(onReportPresentationRate);
   presentationRateReporterRef.current = onReportPresentationRate;
 
@@ -114,27 +119,69 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     }
     resumeFrameCallbackRef.current = undefined;
     resumeFrameBaselineRef.current = undefined;
+    resumeMediaTimeBaselineRef.current = undefined;
     resumeFrameTrackRef.current = undefined;
+    resumeFrameReasonRef.current = undefined;
     resumeAwaitingFrameRef.current = false;
     if (updateState) setResumeAwaitingFrame(false);
   }, []);
 
-  const confirmManualResume = useCallback((attempt: number) => {
+  const confirmResumeAfterFrame = useCallback((attempt: number) => {
     const video = videoRef.current;
     const requestedTrack = resumeFrameTrackRef.current;
+    const reason = resumeFrameReasonRef.current;
     if (attempt !== playbackAttemptRef.current || !video ||
-        document.visibilityState === "hidden" || !manuallyPausedRef.current || !resumeAwaitingFrameRef.current) return false;
+        document.visibilityState === "hidden" || !viewportVisibleRef.current || !reason || !resumeAwaitingFrameRef.current ||
+        reason === "manual" && !manuallyPausedRef.current || reason === "viewport" && (manuallyPausedRef.current || !viewportVisibleRef.current)) return false;
     if (!requestedTrack || !isCurrentLiveDisplayTrack(display.stream, requestedTrack)) {
       clearResumeFrameObservation();
       return false;
     }
     clearResumeFrameObservation();
-    manuallyPausedRef.current = false;
-    setManuallyPaused(false);
+    viewportResumePendingRef.current = false;
+    if (reason === "manual") {
+      manuallyPausedRef.current = false;
+      setManuallyPaused(false);
+    }
     setPlaybackBlocked(false);
     presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true);
     return true;
   }, [clearResumeFrameObservation, display.slotId, display.stream]);
+
+  const beginResumeFrameObservation = useCallback((reason: "manual" | "viewport", attempt: number) => {
+    const video = videoRef.current;
+    if (!video || attempt !== playbackAttemptRef.current || document.visibilityState === "hidden") return false;
+    let requestedTrack: MediaStreamTrack | undefined;
+    try { requestedTrack = display.stream.getVideoTracks().find(track => track.readyState === "live"); } catch {}
+    if (!requestedTrack) return false;
+    resumeFrameReasonRef.current = reason;
+    resumeFrameTrackRef.current = requestedTrack;
+    resumeFrameBaselineRef.current = typeof video.getVideoPlaybackQuality === "function"
+      ? safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames)
+      : undefined;
+    resumeMediaTimeBaselineRef.current = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
+    resumeAwaitingFrameRef.current = true;
+    setResumeAwaitingFrame(true);
+    if (typeof video.requestVideoFrameCallback === "function") {
+      const observeNextFrame = () => {
+        try {
+          resumeFrameCallbackRef.current = video.requestVideoFrameCallback((_now, metadata) => {
+            resumeFrameCallbackRef.current = undefined;
+            if (attempt !== playbackAttemptRef.current || !resumeAwaitingFrameRef.current) return;
+            const presentedFrames = safeVideoFrameCount(() => metadata.presentedFrames);
+            const mediaTime = Number.isFinite(metadata.mediaTime) ? metadata.mediaTime : undefined;
+            if (hasFreshSecondaryDisplayFrame(resumeFrameBaselineRef.current, presentedFrames, resumeMediaTimeBaselineRef.current, mediaTime)) {
+              confirmResumeAfterFrame(attempt);
+              return;
+            }
+            observeNextFrame();
+          });
+        } catch {}
+      };
+      observeNextFrame();
+    }
+    return true;
+  }, [confirmResumeAfterFrame, display.stream]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -144,12 +191,19 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     clearKeyFrameRecoveryObservation(true);
     const playWhenVisible = () => {
       const attempt = ++playbackAttemptRef.current;
+      if (!viewportVisibleRef.current) {
+        video.pause();
+        return;
+      }
       if (document.visibilityState === "hidden" || manuallyPausedRef.current) {
         video.pause();
         return;
       }
       void video.play().then(() => {
-        if (active && attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(false);
+        if (active && attempt === playbackAttemptRef.current && videoRef.current === video) {
+          setPlaybackBlocked(false);
+          if (viewportResumePendingRef.current && !manuallyPausedRef.current) beginResumeFrameObservation("viewport", attempt);
+        }
       }).catch(() => {
         if (active && attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
       });
@@ -167,11 +221,24 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       playWhenVisible();
     };
     const onStreamTracksChanged = () => {
-      playbackAttemptRef.current++;
+      const attempt = ++playbackAttemptRef.current;
       playbackPendingRef.current = false;
       setPlaybackResuming(false);
       clearResumeFrameObservation();
       clearKeyFrameRecoveryObservation(true);
+      if (viewportResumePendingRef.current && viewportVisibleRef.current && document.visibilityState !== "hidden" && !manuallyPausedRef.current) {
+        void video.play().then(() => {
+          if (attempt !== playbackAttemptRef.current || videoRef.current !== video || document.visibilityState === "hidden" ||
+              !viewportVisibleRef.current || manuallyPausedRef.current) {
+            video.pause();
+            return;
+          }
+          setPlaybackBlocked(false);
+          beginResumeFrameObservation("viewport", attempt);
+        }).catch(() => {
+          if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+        });
+      }
     };
     setPlaybackBlocked(false);
     video.srcObject = display.stream;
@@ -190,7 +257,44 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
     };
-  }, [clearKeyFrameRecoveryObservation, clearResumeFrameObservation, display.stream]);
+  }, [beginResumeFrameObservation, clearKeyFrameRecoveryObservation, clearResumeFrameObservation, display.stream]);
+
+  useEffect(() => {
+    const figure = figureRef.current;
+    const video = videoRef.current;
+    if (!figure || !video || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries.find(value => value.target === figure);
+      if (!entry) return;
+      const viewportVisible = isSecondaryDisplayViewportVisible(entry.isIntersecting, entry.intersectionRatio);
+      if (viewportVisibleRef.current === viewportVisible) return;
+      viewportVisibleRef.current = viewportVisible;
+      const attempt = ++playbackAttemptRef.current;
+      playbackPendingRef.current = false;
+      setPlaybackResuming(false);
+      clearResumeFrameObservation();
+      if (!viewportVisible) {
+        viewportResumePendingRef.current = true;
+        video.pause();
+        presentationRateReporterRef.current?.(display.slotId, display.stream.id, 0, false);
+        return;
+      }
+      if (manuallyPausedRef.current || document.visibilityState === "hidden") return;
+      void video.play().then(() => {
+        if (attempt !== playbackAttemptRef.current || videoRef.current !== video || document.visibilityState === "hidden" ||
+            !viewportVisibleRef.current || manuallyPausedRef.current) {
+          video.pause();
+          return;
+        }
+        setPlaybackBlocked(false);
+        beginResumeFrameObservation("viewport", attempt);
+      }).catch(() => {
+        if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+      });
+    }, { threshold: SECONDARY_DISPLAY_VIEWPORT_THRESHOLD });
+    observer.observe(figure);
+    return () => observer.disconnect();
+  }, [beginResumeFrameObservation, clearResumeFrameObservation, display.slotId, display.stream]);
 
   useEffect(() => {
     const stream = display.stream;
@@ -222,12 +326,24 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
         resetRateBaseline();
         return;
       }
-      if (manuallyPausedRef.current && resumeAwaitingFrameRef.current && resumeFrameBaselineRef.current !== undefined &&
-          typeof video.getVideoPlaybackQuality === "function") {
-        const presentedFrames = safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames);
-        if (presentedFrames !== undefined && presentedFrames > resumeFrameBaselineRef.current) {
-          confirmManualResume(playbackAttemptRef.current);
+      if (!viewportVisibleRef.current) {
+        resetRateBaseline();
+        onReportPresentationRate?.(display.slotId, display.stream.id, 0, false);
+        return;
+      }
+      if (resumeAwaitingFrameRef.current) {
+        const presentedFrames = typeof video.getVideoPlaybackQuality === "function"
+          ? safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames)
+          : undefined;
+        const mediaTime = Number.isFinite(video.currentTime) ? video.currentTime : undefined;
+        if (hasFreshSecondaryDisplayFrame(resumeFrameBaselineRef.current, presentedFrames, resumeMediaTimeBaselineRef.current, mediaTime)) {
+          confirmResumeAfterFrame(playbackAttemptRef.current);
         }
+      }
+      if (resumeAwaitingFrameRef.current) {
+        resetRateBaseline();
+        onReportPresentationRate?.(display.slotId, display.stream.id, 0, false);
+        return;
       }
       if (manuallyPausedRef.current) {
         resetRateBaseline();
@@ -279,7 +395,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       display.stream.removeEventListener("removetrack", onStreamTracksChanged);
       resetTrackPresentation();
     };
-  }, [confirmManualResume, display.stream]);
+  }, [confirmResumeAfterFrame, display.stream]);
 
   const retryPlayback = () => {
     const video = videoRef.current;
@@ -292,20 +408,6 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       return;
     }
     const resumingManualPause = manuallyPausedRef.current;
-    if (resumingManualPause) {
-      let requestedTrack: MediaStreamTrack | undefined;
-      try { requestedTrack = display.stream.getVideoTracks().find(track => track.readyState === "live"); } catch {}
-      if (!requestedTrack) {
-        setPlaybackBlocked(true);
-        return;
-      }
-      resumeFrameTrackRef.current = requestedTrack;
-      resumeFrameBaselineRef.current = typeof video.getVideoPlaybackQuality === "function"
-        ? safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames)
-        : undefined;
-      resumeAwaitingFrameRef.current = true;
-      setResumeAwaitingFrame(true);
-    }
     playbackPendingRef.current = resumingManualPause;
     if (resumingManualPause) setPlaybackResuming(true);
     void video.play().then(() => {
@@ -315,14 +417,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       }
       setPlaybackBlocked(false);
       if (resumingManualPause) {
-        if (typeof video.requestVideoFrameCallback === "function") {
-          try {
-            resumeFrameCallbackRef.current = video.requestVideoFrameCallback(() => {
-              resumeFrameCallbackRef.current = undefined;
-              confirmManualResume(attempt);
-            });
-          } catch {}
-        }
+        if (!beginResumeFrameObservation("manual", attempt)) setPlaybackBlocked(true);
       }
     }).catch(() => {
       if (attempt === playbackAttemptRef.current && videoRef.current === video) {
