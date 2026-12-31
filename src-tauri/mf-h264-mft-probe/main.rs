@@ -116,8 +116,11 @@ impl Drop for LockedMediaBuffer<'_> {
 
 #[derive(Default)]
 struct AnnexBStartCodeScanner {
-    tail: [u8; 4],
-    tail_length: usize,
+    pending_zeroes: usize,
+    in_nal: bool,
+    nal_type: Option<u8>,
+    nal_header_valid: bool,
+    nal_has_payload: bool,
     has_sps: bool,
     has_pps: bool,
     has_idr: bool,
@@ -126,56 +129,64 @@ struct AnnexBStartCodeScanner {
 
 impl AnnexBStartCodeScanner {
     fn observe(&mut self, bytes: &[u8]) {
-        let previous_tail = self.tail;
-        let previous_tail_length = self.tail_length;
-        let mut boundary = [0u8; 8];
-        let prefix_length = bytes.len().min(4);
-        boundary[..previous_tail_length].copy_from_slice(&previous_tail[..previous_tail_length]);
-        boundary[previous_tail_length..previous_tail_length + prefix_length]
-            .copy_from_slice(&bytes[..prefix_length]);
-        self.observe_nals(&boundary[..previous_tail_length + prefix_length]);
-        self.observe_nals(bytes);
-        let copied_from_bytes = bytes.len().min(self.tail.len());
-        let copied_from_tail = (self.tail.len() - copied_from_bytes).min(previous_tail_length);
-        if copied_from_tail > 0 {
-            self.tail[..copied_from_tail].copy_from_slice(
-                &previous_tail[previous_tail_length - copied_from_tail..previous_tail_length],
-            );
+        for &byte in bytes {
+            if byte == 0 {
+                self.pending_zeroes = self.pending_zeroes.saturating_add(1);
+                continue;
+            }
+
+            if byte == 1 && self.pending_zeroes >= 2 {
+                self.finish_current_nal();
+                self.in_nal = true;
+                self.nal_type = None;
+                self.nal_header_valid = false;
+                self.nal_has_payload = false;
+                self.pending_zeroes = 0;
+                continue;
+            }
+
+            if self.in_nal && self.nal_type.is_none() && self.pending_zeroes > 0 {
+                self.nal_type = Some(0);
+                self.nal_header_valid = false;
+                self.nal_has_payload = false;
+            } else if self.in_nal && self.nal_type.is_some() && self.pending_zeroes > 0 {
+                self.nal_has_payload = true;
+            }
+            self.pending_zeroes = 0;
+            if !self.in_nal {
+                continue;
+            }
+            if self.nal_type.is_none() {
+                self.nal_type = Some(byte & 0x1f);
+                self.nal_header_valid = byte & 0x80 == 0;
+            } else if self.nal_header_valid {
+                self.nal_has_payload = true;
+            }
         }
-        if copied_from_bytes > 0 {
-            self.tail[copied_from_tail..copied_from_tail + copied_from_bytes]
-                .copy_from_slice(&bytes[bytes.len() - copied_from_bytes..]);
-        }
-        self.tail_length = copied_from_tail + copied_from_bytes;
     }
 
-    fn observe_nals(&mut self, bytes: &[u8]) {
-        let mut offset = 0;
-        while offset + 3 <= bytes.len() {
-            let start_code_length =
-                if offset + 4 <= bytes.len() && bytes[offset..offset + 4] == [0, 0, 0, 1] {
-                    4
-                } else if bytes[offset..offset + 3] == [0, 0, 1] {
-                    3
-                } else {
-                    offset += 1;
-                    continue;
-                };
-            let header_offset = offset + start_code_length;
-            if header_offset >= bytes.len() {
-                return;
+    fn finish(&mut self) {
+        self.finish_current_nal();
+        self.in_nal = false;
+        self.nal_type = None;
+        self.nal_header_valid = false;
+        self.nal_has_payload = false;
+        self.pending_zeroes = 0;
+    }
+
+    fn finish_current_nal(&mut self) {
+        if !self.nal_header_valid || !self.nal_has_payload {
+            return;
+        }
+        match self.nal_type {
+            Some(7) => self.has_sps = true,
+            Some(8) => self.has_pps = true,
+            Some(5) => {
+                self.has_idr = true;
+                self.has_vcl = true;
             }
-            let header = bytes[header_offset];
-            let nal_unit_type = header & 0x1f;
-            if header & 0x80 == 0 {
-                self.has_sps |= nal_unit_type == 7;
-                self.has_pps |= nal_unit_type == 8;
-                self.has_idr |= nal_unit_type == 5;
-                if (1..=5).contains(&nal_unit_type) && header_offset + 1 < bytes.len() {
-                    self.has_vcl = true;
-                }
-            }
-            offset = header_offset + 1;
+            Some(1..=4) => self.has_vcl = true,
+            _ => {}
         }
     }
 
@@ -192,11 +203,13 @@ mod annex_b_tests {
     fn scanner_accepts_three_and_four_byte_annex_b_prefixes() {
         let mut three_byte = AnnexBStartCodeScanner::default();
         three_byte.observe(&[0, 0, 1, 0x65, 0x88]);
+        three_byte.finish();
         assert!(three_byte.has_vcl);
         assert!(three_byte.has_idr);
 
         let mut four_byte = AnnexBStartCodeScanner::default();
         four_byte.observe(&[0, 0, 0, 1, 0x65, 0x88]);
+        four_byte.finish();
         assert!(four_byte.has_vcl);
         assert!(four_byte.has_idr);
     }
@@ -209,6 +222,7 @@ mod annex_b_tests {
         scanner.observe(&[1]);
         scanner.observe(&[0x65]);
         scanner.observe(&[0x88]);
+        scanner.finish();
         assert!(scanner.has_idr);
         assert!(scanner.has_vcl);
 
@@ -217,6 +231,7 @@ mod annex_b_tests {
         four_byte.observe(&[0, 1]);
         four_byte.observe(&[0x65]);
         four_byte.observe(&[0x88]);
+        four_byte.finish();
         assert!(four_byte.has_idr);
         assert!(four_byte.has_vcl);
     }
@@ -225,6 +240,7 @@ mod annex_b_tests {
     fn scanner_rejects_parameter_sets_without_idr_and_vcl() {
         let mut scanner = AnnexBStartCodeScanner::default();
         scanner.observe(&[0, 0, 1, 0x67, 0x00, 0, 0, 1, 0x68, 0x00]);
+        scanner.finish();
         assert!(scanner.has_sps);
         assert!(scanner.has_pps);
         assert!(!scanner.has_idr);
@@ -237,6 +253,7 @@ mod annex_b_tests {
         for header in [0x65, 0x41] {
             let mut scanner = AnnexBStartCodeScanner::default();
             scanner.observe(&[0, 0, 1, header, 0x88]);
+            scanner.finish();
             assert!(scanner.has_vcl, "valid VCL NAL header {header:#04x}");
             assert_eq!(scanner.has_idr, header == 0x65);
         }
@@ -256,6 +273,7 @@ mod annex_b_tests {
         ] {
             scanner.observe(chunk);
         }
+        scanner.finish();
 
         assert!(scanner.has_sps);
         assert!(scanner.has_pps);
@@ -268,11 +286,13 @@ mod annex_b_tests {
     fn scanner_requires_vcl_payload_after_the_nal_header() {
         let mut header_only = AnnexBStartCodeScanner::default();
         header_only.observe(&[0, 0, 1, 0x65]);
+        header_only.finish();
         assert!(!header_only.has_vcl);
 
         let mut split_payload = AnnexBStartCodeScanner::default();
         split_payload.observe(&[0, 0, 1, 0x65]);
         split_payload.observe(&[0x88]);
+        split_payload.finish();
         assert!(split_payload.has_vcl);
     }
 
@@ -287,11 +307,47 @@ mod annex_b_tests {
         ] {
             let mut scanner = AnnexBStartCodeScanner::default();
             scanner.observe(output);
+            scanner.finish();
             assert!(!scanner.has_vcl, "invalid H.264 NAL header {output:?}");
             assert!(!scanner.has_sps);
             assert!(!scanner.has_pps);
             assert!(!scanner.has_idr);
         }
+    }
+
+    #[test]
+    fn scanner_rejects_vcl_header_followed_only_by_a_split_start_code() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        scanner.observe(&[0, 0, 1, 0x65, 0]);
+        scanner.observe(&[0]);
+        scanner.observe(&[1]);
+        scanner.observe(&[0, 0, 1, 0x67, 0x42]);
+        scanner.finish();
+        assert!(!scanner.has_idr);
+        assert!(!scanner.has_vcl);
+        assert!(!scanner.has_required_keyframe_nals());
+    }
+
+    #[test]
+    fn scanner_rejects_parameter_set_headers_without_payload() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        scanner.observe(&[0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65, 0]);
+        scanner.observe(&[0, 0, 1, 0x67, 0x42]);
+        scanner.finish();
+        assert!(!scanner.has_idr);
+        assert!(!scanner.has_pps);
+        assert!(!scanner.has_required_keyframe_nals());
+    }
+
+    #[test]
+    fn scanner_does_not_treat_bytes_after_a_zero_nal_header_as_a_new_header() {
+        let mut scanner = AnnexBStartCodeScanner::default();
+        scanner.observe(&[0, 0, 1, 0x00, 0x67, 0x42]);
+        scanner.finish();
+        assert!(!scanner.has_sps);
+        assert!(!scanner.has_pps);
+        assert!(!scanner.has_idr);
+        assert!(!scanner.has_vcl);
     }
 }
 
@@ -598,6 +654,7 @@ fn encode_synthetic_samples(
                     "MFT completed drain before all synthetic input was submitted and drain requested",
                 ));
             }
+            annex_b_scanner.finish();
             stats.has_sps = annex_b_scanner.has_sps;
             stats.has_pps = annex_b_scanner.has_pps;
             stats.has_idr = annex_b_scanner.has_idr;
