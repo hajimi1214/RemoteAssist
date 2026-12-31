@@ -730,7 +730,7 @@ abstract class SessionPeer {
   }
 }
 
-type SharedDisplaySenderState={displayEpoch:number;streamId:string;stream:MediaStream;track:MediaStreamTrack;sender:RTCRtpSender;presentationRate:RemotePresentationRatePolicy;lastPresentationSequence:number;lastPresentationVisibility?:{sequence:number;visible:boolean};receiverDroppedFramePercent?:number;manuallyPaused?:boolean;appliedEncoding?:string;appliedMaxFramerate?:number;appliedMaxBitrate?:number;lastKeyFrameRequestAt?:number};
+type SharedDisplaySenderState={displayEpoch:number;streamId:string;stream:MediaStream;track:MediaStreamTrack;sender:RTCRtpSender;presentationRate:RemotePresentationRatePolicy;lastPresentationSequence:number;lastPresentationVisibility?:{sequence:number;visible:boolean};receiverDroppedFramePercent?:number;manuallyPaused?:boolean;appliedEncoding?:string;appliedMaxFramerate?:number;appliedMaxBitrate?:number;lastKeyFrameRequestAt?:number;keyFrameRequestRevision?:number;keyFrameAppliedRevision?:number};
 type SharedDisplayParameterUpdate={desired:{shared:SharedDisplaySenderState;key:string;encoding:ReturnType<typeof sharedDisplayEncoding>};revision:number;settled:boolean;promise:Promise<boolean>};
 
 export class HostPeer extends SessionPeer {
@@ -1588,16 +1588,10 @@ export class HostPeer extends SessionPeer {
     const now=performance.now();
     if(!shared||shared.track.readyState!=="live"||
       (shared.lastKeyFrameRequestAt!=null&&now-shared.lastKeyFrameRequestAt<KEYFRAME_REQUEST_COOLDOWN_MS))return false;
-    try{
-      const parameters=shared.sender.getParameters();
-      if(!parameters.encodings?.length)return false;
-      const sender=shared.sender as unknown as {setParameters:(value:RTCRtpSendParameters,options:KeyFrameSetParameterOptions)=>Promise<void>};
-      shared.lastKeyFrameRequestAt=now;
-      void sender.setParameters(parameters,{encodingOptions:parameters.encodings.map(()=>({keyFrame:true}))}).catch(()=>{});
-      return true;
-    }catch{
-      return false;
-    }
+    shared.lastKeyFrameRequestAt=now;
+    shared.keyFrameRequestRevision=(shared.keyFrameRequestRevision??0)+1;
+    void this.applySharedDisplayProfiles(this.appliedMaxBitrate??0,this.appliedMaxFramerate??DEFAULT_CAPTURE_FPS);
+    return true;
   }
   private setCaptureFrameRate(fps:number){
     if(!this.capturePausedForTransport)this.callbacks.onCaptureFrameRate?.(fps);
@@ -1739,7 +1733,7 @@ export class HostPeer extends SessionPeer {
         const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,
           activeStreamCount,activeTotalEncodingWeight,shared.receiverDroppedFramePercent??0,secondaryBudgetScale);
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
-        if(shared.appliedEncoding===key)return;
+        if(shared.appliedEncoding===key&&(shared.keyFrameAppliedRevision??0)>=(shared.keyFrameRequestRevision??0))return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
         const existingUpdate=this.sharedDisplayParameterUpdates.get(slotId);
         if(existingUpdate&&!existingUpdate.settled){
@@ -1758,15 +1752,21 @@ export class HostPeer extends SessionPeer {
             const desired=update.desired;
             appliedRevision=revision;
             if(this.closed||this.sharedDisplaySenders.get(slotId)!==desired.shared||desired.shared.track.readyState!=="live")return false;
-            if(desired.key===desired.shared.appliedEncoding)continue;
+            const keyFrameRevision=desired.shared.keyFrameRequestRevision??0;
+            const shouldRequestKeyFrame=keyFrameRevision>(desired.shared.keyFrameAppliedRevision??0);
+            if(desired.key===desired.shared.appliedEncoding&&!shouldRequestKeyFrame)continue;
             const parameters=desired.shared.sender.getParameters();
             if(!parameters.encodings?.length)return false;
             Object.assign(parameters.encodings[0],desired.encoding);
-            await desired.shared.sender.setParameters(parameters);
+            if(shouldRequestKeyFrame){
+              const sender=desired.shared.sender as unknown as {setParameters:(value:RTCRtpSendParameters,options:KeyFrameSetParameterOptions)=>Promise<void>};
+              await sender.setParameters(parameters,{encodingOptions:parameters.encodings.map(()=>({keyFrame:true}))});
+            }else await desired.shared.sender.setParameters(parameters);
             if(this.sharedDisplaySenders.get(slotId)!==desired.shared||desired.shared.track.readyState!=="live")return false;
             desired.shared.appliedEncoding=desired.key;
             desired.shared.appliedMaxFramerate=desired.encoding.maxFramerate;
             desired.shared.appliedMaxBitrate=desired.encoding.maxBitrate;
+            if(shouldRequestKeyFrame)desired.shared.keyFrameAppliedRevision=keyFrameRevision;
           }
           return true;
         })().finally(()=>{update.settled=true;});

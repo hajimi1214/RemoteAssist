@@ -2624,6 +2624,46 @@ test("host serializes overlapping shared-display sender parameter updates",async
   });
 });
 
+test("shared-display keyframe requests join an in-flight encoding update",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const {host}=await startedHost(pc,socket,[],undefined,undefined,false);
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{}} as unknown as MediaStreamTrack;
+    const stream={id:"keyframe-secondary",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    try{
+      const adding=host.addSharedDisplay("keyframe-secondary",1,stream,{width:1280,height:720});
+      await settle();
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
+      await adding;
+      pc.deferVideoParameterWrites=true;
+      const sharedState=(host as unknown as {sharedDisplaySenders:Map<string,{appliedEncoding?:string}>}).sharedDisplaySenders.get("keyframe-secondary");
+      assert.ok(sharedState);
+      sharedState.appliedEncoding="stale-profile";
+      const updateProfiles=(host as unknown as {applySharedDisplayProfiles:(bitrate:number,framerate:number)=>Promise<boolean>}).applySharedDisplayProfiles.bind(host);
+      void updateProfiles(50_000_000,30);
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"receiver pressure holds a secondary encoding update in flight");
+      const requestKeyFrame=(host as unknown as {requestSharedDisplayKeyFrame:(slotId:unknown)=>boolean}).requestSharedDisplayKeyFrame.bind(host);
+      assert.equal(requestKeyFrame("keyframe-secondary"),true);
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      pc.deferredVideoParameterWrites.shift()!();
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"the queued keyframe request waits for the prior parameter write");
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      pc.deferredVideoParameterWrites.shift()!();
+      for(let attempt=0;attempt<10;attempt++){
+        await settle();
+        while(pc.deferredVideoParameterWrites.length)pc.deferredVideoParameterWrites.shift()!();
+        if(pc.activeVideoParameterWrites===0)break;
+      }
+      assert.equal(pc.activeVideoParameterWrites,0);
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      assert.deepEqual(pc.keyFrameOptionCalls.at(-1),[true],"the shared sender still receives its requested synchronization keyframe");
+    }finally{host.close();}
+  });
+});
+
 test("host adds and explicitly removes two secondary senders without replacing the primary sender",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});
@@ -3289,9 +3329,10 @@ test("host routes secondary-display keyframe requests without requesting the pri
     const started=await startedHost(pc,new FakeSocket());
     const calls:Array<{encodingOptions?:Array<{keyFrame?:boolean}>}> = [];
     const sender={getParameters:()=>({encodings:[{}]}),setParameters:async(_parameters:RTCRtpSendParameters,options?:{encodingOptions?:Array<{keyFrame?:boolean}>})=>{calls.push(options??{});}};
-    const track={kind:"video",readyState:"live",stop:()=>{}} as unknown as MediaStreamTrack;
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:30}),stop:()=>{}} as unknown as MediaStreamTrack;
     const hostState=started.host as unknown as {sharedDisplaySenders:Map<string,unknown>};
-    hostState.sharedDisplaySenders.set("secondary-1",{displayEpoch:1,streamId:"secondary-stream",stream:{} as MediaStream,track,sender});
+    hostState.sharedDisplaySenders.set("secondary-1",{displayEpoch:1,streamId:"secondary-stream",stream:{} as MediaStream,track,sender,
+      presentationRate:new RemotePresentationRatePolicy(),lastPresentationSequence:0});
     const primaryKeyFrameCalls=pc.keyFrameOptionCalls.length;
     try{
       started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:9,requestKeyFrame:true,sharedDisplaySlotId:"secondary-1"})} as MessageEvent);
