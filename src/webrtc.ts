@@ -753,6 +753,7 @@ export class HostPeer extends SessionPeer {
   private primaryStreamId?: string;
   private videoTransceiver?: RTCRtpTransceiver;
   private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; lastPresentationVisibility?:{sequence:number;visible:boolean}; receiverDroppedFramePercent?:number; manuallyPaused?:boolean; appliedEncoding?: string; appliedMaxFramerate?: number; appliedMaxBitrate?: number; lastKeyFrameRequestAt?: number }>();
+  private readonly sharedDisplayParameterUpdates = new Map<string, Promise<void>>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
   private sharedDisplayPreparing = false;
@@ -1737,15 +1738,21 @@ export class HostPeer extends SessionPeer {
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
-        const parameters=shared.sender.getParameters();
-        if(!parameters.encodings?.length){applied=false;return;}
-        Object.assign(parameters.encodings[0],encoding);
-        await shared.sender.setParameters(parameters);
-        if(this.sharedDisplaySenders.get(slotId)===shared&&shared.track.readyState==="live"){
-          shared.appliedEncoding=key;
-          shared.appliedMaxFramerate=encoding.maxFramerate;
-          shared.appliedMaxBitrate=encoding.maxBitrate;
-        }else applied=false;
+        const previous=this.sharedDisplayParameterUpdates.get(slotId)??Promise.resolve();
+        const update=previous.catch(()=>{}).then(async()=>{
+          if(this.closed||this.sharedDisplaySenders.get(slotId)!==shared||shared.track.readyState!=="live"){applied=false;return;}
+          const parameters=shared.sender.getParameters();
+          if(!parameters.encodings?.length){applied=false;return;}
+          Object.assign(parameters.encodings[0],encoding);
+          await shared.sender.setParameters(parameters);
+          if(this.sharedDisplaySenders.get(slotId)===shared&&shared.track.readyState==="live"){
+            shared.appliedEncoding=key;
+            shared.appliedMaxFramerate=encoding.maxFramerate;
+            shared.appliedMaxBitrate=encoding.maxBitrate;
+          }else applied=false;
+        });
+        this.sharedDisplayParameterUpdates.set(slotId,update);
+        try{await update;}finally{if(this.sharedDisplayParameterUpdates.get(slotId)===update)this.sharedDisplayParameterUpdates.delete(slotId);}
       }catch{applied=false;}
     }));
     if(this.sharedDisplayBudgetOverride===streamCount)this.sharedDisplayBudgetApplied=applied;

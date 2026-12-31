@@ -71,6 +71,10 @@ class FakePeerConnection {
   deferredRestartLocalDescription?: { promise: Promise<void>; resolve: () => void; entered: boolean };
   rejectVideoParameters = false;
   rejectKeyFrameOptions = false;
+  deferVideoParameterWrites = false;
+  activeVideoParameterWrites = 0;
+  maxConcurrentVideoParameterWrites = 0;
+  readonly deferredVideoParameterWrites: Array<() => void> = [];
   rejectNextVoiceTrack = false;
   voiceReplaceGate?: Promise<void>;
   activeVoiceTrack: MediaStreamTrack | null = null;
@@ -88,6 +92,10 @@ class FakePeerConnection {
     },
     getParameters: () => ({ encodings: [{}] }),
     setParameters: async (parameters: RTCRtpSendParameters, options?: { encodingOptions?: Array<{ keyFrame?: boolean }> }) => {
+      this.activeVideoParameterWrites++;
+      this.maxConcurrentVideoParameterWrites=Math.max(this.maxConcurrentVideoParameterWrites,this.activeVideoParameterWrites);
+      try{
+      if(this.deferVideoParameterWrites)await new Promise<void>(resolve=>this.deferredVideoParameterWrites.push(resolve));
       if(options?.encodingOptions){
         const requested=options.encodingOptions.map(option=>option.keyFrame===true);
         this.keyFrameOptionCalls.push(requested);
@@ -99,6 +107,7 @@ class FakePeerConnection {
       this.negotiationSteps.push(`parameters:${bitrate ?? "none"}`);
       if (bitrate != null) this.appliedVideoBitrates.push(bitrate);
       if (typeof framerate === "number") this.appliedVideoFramerates.push(framerate);
+      }finally{this.activeVideoParameterWrites--;}
     },
   };
 
@@ -2574,6 +2583,41 @@ test("publishes validated secondary display resolution without exposing display 
     attachDisplay("secondary-resolution",1,stream);
     assert.deepEqual(snapshots.at(-1),[{slotId:"secondary-resolution",displayEpoch:1,stream,displayDimensions:{width:2560,height:1440}}]);
   }finally{controller.close();}
+  });
+});
+
+test("host serializes overlapping shared-display sender parameter updates",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const {host}=await startedHost(pc,socket,[],undefined,undefined,false);
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{}} as unknown as MediaStreamTrack;
+    const stream={id:"serialized-secondary",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    try{
+      const adding=host.addSharedDisplay("serialized-secondary",1,stream,{width:1280,height:720});
+      await settle();
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
+      await adding;
+      pc.deferVideoParameterWrites=true;
+      host.setPreference("text");
+      host.setPreference("auto");
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"the first profile write is held by the synthetic sender");
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      pc.deferredVideoParameterWrites.shift()!();
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"the latest profile is applied after the in-flight write");
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1,"setParameters calls for one sender never overlap");
+      pc.deferredVideoParameterWrites.shift()!();
+      for(let attempt=0;attempt<10;attempt++){
+        await settle();
+        while(pc.deferredVideoParameterWrites.length)pc.deferredVideoParameterWrites.shift()!();
+        if(pc.activeVideoParameterWrites===0)break;
+      }
+      await settle();
+      assert.equal(pc.activeVideoParameterWrites,0);
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+    }finally{host.close();}
   });
 });
 
