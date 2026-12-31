@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
+import { localPlaybackDroppedFramePercent, localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 
 test("formats local presentation and dropped-frame statistics", () => {
   assert.equal(localPlaybackSummary(100, 3), "本地呈现 100 帧；丢帧 3（3%）");
   assert.equal(localPlaybackSummary(200, 1), "本地呈现 200 帧；丢帧 1（0.5%）");
+});
+
+test("computes dropped-frame percentage only from monotonic sample windows", () => {
+  assert.equal(localPlaybackDroppedFramePercent(100, 0, 10, 0), 10);
+  assert.equal(localPlaybackDroppedFramePercent(20, 0, 5, 0), 25);
+  assert.equal(localPlaybackDroppedFramePercent(10, 10, 2, 2), undefined);
+  assert.equal(localPlaybackDroppedFramePercent(9, 10, 2, 2), undefined);
+  assert.equal(localPlaybackDroppedFramePercent(Number.NaN, 0, 2, 0), undefined);
 });
 
 test("reports empty presentation without inferring network loss", () => {

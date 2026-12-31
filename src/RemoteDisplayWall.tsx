@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { MAX_CAPTURE_FPS } from "./framePacing.ts";
-import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
+import { localPlaybackDroppedFramePercent, localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
 import { RemoteDisplayLabelRegistry } from "./remoteDisplayLabels.ts";
 import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
@@ -34,7 +34,7 @@ export type RemoteDisplayWallProps = {
   displays: readonly RemoteDisplayWallItem[];
   displayEnded?: boolean;
   onRequestKeyFrame?: (slotId: string) => boolean;
-  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean) => void;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean, droppedFramePercent?: number) => void;
   onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
@@ -67,7 +67,7 @@ type RemoteDisplayTileProps = {
   display: LabeledRemoteDisplayWallItem;
   onStreamEnded: (stream: MediaStream) => void;
   onRequestKeyFrame?: (slotId: string) => boolean;
-  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean) => void;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean, droppedFramePercent?: number) => void;
   onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
@@ -154,7 +154,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       setManuallyPaused(false);
     }
     setPlaybackBlocked(false);
-    presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true);
+    presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true, 0);
     return true;
   }, [clearResumeFrameObservation, display.slotId, display.stream]);
 
@@ -331,10 +331,12 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     const video = videoRef.current;
     if (!video) return;
     let previousTotalFrames: number | undefined;
+    let previousDroppedFrames: number | undefined;
     let previousSampleAt: number | undefined;
     let samplingTimer: number | undefined;
     const resetRateBaseline = () => {
       previousTotalFrames = undefined;
+      previousDroppedFrames = undefined;
       previousSampleAt = undefined;
     };
     const resetTrackPresentation = () => {
@@ -380,9 +382,14 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
         const fps = previousTotalFrames !== undefined && previousSampleAt !== undefined
           ? localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)
           : undefined;
+        const droppedFramePercent = previousTotalFrames !== undefined && previousDroppedFrames !== undefined
+          ? localPlaybackDroppedFramePercent(quality.totalVideoFrames, previousTotalFrames,
+            quality.droppedVideoFrames, previousDroppedFrames)
+          : undefined;
         setLocalMetrics(localPlaybackSummary(quality.totalVideoFrames, quality.droppedVideoFrames, fps) ?? "本地呈现统计不可用。");
-        if(fps!==undefined)onReportPresentationRate?.(display.slotId,display.stream.id,fps);
+        if(fps!==undefined)onReportPresentationRate?.(display.slotId,display.stream.id,fps,undefined,droppedFramePercent);
         previousTotalFrames = quality.totalVideoFrames;
+        previousDroppedFrames = quality.droppedVideoFrames;
         previousSampleAt = sampledAt;
       } catch {
         resetRateBaseline();

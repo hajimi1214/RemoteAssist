@@ -34,11 +34,19 @@ export function sharedDisplayEncodingWeight(
   source: { width?: number; height?: number },
   requestedScale = 1,
   requestedFramerate = MAX_SHARED_DISPLAY_FRAMERATE,
+  droppedFramePercent = 0,
 ): number {
   const framerate = Number.isFinite(requestedFramerate) && requestedFramerate > 0
     ? Math.min(MAX_SHARED_DISPLAY_FRAMERATE, requestedFramerate)
     : MAX_SHARED_DISPLAY_FRAMERATE;
-  return sharedDisplayPixelWeight(source, requestedScale) * framerate;
+  const dropPercent = Number.isFinite(droppedFramePercent) ? Math.min(100, Math.max(0, droppedFramePercent)) : 0;
+  const dropWeight = Math.max(0.25, 1 - dropPercent * 0.0075);
+  return sharedDisplayPixelWeight(source, requestedScale) * framerate * dropWeight;
+}
+
+export function sharedDisplayDropBudgetScale(droppedFramePercent: number): number {
+  const dropPercent = Number.isFinite(droppedFramePercent) ? Math.min(100, Math.max(0, droppedFramePercent)) : 0;
+  return 1 - dropPercent * 0.005;
 }
 
 export function sharedDisplayEncoding(
@@ -49,6 +57,8 @@ export function sharedDisplayEncoding(
   manuallyPaused = false,
   activeStreamCount = streamCount,
   activeTotalEncodingWeight = sharedDisplayEncodingWeight(source, base.scaleResolutionDownBy, base.maxFramerate) * Math.max(1, activeStreamCount),
+  droppedFramePercent = 0,
+  secondaryBudgetScale = 1,
 ): Required<SharedDisplayEncodingInput> {
   const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : FALLBACK_PRIMARY_BITRATE;
   const safeStreamCount = Number.isSafeInteger(streamCount) && streamCount > 0
@@ -57,7 +67,8 @@ export function sharedDisplayEncoding(
   const requestedBitrate = Number.isFinite(base.maxBitrate) && (base.maxBitrate ?? 0) > 0
     ? base.maxBitrate!
     : MAX_SHARED_DISPLAY_BITRATE;
-  const sharedBudget = Math.floor(safePrimaryBitrate * 0.35);
+  const safeBudgetScale = Number.isFinite(secondaryBudgetScale) ? Math.max(0.5, Math.min(1, secondaryBudgetScale)) : 1;
+  const sharedBudget = Math.floor(safePrimaryBitrate * 0.35 * safeBudgetScale);
   const safeActiveStreamCount = Number.isSafeInteger(activeStreamCount) && activeStreamCount >= 0
     ? Math.min(safeStreamCount, activeStreamCount)
     : safeStreamCount;
@@ -67,7 +78,7 @@ export function sharedDisplayEncoding(
   const requestedFramerate = Number.isFinite(base.maxFramerate) && (base.maxFramerate ?? 0) > 0
     ? base.maxFramerate!
     : MAX_SHARED_DISPLAY_FRAMERATE;
-  const encodingWeight = sharedDisplayEncodingWeight(source, base.scaleResolutionDownBy, requestedFramerate);
+  const encodingWeight = sharedDisplayEncodingWeight(source, base.scaleResolutionDownBy, requestedFramerate, droppedFramePercent);
   const safeActiveTotalEncodingWeight = Number.isFinite(activeTotalEncodingWeight) && activeTotalEncodingWeight > 0
     ? activeTotalEncodingWeight
     : Math.max(1, safeActiveStreamCount);

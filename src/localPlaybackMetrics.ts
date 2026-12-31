@@ -9,6 +9,23 @@ export function localPlaybackFrameRate(currentFrames: unknown, previousFrames: u
   return Number.isFinite(roundedFps) ? roundedFps : undefined;
 }
 
+export function localPlaybackDroppedFramePercent(
+  currentTotalVideoFrames: unknown,
+  previousTotalVideoFrames: unknown,
+  currentDroppedFrames: unknown,
+  previousDroppedFrames: unknown,
+): number | undefined {
+  if (![currentTotalVideoFrames, previousTotalVideoFrames, currentDroppedFrames, previousDroppedFrames].every(Number.isSafeInteger) ||
+      (currentTotalVideoFrames as number) < (previousTotalVideoFrames as number) ||
+      (currentDroppedFrames as number) < (previousDroppedFrames as number) ||
+      (previousTotalVideoFrames as number) < 0 || (previousDroppedFrames as number) < 0) return;
+  const totalVideoFrameDelta = (currentTotalVideoFrames as number) - (previousTotalVideoFrames as number);
+  const droppedDelta = (currentDroppedFrames as number) - (previousDroppedFrames as number);
+  if (!Number.isSafeInteger(totalVideoFrameDelta) || totalVideoFrameDelta <= 0 || droppedDelta > totalVideoFrameDelta) return;
+  const percent = droppedDelta / totalVideoFrameDelta * 100;
+  return Number.isFinite(percent) ? Math.round(percent * 10) / 10 : undefined;
+}
+
 export function localPlaybackSummary(totalFrames: unknown, droppedFrames: unknown, fps?: unknown): string | undefined {
   if (!Number.isSafeInteger(totalFrames) || !Number.isSafeInteger(droppedFrames) ||
       (totalFrames as number) < 0 || (droppedFrames as number) < 0 || (droppedFrames as number) > (totalFrames as number)) return;

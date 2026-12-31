@@ -35,7 +35,7 @@ import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
-import { sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
+import { sharedDisplayDropBudgetScale, sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { readStatsWithTimeout } from "./statsReadGate.ts";
 
@@ -66,7 +66,7 @@ function validDisplaySlotId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 64 && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
-type SharedDisplayPresentationSample={slotId:string;displayEpoch?:number;sequence:number;fps:number;visible?:boolean};
+type SharedDisplayPresentationSample={slotId:string;displayEpoch?:number;sequence:number;fps:number;visible?:boolean;droppedFramePercent?:number};
 function validSignalTransportId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 32 && /^[a-z0-9][a-z0-9-]*$/.test(value);
 }
@@ -80,11 +80,13 @@ function parseSharedDisplayPresentation(value:unknown):SharedDisplayPresentation
     if(!validDisplaySlotId(sample.slotId)||seen.has(sample.slotId)||!Number.isSafeInteger(sample.sequence)||
       (sample.sequence as number)<1||typeof sample.fps!=="number"||!Number.isFinite(sample.fps)||sample.fps<0||sample.fps>120||
       sample.displayEpoch!==undefined&&(!Number.isSafeInteger(sample.displayEpoch)||(sample.displayEpoch as number)<1||(sample.displayEpoch as number)>0xffff_ffff)||
-      sample.visible!==undefined&&typeof sample.visible!=="boolean")return;
+      sample.visible!==undefined&&typeof sample.visible!=="boolean"||
+      sample.droppedFramePercent!==undefined&&(typeof sample.droppedFramePercent!=="number"||!Number.isFinite(sample.droppedFramePercent)||sample.droppedFramePercent<0||sample.droppedFramePercent>100))return;
     seen.add(sample.slotId);
     samples.push({slotId:sample.slotId,sequence:sample.sequence as number,fps:sample.fps,
       ...(sample.displayEpoch!==undefined?{displayEpoch:sample.displayEpoch as number}:{}),
-      ...(typeof sample.visible==="boolean"?{visible:sample.visible}:{})});
+      ...(typeof sample.visible==="boolean"?{visible:sample.visible}:{}),
+      ...(typeof sample.droppedFramePercent==="number"?{droppedFramePercent:sample.droppedFramePercent}:{})});
   }
   return samples;
 }
@@ -750,7 +752,7 @@ export class HostPeer extends SessionPeer {
   private videoTrack?: MediaStreamTrack;
   private primaryStreamId?: string;
   private videoTransceiver?: RTCRtpTransceiver;
-  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; lastPresentationVisibility?:{sequence:number;visible:boolean}; manuallyPaused?:boolean; appliedEncoding?: string; appliedMaxFramerate?: number; appliedMaxBitrate?: number; lastKeyFrameRequestAt?: number }>();
+  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; lastPresentationVisibility?:{sequence:number;visible:boolean}; receiverDroppedFramePercent?:number; manuallyPaused?:boolean; appliedEncoding?: string; appliedMaxFramerate?: number; appliedMaxBitrate?: number; lastKeyFrameRequestAt?: number }>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
   private sharedDisplayPreparing = false;
@@ -1189,8 +1191,10 @@ export class HostPeer extends SessionPeer {
             }
             this.lastHeartbeat=performance.now();
             let sharedPresentationChanged=false;
-            if(typeof msg.presentationVisible==="boolean")for(const shared of this.sharedDisplaySenders.values())
+            if(typeof msg.presentationVisible==="boolean")for(const shared of this.sharedDisplaySenders.values()){
               sharedPresentationChanged=shared.presentationRate.setPresentationVisible(msg.presentationVisible&&!shared.manuallyPaused,this.lastHeartbeat)||sharedPresentationChanged;
+              if(!msg.presentationVisible&&shared.receiverDroppedFramePercent!==0){shared.receiverDroppedFramePercent=0;sharedPresentationChanged=true;}
+            }
             const sharedPresentation=parseSharedDisplayPresentation(msg.sharedDisplayPresentation);
             if(sharedPresentation){
               for(const sample of sharedPresentation){
@@ -1205,7 +1209,15 @@ export class HostPeer extends SessionPeer {
                   const manuallyPaused=!sample.visible;
                   if(shared.manuallyPaused!==manuallyPaused)sharedPresentationChanged=true;
                   shared.manuallyPaused=manuallyPaused;
+                  if(manuallyPaused)shared.receiverDroppedFramePercent=0;
                   sharedPresentationChanged=shared.presentationRate.setPresentationVisible(sample.visible&&msg.presentationVisible!==false,this.lastHeartbeat)||sharedPresentationChanged;
+                }
+                if(newSequence&&sample.droppedFramePercent!==undefined){
+                  const nextDroppedFramePercent=Math.floor(sample.droppedFramePercent/5)*5;
+                  if(shared.receiverDroppedFramePercent!==nextDroppedFramePercent){
+                    shared.receiverDroppedFramePercent=nextDroppedFramePercent;
+                    sharedPresentationChanged=true;
+                  }
                 }
                 if(!newSequence||shared.manuallyPaused||sample.visible===false||msg.presentationVisible===false)continue;
                 sharedPresentationChanged=shared.presentationRate.observe(sample.fps===0?1:sample.fps,this.lastHeartbeat)||sharedPresentationChanged;
@@ -1696,9 +1708,10 @@ export class HostPeer extends SessionPeer {
     const pausedStreamCount=liveSharedDisplayEntries
       .filter(([,shared])=>shared.manuallyPaused===true).length;
     const activeStreamCount=Math.max(0,streamCount-pausedStreamCount);
-    const displayWeight=([slotId]:typeof liveSharedDisplayEntries[number])=>{
+    const displayWeight=([slotId,shared]:typeof liveSharedDisplayEntries[number])=>{
       const input=profileInputs.get(slotId);
-      return input?sharedDisplayEncodingWeight(input.settings,input.base.scaleResolutionDownBy,input.base.maxFramerate):1;
+      return input?sharedDisplayEncodingWeight(input.settings,input.base.scaleResolutionDownBy,input.base.maxFramerate,
+        shared.receiverDroppedFramePercent??0):1;
     };
     const activeSharedDisplayEntries=liveSharedDisplayEntries.filter(([,shared])=>shared.manuallyPaused!==true);
     const activeEncodingWeight=activeSharedDisplayEntries.reduce((total,entry)=>total+displayWeight(entry),0);
@@ -1708,6 +1721,10 @@ export class HostPeer extends SessionPeer {
       : liveSharedDisplayEntries.length>0?existingEncodingWeight/liveSharedDisplayEntries.length:1;
     const projectedActiveStreamCount=Math.max(0,activeStreamCount-activeSharedDisplayEntries.length);
     const activeTotalEncodingWeight=activeEncodingWeight+projectedActiveStreamCount*fallbackEncodingWeight;
+    const averageDroppedFramePercent=activeSharedDisplayEntries.length>0
+      ? activeSharedDisplayEntries.reduce((total,[,shared])=>total+(shared.receiverDroppedFramePercent??0),0)/activeSharedDisplayEntries.length
+      : 0;
+    const secondaryBudgetScale=sharedDisplayDropBudgetScale(averageDroppedFramePercent);
     let applied=true;
     await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
       if(this.closed||shared.track.readyState!=="live")return;
@@ -1715,7 +1732,8 @@ export class HostPeer extends SessionPeer {
         const input=profileInputs.get(slotId);
         if(!input){applied=false;return;}
         const {settings,base}=input;
-        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,activeStreamCount,activeTotalEncodingWeight);
+        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,
+          activeStreamCount,activeTotalEncodingWeight,shared.receiverDroppedFramePercent??0,secondaryBudgetScale);
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
@@ -1904,7 +1922,7 @@ export class ControllerPeer extends SessionPeer {
   private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream; displayDimensions?: SharedDisplayDimensions; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }>();
   private readonly remoteDisplaySlotsByStream = new Map<string, { slotId: string; displayEpoch: number }>();
   private readonly lastSharedDisplayKeyFrameRequestAt=new Map<string,number>();
-  private readonly sharedDisplayPresentation=new Map<string,{streamId:string;displayEpoch:number;sequence:number;fps:number;visible?:boolean;observedAt:number}>();
+  private readonly sharedDisplayPresentation=new Map<string,{streamId:string;displayEpoch:number;sequence:number;fps:number;visible?:boolean;droppedFramePercent?:number;observedAt:number}>();
   private remoteVideoUnavailable=true;
   private remoteVideoAwaitingFreshFrame=true;
   private presentedStreamRevision?:number;
@@ -2041,11 +2059,13 @@ export class ControllerPeer extends SessionPeer {
     return sent;
   }
 
-  reportSharedDisplayPresentation(slotId:string,streamId:string,fps:number,visible?:boolean):void {
+  reportSharedDisplayPresentation(slotId:string,streamId:string,fps:number,visible?:boolean,droppedFramePercent?:number):void {
     const slot=this.remoteDisplaySlots.get(slotId);
     if(this.closed||!validDisplaySlotId(slotId)||!streamId||streamId.length>128||!this.presentationVisible||!slot?.stream||slot.stream.id!==streamId||slot.stream.active===false||
       !Number.isSafeInteger(slot.displayEpoch)||slot.displayEpoch<1||slot.displayEpoch>0xffff_ffff||
-      !Number.isFinite(fps)||fps<0||fps>120||visible!==undefined&&typeof visible!=="boolean"||!slot.stream.getVideoTracks().some(track=>track.readyState==="live"))return;
+      !Number.isFinite(fps)||fps<0||fps>120||visible!==undefined&&typeof visible!=="boolean"||
+      droppedFramePercent!==undefined&&(!Number.isFinite(droppedFramePercent)||droppedFramePercent<0||droppedFramePercent>100)||
+      !slot.stream.getVideoTracks().some(track=>track.readyState==="live"))return;
     const previous=this.sharedDisplayPresentation.get(slotId);
     const previousForCurrentStream=previous?.streamId===streamId&&previous.displayEpoch===slot.displayEpoch?previous:undefined;
     if(!previous&&this.sharedDisplayPresentation.size>=MAX_SHARED_DISPLAY_STREAMS)return;
@@ -2053,7 +2073,8 @@ export class ControllerPeer extends SessionPeer {
     if(!Number.isSafeInteger(sequence))return;
     const presentationVisible=visible??previousForCurrentStream?.visible;
     this.sharedDisplayPresentation.set(slotId,{streamId,displayEpoch:slot.displayEpoch,sequence,fps,
-      ...(presentationVisible!==undefined?{visible:presentationVisible}:{}),observedAt:performance.now()});
+      ...(presentationVisible!==undefined?{visible:presentationVisible}:{}),
+      ...(droppedFramePercent!==undefined?{droppedFramePercent}:{}),observedAt:performance.now()});
   }
 
   clearSharedDisplayPresentation(slotId:string,streamId:string):void {
@@ -3161,7 +3182,8 @@ export class ControllerPeer extends SessionPeer {
           (sample.visible!==undefined||this.presentationVisible&&now>=sample.observedAt&&now-sample.observedAt<=REMOTE_PRESENTATION_RATE_MAX_AGE_MS);
       })
       .map(([slotId,sample])=>({slotId,sequence:sample.sequence,fps:sample.fps,
-        ...(sample.visible!==undefined?{displayEpoch:sample.displayEpoch,visible:sample.visible}:{})}));
+        ...(sample.visible!==undefined?{displayEpoch:sample.displayEpoch,visible:sample.visible}:{}),
+        ...(sample.droppedFramePercent!==undefined?{droppedFramePercent:sample.droppedFramePercent}:{})}));
     const presentationTargetFps=presentationFps!=null?this.latestRemoteSenderEncoding?.targetFps:undefined;
     const receiveFeedback=this.latestReceiveFeedback&&now-this.latestReceiveFeedback.observedAt<=5_000?this.latestReceiveFeedback:undefined;
     const probeId=this.heartbeat.probe(now);

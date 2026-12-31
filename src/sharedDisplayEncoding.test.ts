@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
+import { sharedDisplayDropBudgetScale, sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
 
 test("caps secondary display bitrate and frame rate below the interactive primary", () => {
   assert.deepEqual(sharedDisplayEncoding({ maxBitrate: 8_000_000, maxFramerate: 60, scaleResolutionDownBy: 1 }, 8_000_000), {
@@ -47,6 +47,22 @@ test("weights active display bitrate by its target frame rate", () => {
 
   assert.ok(highRate.maxBitrate > lowRate.maxBitrate);
   assert.ok(lowRate.maxBitrate + highRate.maxBitrate <= Math.floor(8_000_000 * 0.35));
+});
+
+test("reduces and reallocates the secondary budget when receiver frames drop", () => {
+  const source = { width: 1920, height: 1080 };
+  const averageDrop = 20;
+  const budgetScale = sharedDisplayDropBudgetScale(averageDrop);
+  const lowDropWeight = sharedDisplayEncodingWeight(source, 1.5, 30, 0);
+  const highDropWeight = sharedDisplayEncodingWeight(source, 1.5, 30, 40);
+  const totalWeight = lowDropWeight + highDropWeight;
+  const lowDrop = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 30 }, 8_000_000, source, 2, false, 2, totalWeight, 0, budgetScale);
+  const highDrop = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 30 }, 8_000_000, source, 2, false, 2, totalWeight, 40, budgetScale);
+
+  assert.ok(lowDrop.maxBitrate > highDrop.maxBitrate);
+  assert.ok(lowDrop.maxBitrate + highDrop.maxBitrate <= Math.floor(8_000_000 * 0.35 * budgetScale));
+  assert.equal(sharedDisplayDropBudgetScale(0), 1);
+  assert.equal(sharedDisplayDropBudgetScale(100), 0.5);
 });
 
 test("keeps the total secondary budget proportional at low primary bitrates", () => {

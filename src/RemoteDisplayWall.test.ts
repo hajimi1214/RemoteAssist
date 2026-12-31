@@ -192,9 +192,9 @@ test("lays out secondary displays in an adaptive grid with contained fullscreen 
 test("shows local WebView frame-drop observations without labeling them network loss", () => {
   assert.ok(componentSource.includes("video.getVideoPlaybackQuality()"));
   assert.ok(componentSource.includes("localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)"));
-  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId,display.stream.id,fps)"));
+  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId,display.stream.id,fps,undefined,droppedFramePercent)"));
   assert.ok(componentSource.includes("onResetPresentationRate?.(display.slotId, display.stream.id)"));
-  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible)"));
+  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible,droppedFramePercent)"));
   assert.ok(appSource.includes("clearSharedDisplayPresentation(slotId,streamId)"));
   assert.ok(componentSource.includes("resetRateBaseline();"));
   assert.ok(componentSource.includes("window.setInterval(sample, 2_000)"));
@@ -229,7 +229,9 @@ test("secondary playback can be paused locally and asks the host to reduce only 
   assert.ok(componentSource.includes("继续本机副屏播放"));
   assert.ok(componentSource.includes("playbackBlocked && !manuallyPaused"), "manual resume failure leaves only the single continue action");
   assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 0, false)"));
-  assert.ok(componentSource.includes("presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true)"));
+  assert.ok(componentSource.includes("presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true, 0)"));
+  assert.ok(componentSource.includes("localPlaybackDroppedFramePercent("));
+  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId,display.stream.id,fps,undefined,droppedFramePercent)"));
   assert.equal(componentSource.includes("display.stream.id, 30, true"), false, "manual resume does not overstate presentation FPS");
   assert.ok(componentSource.includes("requestVideoFrameCallback((_now, metadata) =>"));
   assert.ok(componentSource.includes("hasFreshSecondaryDisplayFrame(resumeFrameBaselineRef.current, presentedFrames"));
@@ -241,7 +243,7 @@ test("secondary playback can be paused locally and asks the host to reduce only 
   assert.ok(componentSource.includes("播放请求已接受，等待副屏新帧；发送端仍维持低负载。"));
   assert.ok(componentSource.includes("if (manuallyPausedRef.current) {"));
   assert.ok(componentSource.includes("manuallyPausedRef.current"));
-  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible)"));
+  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible,droppedFramePercent)"));
   const pauseStart=componentSource.indexOf("const pauseLocalPlayback = () => {");
   const pauseEnd=componentSource.indexOf("\n  };",pauseStart);
   const pauseHandler=componentSource.slice(pauseStart,pauseEnd);

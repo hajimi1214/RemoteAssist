@@ -2656,8 +2656,16 @@ test("host adds and explicitly removes two secondary senders without replacing t
          {slotId:"secondary-1",displayEpoch:7,maxFramerate:15,maxBitrateKbps:861},
          {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1939},
       ],"the status follows the applied sender maxFramerate change");
+      input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:10,presentationVisible:true,
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:2,fps:15,visible:true,droppedFramePercent:30}]})} as MessageEvent);
+      await settle();
+      const droppedFrameStatuses=(await queryAppliedFrameRates(11) as Array<{slotId:string;maxBitrateKbps:number}>|undefined)??[];
+      const pressuredDisplay=droppedFrameStatuses.find(rate=>rate.slotId==="secondary-1");
+      const healthyDisplay=droppedFrameStatuses.find(rate=>rate.slotId==="secondary-2");
+      assert.ok(pressuredDisplay&&healthyDisplay&&pressuredDisplay.maxBitrateKbps<healthyDisplay.maxBitrateKbps,
+        "the display reporting dropped frames yields budget to the healthy display");
       input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:4,presentationVisible:true,
-        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:2,fps:0,visible:false}]})} as MessageEvent);
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:3,fps:0,visible:false}]})} as MessageEvent);
       await settle();
       const pausedDisplayRates=(await queryAppliedFrameRates(5) as Array<{slotId:string;maxFramerate:number;maxBitrateKbps:number}>|undefined)??[];
       const pausedDisplay=pausedDisplayRates.find(rate=>rate.slotId==="secondary-1");
@@ -2669,7 +2677,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.ok(pausedDisplayRates.reduce((total,rate)=>total+rate.maxBitrateKbps,0)<=primaryBudgetKbps+2,
         "reallocation remains within the total 35 percent budget");
       input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:6,presentationVisible:true,
-        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:3,fps:15,visible:true}]})} as MessageEvent);
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:4,fps:15,visible:true,droppedFramePercent:0}]})} as MessageEvent);
       await settle();
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
@@ -3272,12 +3280,13 @@ test("controller piggybacks bounded per-display presentation samples on authenti
       state.sendPresentationProbe(performance.now());
       const ping=input.sent.filter(message=>message.type==="ping").at(-1);
        assert.deepEqual(ping?.sharedDisplayPresentation,[{slotId:"secondary-1",sequence:1,fps:0}]);
-      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",31);
+      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",31,undefined,101);
+      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",31,undefined,12.5);
       state.sendPresentationProbe(performance.now());
       const latest=input.sent.filter(message=>message.type==="ping").at(-1);
-       assert.deepEqual(latest?.sharedDisplayPresentation,[{slotId:"secondary-1",sequence:2,fps:31}]);
-       const samples=state as unknown as {sharedDisplayPresentation:Map<string,{streamId:string;displayEpoch:number;sequence:number;fps:number;observedAt:number}>};
-       samples.sharedDisplayPresentation.set("secondary-1",{streamId:"secondary-stream",displayEpoch:1,sequence:2,fps:31,observedAt:performance.now()-6_000});
+       assert.deepEqual(latest?.sharedDisplayPresentation,[{slotId:"secondary-1",sequence:2,fps:31,droppedFramePercent:12.5}]);
+       const samples=state as unknown as {sharedDisplayPresentation:Map<string,{streamId:string;displayEpoch:number;sequence:number;fps:number;droppedFramePercent?:number;observedAt:number}>};
+       samples.sharedDisplayPresentation.set("secondary-1",{streamId:"secondary-stream",displayEpoch:1,sequence:2,fps:31,droppedFramePercent:12.5,observedAt:performance.now()-6_000});
       state.sendPresentationProbe(performance.now());
       assert.equal(input.sent.filter(message=>message.type==="ping").at(-1)?.sharedDisplayPresentation,undefined,"expired observations are omitted");
       controller.clearSharedDisplayPresentation("secondary-1","other-stream");
