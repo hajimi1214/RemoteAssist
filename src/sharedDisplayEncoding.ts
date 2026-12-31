@@ -1,0 +1,37 @@
+export type SharedDisplayEncodingInput = {
+  maxBitrate?: number;
+  maxFramerate?: number;
+  scaleResolutionDownBy?: number;
+};
+
+const MIN_SHARED_DISPLAY_BITRATE = 50_000;
+const MAX_SHARED_DISPLAY_BITRATE = 2_000_000;
+const MAX_SHARED_DISPLAY_FRAMERATE = 30;
+const MAX_SHARED_DISPLAY_EDGE = 1920;
+
+export function sharedDisplayEncoding(
+  base: SharedDisplayEncodingInput,
+  primaryBitrate: number,
+  source: { width?: number; height?: number } = {},
+): Required<SharedDisplayEncodingInput> {
+  const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : MIN_SHARED_DISPLAY_BITRATE;
+  const requestedBitrate = Number.isFinite(base.maxBitrate) && (base.maxBitrate ?? 0) > 0
+    ? base.maxBitrate!
+    : MAX_SHARED_DISPLAY_BITRATE;
+  const maxBitrate = Math.max(MIN_SHARED_DISPLAY_BITRATE, Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, Math.floor(safePrimaryBitrate * 0.35)));
+  const requestedFramerate = Number.isFinite(base.maxFramerate) && (base.maxFramerate ?? 0) > 0
+    ? base.maxFramerate!
+    : MAX_SHARED_DISPLAY_FRAMERATE;
+  const sourceScale = [source.width, source.height].map((size, index) => {
+    if (!Number.isFinite(size) || (size ?? 0) <= MAX_SHARED_DISPLAY_EDGE) return 1;
+    return (size ?? 1) / (index === 0 ? MAX_SHARED_DISPLAY_EDGE : 1080);
+  });
+  const requestedScale = Number.isFinite(base.scaleResolutionDownBy) && (base.scaleResolutionDownBy ?? 0) >= 1
+    ? base.scaleResolutionDownBy!
+    : 1;
+  return {
+    maxBitrate,
+    maxFramerate: Math.min(MAX_SHARED_DISPLAY_FRAMERATE, requestedFramerate),
+    scaleResolutionDownBy: Math.max(1.5, requestedScale, ...sourceScale),
+  };
+}

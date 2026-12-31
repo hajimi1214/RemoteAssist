@@ -33,6 +33,7 @@ import { activeBitratePressure, parseAdaptiveBitratePressure } from "./adaptiveB
 import type { AdaptiveBitratePressure, BitrateCeilings } from "./adaptiveBitratePressure.ts";
 import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
+import { sharedDisplayEncoding } from "./sharedDisplayEncoding.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
@@ -971,6 +972,7 @@ export class HostPeer extends SessionPeer {
       track.stop();
       throw error;
     }
+    await this.applyVideoProfile();
   }
   async removeSharedDisplay(slotId: string, displayEpoch: number): Promise<boolean> {
     const shared=this.sharedDisplaySenders.get(slotId);
@@ -1510,9 +1512,15 @@ export class HostPeer extends SessionPeer {
       encoding.maxBitrate=rampVideoBitrateIncrease(this.lastAppliedProfileBitrate,encoding.maxBitrate,elapsedSinceLastBitrateUpdate);
       const parameters=this.videoSender.getParameters();
       if(!parameters.encodings?.length){this.appliedProfile="";this.setCaptureFrameRate(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");return false;}
-      if(!this.forceKeyFrameOnNextProfile&&key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate&&this.appliedMaxFramerate===encoding.maxFramerate)return true;
+      if(!this.forceKeyFrameOnNextProfile&&key===this.appliedProfile&&this.appliedMaxBitrate===encoding.maxBitrate&&this.appliedMaxFramerate===encoding.maxFramerate){
+        await this.applySharedDisplayProfiles(encoding.maxBitrate);
+        return !this.closed;
+      }
       if(!this.forceKeyFrameOnNextProfile&&key===this.appliedProfile&&this.appliedMaxBitrate!=null&&encoding.maxBitrate>this.appliedMaxBitrate&&
-        this.appliedMaxFramerate===encoding.maxFramerate&&encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1))return true;
+        this.appliedMaxFramerate===encoding.maxFramerate&&encoding.maxBitrate-this.appliedMaxBitrate<Math.max(250_000,this.appliedMaxBitrate*0.1)){
+        await this.applySharedDisplayProfiles(encoding.maxBitrate);
+        return !this.closed;
+      }
       Object.assign(parameters.encodings[0],encoding);
       parameters.degradationPreference=this.qualityMode==="smooth"||this.qualityMode==="game"||this.preference==="motion"?"maintain-framerate":"maintain-resolution";
       const requestKeyFrame=(key!==this.appliedProfile||this.forceKeyFrameOnNextProfile)&&this.transportReady;
@@ -1534,9 +1542,26 @@ export class HostPeer extends SessionPeer {
       }else await this.videoSender.setParameters(parameters);
       if(this.closed)return false;
       if(requestKeyFrame&&this.forceKeyFrameOnNextProfile)this.forceKeyFrameOnNextProfile=false;
+      await this.applySharedDisplayProfiles(encoding.maxBitrate);
+      if(this.closed)return false;
       this.setCaptureFrameRate(encoding.maxFramerate);
       this.appliedProfile=key;this.appliedMaxBitrate=encoding.maxBitrate;this.appliedMaxFramerate=encoding.maxFramerate;this.lastAppliedProfileBitrate=encoding.maxBitrate;this.lastAppliedProfileBitrateAt=performance.now();this.callbacks.onQuality?.(quality);return true;
     }catch{this.appliedProfile="";if(!this.closed){const now=performance.now();this.setCaptureFrameRate(this.encoderFramePacing.limit(this.remotePresentationRate.limit(DEFAULT_CAPTURE_FPS,now),now));this.callbacks.onQuality?.("Browser managed");}return false;}
+  }
+  private async applySharedDisplayProfiles(primaryBitrate: number): Promise<void> {
+    const quality=this.effectiveVideoQuality();
+    await Promise.all([...this.sharedDisplaySenders.values()].map(async shared=>{
+      if(this.closed||shared.track.readyState!=="live")return;
+      try{
+        const settings=shared.track.getSettings();
+        const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
+        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings);
+        const parameters=shared.sender.getParameters();
+        if(!parameters.encodings?.length)return;
+        Object.assign(parameters.encodings[0],encoding);
+        await shared.sender.setParameters(parameters);
+      }catch{/* A secondary sender must not downgrade or interrupt primary input/video. */}
+    }));
   }
   private clearStaleOutgoingBandwidth(now=performance.now()):boolean{
     if(this.availableOutgoingBitrateAt==null||now-this.availableOutgoingBitrateAt<=5_000)return false;
