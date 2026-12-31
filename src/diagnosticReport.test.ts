@@ -118,6 +118,16 @@ test("diagnostic export preserves optional encoder efficiency without inferring 
   assert.match(efficient,/不是硬件解码保证/);
 });
 
+test("diagnostic export keeps only a consistent H.264 profile-level summary",()=>{
+  const valid=createDiagnosticReport({direction:"send",route:"Unknown",codecProfileLevel:"42e01f · level_idc 31"},"0.16.0-alpha");
+  const malformed=createDiagnosticReport({direction:"send",route:"Unknown",codecProfileLevel:"42e01f · level_idc 30\nsecret"},"0.16.0-alpha");
+  const inconsistent=createDiagnosticReport({direction:"send",route:"Unknown",codecProfileLevel:"42e01f · level_idc 30"},"0.16.0-alpha");
+  assert.match(valid,/浏览器报告 H\.264 profile\/level：42e01f · level_idc 31/);
+  assert.match(malformed,/浏览器报告 H\.264 profile\/level：不可用/);
+  assert.match(inconsistent,/浏览器报告 H\.264 profile\/level：不可用/);
+  assert.doesNotMatch(malformed,/secret/);
+});
+
 test("bound service version results are omitted after identity or service changes", async () => {
   let resolveVersion!: (value: string | null) => void;
   let current = true;

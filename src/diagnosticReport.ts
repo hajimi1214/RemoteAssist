@@ -15,6 +15,13 @@ function safeFailureNotice(value: string | undefined): string | undefined {
   return notice || undefined;
 }
 
+function safeCodecProfileLevel(value: string | undefined): string {
+  const match=typeof value==="string"?/^([0-9a-f]{6}) · level_idc ([0-9]{1,3})$/i.exec(value):null;
+  if(!match)return "不可用";
+  const level=Number.parseInt(match[1]!.slice(4),16);
+  return Number(match[2])===level?match[1]!.toLowerCase()+" · level_idc "+level:"不可用";
+}
+
 export function createDiagnosticReport(
   sample: VideoTelemetry,
   version: string,
@@ -122,6 +129,7 @@ export function createDiagnosticReport(
     report.push(`回调间隔 P50/P95/P99/最大：${number(sample.presentation.intervalP50Ms, "ms")} / ${number(sample.presentation.intervalP95Ms, "ms")} / ${number(sample.presentation.intervalP99Ms, "ms")} / ${number(sample.presentation.intervalMaxMs, "ms")}`);
     report.push(`呈现回调窗口帧数：${sample.presentation.presentedFrames}`);
   }
+  report.push("浏览器报告 H.264 profile/level："+safeCodecProfileLevel(sample.codecProfileLevel));
   report.push("首帧呈现耗时从发起连接计至 WebView 首帧呈现回调，不代表首个动态画面；RTT 和呈现回调也不代表鼠标输入到物理屏幕的端到端延迟。");
   return report.join("\n");
 }
