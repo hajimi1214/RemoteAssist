@@ -30,6 +30,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   const [selectingId, setSelectingId] = useState<string | null>(null);
   const [lastSelectedId, setLastSelectedId] = useState(() => readLastHostDisplayId(browserHostDisplayPreferenceStorage()));
   const [listError, setListError] = useState("");
+  const [listRefreshNotice, setListRefreshNotice] = useState("");
   const [selectionError, setSelectionError] = useState("");
   const [sharedSlots, setSharedSlots] = useState<HostSharedDisplaySlot[]>([]);
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -63,6 +64,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     setLoading(false);
     setSelectingId(null);
     setListError("");
+    setListRefreshNotice("");
     setSelectionError("");
     setSharedSlots([]);
     setSharingId(null);
@@ -101,6 +103,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     setLoading(false);
     setSelectingId(null);
     setListError("");
+    setListRefreshNotice("");
     setSelectionError("");
   }, [listDisplays, selectDisplay]);
 
@@ -115,6 +118,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
       setLoading(false);
       setSelectingId(null);
       setListError("");
+      setListRefreshNotice("");
       setSelectionError("");
     };
     window.addEventListener("pagehide", onPageHide);
@@ -148,6 +152,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
   async function loadDisplays() {
     if (!supported || loading || selectingId !== null || sharingId !== null) return;
 
+    const isRefresh = displays !== null;
     const request = ++requestEpoch.current;
     const requestListDisplays = listDisplays;
     const requestSelectDisplay = selectDisplay;
@@ -155,6 +160,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
       listDisplaysRef.current === requestListDisplays && selectDisplayRef.current === requestSelectDisplay;
     setLoading(true);
     setListError("");
+    setListRefreshNotice("");
     setSelectionError("");
     displaySwitchFailureChangeRef.current?.(false);
     try {
@@ -163,6 +169,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
       if (!isCurrentRequest()) return;
       setDisplays(result.displays);
       setCurrentDisplay(result.displays.find(display => display.id === result.selectedId) ?? null);
+      if (isRefresh) setListRefreshNotice(`显示器列表已更新：发现 ${result.displays.length} 台；本次未执行切屏。`);
     } catch {
       if (isCurrentRequest()) setListError("无法刷新本机显示器列表；保留上次已知选择。请确认连接后手动重试。");
     } finally {
@@ -276,6 +283,7 @@ export function HostDisplayPicker({ supported, sessionKey, listDisplays, selectD
     </div>
     {!supported && <p className="field-hint" role="status" aria-live="polite">此客户端不支持选择共享显示器。</p>}
     {loading && <p className="field-hint" role="status" aria-live="polite">正在读取本机显示器列表…</p>}
+    {listRefreshNotice && <p className="field-hint" role="status" aria-live="polite">{listRefreshNotice}</p>}
     {listError && <p className="field-hint" role="alert">{listError}</p>}
     {displays?.length === 0 && !loading && <p className="field-hint" role="status" aria-live="polite">没有发现可共享的显示器。请点击“选择共享显示器”重试。</p>}
     {selectionPending && <p className="field-hint" role="status" aria-live="polite">正在切换共享显示器…</p>}

@@ -61,6 +61,10 @@ test("display switch limit keeps the current shared screen usable and asks for a
 test("last display choice is a visible suggestion and only changes after a click", () => {
   assert.match(pickerSource, /刷新本机显示器列表/);
   assert.ok(pickerSource.includes('disabled={!supported || loading || selectionPending || sharingId !== null} onClick={() => void loadDisplays()}'));
+  assert.match(pickerSource, /const isRefresh = displays !== null/);
+  assert.ok(pickerSource.includes('显示器列表已更新：发现 ${result.displays.length} 台；本次未执行切屏。'));
+  assert.ok(pickerSource.includes('role="status" aria-live="polite">{listRefreshNotice}</p>'));
+  assert.ok(pickerSource.includes('setListRefreshNotice("")'));
   assert.match(pickerSource, /上次手动选择；需手动点击切换/);
   assert.match(pickerSource, /aria-label=\{label \+ \(selected \? "，当前共享显示器" : wasLastSelected \?/);
   assert.match(pickerSource, /id="host-display-picker-open"/);
