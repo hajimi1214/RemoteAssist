@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
+import "./remoteDisplayWall.css";
 
 export type RemoteDisplayWallItem = {
   slotId: string;
@@ -133,7 +134,7 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     return () => document.removeEventListener("fullscreenchange", updateFullscreenState);
   }, []);
 
-  return <figure ref={figureRef}>
+  return <figure ref={figureRef} className="remote-display-tile">
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
@@ -161,7 +162,7 @@ export function RemoteDisplayWall({ displays, displayEnded = false }: RemoteDisp
   const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS);
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
-  return <section aria-label="远程副屏">
+  return <section className="remote-display-wall" aria-label="远程副屏">
     {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} />)}
     {visibleDisplays.length === 0 && <p role="status" aria-live="polite">{displayEnded || streamEnded ? "副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。" : "暂无可观看的副屏。"}</p>}
     {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}

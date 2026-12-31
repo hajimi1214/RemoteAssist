@@ -4,6 +4,7 @@ import test from "node:test";
 
 const componentSource = readFileSync(new URL("./RemoteDisplayWall.tsx", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const layoutSource = readFileSync(new URL("./remoteDisplayWall.css", import.meta.url), "utf8");
 const playbackEffectStart = componentSource.indexOf("const playWhenVisible = () => {");
 const playbackEffectEnd = componentSource.indexOf("}, [display.stream]);", playbackEffectStart);
 const playbackEffect = playbackEffectStart >= 0 && playbackEffectEnd > playbackEffectStart
@@ -147,4 +148,13 @@ test("offers an explicit local fullscreen action and follows browser fullscreen 
   const fullscreenEnd = componentSource.indexOf("\n  };", fullscreenStart);
   const fullscreenHandler = componentSource.slice(fullscreenStart, fullscreenEnd);
   assert.equal(/peer|sendInput|connect/i.test(fullscreenHandler), false);
+});
+
+test("lays out secondary displays in an adaptive grid with contained fullscreen video", () => {
+  assert.ok(componentSource.includes('className="remote-display-wall"'));
+  assert.ok(componentSource.includes('className="remote-display-tile"'));
+  assert.match(layoutSource, /grid-template-columns:\s*repeat\(auto-fit/);
+  assert.match(layoutSource, /min\(100%, 420px\)/);
+  assert.match(layoutSource, /\.remote-display-tile:fullscreen video/);
+  assert.match(layoutSource, /object-fit:\s*contain/);
 });
