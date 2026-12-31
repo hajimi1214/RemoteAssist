@@ -245,10 +245,19 @@ export function useCodeAssistHost(
       const { startNativeStream } = await import("./nativeCapture.ts");
       capture = await startNativeStream(sessionToken,
         () => {
-          current.sharedCaptures?.get(slot.slotId)?.stop();
-          void peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
-          void invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch });
-          current.sharedCaptures?.delete(slot.slotId);
+          if (!isLive(current)) return;
+          void (async () => {
+            const peerRemoved = await peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
+            let nativeRemoved = false;
+            try { nativeRemoved = await invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }); }
+            catch { nativeRemoved = false; }
+            if (nativeRemoved && (peerRemoved || !peer.hasSharedDisplay(slot.slotId, slot.displayEpoch))) {
+              current.sharedCaptures?.get(slot.slotId)?.stop();
+              current.sharedCaptures?.delete(slot.slotId);
+              return;
+            }
+            if (mounted.current) setError("副屏采集已停止，但资源清理尚未确认；主屏连接保持，结束会话可完成清理。");
+          })().catch(() => { if (mounted.current) setError("副屏资源清理尚未确认；主屏连接保持，结束会话可完成清理。"); });
         },
         undefined,
         { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: current.requestId });

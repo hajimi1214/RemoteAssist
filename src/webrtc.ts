@@ -36,6 +36,7 @@ import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
+const MAX_SHARED_DISPLAY_ADD_ATTEMPTS=16;
 
 function readStatsWithTimeout(read:()=>Promise<RTCStatsReport>):Promise<RTCStatsReport>{
   return new Promise((resolve,reject)=>{
@@ -517,6 +518,7 @@ abstract class SessionPeer {
   }
 
   protected isCurrentRecovery(generation: number) { return !this.closed && generation === this.recoveryGeneration; }
+  protected activeRecoveryGeneration() { return this.recovery.recovering ? this.recoveryGeneration : undefined; }
   protected isRecoveryPending(generation: number) { return this.isCurrentRecovery(generation) && this.recovery.recovering; }
   protected canContinueRecovery(generation: number) { return this.isRecoveryPending(generation) && this.recoverySignalingReady(); }
   protected async waitForRecoverySuspension(generation: number) {
@@ -861,7 +863,7 @@ export class HostPeer extends SessionPeer {
   }
   async switchDisplay<Result>(prepare:()=>Promise<{stream:MediaStream;displayEpoch:number;result:Result;sharedDisplay?:SharedDisplaySummary}>):Promise<Result>{
     if(this.closed||!this.transportReady||!this.displaySwitchSupported||this.displaySwitch||
-        !this.pc||this.pc.signalingState!=="stable"||this.displaySwitchPreparing)throw new Error("display_switch_unavailable");
+        !this.pc||this.pc.signalingState!=="stable"||this.displaySwitchPreparing||this.pendingSharedDisplayAnswer)throw new Error("display_switch_unavailable");
     if(this.displaySwitchCounter>=MAX_DISPLAY_SWITCHES_PER_SESSION)throw new Error("display_switch_limit");
     const cutoverId=++this.displaySwitchCounter;
     if(!Number.isSafeInteger(cutoverId))throw new Error("display_switch_limit");
@@ -917,8 +919,10 @@ export class HostPeer extends SessionPeer {
   async addSharedDisplay(slotId: string, displayEpoch: number, stream: MediaStream): Promise<void> {
     const pc=this.pc;
     const track=stream.getVideoTracks().find(value=>value.readyState==="live");
+    if(this.sharedDisplayAdditions>=MAX_SHARED_DISPLAY_ADD_ATTEMPTS)throw new Error("display_share_limit");
     if(this.closed||!this.transportReady||!pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||
-        this.sharedDisplaySenders.size>=1||this.sharedDisplayAdditions>=2||!this.options.inputSessionToken||
+        this.displaySwitch||this.displaySwitchPreparing||this.activeRecoveryGeneration()!==undefined||
+        this.sharedDisplaySenders.size>=1||!this.options.inputSessionToken||
         !validDisplaySlotId(slotId)||!Number.isSafeInteger(displayEpoch)||displayEpoch<1||displayEpoch>0xffff_ffff||
         !stream.id||stream.id.length>128||!track)throw new Error("display_share_unavailable");
     if(this.sharedDisplaySenders.has(slotId))throw new Error("display_slot_exists");
@@ -934,13 +938,14 @@ export class HostPeer extends SessionPeer {
     let reject!:(error:Error)=>void;
     const completed=new Promise<void>((resolvePromise,rejectPromise)=>{resolve=resolvePromise;reject=rejectPromise;});
     const pending={resolve,reject,timeout:0};
+    let offerSignaled=false;
     pending.timeout=window.setTimeout(()=>{
       if(this.pendingSharedDisplayAnswer!==pending)return;
       this.pendingSharedDisplayAnswer=undefined;
       reject(new Error("display_share_answer_timeout"));
+      if(offerSignaled)this.fail("display_share_failed");
     },15_000);
     this.pendingSharedDisplayAnswer=pending;
-    let offerSignaled=false;
     try{
       const offer=await pc.createOffer();
       if(this.closed||this.pendingSharedDisplayAnswer!==pending)throw new Error("display_share_cancelled");
@@ -956,15 +961,14 @@ export class HostPeer extends SessionPeer {
         window.clearTimeout(pending.timeout);
         this.pendingSharedDisplayAnswer=undefined;
       }
-      if(offerSignaled&&!this.closed&&pc.signalingState!=="stable"){
+      if(!offerSignaled&&!this.closed&&pc.signalingState!=="stable"){
         try{await pc.setLocalDescription({type:"rollback"});}
         catch{this.fail("display_share_failed");}
       }
-      this.sendControl({type:"display_slot_removed",sessionToken:this.options.inputSessionToken,slotId,displayEpoch,streamId:stream.id});
+      if(offerSignaled&&!this.closed)this.fail("display_share_failed");
       this.sharedDisplaySenders.delete(slotId);
       try{transceiver.stop();}catch{}
       track.stop();
-      if(offerSignaled&&!this.closed&&pc.signalingState!=="stable")this.fail("display_share_failed");
       throw error;
     }
   }
@@ -1208,6 +1212,8 @@ export class HostPeer extends SessionPeer {
         window.clearTimeout(sharedDisplayAnswer.timeout);
         this.pendingSharedDisplayAnswer=undefined;
         sharedDisplayAnswer.resolve();
+        const recoveryGeneration=this.activeRecoveryGeneration();
+        if(recoveryGeneration!==undefined)void this.onRecoveryWindowStarted(recoveryGeneration);
       }
     }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
       await this.remoteIce.accept(this.pc,msg.payload);
@@ -1243,11 +1249,12 @@ export class HostPeer extends SessionPeer {
     }
   }
   protected override shouldDeferRecoveryCompletion(){
-    return this.displaySwitchPreparing||this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
+    return this.displaySwitchPreparing||this.pendingSharedDisplayAnswer!==undefined||
+      this.restartAttempt?.localDescriptionApplied === true && !this.restartAttempt.answerApplied;
   }
   protected override async onRecoveryWindowStarted(generation:number){
     const pc=this.pc;
-    if(this.displaySwitchPreparing||!this.canContinueRecovery(generation)||!this.everConnected||!pc)return;
+    if(this.displaySwitchPreparing||this.pendingSharedDisplayAnswer||!this.canContinueRecovery(generation)||!this.everConnected||!pc)return;
     let attempt=this.restartAttempt;
     if(attempt?.generation===generation){
       if(attempt.answerApplied)return;

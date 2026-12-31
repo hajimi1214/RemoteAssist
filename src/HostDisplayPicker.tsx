@@ -32,6 +32,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shar
   const [sharedSlot, setSharedSlot] = useState<HostSharedDisplaySlot | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [sharingError, setSharingError] = useState("");
+  const [sharingLimitReached, setSharingLimitReached] = useState(false);
   const requestEpoch = useRef(0);
   const mounted = useRef(true);
   const listDisplaysRef = useRef(listDisplays);
@@ -195,8 +196,12 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shar
         return;
       }
       setSharedSlot(result);
-    } catch {
-      if (isCurrentRequest()) setSharingError("副屏共享未建立；主屏控制保持不变。请确认后手动重试。");
+    } catch (error) {
+      const limitReached = error instanceof Error && error.message === "display_share_limit";
+      if (isCurrentRequest()) {
+        setSharingError(limitReached ? "本次连接的副屏协商次数已达上限；请结束后手动重新连接。" : "副屏共享未建立；主屏控制保持不变。请确认后手动重试。");
+        if (limitReached) setSharingLimitReached(true);
+      }
     } finally {
       if (isCurrentRequest()) setSharingId(null);
     }
@@ -262,7 +267,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shar
             {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : wasLastSelected ? " · 上次手动选择" : shared ? " · 副屏共享中" : ""}
           </button>
           {shareAdditionalDisplay && !shared && <button type="button" className="secondary-action"
-            disabled={!supported || loading || selectionPending || sharingId !== null || selected || !!sharedSlot}
+            disabled={!supported || loading || selectionPending || sharingId !== null || selected || !!sharedSlot || sharingLimitReached}
             onClick={() => void shareAdditionalDisplayFromClick(display)}>{sharingId === display.id ? "正在启动副屏…" : "同时只读共享"}</button>}
         </div>;
       })}

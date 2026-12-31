@@ -76,6 +76,8 @@ test("additional display sharing and stopping have explicit click entry points o
 
   assert.match(pickerSource, /onClick=\{\(\) => void shareAdditionalDisplayFromClick\(display\)\}/);
   assert.match(pickerSource, /onClick=\{\(\) => void stopAdditionalDisplayFromClick\(\)\}/);
+  assert.match(pickerSource, /setSharingLimitReached\(true\)/);
+  assert.match(pickerSource, /sharingLimitReached/);
   assert.doesNotMatch(lifecycleSource, /shareAdditionalDisplayFromClick|stopAdditionalDisplayFromClick/);
   assert.match(pickerSource, /const \[sharedSlot, setSharedSlot\] = useState<HostSharedDisplaySlot \| null>\(null\)/);
 });

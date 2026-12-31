@@ -2492,6 +2492,21 @@ test("host adds and explicitly removes one secondary sender without replacing th
   });
 });
 
+test("host refuses secondary-display negotiation while ICE recovery is active",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const {host}=await startedHost(pc,new FakeSocket());
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:640,height:480}),stop:()=>undefined} as unknown as MediaStreamTrack;
+    const stream={id:"recovery-race-display",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    try{
+      assert.equal(host.suspendSignaling(),true);
+      await settle();
+      await assert.rejects(host.addSharedDisplay("secondary-race",3,stream),/display_share_unavailable/);
+      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,1,"recovery owns the signaling negotiation until it is ready");
+    }finally{host.close();}
+  });
+});
+
 test("controller clears an ended current video track and ignores stale ended tracks",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

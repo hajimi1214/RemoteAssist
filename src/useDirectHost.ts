@@ -707,10 +707,19 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
       const { startNativeStream } = await import("./nativeCapture");
       capture = await startNativeStream(sessionToken,
         () => {
-          session.sharedCaptures?.get(slot.slotId)?.stop();
-          session.sharedCaptures?.delete(slot.slotId);
-          void peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
-          void invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch });
+          if (!isLive()) return;
+          void (async () => {
+            const peerRemoved = await peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
+            let nativeRemoved = false;
+            try { nativeRemoved = await invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }); }
+            catch { nativeRemoved = false; }
+            if (nativeRemoved && (peerRemoved || !peer.hasSharedDisplay(slot.slotId, slot.displayEpoch))) {
+              session.sharedCaptures?.get(slot.slotId)?.stop();
+              session.sharedCaptures?.delete(slot.slotId);
+              return;
+            }
+            setState(current => ({ ...current, error: "副屏采集已停止，但资源清理尚未确认；主屏连接保持，结束会话可完成清理。" }));
+          })().catch(() => setState(current => ({ ...current, error: "副屏资源清理尚未确认；主屏连接保持，结束会话可完成清理。" })));
         },
         undefined,
         { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: session.requestId });
