@@ -282,9 +282,6 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     } catch {
       requestedTrack = undefined;
     }
-    if (video && typeof video.getVideoPlaybackQuality === "function") {
-      baselineFrames = safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames);
-    }
     if (!video || !requestedTrack) {
       setKeyFrameRequestNotice("当前副屏轨道不可用，未发送刷新请求。");
       return;
@@ -297,6 +294,9 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       return;
     }
     if (attempt!==keyFrameRecoveryAttemptRef.current) return;
+    if (typeof video.getVideoPlaybackQuality === "function") {
+      baselineFrames = safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames);
+    }
     const finish=(recovered:boolean|null)=>{
       if (attempt!==keyFrameRecoveryAttemptRef.current) return;
       if (!isCurrentLiveDisplayTrack(display.stream, requestedTrack)) {
