@@ -26,6 +26,13 @@ test("clipboard sync and proposal auto-apply are gated while consent belongs to 
   assert.ok(component.includes("{sessionResetNotice && <p"));
 });
 
+test("manual clipboard drafts and in-flight reads are reset with the composer session identity",()=>{
+  assert.ok(component.includes("<ClipboardTextComposer key={props.sessionKey}"));
+  assert.ok(component.includes("clipboardReadGeneration.current++"));
+  assert.ok(component.includes("function readLocalClipboard()"));
+  assert.ok(component.includes("if (operation !== clipboardReadGeneration.current) return;"));
+});
+
 test("account, direct-host, and controller clipboard components receive session identities",()=>{
   assert.ok(workflow.includes('ManualClipboardText mode="host" sessionKey={host.code.id}'));
   assert.ok(app.includes('ManualClipboardText mode="host" sessionKey={String(directHost.displaySessionGeneration)}'));

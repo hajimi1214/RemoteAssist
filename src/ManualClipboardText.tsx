@@ -112,7 +112,7 @@ export function ManualClipboardText(props: ManualClipboardTextProps) {
   }, [consentSessionCurrent, props.recovering, props.sessionKey, props.supported, syncEnabled]);
 
   return <>
-    <ClipboardTextComposer supported={props.supported} recipientLabel={props.recipientLabel} fieldLabel={props.fieldLabel}
+    <ClipboardTextComposer key={props.sessionKey} supported={props.supported} recipientLabel={props.recipientLabel} fieldLabel={props.fieldLabel}
       onSend={props.onSend} result={props.result} syncEnabled={consentSessionCurrent && syncEnabled}
       onSyncEnabledChange={enabled=>{if(consentSessionCurrent){setSyncEnabled(enabled);if(enabled)setSessionResetNotice("");}}}
       syncNotice={syncNotice} />
