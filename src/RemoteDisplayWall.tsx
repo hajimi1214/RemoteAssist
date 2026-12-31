@@ -15,6 +15,8 @@ export type RemoteDisplayWallProps = {
   displays: readonly RemoteDisplayWallItem[];
   displayEnded?: boolean;
   onRequestKeyFrame?: (slotId: string) => boolean;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number) => void;
+  onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
 type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
@@ -42,9 +44,11 @@ type RemoteDisplayTileProps = {
   display: LiveRemoteDisplayWallItem;
   onStreamEnded: (stream: MediaStream) => void;
   onRequestKeyFrame?: (slotId: string) => boolean;
+  onReportPresentationRate?: (slotId: string, streamId: string, fps: number) => void;
+  onResetPresentationRate?: (slotId: string, streamId: string) => void;
 };
 
-function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: RemoteDisplayTileProps) {
+function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReportPresentationRate, onResetPresentationRate }: RemoteDisplayTileProps) {
   const figureRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackAttemptRef = useRef(0);
@@ -138,6 +142,10 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
       previousTotalFrames = undefined;
       previousSampleAt = undefined;
     };
+    const resetTrackPresentation = () => {
+      resetRateBaseline();
+      onResetPresentationRate?.(display.slotId, display.stream.id);
+    };
     const sample = () => {
       if (document.visibilityState === "hidden") {
         resetRateBaseline();
@@ -154,6 +162,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
           ? localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)
           : undefined;
         setLocalMetrics(localPlaybackSummary(quality.totalVideoFrames, quality.droppedVideoFrames, fps) ?? "本地呈现统计不可用。");
+        if(fps!==undefined)onReportPresentationRate?.(display.slotId,display.stream.id,fps);
         previousTotalFrames = quality.totalVideoFrames;
         previousSampleAt = sampledAt;
       } catch {
@@ -167,7 +176,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
       if (document.visibilityState === "visible") sample();
       else resetRateBaseline();
     };
-    const onStreamTracksChanged = () => resetRateBaseline();
+    const onStreamTracksChanged = () => resetTrackPresentation();
     document.addEventListener("visibilitychange", onVisibilityChange);
     display.stream.addEventListener("addtrack", onStreamTracksChanged);
     display.stream.addEventListener("removetrack", onStreamTracksChanged);
@@ -176,6 +185,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
       document.removeEventListener("visibilitychange", onVisibilityChange);
       display.stream.removeEventListener("addtrack", onStreamTracksChanged);
       display.stream.removeEventListener("removetrack", onStreamTracksChanged);
+      resetTrackPresentation();
     };
   }, [display.stream]);
 
@@ -304,7 +314,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame }: Remote
   </figure>;
 }
 
-export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKeyFrame }: RemoteDisplayWallProps) {
+export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKeyFrame, onReportPresentationRate, onResetPresentationRate }: RemoteDisplayWallProps) {
   const endedStreams = useRef(new WeakSet<MediaStream>());
   const [streamEnded, setStreamEnded] = useState(false);
   const markStreamEnded = useCallback((stream: MediaStream) => {
@@ -324,7 +334,7 @@ export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKey
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
   return <section className="remote-display-wall" aria-label="远程副屏">
-    {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} onRequestKeyFrame={onRequestKeyFrame} />)}
+    {visibleDisplays.map(display => <RemoteDisplayTile key={display.slotId} display={display} onStreamEnded={markStreamEnded} onRequestKeyFrame={onRequestKeyFrame} onReportPresentationRate={onReportPresentationRate} onResetPresentationRate={onResetPresentationRate} />)}
     {visibleDisplays.length === 0 && <p role="status" aria-live="polite">{displayEnded || streamEnded ? "副屏共享已结束。请主机重新选择副屏并手动重新共享后再观看。" : "暂无可观看的副屏。"}</p>}
     {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}
   </section>;

@@ -179,6 +179,10 @@ test("lays out secondary displays in an adaptive grid with contained fullscreen 
 test("shows local WebView frame-drop observations without labeling them network loss", () => {
   assert.ok(componentSource.includes("video.getVideoPlaybackQuality()"));
   assert.ok(componentSource.includes("localPlaybackFrameRate(quality.totalVideoFrames, previousTotalFrames, sampledAt - previousSampleAt)"));
+  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId,display.stream.id,fps)"));
+  assert.ok(componentSource.includes("onResetPresentationRate?.(display.slotId, display.stream.id)"));
+  assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps)"));
+  assert.ok(appSource.includes("clearSharedDisplayPresentation(slotId,streamId)"));
   assert.ok(componentSource.includes("resetRateBaseline();"));
   assert.ok(componentSource.includes("window.setInterval(sample, 2_000)"));
   assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));

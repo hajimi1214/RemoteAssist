@@ -7,6 +7,7 @@ import { INTERACTIVE_INPUT_POINTER_RESERVE_MS, POINTER_IDLE_RECONCILIATION_MS, P
 import type { VideoTelemetry } from "./videoTelemetry.ts";
 import { watchVideoPlaybackProgress } from "./videoPresentation.ts";
 import type { VideoPlaybackProgressVideo } from "./videoPresentation.ts";
+import { RemotePresentationRatePolicy } from "./remotePresentationRate.ts";
 
 type Description = RTCSessionDescriptionInit;
 
@@ -3089,6 +3090,87 @@ test("host routes secondary-display keyframe requests without requesting the pri
       await settle();
       assert.equal(calls.length,1,"unknown display requests fail closed");
       assert.equal(pc.keyFrameOptionCalls.length,primaryKeyFrameCalls,"invalid display requests do not fall back to the primary sender");
+    }finally{started.host.close();}
+  });
+});
+
+test("controller piggybacks bounded per-display presentation samples on authenticated pings",async()=>{
+  await withBrowserGlobals(async()=>{
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{});
+    const input=new FakeChannel("input");
+    const track={kind:"video",readyState:"live",stop:()=>{}} as unknown as MediaStreamTrack;
+    const stream={id:"secondary-stream",active:true,getVideoTracks:()=>[track],getTracks:()=>[track]} as unknown as MediaStream;
+    const state=controller as unknown as {
+      transportReady:boolean;inputChannel:RTCDataChannel;presentationVisible:boolean;heartbeat:{probe:(now:number)=>number;expired:(now:number)=>boolean};
+      remoteDisplaySlots:Map<string,{displayEpoch:number;streamId:string;stream?:MediaStream}>;
+      sendPresentationProbe:(now:number)=>void;
+    };
+    state.transportReady=true;state.inputChannel=input as unknown as RTCDataChannel;state.presentationVisible=true;
+    state.heartbeat={probe:()=>19,expired:()=>false};
+    state.remoteDisplaySlots.set("secondary-1",{displayEpoch:1,streamId:stream.id!,stream});
+    try{
+      controller.reportSharedDisplayPresentation("unknown-slot","no-stream",30);
+      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",0);
+      state.sendPresentationProbe(performance.now());
+      const ping=input.sent.filter(message=>message.type==="ping").at(-1);
+      assert.deepEqual(ping?.sharedDisplayPresentation,[{slotId:"secondary-1",sequence:1,fps:0}]);
+      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",31);
+      state.sendPresentationProbe(performance.now());
+      const latest=input.sent.filter(message=>message.type==="ping").at(-1);
+      assert.deepEqual(latest?.sharedDisplayPresentation,[{slotId:"secondary-1",sequence:2,fps:31}]);
+      const samples=state as unknown as {sharedDisplayPresentation:Map<string,{streamId:string;sequence:number;fps:number;observedAt:number}>};
+      samples.sharedDisplayPresentation.set("secondary-1",{streamId:"secondary-stream",sequence:2,fps:31,observedAt:performance.now()-6_000});
+      state.sendPresentationProbe(performance.now());
+      assert.equal(input.sent.filter(message=>message.type==="ping").at(-1)?.sharedDisplayPresentation,undefined,"expired observations are omitted");
+      controller.clearSharedDisplayPresentation("secondary-1","other-stream");
+      controller.reportSharedDisplayPresentation("secondary-1","old-stream",45);
+      controller.setPresentationVisible(false);
+      assert.equal(samples.sharedDisplayPresentation.get("secondary-1")?.sequence,2,"hidden state preserves the anti-replay sequence");
+      assert.equal(samples.sharedDisplayPresentation.get("secondary-1")?.observedAt,Number.NEGATIVE_INFINITY,"hidden state expires the feedback");
+      controller.setPresentationVisible(true);
+      controller.reportSharedDisplayPresentation("secondary-1","secondary-stream",42);
+      state.sendPresentationProbe(performance.now());
+      assert.deepEqual(input.sent.filter(message=>message.type==="ping").at(-1)?.sharedDisplayPresentation,
+        [{slotId:"secondary-1",sequence:3,fps:42}],"visible feedback resumes with a fresh monotonic sequence");
+    }finally{controller.close();}
+  });
+});
+
+test("host adapts only the matching secondary sender to fresh presentation feedback",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const captureRates:Array<{slotId:string;fps:number}>=[];
+    const started=await startedHost(pc,new FakeSocket(),[],undefined,undefined,false,undefined,undefined,
+      (slotId,fps)=>captureRates.push({slotId,fps}));
+    const sentRates:number[]=[];
+    const sharedTrack={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{}} as unknown as MediaStreamTrack;
+    const shared={displayEpoch:1,streamId:"secondary-stream",stream:{id:"secondary-stream"} as MediaStream,track:sharedTrack,
+      presentationRate:new RemotePresentationRatePolicy(),lastPresentationSequence:0,appliedEncoding:undefined,
+      sender:{getParameters:()=>({encodings:[{}]}),setParameters:async(parameters:RTCRtpSendParameters)=>{
+        sentRates.push(parameters.encodings?.[0]?.maxFramerate??0);
+      }} as unknown as RTCRtpSender};
+    const hostState=started.host as unknown as {sharedDisplaySenders:Map<string,unknown>;appliedMaxBitrate:number;appliedMaxFramerate:number};
+    hostState.sharedDisplaySenders.set("secondary-1",shared);
+    const primaryRateCount=pc.appliedVideoFramerates.length;
+    try{
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:31,
+        presentationVisible:true,sharedDisplayPresentation:[{slotId:"secondary-1",sequence:1,fps:15}]})} as MessageEvent);
+      await settle();
+      assert.equal(sentRates.at(-1),17,"the slot uses measured presentation FPS plus policy headroom");
+      assert.equal(captureRates.at(-1)?.fps,17);
+      assert.equal(pc.appliedVideoFramerates.length,primaryRateCount,"secondary feedback does not rewrite the primary sender");
+      const validWrites=sentRates.length;
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:32,
+        presentationVisible:true,sharedDisplayPresentation:[{slotId:"unknown-slot",sequence:1,fps:1}]})} as MessageEvent);
+      await settle();
+      assert.equal(sentRates.length,validWrites,"unknown slots fail closed");
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:33,
+        presentationVisible:true,sharedDisplayPresentation:[{slotId:"secondary-1",sequence:1,fps:60}]})} as MessageEvent);
+      await settle();
+      assert.equal(sentRates.length,validWrites,"replayed sample sequences do not alter the rate");
+      started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:34,presentationVisible:false})} as MessageEvent);
+      await settle();
+      assert.equal(sentRates.at(-1),5,"hidden presentation applies the low-work capture ceiling");
     }finally{started.host.close();}
   });
 });
