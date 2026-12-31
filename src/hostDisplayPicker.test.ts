@@ -115,8 +115,8 @@ test("last display choice is a visible suggestion and only changes after a click
 
 test("direct host end notice is cleared by a new session and has an explicit clear action", () => {
   assert.match(appSource, /const directHostWasActiveRef=useRef\(directHost\.active\)/);
-  assert.match(appSource, /if\(wasActive\)setDirectHostEndedNotice\(true\)/);
-  assert.match(appSource, /else if\(!wasActive\)\{\s*setDirectHostEndedNotice\(false\)/);
+  assert.match(appSource, /if\(wasActive\)\{[\s\S]*?setDirectHostEndedNotice\(true\)/);
+  assert.match(appSource, /else if\(!wasActive\)\{[\s\S]*?setDirectHostEndedNotice\(false\)/);
   assert.match(appSource, /connectionEnded=\{directHostEndedNotice\}/);
   assert.match(appSource, /onClearConnectionEndNotice=\{clearDirectHostEndedNotice\}/);
   assert.ok(appSource.includes('requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(".direct-host-indicator button")?.focus())'));

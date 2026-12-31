@@ -2415,6 +2415,83 @@ test("controller forwards each remote video stream once and ignores duplicate tr
   });
 });
 
+test("an explicitly negotiated secondary display stays separate from main input and clears by matching epoch",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const primaryStreams:MediaStream[]=[];
+    const secondarySnapshots:unknown[]=[];
+    const controller=new ControllerPeer("session","controller-token",new FakeSocket() as unknown as WebSocket,[],{
+      onRemoteStream:stream=>primaryStreams.push(stream),
+      onRemoteDisplayStreams:displays=>secondarySnapshots.push(displays),
+    },{createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    const listeners=new Map<string,EventListener[]>();
+    const makeTrack=()=>{
+      let readyState:MediaStreamTrackState="live";
+      return ({
+      kind:"video" as const,get readyState(){return readyState;},muted:false,
+      addEventListener:(type:string,listener:EventListenerOrEventListenerObject)=>{
+        if(typeof listener!=="function")return;
+        const values=listeners.get(type)??[];values.push(listener);listeners.set(type,values);
+      },
+      stop(){readyState="ended";},
+    }) as unknown as MediaStreamTrack;
+    };
+    const mainTrack=makeTrack();
+    const mainStream={id:"main-stream",getVideoTracks:()=>[mainTrack],getTracks:()=>[mainTrack]} as unknown as MediaStream;
+    const sideTrack=makeTrack();
+    const sideStream={id:"side-stream",getVideoTracks:()=>[sideTrack],getTracks:()=>[sideTrack]} as unknown as MediaStream;
+    try{
+      await controller.handleSignal(offer("session","host-main"));
+      pc.emitState("connected");
+      pc.channels.find(channel=>channel.label==="input")?.onopen?.();
+      pc.ontrack?.({track:mainTrack,receiver:fakeVideoReceiver(),streams:[mainStream]} as unknown as RTCTrackEvent);
+      await controller.handleSignal({
+        type:"offer",sessionId:"session",ts:Date.now(),
+        payload:{type:"offer",sdp:"v=0\r\na=ice-ufrag:host-secondary\r\n",
+          displayAdd:{slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id}},
+      });
+      pc.ontrack?.({track:sideTrack,receiver:fakeVideoReceiver(),streams:[sideStream]} as unknown as RTCTrackEvent);
+      assert.deepEqual(primaryStreams,[mainStream],"secondary media never replaces the primary stream");
+      assert.deepEqual(secondarySnapshots.at(-1),[{slotId:"secondary-1",displayEpoch:4,stream:sideStream}]);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"wrong-session",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:3,streamId:sideStream.id})} as MessageEvent);
+      assert.equal(secondarySnapshots.length,1,"foreign session and stale epoch removals are ignored");
+      input.onmessage?.({data:JSON.stringify({type:"display_slot_removed",sessionToken:"controller-token",slotId:"secondary-1",displayEpoch:4,streamId:sideStream.id})} as MessageEvent);
+      assert.deepEqual(secondarySnapshots.at(-1),[]);
+    }finally{controller.close();}
+  });
+});
+
+test("host adds and explicitly removes one secondary sender without replacing the primary sender",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const {host,token,delivered}=await startedHost(pc,socket);
+    let stopped=false;
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{stopped=true;}} as unknown as MediaStreamTrack;
+    const stream={id:"secondary-stream",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    try{
+      const added=host.addSharedDisplay("secondary-1",7,stream);
+      await settle();
+      const offerMessage=socket.sent.find(message=>message.type==="offer"&&
+        (message.payload as Record<string,unknown>|undefined)?.displayAdd!==undefined);
+      assert.ok(offerMessage,"adding a display performs an explicit additional SDP offer");
+      assert.deepEqual((offerMessage!.payload as Record<string,unknown>).displayAdd,{slotId:"secondary-1",displayEpoch:7,streamId:stream.id});
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
+      await added;
+      assert.equal(pc.transceivers.filter(item=>item.kind==="video").length,2,"primary and secondary have separate send-only transceivers");
+      assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
+      assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
+      assert.equal(stopped,true);
+      assert.ok(pc.channels.find(channel=>channel.label==="input")?.sent.some(message=>message.type==="display_slot_removed"&&message.slotId==="secondary-1"&&message.displayEpoch===7));
+      pc.channels.find(channel=>channel.label==="input")?.onmessage?.({data:JSON.stringify({type:"key_down",sessionToken:token,ts:Date.now(),payload:{key:"a",code:"KeyA"}})} as MessageEvent);
+      await settle();
+      assert.deepEqual(delivered,["send_input_event"],"secondary removal leaves the primary input gate active");
+    }finally{host.close();}
+  });
+});
+
 test("controller clears an ended current video track and ignores stale ended tracks",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

@@ -1,0 +1,97 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export type RemoteDisplayWallItem = {
+  slotId: string;
+  stream: MediaStream | null;
+  label: string;
+  state?: string;
+};
+
+export type RemoteDisplayWallProps = {
+  displays: readonly RemoteDisplayWallItem[];
+};
+
+type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
+  stream: MediaStream;
+};
+
+const MAX_VISIBLE_DISPLAYS = 1;
+const OMITTED_DISPLAY_STATUS = "最多显示一个副屏；其余副屏已省略。";
+
+function isLiveDisplay(display: RemoteDisplayWallItem): display is LiveRemoteDisplayWallItem {
+  if (typeof display.slotId !== "string" || typeof display.label !== "string") return false;
+  if (typeof display.state === "string" && display.state.trim().toLowerCase() === "ended") return false;
+
+  const stream = display.stream;
+  if (!stream || typeof stream.getVideoTracks !== "function" || stream.active === false) return false;
+
+  try {
+    return stream.getVideoTracks().some(track => track.readyState === "live");
+  } catch {
+    return false;
+  }
+}
+
+type RemoteDisplayTileProps = {
+  display: LiveRemoteDisplayWallItem;
+  onStreamEnded: (stream: MediaStream) => void;
+};
+
+function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.srcObject = display.stream;
+    return () => {
+      if (video.srcObject === display.stream) video.srcObject = null;
+    };
+  }, [display.stream]);
+
+  useEffect(() => {
+    const stream = display.stream;
+    const tracks = stream.getVideoTracks();
+    const markEnded = () => onStreamEnded(stream);
+
+    if (!stream.active || !tracks.some(track => track.readyState === "live")) {
+      markEnded();
+      return;
+    }
+
+    const liveTracks = tracks.filter(track => track.readyState === "live");
+    for (const track of liveTracks) track.addEventListener("ended", markEnded);
+    stream.addEventListener("inactive", markEnded);
+
+    return () => {
+      for (const track of liveTracks) track.removeEventListener("ended", markEnded);
+      stream.removeEventListener("inactive", markEnded);
+    };
+  }, [display.stream, onStreamEnded]);
+
+  return <figure>
+    <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} />
+    <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>}</figcaption>
+  </figure>;
+}
+
+export function RemoteDisplayWall({ displays }: RemoteDisplayWallProps) {
+  const endedStreams = useRef(new WeakSet<MediaStream>());
+  const [, setStreamRevision] = useState(0);
+  const markStreamEnded = useCallback((stream: MediaStream) => {
+    if (endedStreams.current.has(stream)) return;
+    endedStreams.current.add(stream);
+    setStreamRevision(revision => revision + 1);
+  }, []);
+
+  const liveDisplays = displays.filter(isLiveDisplay).filter(display => !endedStreams.current.has(display.stream));
+  const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS);
+  const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
+
+  return <section aria-label="远程副屏">
+    {visibleDisplays.map((display, index) => <RemoteDisplayTile key={`${display.slotId}:${index}`} display={display} onStreamEnded={markStreamEnded} />)}
+    {visibleDisplays.length === 0 && <p role="status" aria-live="polite">暂无可观看的副屏。</p>}
+    {hasOmittedDisplays && <p role="status" aria-live="polite">{OMITTED_DISPLAY_STATUS}</p>}
+  </section>;
+}

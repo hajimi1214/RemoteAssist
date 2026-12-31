@@ -6,6 +6,8 @@ import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision, ClipboardTextProposal } from "./clipboardTransfer.ts";
 import type { ManualFileOffer, ManualFileProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
 import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
+import type { HostSharedDisplaySlot } from "./hostDisplayPickerModel.ts";
+import { normalizeHostSharedDisplayIdentity, normalizeHostSharedDisplaySlot } from "./hostDisplayPickerModel.ts";
 import { switchHostDisplay } from "./hostDisplaySwitch";
 import type { HostDisplayCapture } from "./hostDisplaySwitch";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
@@ -68,6 +70,7 @@ type RunningAssist = {
   socket: WebSocket;
   peer?: HostPeer;
   capture?: HostDisplayCapture;
+  sharedCaptures?: Map<string, HostDisplayCapture>;
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
   iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
   captureStart?: ReturnType<typeof startNativeStream>;
@@ -225,6 +228,60 @@ export function useCodeAssistHost(
     });
   }
 
+  async function shareAdditionalDisplay(displayId: string): Promise<HostSharedDisplaySlot> {
+    const current = running.current;
+    const sessionToken = displaySessionTokenRef.current;
+    const peer = current?.peer;
+    if (!current || !isLive(current) || !peer || !sessionToken) throw new Error("display_session_unavailable");
+    const rawSlot = await invoke<unknown>("add_shared_display", { sessionToken, requestId: current.requestId, displayId });
+    const slot = normalizeHostSharedDisplaySlot(rawSlot, displayId);
+    if (!slot) {
+      const identity = normalizeHostSharedDisplayIdentity(rawSlot);
+      if (identity) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, ...identity }).catch(() => false);
+      throw new Error("invalid_shared_display");
+    }
+    let capture: HostDisplayCapture | undefined;
+    try {
+      const { startNativeStream } = await import("./nativeCapture.ts");
+      capture = await startNativeStream(sessionToken,
+        () => {
+          current.sharedCaptures?.get(slot.slotId)?.stop();
+          void peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
+          void invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch });
+          current.sharedCaptures?.delete(slot.slotId);
+        },
+        undefined,
+        { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: current.requestId });
+      if (!isLive(current)) throw new Error("display_session_unavailable");
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      if (!isLive(current)) throw new Error("display_session_unavailable");
+      current.sharedCaptures ??= new Map();
+      current.sharedCaptures.set(slot.slotId, capture);
+      return slot;
+    } catch (error) {
+      capture?.stop();
+      if (isLive(current)) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }).catch(() => false);
+      throw error;
+    }
+  }
+
+  async function stopAdditionalDisplay(slotId: string, displayEpoch: number): Promise<boolean> {
+    const current = running.current;
+    const sessionToken = displaySessionTokenRef.current;
+    if (!current || !isLive(current) || !sessionToken) return false;
+    const peer = current.peer;
+    const peerRemoved = peer ? await peer.removeSharedDisplay(slotId, displayEpoch) : false;
+    if (peer && !peerRemoved && peer.hasSharedDisplay(slotId, displayEpoch)) return false;
+    current.sharedCaptures?.get(slotId)?.stop();
+    try {
+      await invoke<boolean>("remove_shared_display", { sessionToken, requestId: current.requestId, slotId, displayEpoch });
+      current.sharedCaptures?.delete(slotId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function finishStoppedSession(current: RunningAssist, notice = "") {
     finishCurrentSession(running.current, current, () => {
       running.current = null;
@@ -284,6 +341,8 @@ export function useCodeAssistHost(
     if (current.peer) unregisterHostVoicePeer(current.peer);
     current.peer?.close();
     current.capture?.stop();
+    for (const capture of current.sharedCaptures?.values() ?? []) capture.stop();
+    current.sharedCaptures?.clear();
     if (current.socket.readyState === WebSocket.OPEN) {
       try {
         current.socket.send(JSON.stringify({ type: "disconnect", sessionId: current.code.id, sessionToken: current.code.hostToken, ts: Date.now() }));
@@ -717,5 +776,5 @@ export function useCodeAssistHost(
     return running.current?.peer?.respondToClipboardText(requestId, decision) ?? false;
   }
 
-  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, fileTransferSupported, fileOffer, fileProgress, fileResendRequest, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, requestFileResend, clearFileResendRequest, clearReceivedFile, start, stop, stopForServerSwitch };
+  return { code, busy, waitingForReady, recovering, controllerName, error, clipboardProposal, clipboardProposalNotice, clipboardTextSupported, clipboardResult, sendClipboardText, clearClipboardProposal, respondClipboardProposal, displayPickerSupported, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, fileTransferSupported, fileOffer, fileProgress, fileResendRequest, receivedFile, sendFile, acceptFileTransfer, declineFileTransfer, cancelFileTransfer, requestFileResend, clearFileResendRequest, clearReceivedFile, start, stop, stopForServerSwitch };
 }

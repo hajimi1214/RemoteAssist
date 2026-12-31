@@ -12,8 +12,15 @@ import type { CaptureRuntimeSummary, CaptureTimingSummary } from "./captureTimin
 import { createAsyncGpuTimer } from "./gpuTiming";
 import { captureAcquireTimeoutMs, captureFrameIntervalMs, DEFAULT_CAPTURE_FPS, isTransientCaptureAcquireError, MAX_CAPTURE_FPS, nextCapturePollAt, nextCapturePollAtAfterEmpty, startupCaptureAcquireTimeoutMs, startupCaptureRetryWaitMs, STEADY_CAPTURE_RETRY_ATTEMPTS, STEADY_CAPTURE_RETRY_DELAY_MS } from "./framePacing";
 
+export interface SharedDisplayCaptureSource { slotId: string; displayEpoch: number; requestId: string }
+
+async function nextCaptureFrame(token: string, timeoutMs: number, forceFull: boolean, source?: SharedDisplayCaptureSource): Promise<ArrayBuffer> {
+  if (source) return invoke<ArrayBuffer>("next_shared_display_frame", { sessionToken: token, requestId: source.requestId, slotId: source.slotId, displayEpoch: source.displayEpoch, timeoutMs, forceFull });
+  return invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs, forceFull });
+}
+
 /** One raw BGRA frame in flight; GPU swizzle feeds the browser's WebRTC encoder. */
-export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
+export async function startNativeStream(token: string, onFailure: () => void, onTiming?: (summary: CaptureTimingSummary) => void, source?: SharedDisplayCaptureSource): Promise<{ stream: MediaStream; stop: () => void; setFrameRate: (fps: number) => void }> {
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl", {
     alpha: false,
@@ -227,11 +234,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
       let raw: ArrayBuffer;
       const requestStartedAt=performance.now();
       try {
-        raw = await invoke<ArrayBuffer>("next_desktop_frame", {
-          sessionToken: token,
-          timeoutMs: startupCaptureAcquireTimeoutMs(fps, startupAttempts),
-          forceFull: forceFullFrame,
-        });
+        raw = await nextCaptureFrame(token, startupCaptureAcquireTimeoutMs(fps, startupAttempts), forceFullFrame, source);
       } catch (error) {
         runtimeStats.failedRequests++;
         if(!isTransientCaptureAcquireError(error))throw new Error("capture_frame_request_failed");
@@ -290,7 +293,7 @@ export async function startNativeStream(token: string, onFailure: () => void, on
         const replyStarted = performance.now();
         runtimeStats.requests++;
         let raw: ArrayBuffer;
-        try { raw = await invoke<ArrayBuffer>("next_desktop_frame", { sessionToken: token, timeoutMs: captureAcquireTimeoutMs(fps, true), forceFull: forceFullFrame }); transientRequestFailures = 0; }
+        try { raw = await nextCaptureFrame(token, captureAcquireTimeoutMs(fps, true), forceFullFrame, source); transientRequestFailures = 0; }
         catch (error) {
           requestFailed = true;
           retryableRequestFailure = isTransientCaptureAcquireError(error);

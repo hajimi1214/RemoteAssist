@@ -1,4 +1,6 @@
 use serde::Deserialize;
+#[cfg(windows)]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -944,6 +946,14 @@ struct DirectCaptureState {
     generation: u64,
     request_id: Option<String>,
     active: Option<(String, desktop_capture::Capture)>,
+    shared_displays: BTreeMap<String, SharedDisplayCapture>,
+}
+#[cfg(windows)]
+struct SharedDisplayCapture {
+    display_id: String,
+    display_epoch: u32,
+    capture: desktop_capture::Capture,
+    pulling: Arc<AtomicBool>,
 }
 #[cfg(windows)]
 impl DirectCaptureState {
@@ -951,6 +961,7 @@ impl DirectCaptureState {
         self.generation = self.generation.wrapping_add(1);
         self.request_id = None;
         self.active = None;
+        self.shared_displays.clear();
     }
     fn clear_request(&mut self, request_id: &str) -> bool {
         if self.request_id.as_deref() != Some(request_id) {
@@ -1568,6 +1579,275 @@ fn select_desktop_display(
             .map_err(|_| "display_serialization_failed".to_string())?;
         result["inputEpoch"] = active_capture.input_epoch().into();
         Ok(result)
+    }
+}
+
+#[tauri::command]
+async fn add_shared_display(
+    session_token: String,
+    request_id: String,
+    display_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (session_token, request_id, display_id, state);
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        if request_id.is_empty()
+            || request_id.len() > 128
+            || request_id.chars().any(char::is_control)
+        {
+            return Err("invalid_capture_request".into());
+        }
+        if display_id.is_empty()
+            || display_id.len() > 128
+            || display_id.chars().any(char::is_control)
+        {
+            return Err("invalid_display_id".into());
+        }
+        if state.capture_starting.swap(true, Ordering::AcqRel) {
+            return Err("capture_busy".into());
+        }
+        let _starting = FlightGuard(&state.capture_starting);
+        let drain_deadline = Instant::now() + Duration::from_secs(2);
+        while state.capture_pulling.load(Ordering::Acquire) {
+            if Instant::now() >= drain_deadline {
+                return Err("capture_busy".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let generation = {
+            let capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+            if capture.request_id.as_deref() != Some(&request_id) {
+                return Err("capture_not_owned".into());
+            }
+            let (active_token, active_capture) =
+                capture.active.as_ref().ok_or("capture_unavailable")?;
+            if active_token != &session_token {
+                return Err("capture_not_owned".into());
+            }
+            if active_capture.current_display().id == display_id {
+                return Err("display_already_shared".into());
+            }
+            if capture.shared_displays.len() >= 1 {
+                return Err("display_limit".into());
+            }
+            if capture
+                .shared_displays
+                .values()
+                .any(|slot| slot.display_id == display_id)
+            {
+                return Err("display_already_shared".into());
+            }
+            capture.generation
+        };
+        {
+            let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+            if !permission_is_live(&permission, now_ms())
+                || permission.session_token.as_deref() != Some(&session_token)
+            {
+                return Err("direct_access_expired".into());
+            }
+        }
+        let display_id_for_worker = display_id.clone();
+        let (mut capture, display, display_epoch) =
+            tauri::async_runtime::spawn_blocking(move || {
+                let mut capture = desktop_capture::Capture::start()?;
+                let display = capture.select_display(&display_id_for_worker)?;
+                let display_epoch = capture.input_epoch();
+                capture.confirm_display_switch(display_epoch)?;
+                Ok::<_, String>((capture, display, display_epoch))
+            })
+            .await
+            .map_err(|_| "capture_start_failed")??;
+        if state.capture_pulling.load(Ordering::Acquire) {
+            return Err("capture_busy".into());
+        }
+        let slot_id = Uuid::new_v4().to_string();
+        let mut state_capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+        if state_capture.generation != generation
+            || state_capture.request_id.as_deref() != Some(&request_id)
+        {
+            return Err("capture_ended".into());
+        }
+        let (active_token, active_capture) =
+            state_capture.active.as_ref().ok_or("capture_ended")?;
+        if active_token != &session_token
+            || active_capture.current_display().id == display_id
+            || state_capture.shared_displays.len() >= 1
+        {
+            return Err("capture_ended".into());
+        }
+        let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+        if !permission_is_live(&permission, now_ms())
+            || permission.session_token.as_deref() != Some(&session_token)
+        {
+            return Err("direct_access_expired".into());
+        }
+        state_capture.shared_displays.insert(
+            slot_id.clone(),
+            SharedDisplayCapture {
+                display_id,
+                display_epoch,
+                capture,
+                pulling: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        serde_json::to_value(serde_json::json!({
+            "slotId": slot_id,
+            "displayEpoch": display_epoch,
+            "display": display,
+        }))
+        .map_err(|_| "display_serialization_failed".into())
+    }
+}
+
+#[tauri::command]
+fn remove_shared_display(
+    session_token: String,
+    request_id: String,
+    slot_id: String,
+    display_epoch: u32,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (session_token, request_id, slot_id, display_epoch, state);
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        if request_id.is_empty()
+            || request_id.len() > 128
+            || request_id.chars().any(char::is_control)
+            || slot_id.is_empty()
+            || slot_id.len() > 64
+            || slot_id.chars().any(char::is_control)
+        {
+            return Err("invalid_display_slot".into());
+        }
+        let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+        if !permission_is_live(&permission, now_ms())
+            || permission.session_token.as_deref() != Some(&session_token)
+        {
+            return Err("direct_access_expired".into());
+        }
+        drop(permission);
+        let mut capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+        if capture.request_id.as_deref() != Some(&request_id) {
+            return Err("capture_not_owned".into());
+        }
+        let (active_token, _) = capture.active.as_ref().ok_or("capture_unavailable")?;
+        if active_token != &session_token {
+            return Err("capture_not_owned".into());
+        }
+        let Some(slot) = capture.shared_displays.get(&slot_id) else {
+            return Ok(false);
+        };
+        if slot.display_epoch != display_epoch {
+            return Err("stale_display_epoch".into());
+        }
+        capture.shared_displays.remove(&slot_id);
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+async fn next_shared_display_frame(
+    session_token: String,
+    request_id: String,
+    slot_id: String,
+    display_epoch: u32,
+    timeout_ms: Option<u32>,
+    force_full: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            session_token,
+            request_id,
+            slot_id,
+            display_epoch,
+            timeout_ms,
+            force_full,
+            state,
+        );
+        Err("windows_host_required".into())
+    }
+    #[cfg(windows)]
+    {
+        {
+            let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+            if !permission_is_live(&permission, now_ms())
+                || permission.session_token.as_deref() != Some(&session_token)
+            {
+                return Err("direct_access_expired".into());
+            }
+        }
+        let (generation, sender, pulling) = {
+            let capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+            if capture.request_id.as_deref() != Some(&request_id) {
+                return Err("capture_not_owned".into());
+            }
+            let (active_token, _) = capture.active.as_ref().ok_or("capture_unavailable")?;
+            if active_token != &session_token {
+                return Err("capture_not_owned".into());
+            }
+            let slot = capture
+                .shared_displays
+                .get(&slot_id)
+                .ok_or("capture_ended")?;
+            if slot.display_epoch != display_epoch {
+                return Err("stale_display_epoch".into());
+            }
+            (
+                capture.generation,
+                slot.capture.requester(),
+                slot.pulling.clone(),
+            )
+        };
+        if pulling.swap(true, Ordering::AcqRel) {
+            return Err("capture_busy".into());
+        }
+        let _flight = FlightGuard(&pulling);
+        let acquire_timeout_ms = desktop_capture::bounded_acquire_timeout_ms(timeout_ms);
+        let force_full = force_full.unwrap_or(false);
+        let data = tauri::async_runtime::spawn_blocking(move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let request = if force_full {
+                desktop_capture::FrameRequest::full_frame(tx, acquire_timeout_ms)
+            } else {
+                desktop_capture::FrameRequest::new(tx, acquire_timeout_ms)
+            };
+            sender.try_send(request).map_err(|_| "capture_busy")?;
+            rx.recv_timeout(Duration::from_secs(2))
+                .map_err(|_| "capture_timeout")?
+        })
+        .await
+        .map_err(|_| "capture_failed")??;
+        {
+            let capture = state.capture.lock().map_err(|_| "capture_unavailable")?;
+            let slot = capture
+                .shared_displays
+                .get(&slot_id)
+                .ok_or("capture_ended")?;
+            if capture.generation != generation || slot.display_epoch != display_epoch {
+                return Err("capture_ended".into());
+            }
+        }
+        {
+            let permission = state.permission.lock().map_err(|_| "input_unavailable")?;
+            if !permission_is_live(&permission, now_ms())
+                || permission.session_token.as_deref() != Some(&session_token)
+            {
+                return Err("direct_access_expired".into());
+            }
+        }
+        Ok(tauri::ipc::Response::new(data))
     }
 }
 
@@ -2268,6 +2548,9 @@ pub fn run() {
             accept_code_capture,
             list_desktop_displays,
             select_desktop_display,
+            add_shared_display,
+            remove_shared_display,
+            next_shared_display_frame,
             confirm_display_switch,
             next_desktop_frame,
             clear_direct_capture,

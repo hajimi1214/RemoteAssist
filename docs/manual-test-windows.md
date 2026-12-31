@@ -7,7 +7,7 @@
 1. Start signaling: `cd server; & "C:\Program Files\Go\bin\go.exe" run ./cmd/signaling`.
 2. Start desktop UI: `.\scripts\dev.ps1`.
 3. Open one window as host and choose `远程协助` → `共享这台电脑`.
-4. Click `选择主显示器` and choose the primary full monitor. Window/tab/secondary-display control is unsupported.
+4. Click `选择主显示器` and choose the primary full monitor. Keyboard/mouse input remains restricted to this interactive display; window/tab capture and secondary-display input control are unsupported. The current desktop flow also offers explicit host-only `同时只读共享` for one secondary display, but simultaneous physical dual-display capture/presentation is **NOT VERIFIED**.
 5. Confirm an 8-digit code appears and expires in 5 minutes.
 6. Open another window as controller and choose `连接另一台电脑`.
 7. Enter the code.
@@ -22,6 +22,17 @@
 ## LAN Dual-Machine Test
 
 NOT VERIFIED. Requires two Windows 10/11 machines on the same LAN.
+
+## Concurrent Secondary Display Acceptance
+
+NOT VERIFIED. Requires a Windows host with two attached displays and a controller session.
+
+1. Start an authorized same-account or one-time-code session and keep the host's primary display selected.
+2. On the host, explicitly click `选择共享显示器`, then `同时只读共享` on a different display.
+3. Confirm the controller shows the secondary image without replacing the primary view.
+4. Confirm pointer, keyboard, and touch input continue to target only the primary display.
+5. Click `停止副屏共享` on the host; confirm only the secondary view disappears and the primary session stays active.
+6. End the session and confirm all capture streams stop.
 
 ## Public Server Test
 

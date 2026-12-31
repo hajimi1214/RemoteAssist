@@ -77,6 +77,10 @@ function parseVoiceMuted(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
+function validDisplaySlotId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 64 && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 export type SignalType = "offer" | "answer" | "ice" | "ping" | "pong" | "disconnect" | "rejected" | "expired" | "ready" | "peer_ready" | "peer_suspended" | "peer_resumed";
 export interface SignalMessage {
   type: SignalType;
@@ -87,8 +91,14 @@ export interface SignalMessage {
   peerConnected?: boolean;
   payload?: unknown;
 }
+export interface RemoteDisplayStream {
+  slotId: string;
+  displayEpoch: number;
+  stream: MediaStream;
+}
 export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
+  onRemoteDisplayStreams?: (displays: readonly RemoteDisplayStream[]) => void;
   onRemoteAudioTrack?: (track: MediaStreamTrack) => void;
   onRemoteAudioSource?: (source: VoiceSource | null) => void;
   onRemoteAudioMuted?: (muted: boolean) => void;
@@ -701,6 +711,9 @@ export class HostPeer extends SessionPeer {
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
   private videoTransceiver?: RTCRtpTransceiver;
+  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender }>();
+  private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
+  private sharedDisplayAdditions = 0;
   private voiceSender?: RTCRtpSender;
   private voiceTrack?: MediaStreamTrack;
   private voiceSource: VoiceSource | null = null;
@@ -900,6 +913,72 @@ export class HostPeer extends SessionPeer {
       this.fail("display_switch_failed");
       throw error;
     }finally{this.displaySwitchPreparing=false;}
+  }
+  async addSharedDisplay(slotId: string, displayEpoch: number, stream: MediaStream): Promise<void> {
+    const pc=this.pc;
+    const track=stream.getVideoTracks().find(value=>value.readyState==="live");
+    if(this.closed||!this.transportReady||!pc||pc.signalingState!=="stable"||this.pendingSharedDisplayAnswer||
+        this.sharedDisplaySenders.size>=1||this.sharedDisplayAdditions>=2||!this.options.inputSessionToken||
+        !validDisplaySlotId(slotId)||!Number.isSafeInteger(displayEpoch)||displayEpoch<1||displayEpoch>0xffff_ffff||
+        !stream.id||stream.id.length>128||!track)throw new Error("display_share_unavailable");
+    if(this.sharedDisplaySenders.has(slotId))throw new Error("display_slot_exists");
+    const transceiver=pc.addTransceiver(track,{direction:"sendonly",streams:[stream],
+      sendEncodings:[sessionEncoding(this.qualityMode,this.policy.current,track.getSettings(),this.preference)]});
+    try{
+      applyH264VideoCodecPreference(transceiver,typeof RTCRtpSender!=="undefined"?RTCRtpSender.getCapabilities?.("video")?.codecs:null,
+        typeof RTCRtpReceiver!=="undefined"?RTCRtpReceiver.getCapabilities?.("video")?.codecs:null);
+    }catch{}
+    this.sharedDisplaySenders.set(slotId,{displayEpoch,streamId:stream.id,stream,track,sender:transceiver.sender});
+    this.sharedDisplayAdditions++;
+    let resolve!:()=>void;
+    let reject!:(error:Error)=>void;
+    const completed=new Promise<void>((resolvePromise,rejectPromise)=>{resolve=resolvePromise;reject=rejectPromise;});
+    const pending={resolve,reject,timeout:0};
+    pending.timeout=window.setTimeout(()=>{
+      if(this.pendingSharedDisplayAnswer!==pending)return;
+      this.pendingSharedDisplayAnswer=undefined;
+      reject(new Error("display_share_answer_timeout"));
+    },15_000);
+    this.pendingSharedDisplayAnswer=pending;
+    let offerSignaled=false;
+    try{
+      const offer=await pc.createOffer();
+      if(this.closed||this.pendingSharedDisplayAnswer!==pending)throw new Error("display_share_cancelled");
+      await pc.setLocalDescription(offer);
+      const description=pc.localDescription;
+      if(this.closed||this.pendingSharedDisplayAnswer!==pending||!description)throw new Error("display_share_cancelled");
+      if(!this.sendSignal("offer",{type:description.type??offer.type,sdp:description.sdp??offer.sdp,
+          displayAdd:{slotId,displayEpoch,streamId:stream.id}}))throw new Error("display_share_signaling_failed");
+      offerSignaled=true;
+      await completed;
+    }catch(error){
+      if(this.pendingSharedDisplayAnswer===pending){
+        window.clearTimeout(pending.timeout);
+        this.pendingSharedDisplayAnswer=undefined;
+      }
+      if(offerSignaled&&!this.closed&&pc.signalingState!=="stable"){
+        try{await pc.setLocalDescription({type:"rollback"});}
+        catch{this.fail("display_share_failed");}
+      }
+      this.sendControl({type:"display_slot_removed",sessionToken:this.options.inputSessionToken,slotId,displayEpoch,streamId:stream.id});
+      this.sharedDisplaySenders.delete(slotId);
+      try{transceiver.stop();}catch{}
+      track.stop();
+      if(offerSignaled&&!this.closed&&pc.signalingState!=="stable")this.fail("display_share_failed");
+      throw error;
+    }
+  }
+  async removeSharedDisplay(slotId: string, displayEpoch: number): Promise<boolean> {
+    const shared=this.sharedDisplaySenders.get(slotId);
+    if(!shared||shared.displayEpoch!==displayEpoch||this.closed)return false;
+    if(this.transportReady)this.sendControl({type:"display_slot_removed",sessionToken:this.options.inputSessionToken,slotId,displayEpoch,streamId:shared.streamId});
+    try{await shared.sender.replaceTrack(null);}catch{return false;}
+    this.sharedDisplaySenders.delete(slotId);
+    shared.track.stop();
+    return true;
+  }
+  hasSharedDisplay(slotId: string, displayEpoch: number): boolean {
+    return this.sharedDisplaySenders.get(slotId)?.displayEpoch===displayEpoch;
   }
   private async completeDisplaySwitchIfReady():Promise<void>{
     const pending=this.displaySwitch;
@@ -1107,9 +1186,11 @@ export class HostPeer extends SessionPeer {
     if(msg.type==="answer"){
       if(!this.pc)return;
       const attempt=this.restartAttempt;
+      const sharedDisplayAnswer=this.pendingSharedDisplayAnswer;
       const attemptPending=()=>!attempt||(this.isRecoveryPending(attempt.generation)&&this.restartAttempt===attempt);
-      if(this.everConnected&&(!attempt||!this.isRecoveryPending(attempt.generation)))return;
+      if(this.everConnected&&(!attempt||!this.isRecoveryPending(attempt.generation))&&!sharedDisplayAnswer)return;
       if(attempt&&this.pc.signalingState!=="have-local-offer")return;
+      if(sharedDisplayAnswer&&!attempt&&this.pc.signalingState!=="have-local-offer")return;
       this.remoteIce.beginRemoteDescription(attempt!==undefined);
       await this.pc.setRemoteDescription(msg.payload as RTCSessionDescriptionInit);
       if(this.closed||!attemptPending())return;
@@ -1123,6 +1204,10 @@ export class HostPeer extends SessionPeer {
         if(this.displaySwitch)this.displaySwitch.answerApplied=true;
         if((this.connectedDuringRecovery||this.displaySwitch)&&this.pc.connectionState==="connected")this.markTransportConnected();
         void this.completeDisplaySwitchIfReady();
+      }else if(sharedDisplayAnswer&&this.pendingSharedDisplayAnswer===sharedDisplayAnswer){
+        window.clearTimeout(sharedDisplayAnswer.timeout);
+        this.pendingSharedDisplayAnswer=undefined;
+        sharedDisplayAnswer.resolve();
       }
     }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
       await this.remoteIce.accept(this.pc,msg.payload);
@@ -1321,6 +1406,13 @@ export class HostPeer extends SessionPeer {
       this.displaySwitch.reject(new Error("display_switch_cancelled"));
       this.displaySwitch=undefined;
     }
+    if(this.pendingSharedDisplayAnswer){
+      window.clearTimeout(this.pendingSharedDisplayAnswer.timeout);
+      this.pendingSharedDisplayAnswer.reject(new Error("display_share_cancelled"));
+      this.pendingSharedDisplayAnswer=undefined;
+    }
+    for(const shared of this.sharedDisplaySenders.values())shared.track.stop();
+    this.sharedDisplaySenders.clear();
     this.pendingClipboardTextRequestId=undefined;
     this.pendingClipboardTextSessionToken=undefined;
     this.clipboardTextSupported=false;
@@ -1595,6 +1687,8 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
+  private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream }>();
+  private readonly remoteDisplaySlotsByStream = new Map<string, { slotId: string; displayEpoch: number }>();
   private remoteVideoUnavailable=true;
   private remoteVideoAwaitingFreshFrame=true;
   private presentedStreamRevision?:number;
@@ -1915,6 +2009,45 @@ export class ControllerPeer extends SessionPeer {
     this.callbacks.onTelemetry?.(null);
     this.callbacks.onRemoteStream?.(new MediaStream([]));
   }
+  private publishRemoteDisplayStreams(): void {
+    this.callbacks.onRemoteDisplayStreams?.([...this.remoteDisplaySlots.entries()]
+      .filter((entry): entry is [string, { displayEpoch: number; streamId: string; stream: MediaStream }] => entry[1].stream !== undefined)
+      .map(([slotId, value]) => ({ slotId, displayEpoch: value.displayEpoch, stream: value.stream })));
+  }
+  private acceptRemoteDisplayAdd(value: unknown): boolean {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const add = value as Record<string, unknown>;
+    if (!validDisplaySlotId(add.slotId) || !Number.isSafeInteger(add.displayEpoch) ||
+        (add.displayEpoch as number) < 1 || (add.displayEpoch as number) > 0xffff_ffff ||
+        typeof add.streamId !== "string" || add.streamId.length === 0 || add.streamId.length > 128) return false;
+    const slotId = add.slotId;
+    const displayEpoch = add.displayEpoch as number;
+    const streamId = add.streamId;
+    const existing = this.remoteDisplaySlots.get(slotId);
+    if (existing && existing.displayEpoch >= displayEpoch) return false;
+    if (!existing && this.remoteDisplaySlots.size >= 1) return false;
+    if (existing) this.removeRemoteDisplay(slotId, existing.displayEpoch, existing.streamId);
+    this.remoteDisplaySlots.set(slotId, { displayEpoch, streamId });
+    this.remoteDisplaySlotsByStream.set(streamId, { slotId, displayEpoch });
+    return true;
+  }
+  private attachRemoteDisplayStream(slotId: string, displayEpoch: number, stream: MediaStream): void {
+    const slot = this.remoteDisplaySlots.get(slotId);
+    if (!slot || slot.displayEpoch !== displayEpoch || slot.streamId !== stream.id) return;
+    slot.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    track?.addEventListener("ended", () => { this.removeRemoteDisplay(slotId, displayEpoch, stream.id); }, { once: true });
+    this.publishRemoteDisplayStreams();
+  }
+  private removeRemoteDisplay(slotId: string, displayEpoch: number, streamId: string): boolean {
+    const slot = this.remoteDisplaySlots.get(slotId);
+    if (!slot || slot.displayEpoch !== displayEpoch || slot.streamId !== streamId) return false;
+    this.remoteDisplaySlots.delete(slotId);
+    this.remoteDisplaySlotsByStream.delete(streamId);
+    slot.stream?.getTracks().forEach(track => { if (track.readyState !== "ended") track.stop(); });
+    this.publishRemoteDisplayStreams();
+    return true;
+  }
   private setRemoteVideoAvailability(track:MediaStreamTrack,available:boolean,freshFrame=false){
     if(this.closed||this.remoteVideoTrack!==track)return;
     if(available){
@@ -2014,6 +2147,11 @@ export class ControllerPeer extends SessionPeer {
   protected async processSignal(msg:SignalMessage){
     if(msg.type==="offer"){
       if(this.pc){
+        const payload=msg.payload as Record<string,unknown>|undefined;
+        if(payload?.displayAdd!==undefined){
+          await this.answerSharedDisplayOffer(msg);
+          return;
+        }
         await this.answerRestartOffer(msg);
         return;
       }
@@ -2029,6 +2167,14 @@ export class ControllerPeer extends SessionPeer {
           return;
         }
         if(ev.track.kind==="video"){
+          const incomingStream=ev.streams[0];
+          if(!this.expectedDisplay&&incomingStream){
+            const displaySlot=this.remoteDisplaySlotsByStream.get(incomingStream.id);
+            if(displaySlot){
+              this.attachRemoteDisplayStream(displaySlot.slotId,displaySlot.displayEpoch,incomingStream);
+              return;
+            }
+          }
           if(this.expectedDisplay){
             if(ev.streams[0]?.id!==this.expectedDisplay.streamId){
               ev.track.stop();
@@ -2114,6 +2260,12 @@ export class ControllerPeer extends SessionPeer {
         this.inputChannel.onmessage=(message)=>{
           if(this.manualFileTransfer?.handleMessage(message.data))return;
           const parsed=parseMessage(message.data);
+          if(parsed?.type==="display_slot_removed"&&parsed.sessionToken===this.sessionToken&&
+              validDisplaySlotId(parsed.slotId)&&Number.isSafeInteger(parsed.displayEpoch)&&
+              typeof parsed.streamId==="string") {
+            this.removeRemoteDisplay(parsed.slotId,parsed.displayEpoch as number,parsed.streamId);
+            return;
+          }
           if(parsed?.type === "voice_source" && parsed.sessionToken === this.sessionToken){
             const source = parseVoiceSource(parsed.source);
             if(source !== undefined && source !== this.remoteVoiceSource){
@@ -2260,6 +2412,27 @@ export class ControllerPeer extends SessionPeer {
     }else if(msg.type==="ice"&&validIceCandidate(msg.payload)){
       await this.remoteIce.accept(this.pc,msg.payload);
     }
+  }
+  private async answerSharedDisplayOffer(msg: SignalMessage): Promise<void> {
+    const pc=this.pc;
+    const payload=msg.payload as Record<string,unknown>|undefined;
+    const description=payload as RTCSessionDescriptionInit|undefined;
+    if(!pc||!this.everConnected||pc.signalingState!=="stable"||description?.type!=="offer"||typeof description.sdp!=="string")
+      throw new Error("invalid_display_offer");
+    if(!this.acceptRemoteDisplayAdd(payload?.displayAdd))throw new Error("invalid_display_slot");
+    this.remoteIce.beginRemoteDescription(false);
+    await pc.setRemoteDescription({type:"offer",sdp:description.sdp});
+    if(this.closed)return;
+    this.remoteIce.setRemoteDescription(pc.remoteDescription?.sdp??description.sdp);
+    await this.remoteIce.flush(pc);
+    if(this.closed)return;
+    const answer=await pc.createAnswer();
+    if(this.closed)return;
+    await pc.setLocalDescription(answer);
+    if(this.closed)return;
+    const localDescription=pc.localDescription;
+    if(!localDescription||!this.sendSignal("answer",{type:localDescription.type??answer.type,sdp:localDescription.sdp??answer.sdp}))
+      throw new Error("display_answer_failed");
   }
   private async answerRestartOffer(msg:SignalMessage){
     const pc=this.pc;
@@ -2550,6 +2723,10 @@ export class ControllerPeer extends SessionPeer {
     this.clearAutomaticQualityRetry();
     this.pendingAutomaticReceiveQuality=undefined;
     this.clearInteractiveInputHint();
+    for(const display of this.remoteDisplaySlots.values())display.stream?.getTracks().forEach(track=>{if(track.readyState!=="ended")track.stop();});
+    this.remoteDisplaySlots.clear();
+    this.remoteDisplaySlotsByStream.clear();
+    this.publishRemoteDisplayStreams();
     this.remoteVideoStream=undefined;
     this.remoteVideoTrack=undefined;
     this.remoteStreamlessTrack=undefined;

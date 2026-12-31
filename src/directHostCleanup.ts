@@ -4,6 +4,7 @@ export interface DirectHostCleanupSession {
   socket: Pick<WebSocket, "onclose" | "onerror" | "onmessage" | "close" | "readyState" | "send">;
   peer?: { close: () => void };
   capture?: { stop: () => void };
+  sharedCaptures?: Map<string, { stop: () => void }>;
   authorization?: Promise<unknown>;
   captureStart?: Promise<{ stop: () => void }>;
   cleanup?: Promise<void>;
@@ -38,6 +39,8 @@ export function stopDirectHostSession(
   session.cancelReady = undefined;
   session.peer?.close();
   session.capture?.stop();
+  for (const capture of session.sharedCaptures?.values() ?? []) capture.stop();
+  session.sharedCaptures?.clear();
   if (session.socket.readyState === WebSocket.OPEN) {
     try {
       session.socket.send(JSON.stringify({ type: "disconnect", sessionId: session.pending.id, sessionToken: session.pending.hostToken, ts: Date.now() }));

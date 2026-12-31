@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection } from "./hostDisplayPickerModel";
+import { hostDisplaySelectionFailureMessage, normalizeHostDisplayPickerList, normalizeHostDisplayPickerSelection, normalizeHostSharedDisplaySlot } from "./hostDisplayPickerModel";
 import { browserHostDisplayPreferenceStorage, clearLastHostDisplayId, readLastHostDisplayId, writeLastHostDisplayId } from "./hostDisplayPreference";
-import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
+import type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection, HostSharedDisplaySlot } from "./hostDisplayPickerModel";
 
 export type { HostDisplayPickerDisplay, HostDisplayPickerList, HostDisplayPickerSelection } from "./hostDisplayPickerModel";
 
@@ -9,6 +9,8 @@ export type HostDisplayPickerProps = {
   supported: boolean;
   listDisplays: () => Promise<HostDisplayPickerList>;
   selectDisplay: (id: string) => Promise<HostDisplayPickerSelection>;
+  shareAdditionalDisplay?: (id: string) => Promise<HostSharedDisplaySlot>;
+  stopAdditionalDisplay?: (slotId: string, displayEpoch: number) => Promise<boolean>;
   onDisplayPreferenceStateChange?: (pending: boolean) => void;
   onDisplaySwitchFailureChange?: (failed: boolean) => void;
   onDisplaySwitchPendingChange?: (pending: boolean) => void;
@@ -19,7 +21,7 @@ function displayLabel(display: HostDisplayPickerDisplay) {
   return `${display.name || "未命名显示器"} · ${display.width} × ${display.height}${display.isPrimary ? " · 主显示器" : ""}`;
 }
 
-export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, onDisplaySwitchPendingChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
+export function HostDisplayPicker({ supported, listDisplays, selectDisplay, shareAdditionalDisplay, stopAdditionalDisplay, onDisplayPreferenceStateChange, onDisplaySwitchFailureChange, onDisplaySwitchPendingChange, clearPreferenceEpoch = 0 }: HostDisplayPickerProps) {
   const [displays, setDisplays] = useState<HostDisplayPickerDisplay[] | null>(null);
   const [currentDisplay, setCurrentDisplay] = useState<HostDisplayPickerDisplay | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,16 +29,23 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   const [lastSelectedId, setLastSelectedId] = useState(() => readLastHostDisplayId(browserHostDisplayPreferenceStorage()));
   const [listError, setListError] = useState("");
   const [selectionError, setSelectionError] = useState("");
+  const [sharedSlot, setSharedSlot] = useState<HostSharedDisplaySlot | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [sharingError, setSharingError] = useState("");
   const requestEpoch = useRef(0);
   const mounted = useRef(true);
   const listDisplaysRef = useRef(listDisplays);
   const selectDisplayRef = useRef(selectDisplay);
+  const shareAdditionalDisplayRef = useRef(shareAdditionalDisplay);
+  const stopAdditionalDisplayRef = useRef(stopAdditionalDisplay);
   const preferenceStateChangeRef = useRef(onDisplayPreferenceStateChange);
   const displaySwitchFailureChangeRef = useRef(onDisplaySwitchFailureChange);
   const displaySwitchPendingChangeRef = useRef(onDisplaySwitchPendingChange);
   const clearPreferenceEpochRef = useRef(clearPreferenceEpoch);
   listDisplaysRef.current = listDisplays;
   selectDisplayRef.current = selectDisplay;
+  shareAdditionalDisplayRef.current = shareAdditionalDisplay;
+  stopAdditionalDisplayRef.current = stopAdditionalDisplay;
   preferenceStateChangeRef.current = onDisplayPreferenceStateChange;
   displaySwitchFailureChangeRef.current = onDisplaySwitchFailureChange;
   displaySwitchPendingChangeRef.current = onDisplaySwitchPendingChange;
@@ -114,7 +123,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   useEffect(() => () => displaySwitchPendingChangeRef.current?.(false), []);
 
   async function loadDisplays() {
-    if (!supported || loading || selectingId !== null) return;
+    if (!supported || loading || selectingId !== null || sharingId !== null) return;
 
     const request = ++requestEpoch.current;
     const requestListDisplays = listDisplays;
@@ -139,7 +148,7 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
   }
 
   async function selectDisplayFromClick(display: HostDisplayPickerDisplay) {
-    if (!supported || selectingId !== null || loading) return;
+    if (!supported || selectingId !== null || loading || sharingId !== null || sharedSlot?.display.id === display.id) return;
     if (currentDisplay?.id === display.id) {
       setSelectionError("");
       return;
@@ -169,18 +178,63 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
     }
   }
 
+  async function shareAdditionalDisplayFromClick(display: HostDisplayPickerDisplay) {
+    const share = shareAdditionalDisplay;
+    if (!supported || !share || !stopAdditionalDisplay || loading || selectionPending || sharingId !== null ||
+        sharedSlot || currentDisplay?.id === display.id) return;
+    const request = ++requestEpoch.current;
+    const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
+      shareAdditionalDisplayRef.current === share && stopAdditionalDisplayRef.current === stopAdditionalDisplay;
+    setSharingId(display.id);
+    setSharingError("");
+    try {
+      const result = normalizeHostSharedDisplaySlot(await share(display.id), display.id);
+      if (!result) throw new Error("invalid_shared_display");
+      if (!isCurrentRequest()) {
+        await stopAdditionalDisplay(result.slotId, result.displayEpoch);
+        return;
+      }
+      setSharedSlot(result);
+    } catch {
+      if (isCurrentRequest()) setSharingError("副屏共享未建立；主屏控制保持不变。请确认后手动重试。");
+    } finally {
+      if (isCurrentRequest()) setSharingId(null);
+    }
+  }
+
+  async function stopAdditionalDisplayFromClick() {
+    const shared = sharedSlot;
+    const stop = stopAdditionalDisplay;
+    if (!shared || !stop || sharingId !== null) return;
+    const request = ++requestEpoch.current;
+    const isCurrentRequest = () => mounted.current && request === requestEpoch.current &&
+      stopAdditionalDisplayRef.current === stop;
+    setSharingId(shared.display.id);
+    setSharingError("");
+    try {
+      const removed = await stop(shared.slotId, shared.displayEpoch);
+      if (!isCurrentRequest()) return;
+      if (removed) setSharedSlot(null);
+      else setSharingError("副屏状态已变化；请刷新列表后确认。");
+    } catch {
+      if (isCurrentRequest()) setSharingError("无法停止副屏共享；主屏仍保持当前状态。请手动重试。");
+    } finally {
+      if (isCurrentRequest()) setSharingId(null);
+    }
+  }
+
   function clearLastDisplayPreference() {
     setLastSelectedId("");
     clearLastHostDisplayId(browserHostDisplayPreferenceStorage());
   }
 
-  return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending}>
+  return <section className="relay-preflight" aria-label="共享显示器" aria-busy={loading || selectionPending || sharingId !== null}>
     <div className="relay-preflight-copy">
       <h4>共享显示器</h4>
-      <p>只有点击“选择共享显示器”后才会读取列表；选择具体显示器后才会切换共享目标。</p>
+      <p>只有点击“选择共享显示器”后才会读取列表；选择具体显示器后才会切换共享目标。同时只读共享最多一块副屏，需主机明确点击启动，且会增加采集与编码负载。</p>
     </div>
     <div className="relay-preflight-actions">
-      <button id="host-display-picker-open" type="button" className="secondary-action" disabled={!supported || loading || selectionPending} onClick={() => void loadDisplays()}>
+      <button id="host-display-picker-open" type="button" className="secondary-action" disabled={!supported || loading || selectionPending || sharingId !== null} onClick={() => void loadDisplays()}>
         {loading ? "正在读取显示器…" : "选择共享显示器"}
       </button>
       {lastSelectedId && <button type="button" className="link-button" disabled={selectionPending} onClick={clearLastDisplayPreference}>清除上次显示器偏好</button>}
@@ -195,20 +249,27 @@ export function HostDisplayPicker({ supported, listDisplays, selectDisplay, onDi
         const selected = currentDisplay?.id === display.id;
         const wasLastSelected = lastSelectedId === display.id && !selected;
         const label = displayLabel(display);
-        return <button
-          key={display.id}
-          type="button"
-          className="secondary-action"
-          disabled={!supported || loading || selectionPending}
-          aria-label={label + (selected ? "，当前共享显示器" : wasLastSelected ? "，上次手动选择；需手动点击切换" : "")}
-          aria-pressed={selected}
-          onClick={() => void selectDisplayFromClick(display)}
-        >
-          {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : wasLastSelected ? " · 上次手动选择" : ""}
-        </button>;
+        const shared = sharedSlot?.display.id === display.id;
+        return <div key={display.id} className="relay-preflight-actions">
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={!supported || loading || selectionPending || sharingId !== null || shared}
+            aria-label={label + (selected ? "，当前共享显示器" : wasLastSelected ? "，上次手动选择；需手动点击切换" : "")}
+            aria-pressed={selected}
+            onClick={() => void selectDisplayFromClick(display)}
+          >
+            {label}{selected ? " · 当前共享" : selectingId === display.id ? " · 正在切换…" : wasLastSelected ? " · 上次手动选择" : shared ? " · 副屏共享中" : ""}
+          </button>
+          {shareAdditionalDisplay && !shared && <button type="button" className="secondary-action"
+            disabled={!supported || loading || selectionPending || sharingId !== null || selected || !!sharedSlot}
+            onClick={() => void shareAdditionalDisplayFromClick(display)}>{sharingId === display.id ? "正在启动副屏…" : "同时只读共享"}</button>}
+        </div>;
       })}
     </div>}
     {currentDisplay && <p className="field-hint" role="status" aria-live="polite">当前共享显示器：{displayLabel(currentDisplay)}</p>}
+    {sharedSlot && <p className="field-hint" role="status" aria-live="polite">副屏只读共享中：{displayLabel(sharedSlot.display)} <button type="button" className="link-button" disabled={sharingId !== null} onClick={() => void stopAdditionalDisplayFromClick()}>{sharingId === sharedSlot.display.id ? "正在停止…" : "停止副屏共享"}</button></p>}
+    {sharingError && <p className="field-hint" role="alert">{sharingError}</p>}
     {selectionError && <p className="field-hint" role="alert">{selectionError}</p>}
   </section>;
 }

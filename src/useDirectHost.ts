@@ -9,6 +9,8 @@ import type { ManualFileRole } from "./manualFileTransfer";
 import { cancelActiveManualFileProgress, manualFileTransferConnectionState } from "./manualFileQueue";
 import { clipboardTextSupportAfterConnection } from "./clipboardSync";
 import type { HostDisplayPickerList, HostDisplayPickerSelection } from "./HostDisplayPicker";
+import type { HostSharedDisplaySlot } from "./hostDisplayPickerModel.ts";
+import { normalizeHostSharedDisplayIdentity, normalizeHostSharedDisplaySlot } from "./hostDisplayPickerModel.ts";
 import { switchHostDisplay } from "./hostDisplaySwitch";
 import type { HostDisplayCapture } from "./hostDisplaySwitch";
 import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload";
@@ -33,6 +35,7 @@ type RunningSession = {
   socket: WebSocket;
   peer?: HostPeer;
   capture?: HostDisplayCapture;
+  sharedCaptures?: Map<string, HostDisplayCapture>;
   captureTiming?: CaptureTimingSummary;
   authorization?: Promise<{ controllerToken: string; expiresAt: string }>;
   iceServerPreload?: IceServerPreload<PreloadedIceConfiguration>;
@@ -684,6 +687,66 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     return result;
   }, [displaySessionGeneration]);
 
+  const shareAdditionalDisplay = useCallback(async (displayId: string): Promise<HostSharedDisplaySlot> => {
+    const generation = displaySessionGeneration;
+    const session = displaySessionRef.current;
+    const sessionToken = displaySessionTokenRef.current;
+    const peer = session?.peer;
+    const isLive = () => displaySessionGenerationRef.current === generation && !!session &&
+      displaySessionRef.current === session && !session.stopped;
+    if (!nativeDesktop || !session || !peer || !sessionToken || !isLive()) throw new Error("display_session_unavailable");
+    const rawSlot = await invoke<unknown>("add_shared_display", { sessionToken, requestId: session.requestId, displayId });
+    const slot = normalizeHostSharedDisplaySlot(rawSlot, displayId);
+    if (!slot) {
+      const identity = normalizeHostSharedDisplayIdentity(rawSlot);
+      if (identity) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, ...identity }).catch(() => false);
+      throw new Error("invalid_shared_display");
+    }
+    let capture: HostDisplayCapture | undefined;
+    try {
+      const { startNativeStream } = await import("./nativeCapture");
+      capture = await startNativeStream(sessionToken,
+        () => {
+          session.sharedCaptures?.get(slot.slotId)?.stop();
+          session.sharedCaptures?.delete(slot.slotId);
+          void peer.removeSharedDisplay(slot.slotId, slot.displayEpoch);
+          void invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch });
+        },
+        undefined,
+        { slotId: slot.slotId, displayEpoch: slot.displayEpoch, requestId: session.requestId });
+      if (!isLive()) throw new Error("display_session_unavailable");
+      await peer.addSharedDisplay(slot.slotId, slot.displayEpoch, capture.stream);
+      if (!isLive()) throw new Error("display_session_unavailable");
+      session.sharedCaptures ??= new Map();
+      session.sharedCaptures.set(slot.slotId, capture);
+      return slot;
+    } catch (error) {
+      capture?.stop();
+      if (isLive()) await invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId: slot.slotId, displayEpoch: slot.displayEpoch }).catch(() => false);
+      throw error;
+    }
+  }, [displaySessionGeneration]);
+
+  const stopAdditionalDisplay = useCallback(async (slotId: string, displayEpoch: number): Promise<boolean> => {
+    const generation = displaySessionGeneration;
+    const session = displaySessionRef.current;
+    const sessionToken = displaySessionTokenRef.current;
+    if (!nativeDesktop || !session || !sessionToken || displaySessionGenerationRef.current !== generation ||
+        displaySessionRef.current !== session || session.stopped) return false;
+    const capture = session.sharedCaptures?.get(slotId);
+    const peer = session.peer;
+    const peerRemoved = peer ? await peer.removeSharedDisplay(slotId, displayEpoch) : false;
+    if (peer && !peerRemoved && peer.hasSharedDisplay(slotId, displayEpoch)) return false;
+    capture?.stop();
+    try {
+      await invoke<boolean>("remove_shared_display", { sessionToken, requestId: session.requestId, slotId, displayEpoch });
+      session.sharedCaptures?.delete(slotId);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [displaySessionGeneration]);
+
   function acceptFileTransfer(requestId: number) { return clipboardPeerRef.current?.acceptFileTransfer(requestId) ?? false; }
   function declineFileTransfer(requestId: number) { return clipboardPeerRef.current?.declineFileTransfer(requestId) ?? false; }
   function cancelFileTransfer(requestId: number, requester: ManualFileRole) { return clipboardPeerRef.current?.cancelFileTransfer(requestId, requester) ?? false; }
@@ -715,6 +778,8 @@ export function useDirectHost(auth: AuthResult | null, device: Device | null, si
     displaySessionGeneration,
     listDisplays,
     selectDisplay,
+    shareAdditionalDisplay,
+    stopAdditionalDisplay,
     sendFile,
     acceptFileTransfer,
     declineFileTransfer,

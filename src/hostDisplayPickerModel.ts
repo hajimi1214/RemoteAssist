@@ -7,6 +7,7 @@ export type HostDisplayPickerDisplay = {
 };
 
 export type HostDisplayPickerSelection = HostDisplayPickerDisplay & { inputEpoch: number };
+export type HostSharedDisplaySlot = { slotId: string; displayEpoch: number; display: HostDisplayPickerDisplay };
 
 export type HostDisplayPickerList = {
   displays: HostDisplayPickerDisplay[];
@@ -53,6 +54,26 @@ export function normalizeHostDisplayPickerSelection(value: unknown, expectedId?:
   const list = normalizeHostDisplayPickerList({ displays: [record], selectedId: record.id });
   if (!list || list.displays.length !== 1) return undefined;
   return { ...list.displays[0], inputEpoch: inputEpoch as number };
+}
+
+export function normalizeHostSharedDisplaySlot(value: unknown, expectedId?: string): HostSharedDisplaySlot | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const identity = normalizeHostSharedDisplayIdentity(record);
+  if (!identity) return undefined;
+  const displays = normalizeHostDisplayPickerList({ displays: [record.display], selectedId: (record.display as Record<string, unknown> | null)?.id });
+  if (!displays || displays.displays.length !== 1 || expectedId !== undefined && displays.displays[0].id !== expectedId) return undefined;
+  return { ...identity, display: displays.displays[0] };
+}
+
+export function normalizeHostSharedDisplayIdentity(value: unknown): Pick<HostSharedDisplaySlot, "slotId" | "displayEpoch"> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const displayEpoch = record.displayEpoch;
+  if (typeof record.slotId !== "string" || record.slotId.length === 0 || record.slotId.length > 64 ||
+      /[\u0000-\u001f\u007f]/u.test(record.slotId) || !Number.isSafeInteger(displayEpoch) ||
+      (displayEpoch as number) < 1 || (displayEpoch as number) > 0xffff_ffff) return undefined;
+  return { slotId: record.slotId, displayEpoch: displayEpoch as number };
 }
 
 export function hostDisplaySelectionFailureMessage(error: unknown): string {
