@@ -2664,6 +2664,43 @@ test("shared-display keyframe requests join an in-flight encoding update",async(
   });
 });
 
+test("replacement display senders wait for stale parameter writes before applying a fresh profile",async()=>{
+  await withBrowserGlobals(async()=>{
+    const pc=new FakePeerConnection({iceServers:[]});
+    const socket=new FakeSocket();
+    const {host}=await startedHost(pc,socket,[],undefined,undefined,false);
+    const track={kind:"video",readyState:"live",getSettings:()=>({width:1280,height:720,frameRate:60}),stop:()=>{}} as unknown as MediaStreamTrack;
+    const stream={id:"replacement-secondary",getVideoTracks:()=>[track]} as unknown as MediaStream;
+    try{
+      const adding=host.addSharedDisplay("replacement-secondary",1,stream,{width:1280,height:720});
+      await settle();
+      await host.handleSignal({type:"answer",sessionId:"session",ts:Date.now(),payload:{type:"answer",sdp:"v=0\r\na=ice-ufrag:controller-secondary\r\n"}});
+      await adding;
+      pc.deferVideoParameterWrites=true;
+      const sharedSenders=(host as unknown as {sharedDisplaySenders:Map<string,Record<string,unknown>>}).sharedDisplaySenders;
+      const original=sharedSenders.get("replacement-secondary")!;
+      original.appliedEncoding="stale-profile";
+      const applyProfiles=(host as unknown as {applySharedDisplayProfiles:(bitrate:number,framerate:number)=>Promise<boolean>}).applySharedDisplayProfiles.bind(host);
+      const oldProfile=applyProfiles(50_000_000,30);
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1);
+      const replacementTrack={kind:"video",readyState:"live",getSettings:()=>({width:1920,height:1080,frameRate:60}),stop:()=>{}} as unknown as MediaStreamTrack;
+      sharedSenders.set("replacement-secondary",{...original,track:replacementTrack,appliedEncoding:"stale-profile"});
+      const replacementProfile=applyProfiles(50_000_000,30);
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"the replacement waits while the previous sender operation is still pending");
+      pc.deferredVideoParameterWrites.shift()!();
+      for(let attempt=0;attempt<10&&pc.deferredVideoParameterWrites.length===0;attempt++)await settle();
+      assert.equal(pc.deferredVideoParameterWrites.length,1,"the replacement profile starts after the stale operation settles");
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+      pc.deferredVideoParameterWrites.shift()!();
+      await oldProfile;
+      await replacementProfile;
+      assert.equal(pc.activeVideoParameterWrites,0);
+      assert.equal(pc.maxConcurrentVideoParameterWrites,1);
+    }finally{host.close();}
+  });
+});
+
 test("host adds and explicitly removes two secondary senders without replacing the primary sender",async()=>{
   await withBrowserGlobals(async()=>{
     const pc=new FakePeerConnection({iceServers:[]});

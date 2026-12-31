@@ -1737,10 +1737,13 @@ export class HostPeer extends SessionPeer {
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
         const existingUpdate=this.sharedDisplayParameterUpdates.get(slotId);
         if(existingUpdate&&!existingUpdate.settled){
-          existingUpdate.desired={shared,key,encoding};
-          existingUpdate.revision++;
-          if(!await existingUpdate.promise)applied=false;
-          return;
+          if(existingUpdate.desired.shared===shared){
+            existingUpdate.desired={shared,key,encoding};
+            existingUpdate.revision++;
+            if(!await existingUpdate.promise)applied=false;
+            return;
+          }
+          try{await existingUpdate.promise;}catch{}
         }
         if(existingUpdate)this.sharedDisplayParameterUpdates.delete(slotId);
         const update:SharedDisplayParameterUpdate={desired:{shared,key,encoding},revision:1,settled:false,promise:Promise.resolve(true)};
