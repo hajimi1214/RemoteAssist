@@ -12,13 +12,14 @@ after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
 const hooks = `const current = () => globalThis[Symbol.for("remoteassist.deviceServiceRecovery.test")].current;
   export const useRef = value => current().useRef(value);
   export const useState = value => current().useState(value);
+  export const useCallback = (callback, dependencies) => current().useCallback(callback, dependencies);
   export const useEffect = effect => current().useEffect(effect);`;
 const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, key });
   export const Fragment = Symbol.for("device-service-recovery.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
 const testSessionId = "test-session";
 const testSessionToken = "invalid-test-session-token";
-const prefix = `import { useState, useRef, useEffect } from "react";
+const prefix = `import { useState, useRef, useCallback, useEffect } from "react";
   import { ManualFileTransfer } from "./ManualFileTransferPanel";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
@@ -225,6 +226,7 @@ function createHarness(options: { oneTimeCode?: boolean; failure?: Error } = {})
         slots[index]!.value = typeof next === "function" ? next(slots[index]!.value) : next;
       }];
     },
+    useCallback(callback: unknown) { const index = cursor++; slots[index] ??= { value: callback }; return slots[index]!.value; },
     useEffect(effect: () => unknown) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(effect); } },
     render() { cursor = 0; bridge.current = harness; return ControlComputer(props); },
     async connectAndFail() {

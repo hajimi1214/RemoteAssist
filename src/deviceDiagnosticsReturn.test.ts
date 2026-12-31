@@ -50,7 +50,7 @@ const server = await createServer({
       assert.ok(visibleStart >= 0 && visibleEnd > visibleStart, "the app gates the return action by view, identity, and service");
       const visibleExpression = source.slice(source.indexOf("=", visibleStart) + 1, visibleEnd).trim();
 
-      const buttonStart = source.indexOf("onClick={()=>{const query=deviceDiagnosticReturn.query;");
+      const buttonStart = source.indexOf("onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;");
       assert.ok(buttonStart >= 0, "the Settings return button carries the stored query");
       const buttonOpen = source.indexOf("{", buttonStart + "onClick=".length);
       const buttonHandler = extractBlock(source, buttonOpen).slice(1, -1);
@@ -76,7 +76,7 @@ const server = await createServer({
         export function shouldShowReturn(view, auth, deviceDiagnosticReturn, currentServiceAddress) {
           return ${visibleExpression};
         }
-        export function returnToDevices(deviceDiagnosticReturn, setDeviceDiagnosticReturn, setPendingDeviceSearch, navigate) {
+        export function returnToDevices(deviceDiagnosticReturn, claimDiagnosticReturnAction, sessionRecoveryEpoch, setDeviceDiagnosticReturn, setPendingDeviceSearch, startManualRecoveryReturn) {
           const handler = ${buttonHandler}; handler();
         }
         export function invalidateReturn(view, auth, currentServiceAddress, deviceDiagnosticReturn, setDeviceDiagnosticReturn) {
@@ -94,7 +94,7 @@ const { openDirectDeviceDiagnostics, openOneTimeCodeDiagnostics, shouldShowRetur
     openDirectDeviceDiagnostics: (target: { note: string; deviceName: string }, auth: { user: { id: string } }, service: string, setTarget: (value: unknown) => void, navigate: (...args: unknown[]) => void, capture: (sample: unknown, status: string, frameReady: boolean, recovery: unknown) => void) => void;
     openOneTimeCodeDiagnostics: (navigate: (...args: unknown[]) => void, setPrompt: (value: boolean) => void, leaveControlFullscreen: () => void, auth: { user: { id: string } }, service: string, setIntent: (value: unknown) => void, setAssistCode: (value: string | null) => void, capture: (sample: unknown, status: string, frameReady: boolean, recovery: unknown) => void) => void;
     shouldShowReturn: (view: string, auth: { user: { id: string } } | null, intent: { userId: string; serviceAddress: string; query: string } | null, service: string) => boolean;
-    returnToDevices: (intent: { query: string } | null, setIntent: (value: unknown) => void, setSearch: (value: string) => void, navigate: (...args: unknown[]) => void) => void;
+    returnToDevices: (intent: { query: string } | null, claim: (epoch: number) => boolean, epoch: number, setIntent: (value: unknown) => void, setSearch: (value: string) => void, start: (destination: string) => void) => void;
     invalidateReturn: (view: string, auth: { user: { id: string } } | null, service: string, intent: { userId: string; serviceAddress: string; query: string }, setIntent: (value: unknown) => void) => void;
     deviceWorkspaceUsesInitialSearchOnly: boolean;
   };
@@ -117,10 +117,13 @@ test("direct-device diagnostics return to My Devices with a one-time name search
   let currentIntent: unknown = intent;
   let connectCalls = 0;
   const returnedNavigation: unknown[][] = [];
-  returnToDevices(currentIntent as { query: string }, value => { currentIntent = value; }, value => { storedSearch = value; }, (...args) => returnedNavigation.push(args));
+  const returnActions: unknown[][] = [];
+  returnToDevices(currentIntent as { query: string }, epoch => { returnActions.push(["claim", epoch]); return true; }, 9,
+    value => { currentIntent = value; }, value => { storedSearch = value; }, destination => returnActions.push(["start-manual-return", destination]));
   assert.equal(storedSearch, "Workstation note");
   assert.equal(currentIntent, null, "the one-time diagnostic return intent is consumed");
-  assert.deepEqual(returnedNavigation, [["My Devices"]]);
+  assert.deepEqual(returnActions, [["claim", 9], ["start-manual-return", "device-list"]]);
+  assert.deepEqual(returnedNavigation, [], "navigation is handled by the guarded manual-return flow");
   assert.equal(connectCalls, 0);
   assert.equal(deviceWorkspaceUsesInitialSearchOnly, true, "the real My Devices route passes the search term as initialSearchQuery only");
 });

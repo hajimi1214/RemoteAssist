@@ -23,7 +23,7 @@ test("diagnostic return actions remain explicit and discard old return intent", 
   assert.match(actions, /setAssistCode\(null\)/);
   assert.match(actions, /setRelayDiagnosticReturn\(null\)/);
   assert.match(actions, /setDeviceDiagnosticReturn\(null\)/);
-  assert.match(actions, /navigate\("Remote Assist"\)/);
-  assert.match(actions, /navigate\("My Devices"\)/);
+  assert.match(actions, /startManualRecoveryReturn\("assist-code"\)/);
+  assert.match(actions, /startManualRecoveryReturn\("device-list"\)/);
   assert.doesNotMatch(actions, /connectDevice|onJoin|自动连接|自动重连/);
 });

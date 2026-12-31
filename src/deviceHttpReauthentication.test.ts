@@ -11,11 +11,12 @@ after(() => { delete (globalThis as Record<symbol, unknown>)[bridgeKey]; });
 const hooks = `const current = () => globalThis[Symbol.for("remoteassist.deviceHttpReauthentication.test")].current;
   export const useRef = value => current().useRef(value);
   export const useState = value => current().useState(value);
+  export const useCallback = (callback, dependencies) => current().useCallback(callback, dependencies);
   export const useEffect = effect => current().useEffect(effect);`;
 const jsx = `const element = (type, props, key) => ({ type, props: props ?? {}, key });
   export const Fragment = Symbol.for("device-http-reauthentication.fragment");
   export const jsx = element; export const jsxs = element; export const jsxDEV = element;`;
-const prefix = `import { useState, useRef, useEffect } from "react";
+const prefix = `import { useState, useRef, useCallback, useEffect } from "react";
   import { loadIceServersWithinNegotiationWindow, preloadIceConfiguration } from "./iceServerPreload.ts";
   import { NEGOTIATION_TIMEOUT_MS } from "./transportTiming.ts";
   import { recoveryOperationLiveRegion } from "./recoveryOperationStatus.ts";
@@ -133,6 +134,7 @@ function createHarness(failure: Error, oneTimeCodeSession = false) {
         slots[index]!.value = typeof next === "function" ? next(slots[index]!.value) : next;
       }];
     },
+    useCallback(callback: unknown) { const index = cursor++; slots[index] ??= { value: callback }; return slots[index]!.value; },
     useEffect(effect: () => unknown) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(effect); } },
     render() { cursor = 0; bridge.current = harness; return ControlComputer(harness.props); },
     async mount() {

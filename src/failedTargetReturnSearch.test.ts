@@ -38,9 +38,10 @@ const codeOnBack = routeCallback(
 
 function makeReturnToDevices(calls: unknown[][]) {
   return new Function(
-    "leaveControlFullscreen", "setAssistCode", "setTargetDevice", "setPendingDeviceSearch", "setView", "preserveSessionFailure",
+    "resetDiagnosticReturnAction", "leaveControlFullscreen", "setAssistCode", "setTargetDevice", "setPendingDeviceSearch", "setView", "preserveSessionFailure",
     returnFunctionSource + "; return returnToDevices;",
   )(
+    () => calls.push(["resetDiagnosticReturnAction"]),
     () => calls.push(["leaveFullscreen"]),
     (value: unknown) => calls.push(["assistCode", value]),
     (value: unknown) => calls.push(["targetDevice", value]),
@@ -63,6 +64,7 @@ test("returning from a failed direct device keeps only a trimmed search and neve
     const calls: unknown[][] = [];
     directCallback(target, calls)();
     assert.deepEqual(calls, [
+      ["resetDiagnosticReturnAction"],
       ["leaveFullscreen"],
       ["assistCode", null],
       ["targetDevice", null],

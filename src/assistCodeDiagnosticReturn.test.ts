@@ -99,7 +99,7 @@ test("returning clears the old code, requests a fresh one, and does not connect"
 
   assert.match(handler, /setAssistCode\(null\)/);
   assert.match(handler, /setPromptForNewAssistCode\(true\)/);
-  assert.match(handler, /navigate\("Remote Assist"/);
+  assert.match(handler, /startManualRecoveryReturn\("assist-code"\)/);
   assert.match(handler, /setAssistCodeDiagnosticReturn\(null\)/);
   assert.doesNotMatch(handler, /onJoin|connectDevice|connect\s*\(|submit/i);
 });
@@ -108,11 +108,11 @@ test("the existing device-diagnostic return remains a separate search-only actio
   assert.match(source, /showDeviceDiagnosticReturn/);
   assert.match(source, /返回设备列表查找这台电脑/);
   const route = settingsRoute();
-  const deviceButtonAt = route.indexOf("onClick={()=>{const query=deviceDiagnosticReturn.query;");
+  const deviceButtonAt = route.indexOf("onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;");
   assert.ok(deviceButtonAt >= 0, "the existing device diagnostic return handler remains present");
-  const handler = blockHandler(route, "onClick={()=>{const query=deviceDiagnosticReturn.query;");
+  const handler = blockHandler(route, "onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;const query=deviceDiagnosticReturn.query;");
   assert.match(handler, /setPendingDeviceSearch\(query\)/);
-  assert.match(handler, /navigate\("My Devices"\)/);
+  assert.match(handler, /startManualRecoveryReturn\("device-list"\)/);
   assert.doesNotMatch(handler, /setAssistCodeDiagnosticReturn|setAssistCode\(/);
 });
 
@@ -154,22 +154,22 @@ test("the diagnostic snapshot offers only explicit fresh-code or manual device-l
   const snapshot = source.slice(snapshotStart, snapshotEnd);
   assert.match(snapshot, /returnFromSessionDiagnosticSnapshot/);
   assert.match(snapshot, /recovery\.kind === \"assist-code\"/);
-  const freshCodeAction = blockHandler(source, "function returnFromSessionDiagnosticSnapshot()");
+  const freshCodeAction = blockHandler(source, "function returnFromSessionDiagnosticSnapshot(");
   assert.match(freshCodeAction, /setPromptForNewAssistCode\(true\)/);
-  assert.match(freshCodeAction, /navigate\(\"Remote Assist\"\)/);
+  assert.match(freshCodeAction, /startManualRecoveryReturn\(\"assist-code\"\)/);
   assert.match(freshCodeAction, /snapshot\.recovery\.kind === \"assist-code\"/);
   assert.match(freshCodeAction, /setPendingDeviceSearch\(snapshot\.recovery\.searchQuery \|\| undefined\)/);
-  assert.match(freshCodeAction, /navigate\(\"My Devices\"\)/);
+  assert.match(freshCodeAction, /startManualRecoveryReturn\(\"device-list\"\)/);
   assert.doesNotMatch(freshCodeAction, /onJoin|connectDevice|connect\s*\(|submit/i);
-  assert.match(source, /onJoin=\{code=>\{clearSessionRecoveryNotice\(\);/);
+  assert.match(source, /onJoin=\{code=>\{resetDiagnosticReturnAction\(\);clearSessionRecoveryNotice\(\);/);
   assert.match(source, /function connectDevice\(item:Device\)[\s\S]*?clearSessionRecoveryNotice\(\);/);
 });
 
 test("manually leaving a failed connection preserves its safe failure summary for the retry destination", () => {
-  assert.match(source, /onBack\(controlFailureNotice\)/);
+  assert.match(source, /manualExitRecoveryNotice\(controlFailureNotice\)/);
   assert.match(source, /onBack=\{failureNotice=>\{preserveSessionFailure\(failureNotice\s*\?\?/);
   assert.match(source, /onBack=\{failureNotice=>returnToDevices\(targetDevice\.note\.trim\(\)\|\|targetDevice\.deviceName\.trim\(\),failureNotice\)\}/);
-  assert.match(source, /onDisconnect=\{\(\)=>\{disconnect\(\"Stopped by controller\",\s*generationRef\.current,\s*true\);onBack\(controlFailureNotice\);\}\}/);
+  assert.match(source, /disconnect\("Stopped by controller",generationRef\.current,true\);onBack\(notice\)/);
   assert.doesNotMatch(source, /failureNotice \|\| \(serviceStatus === \"Connected\" \? \"连接已建立，但尚未收到远程画面首帧。\"/);
   assert.match(source, /function sessionRecoveryMessage\(failureNotice: string,[\s\S]*?failureNotice \|\| "本次连接未能继续。"/);
   assert.match(source, /clearSessionRecoveryNotice\(\);setPromptForNewAssistCode\(false\)/);

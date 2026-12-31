@@ -52,7 +52,7 @@ const server = await createServer({
       assert.ok(visibleStart >= 0 && visibleEnd > visibleStart, "the return action is gated by Settings, user, and service");
       const visibleExpression = source.slice(source.indexOf("=", visibleStart) + 1, visibleEnd).trim();
 
-      const buttonStart = source.indexOf("onClick={()=>{setRelayDiagnosticReturn(null);navigate(\"Remote Assist\");}}", visibleEnd);
+      const buttonStart = source.indexOf("onClick={()=>{if(!claimDiagnosticReturnAction(sessionRecoveryEpoch))return;setRelayDiagnosticReturn(null);setPromptForNewAssistCode(true);startManualRecoveryReturn(\"assist-code\");}}", visibleEnd);
       assert.ok(buttonStart >= 0, "the Settings action consumes the relay intent and returns to Remote Assist");
       const buttonOpen = source.indexOf("{", source.indexOf("onClick=", buttonStart));
       const buttonHandler = extractBlock(source, buttonOpen).slice(1, -1);
@@ -70,13 +70,13 @@ const server = await createServer({
       const codeCallbackOpen = codeRoute.indexOf("{", codeCallbackStart);
       const codeCallback = extractBlock(codeRoute, codeCallbackOpen).slice(1, -1);
 
-      return `export function openRelayDiagnostics(auth, currentServiceAddress, setRelayDiagnosticReturn, navigate) {
+      return `export function openRelayDiagnostics(auth, currentServiceAddress, setRelayDiagnosticReturn, navigate, clearSessionRecoveryNotice, resetDiagnosticReturnAction) {
           const handler = ${relayCallback}; handler();
         }
         export function shouldShowReturn(view, auth, relayDiagnosticReturn, currentServiceAddress) {
           return ${visibleExpression};
         }
-        export function returnToRemoteAssist(setRelayDiagnosticReturn, navigate) {
+        export function returnToRemoteAssist(setRelayDiagnosticReturn, claimDiagnosticReturnAction, sessionRecoveryEpoch, setPromptForNewAssistCode, startManualRecoveryReturn) {
           const handler = ${buttonHandler}; handler();
         }
         export function invalidateReturn(view, auth, currentServiceAddress, relayDiagnosticReturn, setRelayDiagnosticReturn) {
@@ -106,9 +106,9 @@ const {
   relayReturnHandlerIsManualOnly,
   relayAndCodeIntentsAreSeparate,
 } = await server.ssrLoadModule("/src/App.tsx") as {
-  openRelayDiagnostics: (auth: { user: { id: string } }, service: string, setIntent: (value: unknown) => void, navigate: (...args: string[]) => void) => void;
+  openRelayDiagnostics: (auth: { user: { id: string } }, service: string, setIntent: (value: unknown) => void, navigate: (...args: string[]) => void, clearNotice: () => void, resetReturn: () => void) => void;
   shouldShowReturn: (view: string, auth: { user: { id: string } } | null, intent: { userId: string; serviceAddress: string } | null, service: string) => boolean;
-  returnToRemoteAssist: (setIntent: (value: unknown) => void, navigate: (...args: string[]) => void) => void;
+  returnToRemoteAssist: (setIntent: (value: unknown) => void, claim: (epoch: number) => boolean, epoch: number, setPrompt: (value: boolean) => void, start: (destination: string) => void) => void;
   invalidateReturn: (view: string, auth: { user: { id: string } } | null, service: string, intent: { userId: string; serviceAddress: string }, setIntent: (value: unknown) => void) => void;
   openOneTimeCodeDiagnostics: (setCodeIntent: (value: unknown) => void, auth: { user: { id: string } }, service: string, navigate: (...args: string[]) => void) => void;
   relayEntryIsSignedInWorkspace: boolean;
@@ -122,12 +122,15 @@ test("TURN diagnostics save a one-time user and service intent from the signed-i
   const service = "https://assist.example.test";
   let intent: unknown = null;
   const navigation: unknown[][] = [];
-  openRelayDiagnostics(auth, service, value => { intent = value; }, (...args) => navigation.push(args));
+  const cleanup: string[] = [];
+  openRelayDiagnostics(auth, service, value => { intent = value; }, (...args) => navigation.push(args),
+    () => cleanup.push("clear-notice"), () => cleanup.push("reset-return"));
 
   assert.equal(relayEntryIsSignedInWorkspace, true);
   assert.equal(guestRouteHasRelayReturnIntent, false, "guest health-check route cannot set the signed-in relay return intent");
   assert.deepEqual(intent, { userId: "user-a", serviceAddress: service });
   assert.deepEqual(navigation, [["Settings", "connection", true]]);
+  assert.deepEqual(cleanup, ["clear-notice", "reset-return"]);
   assert.equal(shouldShowReturn("Settings", auth, intent as { userId: string; serviceAddress: string }, service), true);
 });
 
@@ -140,10 +143,11 @@ test("only the matching Settings identity and service can return, and return req
   assert.equal(shouldShowReturn("Settings", null, intent, intent.serviceAddress), false);
 
   let currentIntent: unknown = intent;
-  const navigation: string[][] = [];
-  returnToRemoteAssist(value => { currentIntent = value; }, (...args) => navigation.push(args));
+  const actions: unknown[][] = [];
+  returnToRemoteAssist(value => { currentIntent = value; }, epoch => { actions.push(["claim", epoch]); return true; }, 7,
+    value => actions.push(["prompt", value]), destination => actions.push(["start-manual-return", destination]));
   assert.equal(currentIntent, null, "the return action consumes its one-time intent");
-  assert.deepEqual(navigation, [["Remote Assist"]]);
+  assert.deepEqual(actions, [["claim", 7], ["prompt", true], ["start-manual-return", "assist-code"]]);
   assert.equal(relayReturnHandlerIsManualOnly, true, "return cannot log in, connect, or restore an old code");
 });
 
