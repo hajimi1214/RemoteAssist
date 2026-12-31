@@ -2487,6 +2487,10 @@ test("host adds and explicitly removes one secondary sender without replacing th
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"secondary frame pacing stays capped while the primary retains the session profile");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"secondary bitrate stays bounded below the primary profile ceiling");
       assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:30},"the slot-scoped native capture follows its sender cap");
+      const secondaryRateCallbacks=captureFrameRates.length;
+      host.setPreference("auto");
+      await settle();
+      assert.equal(captureFrameRates.length,secondaryRateCallbacks,"unchanged secondary pacing does not resend redundant native capture settings");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
       assert.equal(stopped,true);

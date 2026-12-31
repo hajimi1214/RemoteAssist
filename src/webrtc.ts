@@ -715,7 +715,7 @@ export class HostPeer extends SessionPeer {
   private videoSender?: RTCRtpSender;
   private videoTrack?: MediaStreamTrack;
   private videoTransceiver?: RTCRtpTransceiver;
-  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender }>();
+  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; appliedEncoding?: string }>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
   private voiceSender?: RTCRtpSender;
@@ -1557,11 +1557,14 @@ export class HostPeer extends SessionPeer {
         const settings=shared.track.getSettings();
         const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
         const encoding=sharedDisplayEncoding(base,primaryBitrate,settings);
+        const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
+        if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);
         const parameters=shared.sender.getParameters();
         if(!parameters.encodings?.length)return;
         Object.assign(parameters.encodings[0],encoding);
         await shared.sender.setParameters(parameters);
+        if(this.sharedDisplaySenders.get(slotId)===shared)shared.appliedEncoding=key;
       }catch{/* A secondary sender must not downgrade or interrupt primary input/video. */}
     }));
   }
