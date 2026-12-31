@@ -119,21 +119,29 @@ jobs:
         run: cargo +stable test --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1
       - name: Run isolated native H.264 RTP loopback probe
         run: cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1
-      - name: Run short and multi-NAL Annex-B RTP loopback
+      - name: Exercise bounded Annex-B RTP packet shapes
         shell: pwsh
         run: |
           $singlePath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-single-" + [guid]::NewGuid().ToString("N") + ".h264")
           $multiPath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-multi-" + [guid]::NewGuid().ToString("N") + ".h264")
+          $largePath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-large-" + [guid]::NewGuid().ToString("N") + ".h264")
           try {
             [System.IO.File]::WriteAllBytes($singlePath, [byte[]](0, 0, 1, 0x65, 0x88))
             [System.IO.File]::WriteAllBytes($multiPath, [byte[]](0, 0, 0, 1, 0x67, 0x42, 0, 0x1F, 0x95, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80, 0, 0, 0, 1, 0x65, 0x88, 0x84))
+            $largeBytes = New-Object byte[] 12000
+            $largeBytes[3] = 1
+            $largeBytes[4] = 0x65
+            for ($index = 5; $index -lt $largeBytes.Length; $index++) { $largeBytes[$index] = 0x55 }
+            [System.IO.File]::WriteAllBytes($largePath, $largeBytes)
             cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $singlePath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $multiPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $largePath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           finally {
-            foreach ($samplePath in @($singlePath, $multiPath)) {
+            foreach ($samplePath in @($singlePath, $multiPath, $largePath)) {
               if (Test-Path -LiteralPath $samplePath) { Remove-Item -LiteralPath $samplePath -Force }
             }
           }

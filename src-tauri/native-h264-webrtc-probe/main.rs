@@ -40,6 +40,7 @@ const CLOCK_RATE: u32 = 90_000;
 const PAYLOAD_TYPE: u8 = 102;
 const DEADLINE: Duration = Duration::from_secs(12);
 const MAX_ANNEX_B_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RTP_PACKETS_PER_ACCESS_UNIT: usize = 17_000;
 
 fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
     if condition {
@@ -244,7 +245,7 @@ async fn verify_rtp(
             let count = &mut counts[index];
             *count += 1;
             require(
-                *count <= 8,
+                *count <= MAX_RTP_PACKETS_PER_ACCESS_UNIT,
                 "too many RTP packets without an access-unit marker",
             )?;
             require(
@@ -383,7 +384,10 @@ fn valid_annex_b_input(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod probe_input_tests {
-    use super::{rtp_ticks_for_duration, sample_timestamp_deltas, samples, valid_annex_b_input};
+    use super::{
+        rtp_ticks_for_duration, sample_timestamp_deltas, samples, valid_annex_b_input,
+        MAX_ANNEX_B_INPUT_BYTES, MAX_RTP_PACKETS_PER_ACCESS_UNIT,
+    };
     use std::time::Duration;
 
     #[test]
@@ -410,6 +414,11 @@ mod probe_input_tests {
             sample_timestamp_deltas(&samples(Some(vec![0, 0, 1, 0x65, 0x88]))),
             [1_500, 1_800]
         );
+    }
+
+    #[test]
+    fn packet_limit_covers_the_maximum_access_unit_budget() {
+        assert!(MAX_RTP_PACKETS_PER_ACCESS_UNIT >= MAX_ANNEX_B_INPUT_BYTES.div_ceil(1_000));
     }
 }
 
