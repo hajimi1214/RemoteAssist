@@ -41,7 +41,11 @@ const PAYLOAD_TYPE: u8 = 102;
 const DEADLINE: Duration = Duration::from_secs(12);
 const MAX_ANNEX_B_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RTP_PACKETS_PER_ACCESS_UNIT: usize = 17_000;
-const MIN_H264_BYTES_PER_RTP_PACKET: usize = 1_000;
+const RTP_OUTBOUND_MTU: usize = 1_200;
+const RTP_HEADER_BYTES: usize = 12;
+const H264_FU_HEADER_BYTES: usize = 2;
+const RTP_PACKETIZATION_MARGIN_BYTES: usize = 200;
+const MIN_H264_BYTES_PER_RTP_PACKET: usize = RTP_OUTBOUND_MTU - RTP_PACKETIZATION_MARGIN_BYTES;
 
 fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
     if condition {
@@ -465,6 +469,8 @@ mod probe_input_tests {
 
     #[test]
     fn packet_limit_covers_the_maximum_access_unit_budget() {
+        assert!(RTP_PACKETIZATION_MARGIN_BYTES >= RTP_HEADER_BYTES + H264_FU_HEADER_BYTES);
+        assert_eq!(MIN_H264_BYTES_PER_RTP_PACKET, 1_000);
         assert!(
             MAX_RTP_PACKETS_PER_ACCESS_UNIT
                 >= MAX_ANNEX_B_INPUT_BYTES.div_ceil(MIN_H264_BYTES_PER_RTP_PACKET)

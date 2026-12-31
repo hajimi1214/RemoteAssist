@@ -125,6 +125,8 @@ jobs:
           $singlePath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-single-" + [guid]::NewGuid().ToString("N") + ".h264")
           $multiPath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-multi-" + [guid]::NewGuid().ToString("N") + ".h264")
           $largePath = Join-Path $env:RUNNER_TEMP ("remoteassist-annex-b-large-" + [guid]::NewGuid().ToString("N") + ".h264")
+          $runFailure = $null
+          $cleanupFailures = [System.Collections.Generic.List[string]]::new()
           try {
             [System.IO.File]::WriteAllBytes($singlePath, [byte[]](0, 0, 1, 0x65, 0x88))
             [System.IO.File]::WriteAllBytes($multiPath, [byte[]](0, 0, 0, 1, 0x67, 0x42, 0, 0x1F, 0x95, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80, 0, 0, 0, 1, 0x65, 0x88, 0x84))
@@ -134,22 +136,35 @@ jobs:
             for ($index = 5; $index -lt $largeBytes.Length; $index++) { $largeBytes[$index] = 0x55 }
             [System.IO.File]::WriteAllBytes($largePath, $largeBytes)
             cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $singlePath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw "Single-NAL loopback failed with exit code $LASTEXITCODE." }
             cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $multiPath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw "Multi-NAL loopback failed with exit code $LASTEXITCODE." }
             $largeOutput = cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $largePath
             $largeExitCode = $LASTEXITCODE
             $largeOutput | Write-Output
-            if ($largeExitCode -ne 0) { exit $largeExitCode }
+            if ($largeExitCode -ne 0) { throw "Large Annex-B loopback failed with exit code $largeExitCode." }
             if (($largeOutput -join [Environment]::NewLine) -notmatch 'packets per unit = \[(?:9|[1-9][0-9]+),') {
               throw 'The 12,000-byte Annex-B fixture did not use more than eight RTP packets.'
             }
           }
+          catch {
+            $runFailure = $_
+          }
           finally {
             foreach ($samplePath in @($singlePath, $multiPath, $largePath)) {
-              if (Test-Path -LiteralPath $samplePath) { Remove-Item -LiteralPath $samplePath -Force }
+              try {
+                if (Test-Path -LiteralPath $samplePath) { Remove-Item -LiteralPath $samplePath -Force -ErrorAction Stop }
+              }
+              catch {
+                [void]$cleanupFailures.Add($_.Exception.Message)
+              }
             }
           }
+          if ($runFailure) {
+            if ($cleanupFailures.Count -gt 0) { Write-Warning "Temporary fixture cleanup also failed for $($cleanupFailures.Count) file(s)." }
+            throw $runFailure
+          }
+          if ($cleanupFailures.Count -gt 0) { throw "Temporary fixture cleanup failed for $($cleanupFailures.Count) file(s)." }
       - run: cargo +stable test --locked
         working-directory: src-tauri
       - name: Build isolated Media Foundation H.264 probe release
