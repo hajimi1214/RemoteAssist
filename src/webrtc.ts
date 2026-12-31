@@ -35,32 +35,11 @@ import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import { sharedDisplayEncoding } from "./sharedDisplayEncoding.ts";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
+import { readStatsWithTimeout } from "./statsReadGate.ts";
 
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
 const MAX_SHARED_DISPLAY_ADD_ATTEMPTS=16;
-
-function readStatsWithTimeout(read:()=>Promise<RTCStatsReport>):Promise<RTCStatsReport>{
-  return new Promise((resolve,reject)=>{
-    let settled=false;
-    const timeout=window.setTimeout(()=>{
-      if(settled)return;
-      settled=true;
-      reject(new Error("stats_timeout"));
-    },STATS_READ_TIMEOUT_MS);
-    Promise.resolve().then(read).then(value=>{
-      if(settled)return;
-      settled=true;
-      window.clearTimeout(timeout);
-      resolve(value);
-    },error=>{
-      if(settled)return;
-      settled=true;
-      window.clearTimeout(timeout);
-      reject(error);
-    });
-  });
-}
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -1710,13 +1689,16 @@ export class HostPeer extends SessionPeer {
     return this.qualityMode === "auto" ? capVideoQuality(this.policy.current, this.encoderEfficiency.qualityCap) : this.policy.current;
   }
   private startQualityMonitor(){
-    if(this.closed||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
+    const pc=this.pc;
+    if(this.closed||!this.transportReady||!pc||pc.connectionState!=="connected")return;
     const generation=this.qualityGeneration;
+    const isCurrent=()=>!this.closed&&generation===this.qualityGeneration&&this.transportReady&&this.pc===pc&&pc.connectionState==="connected";
+    let hasPublishedStats=false;
     const sample=async()=>{
-      if(this.closed||generation!==this.qualityGeneration||!this.transportReady||!this.pc||this.pc.connectionState!=="connected"||!this.videoSender)return;
+      if(!isCurrent()||!this.videoSender)return;
       try {
-        const stats=await readStatsWithTimeout(()=>this.pc!.getStats());
-        if(this.closed||generation!==this.qualityGeneration||!this.transportReady||this.pc.connectionState!=="connected")return;
+        const stats=await readStatsWithTimeout(pc,()=>pc.getStats(),STATS_READ_TIMEOUT_MS);
+        if(!isCurrent())return;
         const route=connectionRouteDetails(stats);
         this.callbacks.onRelayStatus?.(route.route);
         const network=connectionSample(stats);
@@ -1778,6 +1760,7 @@ export class HostPeer extends SessionPeer {
           captureGpuP95Ms:captureTiming?.gpuImageTiming?.p95Ms,
         });
         await this.applyVideoProfile();
+        if(!isCurrent())return;
         telemetry.appliedBitrateKbps=this.appliedProfile&&this.appliedMaxBitrate!=null?Math.round(this.appliedMaxBitrate/1000):undefined;
         const activeBitrateKbps=telemetry.appliedBitrateKbps??telemetry.targetBitrateKbps;
         if(telemetry.encoderTargetKbps!=null&&activeBitrateKbps!=null&&activeBitrateKbps>0){
@@ -1797,17 +1780,24 @@ export class HostPeer extends SessionPeer {
           receiveFreezeDelta:freshRemoteReceiveFeedback?.freezeDelta,
           receiveDroppedFramePercent:freshRemoteReceiveFeedback?.droppedFramePercent,
         };
+        hasPublishedStats=true;
         this.callbacks.onTelemetry?.(telemetry);
       }catch{
-        if(!this.closed&&generation===this.qualityGeneration&&this.transportReady){
+        if(isCurrent()){
+          if(hasPublishedStats){
+            hasPublishedStats=false;
+            this.statsSampler.reset();
+            this.latestSenderEncoding=undefined;
+            this.callbacks.onTelemetry?.(null);
+          }
           this.bitrateCeiling.observe(undefined);
           const jitterPressureExpired=this.remoteJitterBitrate.observe(undefined,performance.now());
           const packetLossPressureExpired=this.remotePacketLossBitrate.observe(undefined,performance.now());
           if(this.clearStaleOutgoingBandwidth()||jitterPressureExpired||packetLossPressureExpired)await this.applyVideoProfile();
-          if(!this.closed&&generation===this.qualityGeneration&&this.transportReady)this.callbacks.onQuality?.("Browser managed");
+          if(isCurrent())this.callbacks.onQuality?.("Browser managed");
         }
       }finally{
-        if(!this.closed&&generation===this.qualityGeneration&&this.transportReady&&this.pc?.connectionState==="connected")this.qualityTimer=window.setTimeout(()=>void sample(),1_500);
+        if(isCurrent())this.qualityTimer=window.setTimeout(()=>void sample(),1_500);
       }
     };
     this.qualityTimer=window.setTimeout(()=>{this.qualityTimer=undefined;void sample();},1_500);
@@ -3171,26 +3161,28 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||!this.presentationVisible||!this.transportReady||!this.pc||this.pc.connectionState!=="connected")return;
     const generation=this.telemetryGeneration;
     const pc=this.pc;
+    const isCurrent=()=>!this.closed&&generation===this.telemetryGeneration&&this.transportReady&&this.pc===pc&&pc.connectionState==="connected";
+    let hasPublishedStats=false;
     const sample=async()=>{
-      if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
+      if(!isCurrent())return;
       const track=this.remoteVideoTrack;
       if(!track){
         this.telemetryTimer=window.setTimeout(()=>void sample(),2_000);
         return;
       }
       const receiver=this.videoReceiver;
+      const matchesCurrentVideo=()=>isCurrent()&&track===this.remoteVideoTrack&&receiver===this.videoReceiver;
       let receiverScopedStats=false;
       try{
         let stats:RTCStatsReport;
         if(receiver&&typeof receiver.getStats==="function"){
-          try{stats=await readStatsWithTimeout(()=>receiver.getStats());receiverScopedStats=true;}
+          try{stats=await readStatsWithTimeout(receiver,()=>receiver.getStats(),STATS_READ_TIMEOUT_MS);receiverScopedStats=true;}
           catch{
-            if(track)this.setRemoteVideoAvailability(track,false);
-            stats=await readStatsWithTimeout(()=>pc.getStats());
+            if(!matchesCurrentVideo())return;
+            stats=await readStatsWithTimeout(pc,()=>pc.getStats(),STATS_READ_TIMEOUT_MS);
           }
-        }else stats=await readStatsWithTimeout(()=>pc.getStats());
-        if(this.closed||generation!==this.telemetryGeneration||!this.transportReady||pc.connectionState!=="connected")return;
-        if(receiver&&(receiver!==this.videoReceiver||track!==this.remoteVideoTrack))return;
+        }else stats=await readStatsWithTimeout(pc,()=>pc.getStats(),STATS_READ_TIMEOUT_MS);
+        if(!matchesCurrentVideo())return;
         if(!receiverScopedStats)this.statsSampler.reset();
         const telemetry=this.statsSampler.sample(stats,"receive");
         const receiveFeedback=normalizeRemoteReceiveFeedback(telemetry.jitterBufferMs,telemetry.freezeDelta,telemetry.droppedFramePercent);
@@ -3227,9 +3219,16 @@ export class ControllerPeer extends SessionPeer {
           });
           this.observeAutomaticQualityRequest(automaticMode,performance.now());
         }
+        hasPublishedStats=true;
         this.callbacks.onRelayStatus?.(telemetry.route);this.callbacks.onTelemetry?.(telemetry);
-      }catch{/* Statistics are best effort and cannot grant or resume input. */}
-      finally{if(!this.closed&&generation===this.telemetryGeneration&&this.transportReady&&pc.connectionState==="connected")this.telemetryTimer=window.setTimeout(()=>void sample(),2_000);}
+      }catch{
+        if(matchesCurrentVideo()&&hasPublishedStats){
+          hasPublishedStats=false;
+          this.statsSampler.reset();
+          this.latestReceiveFeedback=undefined;
+          this.callbacks.onTelemetry?.(null);
+        }
+      }finally{if(isCurrent())this.telemetryTimer=window.setTimeout(()=>void sample(),2_000);}
     };
     this.telemetryTimer=window.setTimeout(()=>{this.telemetryTimer=undefined;void sample();},2_000);
   }

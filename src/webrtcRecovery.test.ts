@@ -2854,6 +2854,8 @@ test("controller ignores in-flight receive stats from an earlier transport after
     const pc=new FakePeerConnection({iceServers:[]});
     let resolveStale!:(stats:RTCStatsReport)=>void;
     let statsCalls=0;
+    let peerStatsCalls=0;
+    pc.getStats=async()=>{peerStatsCalls++;return pc.stats as unknown as RTCStatsReport;};
     const receiver={
       jitterBufferTarget:99,
       getStats:()=>{
@@ -2880,13 +2882,17 @@ test("controller ignores in-flight receive stats from an earlier transport after
       pc.emitState("connected");
       fireTimeouts(2_000);
       await settle();
-      assert.equal(statsCalls,2,"a new transport generation starts its own sample");
+      assert.equal(statsCalls,1,"transport recovery does not start another read on the same pending receiver");
+      assert.equal(peerStatsCalls,1,"the new generation can still sample the peer");
       const resumedSampleCount=samples.length;
       assert.notEqual(samples.at(-1),null);
 
       resolveStale(new Map() as unknown as RTCStatsReport);
       await settle();
       assert.equal(samples.length,resumedSampleCount,"the older getStats completion cannot overwrite resumed telemetry");
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,2,"receiver sampling resumes after the pending browser read settles");
     }finally{controller.close();}
   });
 });
@@ -2897,6 +2903,13 @@ test("controller times out a hanging receive stats read and schedules the next s
     Object.defineProperty(window,"clearTimeout",{configurable:true,value:(id:number)=>globalThis.clearTimeout(id)});
     const pc=new FakePeerConnection({iceServers:[]});
     let statsCalls=0;
+    let peerStatsCalls=0;
+    let resolvePeerStats!:(stats:RTCStatsReport)=>void;
+    pc.getStats=async()=>{
+      peerStatsCalls++;
+      if(peerStatsCalls===2)return new Promise(resolve=>{resolvePeerStats=resolve;});
+      return pc.stats as unknown as RTCStatsReport;
+    };
     let resolveFirstStats!:(stats:RTCStatsReport)=>void;
     const receiver={
       getStats:()=>{
@@ -2910,7 +2923,9 @@ test("controller times out a hanging receive stats read and schedules the next s
     try{
       await controller.handleSignal(offer("session","host-stats-timeout"));
       pc.ontrack?.({track:{kind:"video",readyState:"live",muted:false},receiver,streams:[]} as unknown as RTCTrackEvent);
+      controller.setPresentationStreamRevision(1);
       pc.emitState("connected");
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
       await settle();
       fireTimeouts(2_000);
       await settle();
@@ -2918,13 +2933,30 @@ test("controller times out a hanging receive stats read and schedules the next s
       fireTimeouts(1_000);
       await settle();
       assert.equal(samples.filter(sample=>sample!==null).length,1,"a timed-out receiver read falls back to a complete peer stats sample");
+      assert.equal(peerStatsCalls,1);
       fireTimeouts(2_000);
       await settle();
-      assert.equal(statsCalls,2,"a timed-out stats read does not stop future telemetry sampling");
+      assert.equal(statsCalls,1,"a receiver read that timed out but remains pending is not started again");
+      assert.equal(peerStatsCalls,2,"future telemetry samples fall back to the peer while the receiver read remains pending");
+      fireTimeouts(1_000);
+      await settle();
+      assert.equal(samples.at(-1),null,"when both stats paths fail, old measurements are cleared");
+      const emptySamples=samples.length;
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,1);
+      assert.equal(peerStatsCalls,2,"a hanging peer fallback does not accumulate browser reads either");
+      assert.equal(samples.length,emptySamples,"the same outage does not repeatedly publish empty telemetry");
+      assert.equal(controller.sendInput({type:"key_down",sessionToken:"controller-token",ts:Date.now(),payload:{key:"a",code:"KeyA"}}),true,"stats failure does not invalidate already presented media");
       const resumedSamples=samples.length;
       resolveFirstStats(new Map() as unknown as RTCStatsReport);
+      resolvePeerStats(new Map() as unknown as RTCStatsReport);
       await settle();
       assert.equal(samples.length,resumedSamples,"a late completion from the timed-out read cannot publish telemetry");
+      fireTimeouts(2_000);
+      await settle();
+      assert.equal(statsCalls,2);
+      assert.notEqual(samples.at(-1),null,"a newly requested sample restores telemetry");
     }finally{controller.close();}
   });
 });
