@@ -116,6 +116,10 @@ test("ConnectionDiagnostics exposes the same safe report when clipboard writing 
 
   try {
     const initialTree = renderComponent();
+    const h264Tree=renderComponent({...props,sample:{...props.sample,direction:"send",codecProfileLevel:"42e01f · level_idc 31"} as unknown as VideoTelemetry});
+    const h264Markup=renderToStaticMarkup(h264Tree);
+    assert.match(h264Markup,/浏览器报告 H\.264 profile\/level/);
+    assert.match(h264Markup,/42e01f · level_idc 31/);
     const copyButton = elements(initialTree).find(element => element.type === "button");
     assert.ok(copyButton, "diagnostic copy action should be present");
     copyButton.props.onClick();
