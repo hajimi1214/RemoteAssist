@@ -136,7 +136,9 @@ export function ManualFileTransfer({
       return;
     }
     if (current && (current.status === "declined" || current.status === "cancelled" || current.status === "expired" || current.status === "failed")) {
-      const retryNotice = current.status === "declined" ? "对方拒绝了请求；可手动重试或移出队列。"
+      const retryNotice = current.failureReason === "integrity_mismatch" ? "文件完整性校验未通过；请重新选择原文件并手动重发。"
+        : current.failureReason === "integrity_unavailable" ? "接收端无法执行文件完整性校验；请更新双方客户端后再手动重发。"
+        : current.status === "declined" ? "对方拒绝了请求；可手动重试或移出队列。"
         : current.status === "expired" ? "请求已过期；可手动重试或移出队列。"
           : current.status === "cancelled" ? "传输已取消；可手动重试或移出队列。"
             : current.failureReason === "receiver_not_retained" ? "接收方未能留存文件；可确认对方接收状态后手动重试。"
@@ -510,7 +512,7 @@ export function ManualFileTransfer({
       const anotherResendWaiting = resendPending !== null && !resendWaiting;
       const noticeMatches = transferNotice?.requestId === current.requestId && transferNotice.requester === current.requester;
       return <section key={`${current.requester}-${current.requestId}`} className="field-hint" aria-label="文件传输状态" aria-live="polite">
-        <h4>文件传输：{current.failureReason === "receiver_not_retained" ? "接收方未能留存文件" : current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
+        <h4>文件传输：{current.failureReason === "receiver_not_retained" ? "接收方未能留存文件" : current.failureReason === "integrity_mismatch" ? "文件完整性校验失败" : current.failureReason === "integrity_unavailable" ? "文件完整性校验不可用" : current.status === "sending" && current.direction === "incoming" ? "正在接收" : current.status === "accepted" && current.direction === "outgoing" && transferredBytes === totalBytes ? "已发送，等待接收确认" : FILE_TRANSFER_STATUS_LABELS[current.status]}</h4>
         {current.status === "cancelled" && <p className="field-hint" role="status">{current.direction === "outgoing" ? "传输已取消；发送方可在待发送队列中手动重试，不会自动重发旧请求。" : "对方已取消传输；如需继续，请让对方重新手动发送文件。"}</p>}
         {current.status === "expired" && <p className="field-hint" role="status">请求已过期；{current.direction === "outgoing" ? "发送方可在待发送队列中手动重试。" : "请让对方重新手动发送文件。"} 不会自动重发。</p>}
         {current.direction === "incoming" && current.status === "failed" && <p className="field-hint" role="alert">文件未能完整接收，未确认传输完成；请检查连接后，让发送方在队列中手动重试。</p>}

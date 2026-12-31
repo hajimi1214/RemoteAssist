@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
@@ -89,6 +90,11 @@ function fakeFile(name: string, size: number, type = "application/octet-stream",
     name,
     size,
     type,
+    async arrayBuffer() {
+      const bytes = new Uint8Array(size);
+      bytes.fill(fillByte);
+      return bytes.buffer;
+    },
     slice(start = 0, end = size) {
       const length = Math.max(0, Math.min(size, end) - Math.max(0, start));
       const bytes = new Uint8Array(length);
@@ -122,6 +128,155 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
   }
   assert.fail("timed out waiting for manual file transfer state");
 }
+
+function sha256Hex(data: ArrayBuffer): string {
+  return createHash("sha256").update(new Uint8Array(data)).digest("hex");
+}
+
+async function prepareIntegrityTransfer() {
+  const senderChannel = new FakeDataChannel();
+  const receiverChannel = new FakeDataChannel();
+  const received: ManualReceivedFile[] = [];
+  const senderProgress: ManualFileProgress[] = [];
+  const sender = new ManualFileTransfer(senderChannel.asChannel(), "file-session", "host", {
+    onProgress: progress => senderProgress.push(progress),
+  });
+  const receiver = new ManualFileTransfer(receiverChannel.asChannel(), "file-session", "controller", {
+    onReceived: file => { received.push(file); },
+  });
+  const requestId = sender.sendFile(fakeFile("integrity.txt", 5, "text/plain"));
+  if (requestId === undefined) throw new Error("fixture sender did not create a transfer");
+  const offer = messageOfType(senderChannel, "file_offer");
+  if (!offer || !receiver.handleMessage(JSON.stringify(offer))) throw new Error("fixture receiver did not accept the offer");
+  if (!receiver.accept(requestId)) throw new Error("fixture receiver could not accept the transfer");
+  const acceptance = messageOfType(receiverChannel, "file_accept");
+  if (!acceptance || !sender.handleMessage(JSON.stringify(acceptance))) throw new Error("fixture sender did not receive acceptance");
+  await waitFor(() => senderChannel.sent.some(data => data instanceof ArrayBuffer) && messageOfType(senderChannel, "file_finish") !== undefined);
+  const chunk = senderChannel.sent.find((data): data is ArrayBuffer => data instanceof ArrayBuffer);
+  const finish = messageOfType(senderChannel, "file_finish");
+  if (!chunk || !finish) throw new Error("fixture sender did not finish sending the file bytes");
+  return { sender, receiver, senderChannel, receiverChannel, senderProgress, received, finish, chunk, digest: sha256Hex(chunk) };
+}
+
+test("SHA-256 file_finish accepts and completes an unchanged end-to-end transfer", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    const chunkAccepted = transfer.receiver.handleMessage(transfer.chunk);
+    const finishAccepted = transfer.receiver.handleMessage(JSON.stringify(transfer.finish));
+    await waitFor(() => messageOfType(transfer.receiverChannel, "file_complete") !== undefined);
+    const completion = messageOfType(transfer.receiverChannel, "file_complete");
+    const senderCompleted = completion ? transfer.sender.handleMessage(JSON.stringify(completion)) : false;
+    assert.deepEqual({
+      finishDigest: transfer.finish.sha256,
+      chunkAccepted,
+      finishAccepted,
+      receivedText: await transfer.received[0]?.blob.text(),
+      senderCompleted,
+      senderStatus: transfer.senderProgress.at(-1)?.status,
+    }, {
+      finishDigest: transfer.digest,
+      chunkAccepted: true,
+      finishAccepted: true,
+      receivedText: "AAAAA",
+      senderCompleted: true,
+      senderStatus: "completed",
+    });
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
+
+test("a tampered chunk is rejected when file_finish carries the sender SHA-256", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    const tamperedChunk = transfer.chunk.slice(0);
+    new Uint8Array(tamperedChunk)[0] ^= 0xff;
+    assert.equal(transfer.receiver.handleMessage(tamperedChunk), true);
+    assert.equal(transfer.receiver.handleMessage(JSON.stringify({ ...transfer.finish, sha256: transfer.digest })), true);
+    await waitFor(() => messageOfType(transfer.receiverChannel, "file_cancel") !== undefined);
+    assert.equal(transfer.received.length, 0);
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
+
+test("a mismatched file_finish SHA-256 never delivers a file", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    const tamperedChunk = transfer.chunk.slice(0);
+    new Uint8Array(tamperedChunk)[0] ^= 0xff;
+    transfer.receiver.handleMessage(tamperedChunk);
+    transfer.receiver.handleMessage(JSON.stringify({ ...transfer.finish, sha256: transfer.digest }));
+    await waitFor(() => messageOfType(transfer.receiverChannel, "file_cancel") !== undefined);
+    assert.equal(transfer.received.length, 0);
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
+
+test("malformed file_finish digests fail the active receive without retaining content", () => {
+  const channel = new FakeDataChannel();
+  const progress: ManualFileProgress[] = [];
+  const received: ManualReceivedFile[] = [];
+  const transfer = new ManualFileTransfer(channel.asChannel(), "file-session", "controller", {
+    onProgress: item => progress.push(item),
+    onReceived: file => { received.push(file); },
+  });
+  assert.equal(transfer.handleMessage(offerMessage(7, { size: 1 })), true);
+  assert.equal(transfer.accept(7), true);
+  assert.equal(transfer.handleMessage(new Uint8Array([0x41]).buffer), true);
+  assert.equal(transfer.handleMessage(protocolMessage("file_finish", "host", 7, { sha256: "invalid" })), false);
+  assert.equal(received.length, 0);
+  assert.equal(progress.at(-1)?.status, "failed");
+  assert.equal(progress.at(-1)?.failureReason, "integrity_mismatch");
+  transfer.close();
+});
+
+test("a digest mismatch sends cancellation and fails the sender transfer", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    const tamperedChunk = transfer.chunk.slice(0);
+    new Uint8Array(tamperedChunk)[0] ^= 0xff;
+    transfer.receiver.handleMessage(tamperedChunk);
+    transfer.receiver.handleMessage(JSON.stringify({ ...transfer.finish, sha256: transfer.digest }));
+    await waitFor(() => messageOfType(transfer.receiverChannel, "file_cancel") !== undefined);
+    const cancellation = messageOfType(transfer.receiverChannel, "file_cancel");
+    const senderReceivedCancellation = cancellation ? transfer.sender.handleMessage(JSON.stringify(cancellation)) : false;
+    assert.deepEqual({
+      cancellationType: cancellation?.type,
+      senderReceivedCancellation,
+      senderStatus: transfer.senderProgress.at(-1)?.status,
+    }, { cancellationType: "file_cancel", senderReceivedCancellation: true, senderStatus: "failed" });
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
+
+test("legacy file_finish without a digest still delivers the complete file", async () => {
+  const transfer = await prepareIntegrityTransfer();
+  try {
+    const chunkAccepted = transfer.receiver.handleMessage(transfer.chunk);
+    const legacyFinish = { ...transfer.finish };
+    delete legacyFinish.sha256;
+    const finishAccepted = transfer.receiver.handleMessage(JSON.stringify(legacyFinish));
+    const completion = messageOfType(transfer.receiverChannel, "file_complete");
+    const senderCompleted = completion ? transfer.sender.handleMessage(JSON.stringify(completion)) : false;
+    assert.deepEqual({
+      finishHasDigest: Object.hasOwn(legacyFinish, "sha256"),
+      chunkAccepted,
+      finishAccepted,
+      receivedText: await transfer.received[0]?.blob.text(),
+      senderCompleted,
+    }, { finishHasDigest: false, chunkAccepted: true, finishAccepted: true, receivedText: "AAAAA", senderCompleted: true });
+  } finally {
+    transfer.sender.close();
+    transfer.receiver.close();
+  }
+});
 
 test("offers require the session and peer role, explicit consent, and complete bounded receipt", async () => {
   const senderChannel = new FakeDataChannel();
@@ -161,6 +316,7 @@ test("offers require the session and peer role, explicit consent, and complete b
   assert.equal(receiver.handleMessage(chunk), true);
   assert.equal((receiver as unknown as { incoming?: { chunks: ArrayBuffer[] } }).incoming?.chunks[0], chunk);
   assert.equal(receiver.handleMessage(JSON.stringify(finish)), true);
+  await waitFor(() => messageOfType(receiverChannel, "file_complete") !== undefined);
   assert.equal(receiver.handleMessage(JSON.stringify(finish)), false);
   assert.equal(received.length, 1);
   assert.equal(received[0].requester, "host");
@@ -196,6 +352,7 @@ test("a closed optional bulk channel falls back to the legacy reliable input cha
   assert.ok(chunk);
   assert.equal(receiver.handleMessage(chunk),true);
   assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  await waitFor(() => messageOfType(receiverControl,"file_complete") !== undefined);
   assert.equal(await received[0]?.blob.text(),"AAAAA");
   sender.close();
   receiver.close();
@@ -220,6 +377,7 @@ test("a legacy peer closing the bulk channel before the first chunk falls back s
   assert.ok(chunk);
   assert.equal(receiver.handleMessage(chunk),true);
   assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  await waitFor(() => messageOfType(receiverControl,"file_complete") !== undefined);
   assert.equal(await received[0]?.blob.text(),"AAAAA");
   sender.close();
   receiver.close();
@@ -244,6 +402,7 @@ test("a bulk channel send failure before the first chunk falls back to reliable 
   assert.ok(chunk);
   assert.equal(receiver.handleMessage(chunk),true);
   assert.equal(receiver.handleMessage(JSON.stringify(messageOfType(senderControl,"file_finish"))),true);
+  await waitFor(() => messageOfType(receiverControl,"file_complete") !== undefined);
   assert.equal(await received[0]?.blob.text(),"AAAAA");
   sender.close();
   receiver.close();
@@ -680,6 +839,7 @@ test("requester role separates colliding IDs in simultaneous opposite-direction 
   assert.equal(controller.handleMessage(JSON.stringify(messageOfType(hostChannel, "file_finish"))), true);
   assert.equal(host.handleMessage(controllerChunk), true);
   assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_finish"))), true);
+  await waitFor(() => messageOfType(hostChannel, "file_complete") !== undefined && messageOfType(controllerChannel, "file_complete") !== undefined);
   assert.equal(await hostReceived[0].blob.text(), "C");
   assert.equal(await controllerReceived[0].blob.text(), "H");
   assert.equal(host.handleMessage(JSON.stringify(messageOfType(controllerChannel, "file_complete"))), true);
@@ -828,6 +988,7 @@ test("coalesces intermediate sending progress and preserves exact terminal bytes
   const finish = messageOfType(senderChannel, "file_finish");
   assert.ok(finish);
   assert.equal(receiver.handleMessage(JSON.stringify(finish)), true);
+  await waitFor(() => messageOfType(receiverChannel, "file_complete") !== undefined);
   const complete = messageOfType(receiverChannel, "file_complete");
   assert.ok(complete);
   assert.equal(sender.handleMessage(JSON.stringify(complete)), true);

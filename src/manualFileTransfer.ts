@@ -9,7 +9,7 @@ export const MANUAL_FILE_COMPLETION_TIMEOUT_MS = 15_000;
 
 export type ManualFileRole = "host" | "controller";
 export type ManualFileTransferStatus = "offered" | "accepted" | "sending" | "completed" | "declined" | "cancelled" | "expired" | "failed";
-export type ManualFileFailureReason = "receiver_not_retained";
+export type ManualFileFailureReason = "receiver_not_retained" | "integrity_mismatch" | "integrity_unavailable";
 
 export interface ManualFileOffer {
   requestId: number;
@@ -47,6 +47,7 @@ interface FileControlPayload {
   mimeType?: string;
   size?: number;
   reason?: ManualFileFailureReason;
+  sha256?: string;
 }
 
 interface OutgoingTransfer {
@@ -74,6 +75,7 @@ interface IncomingTransfer {
   offerRemainingMs: number;
   offerGeneration: number;
   accepted: boolean;
+  finishing?: boolean;
 }
 
 interface SerializedControl {
@@ -90,6 +92,18 @@ const decodedUtf8 = new TextDecoder("utf-8", { fatal: true });
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const INVALID_BASENAME_CHARACTER = /[<>:"/\\|?*\u0000-\u001f\u007f]/u;
 const INVALID_MIME_CHARACTER = /[\u0000-\u001f\u007f]/u;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+async function sha256Hex(blob: Blob): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return;
+  try {
+    const digest = new Uint8Array(await subtle.digest("SHA-256", await blob.arrayBuffer()));
+    return Array.from(digest, value => value.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return;
+  }
+}
 
 function isRole(value: unknown): value is ManualFileRole {
   return value === "host" || value === "controller";
@@ -273,10 +287,20 @@ export class ManualFileTransfer {
     }
 
     if (message.type === "file_cancel") {
-      if (message.reason !== undefined && message.reason !== "receiver_not_retained") return false;
-      return this.handleCancel(message.requester, requestId, message.reason === "receiver_not_retained" ? message.reason : undefined);
+      if (message.reason !== undefined && message.reason !== "receiver_not_retained" &&
+          message.reason !== "integrity_mismatch" && message.reason !== "integrity_unavailable") return false;
+      return this.handleCancel(message.requester, requestId, message.reason as ManualFileFailureReason | undefined);
     }
-    if (message.type === "file_finish") return this.handleFinish(message.requester, requestId);
+    if (message.type === "file_finish") {
+      if (message.sha256 === undefined) return this.handleFinish(message.requester, requestId);
+      if (typeof message.sha256 !== "string" || !SHA256_HEX.test(message.sha256)) {
+        const transfer = this.incoming;
+        if (transfer?.offer.requestId === requestId && transfer.offer.requester === message.requester)
+          this.failIncoming(transfer, "integrity_mismatch");
+        return false;
+      }
+      return this.handleFinish(message.requester, requestId, message.sha256);
+    }
     if (message.type === "file_complete") return this.handleComplete(message.requester, requestId);
     return false;
   }
@@ -445,14 +469,38 @@ export class ManualFileTransfer {
     return false;
   }
 
-  private handleFinish(requester: ManualFileRole, requestId: number): boolean {
+  private handleFinish(requester: ManualFileRole, requestId: number, expectedSha256?: string): boolean {
     const transfer = this.incoming;
-    if (requester !== this.peerRole || !transfer?.accepted || transfer.offer.requestId !== requestId) return false;
+    if (requester !== this.peerRole || !transfer?.accepted || transfer.finishing || transfer.offer.requestId !== requestId) return false;
     if (transfer.transferredBytes !== transfer.offer.size) {
       this.failIncoming(transfer);
       return false;
     }
-    const received: ManualReceivedFile = { ...transfer.offer, blob: new Blob(transfer.chunks, { type: transfer.offer.mimeType }) };
+    if (expectedSha256 !== undefined) {
+      transfer.finishing = true;
+      const received = new Blob(transfer.chunks, { type: transfer.offer.mimeType });
+      void this.verifyAndCompleteIncoming(transfer, received, expectedSha256);
+      return true;
+    }
+    return this.completeIncoming(transfer, { ...transfer.offer, blob: new Blob(transfer.chunks, { type: transfer.offer.mimeType }) });
+  }
+
+  private async verifyAndCompleteIncoming(transfer: IncomingTransfer, received: ManualReceivedFile["blob"], expectedSha256: string): Promise<void> {
+    const actualSha256 = await sha256Hex(received);
+    if (this.incoming !== transfer || this.closed) return;
+    if (actualSha256 === undefined) {
+      this.failIncoming(transfer, "integrity_unavailable");
+      return;
+    }
+    if (actualSha256 !== expectedSha256) {
+      this.failIncoming(transfer, "integrity_mismatch");
+      return;
+    }
+    this.completeIncoming(transfer, { ...transfer.offer, blob: received });
+  }
+
+  private completeIncoming(transfer: IncomingTransfer, received: ManualReceivedFile): boolean {
+    if (this.incoming !== transfer) return false;
     const onReceived = this.callbacks.onReceived;
     if (!onReceived) {
       this.failIncoming(transfer, "receiver_not_retained");
@@ -470,7 +518,7 @@ export class ManualFileTransfer {
     }
     this.incoming = undefined;
     this.notifyProgress(transfer.offer, "incoming", "completed", transfer.transferredBytes);
-    this.queueControl({ type: "file_complete", requester: received.requester, requestId });
+    this.queueControl({ type: "file_complete", requester: received.requester, requestId: transfer.offer.requestId });
     return true;
   }
 
@@ -488,7 +536,7 @@ export class ManualFileTransfer {
     this.clearOfferExpiry(transfer);
     this.incoming = undefined;
     this.queueControl({ type: "file_cancel", requester: transfer.offer.requester, requestId: transfer.offer.requestId, reason });
-    this.notifyProgress(transfer.offer, "incoming", "failed", transfer.transferredBytes);
+    this.notifyProgress(transfer.offer, "incoming", "failed", transfer.transferredBytes, reason);
   }
 
   private async sendFileChunks(transfer: OutgoingTransfer): Promise<void> {
@@ -529,7 +577,14 @@ export class ManualFileTransfer {
       }
 
       if (this.outgoing !== transfer) return;
-      const finish = this.serializeControl({ type: "file_finish", requester: transfer.offer.requester, requestId: transfer.offer.requestId });
+      const sha256 = await sha256Hex(transfer.file);
+      if (this.outgoing !== transfer) return;
+      const finish = this.serializeControl({
+        type: "file_finish",
+        requester: transfer.offer.requester,
+        requestId: transfer.offer.requestId,
+        ...(sha256 ? { sha256 } : {}),
+      });
       if (!finish || !await this.waitForBufferRoom(finish.bytes, () => this.outgoing === transfer, transferChannel)) {
         if (this.outgoing === transfer) this.failOutgoing(transfer);
         return;
