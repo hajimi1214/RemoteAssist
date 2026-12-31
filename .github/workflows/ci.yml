@@ -137,8 +137,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $multiPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $largePath
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $largeOutput = cargo +stable run --locked --manifest-path src-tauri/native-h264-webrtc-probe/Cargo.toml --target x86_64-pc-windows-msvc -j 1 -- --annex-b $largePath
+            $largeExitCode = $LASTEXITCODE
+            $largeOutput | Write-Output
+            if ($largeExitCode -ne 0) { exit $largeExitCode }
+            if (($largeOutput -join [Environment]::NewLine) -notmatch 'packets per unit = \[(?:9|[1-9][0-9]+),') {
+              throw 'The 12,000-byte Annex-B fixture did not use more than eight RTP packets.'
+            }
           }
           finally {
             foreach ($samplePath in @($singlePath, $multiPath, $largePath)) {

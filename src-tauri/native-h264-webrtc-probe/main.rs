@@ -41,6 +41,7 @@ const PAYLOAD_TYPE: u8 = 102;
 const DEADLINE: Duration = Duration::from_secs(12);
 const MAX_ANNEX_B_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RTP_PACKETS_PER_ACCESS_UNIT: usize = 17_000;
+const MIN_H264_BYTES_PER_RTP_PACKET: usize = 1_000;
 
 fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
     if condition {
@@ -371,7 +372,9 @@ fn read_annex_b(path: &str) -> ProbeResult<Vec<u8>> {
     file.take(MAX_ANNEX_B_INPUT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if !valid_annex_b_input(&bytes) {
-        return Err("MFT input must be an Annex-B access unit no larger than 16 MiB".into());
+        return Err(
+            "MFT input must be Annex-B and within the 16 MiB / 17,000-packet probe limits".into(),
+        );
     }
     Ok(bytes)
 }
@@ -380,6 +383,49 @@ fn valid_annex_b_input(bytes: &[u8]) -> bool {
     !bytes.is_empty()
         && bytes.len() <= MAX_ANNEX_B_INPUT_BYTES
         && (bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]))
+        && estimate_annex_b_packet_count(bytes)
+            .is_some_and(|count| count <= MAX_RTP_PACKETS_PER_ACCESS_UNIT)
+}
+
+fn find_annex_b_start_code(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+    let mut index = from;
+    while index.checked_add(2)? < bytes.len() {
+        if bytes[index] == 0 && bytes[index + 1] == 0 {
+            if index + 3 < bytes.len() && bytes[index + 2] == 0 && bytes[index + 3] == 1 {
+                return Some((index, 4));
+            }
+            if bytes[index + 2] == 1 {
+                return Some((index, 3));
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn estimate_annex_b_packet_count(bytes: &[u8]) -> Option<usize> {
+    let (mut start, mut prefix_length) = find_annex_b_start_code(bytes, 0)?;
+    let mut nal_start = start.checked_add(prefix_length)?;
+    let mut packet_count = 0usize;
+    loop {
+        if let Some((next_start, next_prefix_length)) = find_annex_b_start_code(bytes, nal_start) {
+            let nal_length = next_start.checked_sub(nal_start)?;
+            if nal_length == 0 {
+                return None;
+            }
+            packet_count =
+                packet_count.checked_add(nal_length.div_ceil(MIN_H264_BYTES_PER_RTP_PACKET))?;
+            start = next_start;
+            prefix_length = next_prefix_length;
+            nal_start = start.checked_add(prefix_length)?;
+        } else {
+            let nal_length = bytes.len().checked_sub(nal_start)?;
+            if nal_length == 0 {
+                return None;
+            }
+            return packet_count.checked_add(nal_length.div_ceil(MIN_H264_BYTES_PER_RTP_PACKET));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +446,7 @@ mod probe_input_tests {
     fn annex_b_input_rejects_empty_and_unframed_bytes() {
         assert!(!valid_annex_b_input(&[]));
         assert!(!valid_annex_b_input(&[0x65, 0x88]));
+        assert!(!valid_annex_b_input(&[0x11, 0, 0, 1, 0x65, 0x88]));
     }
 
     #[test]
@@ -418,7 +465,19 @@ mod probe_input_tests {
 
     #[test]
     fn packet_limit_covers_the_maximum_access_unit_budget() {
-        assert!(MAX_RTP_PACKETS_PER_ACCESS_UNIT >= MAX_ANNEX_B_INPUT_BYTES.div_ceil(1_000));
+        assert!(
+            MAX_RTP_PACKETS_PER_ACCESS_UNIT
+                >= MAX_ANNEX_B_INPUT_BYTES.div_ceil(MIN_H264_BYTES_PER_RTP_PACKET)
+        );
+    }
+
+    #[test]
+    fn packet_limit_rejects_annex_b_with_too_many_short_nals() {
+        let mut input = Vec::with_capacity(5 * (MAX_RTP_PACKETS_PER_ACCESS_UNIT + 1));
+        for _ in 0..=MAX_RTP_PACKETS_PER_ACCESS_UNIT {
+            input.extend_from_slice(&[0, 0, 1, 0x41, 0x55]);
+        }
+        assert!(!valid_annex_b_input(&input));
     }
 }
 
