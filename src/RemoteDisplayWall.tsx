@@ -74,6 +74,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [manuallyPaused, setManuallyPaused] = useState(false);
   const [playbackResuming, setPlaybackResuming] = useState(false);
+  const [resumeAwaitingFrame, setResumeAwaitingFrame] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
   const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
@@ -82,6 +83,12 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
   const keyFrameRecoveryTimerRef = useRef<number | undefined>(undefined);
   const keyFrameRecoveryPollRef = useRef<number | undefined>(undefined);
   const keyFrameFrameCallbackRef = useRef<number | undefined>(undefined);
+  const resumeAwaitingFrameRef = useRef(false);
+  const resumeFrameBaselineRef = useRef<number | undefined>(undefined);
+  const resumeFrameTrackRef = useRef<MediaStreamTrack | undefined>(undefined);
+  const resumeFrameCallbackRef = useRef<number | undefined>(undefined);
+  const presentationRateReporterRef = useRef(onReportPresentationRate);
+  presentationRateReporterRef.current = onReportPresentationRate;
 
   const clearKeyFrameRecoveryObservation = useCallback((clearNotice: boolean) => {
     keyFrameRecoveryAttemptRef.current++;
@@ -96,6 +103,35 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     keyFrameFrameCallbackRef.current = undefined;
     if (clearNotice) setKeyFrameRequestNotice(null);
   }, []);
+
+  const clearResumeFrameObservation = useCallback((updateState = true) => {
+    const video = videoRef.current;
+    if (video && resumeFrameCallbackRef.current !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+      try { video.cancelVideoFrameCallback(resumeFrameCallbackRef.current); } catch {}
+    }
+    resumeFrameCallbackRef.current = undefined;
+    resumeFrameBaselineRef.current = undefined;
+    resumeFrameTrackRef.current = undefined;
+    resumeAwaitingFrameRef.current = false;
+    if (updateState) setResumeAwaitingFrame(false);
+  }, []);
+
+  const confirmManualResume = useCallback((attempt: number) => {
+    const video = videoRef.current;
+    const requestedTrack = resumeFrameTrackRef.current;
+    if (attempt !== playbackAttemptRef.current || !video ||
+        document.visibilityState === "hidden" || !manuallyPausedRef.current || !resumeAwaitingFrameRef.current) return false;
+    if (!requestedTrack || !isCurrentLiveDisplayTrack(display.stream, requestedTrack)) {
+      clearResumeFrameObservation();
+      return false;
+    }
+    clearResumeFrameObservation();
+    manuallyPausedRef.current = false;
+    setManuallyPaused(false);
+    setPlaybackBlocked(false);
+    presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true);
+    return true;
+  }, [clearResumeFrameObservation, display.slotId, display.stream]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -120,13 +156,20 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
         playbackAttemptRef.current++;
         playbackPendingRef.current = false;
         setPlaybackResuming(false);
+        clearResumeFrameObservation();
         video.pause();
         clearKeyFrameRecoveryObservation(true);
         return;
       }
       playWhenVisible();
     };
-    const onStreamTracksChanged = () => clearKeyFrameRecoveryObservation(true);
+    const onStreamTracksChanged = () => {
+      playbackAttemptRef.current++;
+      playbackPendingRef.current = false;
+      setPlaybackResuming(false);
+      clearResumeFrameObservation();
+      clearKeyFrameRecoveryObservation(true);
+    };
     setPlaybackBlocked(false);
     video.srcObject = display.stream;
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -135,6 +178,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     playWhenVisible();
     return () => {
       active = false;
+      clearResumeFrameObservation(false);
       clearKeyFrameRecoveryObservation(false);
       playbackAttemptRef.current++;
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -143,7 +187,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
     };
-  }, [clearKeyFrameRecoveryObservation, display.stream]);
+  }, [clearKeyFrameRecoveryObservation, clearResumeFrameObservation, display.stream]);
 
   useEffect(() => {
     const stream = display.stream;
@@ -174,6 +218,13 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       if (document.visibilityState === "hidden") {
         resetRateBaseline();
         return;
+      }
+      if (manuallyPausedRef.current && resumeAwaitingFrameRef.current && resumeFrameBaselineRef.current !== undefined &&
+          typeof video.getVideoPlaybackQuality === "function") {
+        const presentedFrames = safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames);
+        if (presentedFrames !== undefined && presentedFrames > resumeFrameBaselineRef.current) {
+          confirmManualResume(playbackAttemptRef.current);
+        }
       }
       if (manuallyPausedRef.current) {
         resetRateBaseline();
@@ -225,18 +276,33 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       display.stream.removeEventListener("removetrack", onStreamTracksChanged);
       resetTrackPresentation();
     };
-  }, [display.stream]);
+  }, [confirmManualResume, display.stream]);
 
   const retryPlayback = () => {
     const video = videoRef.current;
     if (!video) return;
     if (playbackPendingRef.current) return;
     const attempt = ++playbackAttemptRef.current;
+    clearResumeFrameObservation();
     if (document.visibilityState === "hidden") {
       video.pause();
       return;
     }
     const resumingManualPause = manuallyPausedRef.current;
+    if (resumingManualPause) {
+      let requestedTrack: MediaStreamTrack | undefined;
+      try { requestedTrack = display.stream.getVideoTracks().find(track => track.readyState === "live"); } catch {}
+      if (!requestedTrack) {
+        setPlaybackBlocked(true);
+        return;
+      }
+      resumeFrameTrackRef.current = requestedTrack;
+      resumeFrameBaselineRef.current = typeof video.getVideoPlaybackQuality === "function"
+        ? safeVideoFrameCount(() => video.getVideoPlaybackQuality().totalVideoFrames)
+        : undefined;
+      resumeAwaitingFrameRef.current = true;
+      setResumeAwaitingFrame(true);
+    }
     playbackPendingRef.current = resumingManualPause;
     if (resumingManualPause) setPlaybackResuming(true);
     void video.play().then(() => {
@@ -246,12 +312,20 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
       }
       setPlaybackBlocked(false);
       if (resumingManualPause) {
-        manuallyPausedRef.current = false;
-        setManuallyPaused(false);
-        onReportPresentationRate?.(display.slotId, display.stream.id, 30, true);
+        if (typeof video.requestVideoFrameCallback === "function") {
+          try {
+            resumeFrameCallbackRef.current = video.requestVideoFrameCallback(() => {
+              resumeFrameCallbackRef.current = undefined;
+              confirmManualResume(attempt);
+            });
+          } catch {}
+        }
       }
     }).catch(() => {
-      if (attempt === playbackAttemptRef.current && videoRef.current === video) setPlaybackBlocked(true);
+      if (attempt === playbackAttemptRef.current && videoRef.current === video) {
+        clearResumeFrameObservation();
+        setPlaybackBlocked(true);
+      }
     }).finally(() => {
       if (attempt === playbackAttemptRef.current) {
         playbackPendingRef.current = false;
@@ -264,6 +338,7 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     if (!video || manuallyPausedRef.current) return;
     manuallyPausedRef.current = true;
     playbackAttemptRef.current++;
+    clearResumeFrameObservation();
     playbackPendingRef.current = false;
     setPlaybackResuming(false);
     setManuallyPaused(true);
@@ -376,7 +451,8 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频当前无法播放。</p>}
     {playbackBlocked && !manuallyPaused && <button type="button" className="secondary-action" disabled={playbackResuming} onClick={retryPlayback}>手动播放副屏画面</button>}
     <button type="button" className="secondary-action" disabled={playbackResuming} onClick={manuallyPaused ? retryPlayback : pauseLocalPlayback}>{manuallyPaused ? "继续本机副屏播放" : "暂停本机副屏播放"}</button>
-    {manuallyPaused && <p role="status" aria-live="polite">本机已暂停此副屏；远端共享仍保持，主屏控制不变。</p>}
+    {resumeAwaitingFrame && <p role="status" aria-live="polite">播放请求已接受，等待副屏新帧；发送端仍维持低负载。</p>}
+    {manuallyPaused && !resumeAwaitingFrame && <p role="status" aria-live="polite">本机已暂停此副屏；远端共享仍保持，主屏控制不变。</p>}
     {onRequestKeyFrame&&<button type="button" className="secondary-action" disabled={keyFrameRequestNotice?.startsWith("已请求刷新副屏")===true} onClick={requestDisplayKeyFrame}>画面卡住？手动请求刷新副屏</button>}
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)} · {hostBitrateStatus(display.hostMaxBitrateKbps)}</p>

@@ -7,7 +7,7 @@ const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const layoutSource = readFileSync(new URL("./remoteDisplayWall.css", import.meta.url), "utf8");
 const metricsSource = readFileSync(new URL("./localPlaybackMetrics.ts", import.meta.url), "utf8");
 const playbackEffectStart = componentSource.indexOf("const playWhenVisible = () => {");
-const playbackEffectEnd = componentSource.indexOf("}, [display.stream]);", playbackEffectStart);
+const playbackEffectEnd = componentSource.indexOf("\n  }, [", playbackEffectStart);
 const playbackEffect = playbackEffectStart >= 0 && playbackEffectEnd > playbackEffectStart
   ? componentSource.slice(playbackEffectStart, playbackEffectEnd)
   : "";
@@ -159,6 +159,9 @@ test("pauses secondary video while hidden and resumes local playback when visibl
 
 test("ignores stale playback promises after visibility or stream changes", () => {
   assert.ok(componentSource.includes("attempt === playbackAttemptRef.current && videoRef.current === video"));
+  assert.ok(componentSource.includes("clearResumeFrameObservation();"));
+  assert.ok(componentSource.includes("isCurrentLiveDisplayTrack(display.stream, requestedTrack)"));
+  assert.ok(componentSource.includes("attempt !== playbackAttemptRef.current"));
 });
 
 test("offers an explicit local fullscreen action and follows browser fullscreen state", () => {
@@ -222,7 +225,12 @@ test("secondary playback can be paused locally and asks the host to reduce only 
   assert.ok(componentSource.includes("继续本机副屏播放"));
   assert.ok(componentSource.includes("playbackBlocked && !manuallyPaused"), "manual resume failure leaves only the single continue action");
   assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 0, false)"));
-  assert.ok(componentSource.includes("onReportPresentationRate?.(display.slotId, display.stream.id, 30, true)"));
+  assert.ok(componentSource.includes("presentationRateReporterRef.current?.(display.slotId, display.stream.id, 5, true)"));
+  assert.equal(componentSource.includes("display.stream.id, 30, true"), false, "manual resume does not overstate presentation FPS");
+  assert.ok(componentSource.includes("requestVideoFrameCallback(() =>"));
+  assert.ok(componentSource.includes("presentedFrames > resumeFrameBaselineRef.current"));
+  assert.ok(componentSource.includes("confirmManualResume(attempt)"));
+  assert.ok(componentSource.includes("播放请求已接受，等待副屏新帧；发送端仍维持低负载。"));
   assert.ok(componentSource.includes("if (manuallyPausedRef.current) {"));
   assert.ok(componentSource.includes("manuallyPausedRef.current"));
   assert.ok(appSource.includes("reportSharedDisplayPresentation(slotId,streamId,fps,visible)"));
