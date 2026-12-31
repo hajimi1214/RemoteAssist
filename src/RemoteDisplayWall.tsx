@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
+import { localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import "./remoteDisplayWall.css";
 
 export type RemoteDisplayWallItem = {
@@ -47,6 +48,7 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [fullscreenFailed, setFullscreenFailed] = useState(false);
   const [localFullscreenActive, setLocalFullscreenActive] = useState(false);
+  const [localMetrics, setLocalMetrics] = useState("本地呈现统计不可用。");
 
   useEffect(() => {
     const video = videoRef.current;
@@ -83,6 +85,28 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       video.pause();
       if (video.srcObject === display.stream) video.srcObject = null;
+    };
+  }, [display.stream]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const sample = () => {
+      if (document.visibilityState === "hidden" || typeof video.getVideoPlaybackQuality !== "function") return;
+      try {
+        const quality = video.getVideoPlaybackQuality();
+        setLocalMetrics(localPlaybackSummary(quality.totalVideoFrames, quality.droppedVideoFrames) ?? "本地呈现统计不可用。");
+      } catch {
+        setLocalMetrics("本地呈现统计不可用。");
+      }
+    };
+    sample();
+    const timer = window.setInterval(sample, 2_000);
+    const onVisibilityChange = () => { if (document.visibilityState === "visible") sample(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [display.stream]);
 
@@ -138,6 +162,7 @@ function RemoteDisplayTile({ display, onStreamEnded }: RemoteDisplayTileProps) {
     <video ref={videoRef} autoPlay muted playsInline controls={false} tabIndex={-1} aria-label={`${display.label}，只读副屏`} onPlaying={() => setPlaybackBlocked(false)} />
     {playbackBlocked && <p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>}
     {playbackBlocked && <button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>}
+    <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
     <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
     {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;

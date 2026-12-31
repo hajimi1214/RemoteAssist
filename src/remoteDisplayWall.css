@@ -32,6 +32,13 @@
   padding: 8px 10px;
 }
 
+.remote-display-local-metrics {
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--muted);
+  font-size: .75rem;
+}
+
 .remote-display-tile:fullscreen {
   display: flex;
   flex-direction: column;

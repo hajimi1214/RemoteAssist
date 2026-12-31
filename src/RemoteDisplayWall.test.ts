@@ -5,6 +5,7 @@ import test from "node:test";
 const componentSource = readFileSync(new URL("./RemoteDisplayWall.tsx", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const layoutSource = readFileSync(new URL("./remoteDisplayWall.css", import.meta.url), "utf8");
+const metricsSource = readFileSync(new URL("./localPlaybackMetrics.ts", import.meta.url), "utf8");
 const playbackEffectStart = componentSource.indexOf("const playWhenVisible = () => {");
 const playbackEffectEnd = componentSource.indexOf("}, [display.stream]);", playbackEffectStart);
 const playbackEffect = playbackEffectStart >= 0 && playbackEffectEnd > playbackEffectStart
@@ -157,4 +158,12 @@ test("lays out secondary displays in an adaptive grid with contained fullscreen 
   assert.match(layoutSource, /min\(100%, 420px\)/);
   assert.match(layoutSource, /\.remote-display-tile:fullscreen video/);
   assert.match(layoutSource, /object-fit:\s*contain/);
+});
+
+test("shows local WebView frame-drop observations without labeling them network loss", () => {
+  assert.ok(componentSource.includes("video.getVideoPlaybackQuality()"));
+  assert.ok(componentSource.includes("window.setInterval(sample, 2_000)"));
+  assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));
+  assert.ok(componentSource.includes("aria-live=\"off\""));
+  assert.ok(metricsSource.includes("dropped / total"));
 });
