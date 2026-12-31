@@ -51,14 +51,28 @@ test("renders identifiers as text in a non-interactive video element", () => {
   assert.equal(componentSource.includes("dangerouslySetInnerHTML"),false);
 });
 
-test("provides an explicit manual playback retry when WebView autoplay is rejected", () => {
-  for (const contract of [
-    "void video.play().then(() => {",
-    "if (active) setPlaybackBlocked(true);",
-    "onPlaying={() => setPlaybackBlocked(false)}",
-    "副屏视频被 WebView 阻止自动播放。",
-    "onClick={retryPlayback}",
-    "void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true))",
-  ]) assert.ok(componentSource.includes(contract), `missing playback fallback contract: ${contract}`);
-  assert.ok(componentSource.includes("手动播放副屏画面"));
+test("announces autoplay rejection and exposes an accessible manual playback action", () => {
+  const autoplayRejection = /void video\.play\(\)\.then\(\(\) => \{\s*if \(active\) setPlaybackBlocked\(false\);\s*\}\)\.catch\(\(\) => \{\s*if \(active\) setPlaybackBlocked\(true\);\s*\}\);/.test(componentSource);
+  const accessibleFallback = [
+    '<p role="status" aria-live="polite">副屏视频被 WebView 阻止自动播放。</p>',
+    '<button type="button" className="secondary-action" onClick={retryPlayback}>手动播放副屏画面</button>',
+  ].every(contract => componentSource.includes(contract));
+  assert.ok(autoplayRejection && accessibleFallback, "autoplay rejection must expose a live status and an accessible manual retry");
+});
+
+test("manual playback retry calls only video.play and is wired to the fallback button", () => {
+  const retryStart = componentSource.indexOf("const retryPlayback = () => {");
+  const retryEnd = componentSource.indexOf("\n  };", retryStart);
+  const retryHandler = retryStart >= 0 && retryEnd > retryStart
+    ? componentSource.slice(retryStart, retryEnd + 5).replace(/\s+/g, " " ).trim()
+    : "";
+  assert.equal(
+    `${retryHandler} ${componentSource.includes("onClick={retryPlayback}")}`,
+    "const retryPlayback = () => { const video = videoRef.current; if (!video) return; void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true)); }; true",
+    "manual retry must only retry local media playback and update its status",
+  );
+});
+
+test("clears the playback-blocked status when the video starts playing", () => {
+  assert.ok(componentSource.includes("onPlaying={() => setPlaybackBlocked(false)}"));
 });
