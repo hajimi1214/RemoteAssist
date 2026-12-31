@@ -76,7 +76,7 @@ function New-SyntheticManifestRecord([string]$RelativePath) {
 function Write-SyntheticStarterManifest {
   $coreRequiredPaths = @(
     "Start-RemoteAssist.cmd", "scripts\start-windows-kit.ps1", "START-HERE.txt",
-    "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
+    "SERVER-GUIDE.md", "scripts\manage-self-hosted.ps1", "scripts\provision-admin.ps1", "scripts\start-self-hosted.ps1",
     "scripts\status-self-hosted.ps1", "scripts\reconcile-postgres-roles.ps1", "deploy\docker-compose.yml", "deploy\.env.example",
     "server\Dockerfile"
   )
@@ -733,7 +733,7 @@ try {
     "deploy\coturn\turnserver.conf.template", "deploy\postgres\10-remoteassist-roles.sh",
     "scripts\new-self-hosted-env.ps1", "scripts\verify-deploy-config.ps1", "scripts\postgres-maintenance.ps1",
     "scripts\self-hosted-health.ps1", "scripts\self-hosted-health-endpoint.ps1", "scripts\self-hosted-health-endpoint-worker.ps1",
-    "scripts\postgres-role-preflight.ps1", "scripts\manage-self-hosted.ps1", "scripts\start-self-hosted.ps1",
+    "scripts\postgres-role-preflight.ps1", "scripts\manage-self-hosted.ps1", "scripts\provision-admin.ps1", "scripts\start-self-hosted.ps1",
     "scripts\start-selected-self-hosted.ps1", "scripts\restart-self-hosted.ps1", "scripts\status-self-hosted.ps1",
     "scripts\report-self-hosted-resources.ps1", "scripts\check-public-server-dns.ps1", "scripts\compare-deploy-env.ps1",
     "scripts\check-self-hosted-image-drift.ps1", "scripts\check-self-hosted-storage.ps1", "scripts\check-postgres-backup-freshness.ps1",
