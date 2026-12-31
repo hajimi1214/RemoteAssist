@@ -3975,6 +3975,46 @@ test("controller does not treat unscoped peer statistics as a receiver decode st
   });
 });
 
+test("wide wheel input requires a matching host heartbeat and keeps legacy hosts usable",async()=>{
+  await withBrowserGlobals(async()=>{
+    const host=await startedHost(new FakePeerConnection({iceServers:[]}),new FakeSocket(),[]);
+    const pc=new FakePeerConnection({iceServers:[]});
+    const controller=new ControllerPeer("session",host.token,new FakeSocket() as unknown as WebSocket,[],{}, {createPeerConnection:()=>pc as unknown as RTCPeerConnection});
+    try{
+      await controller.handleSignal(offer("session","host-wheel-capability"));
+      emitLiveVideoTrack(pc);
+      controller.setPresentationStreamRevision(1);
+      pc.emitState("connected");
+      await settle();
+      assert.equal(controller.observePresentedVideoFrame(1,1),true);
+      const input=pc.channels.find(channel=>channel.label==="input")!;
+      const sendWheel=(deltaX:number,deltaY:number)=>controller.sendInput({type:"mouse_wheel",sessionToken:host.token,ts:Date.now(),payload:{deltaX,deltaY}});
+      const lastWheel=()=>input.sent.filter(message=>message.type==="mouse_wheel").at(-1)?.payload;
+      const probe=input.sent.find(message=>message.type==="ping");
+      assert.equal(typeof probe?.probeId,"number");
+
+      const deliverPong=(value:Record<string,unknown>)=>input.onmessage?.({data:JSON.stringify(value)} as MessageEvent);
+      deliverPong({type:"pong",sessionToken:"different-session",probeId:probe?.probeId,wheelInputVersion:1});
+      deliverPong({type:"pong",sessionToken:host.token,probeId:999,wheelInputVersion:1});
+      assert.equal(sendWheel(600,-700),true);
+      assert.deepEqual(lastWheel(),{deltaX:120,deltaY:-120});
+
+      host.input.onmessage?.({data:JSON.stringify(probe)} as MessageEvent);
+      await settle();
+      const confirmed=host.input.sent.find(message=>message.type==="pong"&&message.probeId===probe?.probeId);
+      assert.equal(confirmed?.wheelInputVersion,1);
+      deliverPong(confirmed!);
+      assert.equal(sendWheel(600,-700),true);
+      assert.deepEqual(lastWheel(),{deltaX:600,deltaY:-700});
+      const wideWheel=input.sent.filter(message=>message.type==="mouse_wheel").at(-1);
+      host.input.onmessage?.({data:JSON.stringify(wideWheel)} as MessageEvent);
+      await settle();
+      assert.equal(host.delivered.filter(command=>command==="send_input_event").length,1);
+      assert.equal(sendWheel(Number.POSITIVE_INFINITY,0),false);
+    }finally{controller.close();host.host.close();}
+  });
+});
+
 test("controller slows pointer pacing after remote input limiting and restores when stable",async()=>{
   await withBrowserGlobals(async fireTimeouts=>{
     const performanceNow=Object.getOwnPropertyDescriptor(performance,"now");

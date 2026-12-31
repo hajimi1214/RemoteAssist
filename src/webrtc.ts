@@ -1,4 +1,4 @@
-import { InputEventGate } from "./inputEvents.ts";
+import { InputEventGate, LEGACY_WHEEL_DELTA_LIMIT, MAX_WHEEL_DELTA } from "./inputEvents.ts";
 import { CLIPBOARD_TEXT_REQUEST_TIMEOUT_MS, MAX_CLIPBOARD_TRANSFER_MESSAGE_BYTES, MAX_CLIPBOARD_TRANSFER_REQUEST_ID, validClipboardTransferText } from "./clipboardTransfer.ts";
 import type { ClipboardTextDecision, ClipboardTextRequester } from "./clipboardTransfer.ts";
 import { ManualFileTransfer } from "./manualFileTransfer.ts";
@@ -40,6 +40,7 @@ import { readStatsWithTimeout } from "./statsReadGate.ts";
 const AUTOMATIC_QUALITY_ACK_TIMEOUT_MS=5_000;
 const STATS_READ_TIMEOUT_MS=1_000;
 const MAX_SHARED_DISPLAY_ADD_ATTEMPTS=16;
+const WIDE_WHEEL_INPUT_VERSION=1;
 
 function gameMouse(message: {type?: unknown; payload?: unknown}): boolean {
   return message.type === "mouse_relative" || ((message.type === "mouse_down" || message.type === "mouse_up") &&
@@ -1224,7 +1225,7 @@ export class HostPeer extends SessionPeer {
               if(typeof maxBitrate!=="number"||!Number.isFinite(maxBitrate)||maxBitrate<1_000||maxBitrate>2_000_000)return [];
               return [{slotId,displayEpoch:shared.displayEpoch,maxFramerate,maxBitrateKbps:Math.round(maxBitrate/1000)}];
             });
-            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
+            this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,wheelInputVersion:WIDE_WHEEL_INPUT_VERSION,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
               ...(sharedDisplayFrameRates.length?{sharedDisplayFrameRates}:{}),
               ...(senderEncoding?{senderEncoding:{targetFps:senderEncoding.targetFps,targetBitrateKbps:senderEncoding.targetBitrateKbps,appliedBitrateKbps:senderEncoding.appliedBitrateKbps,encoderTargetKbps:senderEncoding.encoderTargetKbps,encoderTargetRatioPercent:senderEncoding.encoderTargetRatioPercent,adaptiveBitratePressure:senderEncoding.adaptiveBitratePressure,sendQueueMs:senderEncoding.sendQueueMs,receiveJitterBufferMs:senderEncoding.receiveJitterBufferMs,receiveFreezeDelta:senderEncoding.receiveFreezeDelta,receiveDroppedFramePercent:senderEncoding.receiveDroppedFramePercent}}:{})});
           }
@@ -1837,6 +1838,7 @@ export class ControllerPeer extends SessionPeer {
     }}), 45
   );
   private gameSupported=false;
+  private wideWheelInputSupported=false;
   private clipboardTextSupported=false;
   private nextClipboardTextRequestId=1;
   private lastClipboardTextSentAt?:number;
@@ -2587,6 +2589,7 @@ export class ControllerPeer extends SessionPeer {
           }
           const rtt=this.heartbeat.acknowledge(parsed.probeId,performance.now());
           if(rtt!=null){
+            if(parsed.wheelInputVersion===WIDE_WHEEL_INPUT_VERSION)this.wideWheelInputSupported=true;
             if(Number.isSafeInteger(parsed.probeId)&&(this.latestSharedDisplayFrameRateProbeId===undefined||
                 (parsed.probeId as number)>this.latestSharedDisplayFrameRateProbeId)){
               // A newer heartbeat response wins so delayed replies cannot restore an older cap.
@@ -2731,6 +2734,13 @@ export class ControllerPeer extends SessionPeer {
     if(this.closed||!this.transportReady||this.inputChannel?.readyState!=="open")return false;
     if(!this.canSendRemoteInput(event))return false;
     if(gameMouse(event) && !this.gameSupported)return false;
+    if(event.type==="mouse_wheel"){
+      const {deltaX,deltaY}=event.payload??{};
+      if(typeof deltaX!=="number"||typeof deltaY!=="number"||!Number.isFinite(deltaX)||!Number.isFinite(deltaY))return false;
+      const limit=this.wideWheelInputSupported?MAX_WHEEL_DELTA:LEGACY_WHEEL_DELTA_LIMIT;
+      const clampDelta=(value:number)=>Math.max(-limit,Math.min(limit,value));
+      event={...event,payload:{...event.payload,deltaX:clampDelta(deltaX),deltaY:clampDelta(deltaY)}};
+    }
     if(["mouse_move","mouse_relative","mouse_down","mouse_up","mouse_wheel","key_down","key_up","text_input"].includes(event.type))this.noteInteractiveInput();
     if(event.type==="key_down"||event.type==="key_up"||event.type==="text_input"||event.type==="mouse_wheel"||event.type==="mouse_down"||event.type==="mouse_up"){
       this.pointerRateLimitBackoff.noteInteractiveInput(performance.now());

@@ -38,8 +38,8 @@ export interface RemoteInputEvent {
 
 const maxInputMessageBytes = 16 * 1024;
 const maxClockSkewMs = 30_000;
-const wheelDeltaPerNotch = 120;
-const maxWheelDelta = 4096;
+export const LEGACY_WHEEL_DELTA_LIMIT = 120;
+export const MAX_WHEEL_DELTA = 4096;
 const reliableInputRateReserve = 15;
 export const MAX_PENDING_NATIVE_EVENTS = 256;
 export const MAX_INPUT_EVENTS_PER_SECOND = 1_000;
@@ -323,8 +323,8 @@ export function inputFromPointer(
 }
 
 export function wheelInput(sessionToken: string, ev: Pick<WheelEvent,"deltaX"|"deltaY"> & Partial<Pick<WheelEvent,"deltaMode">>): RemoteInputEvent {
-  const unitScale=ev.deltaMode===1?40:ev.deltaMode===2?wheelDeltaPerNotch:1;
-  const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-maxWheelDelta,Math.min(maxWheelDelta,value*unitScale)):value;
+  const unitScale=ev.deltaMode===1?40:ev.deltaMode===2?LEGACY_WHEEL_DELTA_LIMIT:1;
+  const clampDelta=(value:number)=>Number.isFinite(value)?Math.max(-MAX_WHEEL_DELTA,Math.min(MAX_WHEEL_DELTA,value*unitScale)):value;
   return {
     type: "mouse_wheel",
     sessionToken,
@@ -357,8 +357,8 @@ export class WheelDeltaAccumulator {
     const remainder=axis==="x"?this.remainderX:this.remainderY;
     if(!Number.isFinite(delta)){if(axis==="x")this.remainderX=0;else this.remainderY=0;return 0;}
     const total=delta+remainder;
-    if(Math.abs(total)>=maxWheelDelta){
-      const emitted=Math.sign(total)*maxWheelDelta;
+    if(Math.abs(total)>=MAX_WHEEL_DELTA){
+      const emitted=Math.sign(total)*MAX_WHEEL_DELTA;
       const remaining=total-emitted;
       if(axis==="x")this.remainderX=remaining;else this.remainderY=remaining;
       return emitted;
@@ -426,7 +426,7 @@ function validatePayload(event: RemoteInputEvent): void {
     }
     if (event.type === "mouse_wheel") {
       if (!Number.isFinite(payload.deltaX) || !Number.isFinite(payload.deltaY) ||
-          Math.abs(payload.deltaX as number) > maxWheelDelta || Math.abs(payload.deltaY as number) > maxWheelDelta) {
+          Math.abs(payload.deltaX as number) > MAX_WHEEL_DELTA || Math.abs(payload.deltaY as number) > MAX_WHEEL_DELTA) {
         throw new Error("invalid_wheel_payload");
       }
       return;
