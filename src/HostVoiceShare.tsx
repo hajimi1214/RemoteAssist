@@ -102,6 +102,7 @@ export function HostVoiceShare() {
   const systemVolumeControl = useRef<NativeSystemAudioSession["setGainPercent"] | null>(null);
   const [state, setState] = useState<"off" | "requesting" | "on" | "muted" | "stopping" | "error">("off");
   const [audioSource, setAudioSource] = useState<"microphone" | "display" | "system" | null>(null);
+  const [sourceTemporarilyMuted, setSourceTemporarilyMuted] = useState(false);
   const [requestedSource, setRequestedSource] = useState<"microphone" | "display" | "system">("microphone");
   const [message, setMessage] = useState("麦克风语音分享默认关闭。");
   const [systemVolumePercent, setSystemVolumePercent] = useState(() => readSystemAudioVolume(browserSystemAudioVolumeStorage()));
@@ -156,6 +157,7 @@ export function HostVoiceShare() {
     generation.current++;
     setState("off");
     setAudioSource(null);
+    setSourceTemporarilyMuted(false);
     setRequestedSource("microphone");
     setMicrophoneInputs([]);
     setSelectedMicrophoneId(readPreferredMicrophoneId(browserMicrophonePreferenceStorage()));
@@ -203,9 +205,12 @@ export function HostVoiceShare() {
       return false;
     }
     clearVoiceTrackListener();
+    setSourceTemporarilyMuted(false);
+    const sourceName = retrySource === "display" ? "所选窗口/屏幕音频" : retrySource === "system" ? "本机系统声音" : "麦克风";
     const onEnded = () => {
       if (generation.current !== operation || peerRef.current !== targetPeer) return;
       const endedOperation = ++generation.current;
+      setSourceTemporarilyMuted(false);
       setSwitchingMicrophone(false);
       clearVoiceTrackListener();
       targetPeer.setVoiceSource(null);
@@ -218,9 +223,30 @@ export function HostVoiceShare() {
         setMessage("音频轨道已结束；分享已停止。请检查设备或选择器后手动重试，不会自动重试。");
       });
     };
+    const onMute = () => {
+      if (generation.current !== operation || peerRef.current !== targetPeer) return;
+      setSourceTemporarilyMuted(true);
+      setMessage(`${sourceName}暂时没有输入；等待同一音频来源恢复，不会自动切换设备或来源。`);
+    };
+    const onUnmute = () => {
+      if (generation.current !== operation || peerRef.current !== targetPeer) return;
+      setSourceTemporarilyMuted(false);
+      const resumedMessage = !track.enabled
+        ? `${sourceName}已静音；点击取消静音即可恢复发送。`
+        : retrySource === "display"
+          ? "正在分享所选窗口/屏幕音频。"
+          : retrySource === "system"
+            ? "正在分享本机系统声音；可能包含通知音。"
+            : "正在分享此主机麦克风。";
+      setMessage(resumedMessage);
+    };
     track.addEventListener("ended", onEnded, { once: true });
+    track.addEventListener("mute", onMute);
+    track.addEventListener("unmute", onUnmute);
     voiceTrackCleanup.current = () => {
       track.removeEventListener("ended", onEnded);
+      track.removeEventListener("mute", onMute);
+      track.removeEventListener("unmute", onUnmute);
       dispose?.();
     };
     setState(muted ? "muted" : "on");
@@ -479,6 +505,7 @@ export function HostVoiceShare() {
     const operation = ++generation.current;
     setSwitchingMicrophone(false);
     setState("stopping");
+    setSourceTemporarilyMuted(false);
     clearVoiceTrackListener();
     try {
       peer.setVoiceSource(null);
@@ -519,7 +546,7 @@ export function HostVoiceShare() {
     : "未分享";
   const retryLabel = requestedSource === "display" ? "手动重试开启所选音频" : requestedSource === "system" ? "手动重试开启本机系统声音" : "手动重试开启麦克风";
   return <section className="panel host-voice-share" aria-label="主机音频分享">
-    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{switchingMicrophone ? "正在切换音频来源（当前轨道继续工作）" : state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
+    <div className="panel-heading"><h2>{sourceLabel} voice chat</h2><span role="status">{sourceTemporarilyMuted ? "输入暂时中断" : switchingMicrophone ? "正在切换音频来源（当前轨道继续工作）" : state === "on" ? "正在分享" : state === "muted" ? "已静音" : state === "requesting" ? "等待权限" : state === "stopping" ? "正在停止" : "已关闭"}</span></div>
     <p className={state === "error" ? "field-hint" : "field-hint"} role={state === "error" ? "alert" : "status"}>{message}</p>
     <label className="field-hint">麦克风输入设备
       <select value={selectedMicrophoneId} disabled={state === "requesting" || state === "stopping" || switchingMicrophone} onChange={event => { const next = event.currentTarget.value; setSelectedMicrophoneId(next); writePreferredMicrophoneId(browserMicrophonePreferenceStorage(), next); }}>
