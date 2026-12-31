@@ -14,6 +14,7 @@ From the repository root in PowerShell:
     $env:TMP = $env:TEMP
     New-Item -ItemType Directory -Force -Path $env:CARGO_HOME, $env:TEMP | Out-Null
     cargo fetch --locked --target x86_64-pc-windows-msvc
+    cargo test --locked --offline --manifest-path (Join-Path $probe 'Cargo.toml') --target x86_64-pc-windows-msvc -j 1
     cargo run --locked --offline --manifest-path (Join-Path $probe 'Cargo.toml') --target x86_64-pc-windows-msvc -j 2
 
 The probe restricts the webrtc-rs setting engine to UDPv4 and the IPv4 loopback address, disables ICE mDNS, and checks both generated SDP host candidates and each selected ICE pair against 127.0.0.1. Negotiated H.264 is limited to payload type 102, 90,000 Hz, and packetization mode 1. The scenario verifies a synthetic 2,405-byte Annex-B IDR fragmented as FU-A, followed by two single-packet Annex-B access units; at the receiver it checks reconstructed bytes, RTP sequence continuity, marker boundaries, and 90 kHz timestamp deltas [3600, 1800].

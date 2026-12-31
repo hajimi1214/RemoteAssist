@@ -361,11 +361,48 @@ fn read_annex_b(path: &str) -> ProbeResult<Vec<u8>> {
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(MAX_ANNEX_B_INPUT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    let has_annex_b_prefix = bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]);
-    if bytes.is_empty() || bytes.len() > MAX_ANNEX_B_INPUT_BYTES || !has_annex_b_prefix {
+    if !valid_annex_b_input(&bytes) {
         return Err("MFT input must be an Annex-B access unit no larger than 16 MiB".into());
     }
     Ok(bytes)
+}
+
+fn valid_annex_b_input(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.len() <= MAX_ANNEX_B_INPUT_BYTES
+        && (bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]))
+}
+
+#[cfg(test)]
+mod probe_input_tests {
+    use super::{rtp_ticks_for_duration, sample_timestamp_deltas, samples, valid_annex_b_input};
+    use std::time::Duration;
+
+    #[test]
+    fn annex_b_input_accepts_three_and_four_byte_prefixes() {
+        assert!(valid_annex_b_input(&[0, 0, 1, 0x65, 0x88]));
+        assert!(valid_annex_b_input(&[0, 0, 0, 1, 0x65, 0x88]));
+    }
+
+    #[test]
+    fn annex_b_input_rejects_empty_and_unframed_bytes() {
+        assert!(!valid_annex_b_input(&[]));
+        assert!(!valid_annex_b_input(&[0x65, 0x88]));
+    }
+
+    #[test]
+    fn rtp_ticks_preserve_default_and_mft_frame_cadence() {
+        assert_eq!(rtp_ticks_for_duration(Duration::from_millis(40)), 3_600);
+        assert_eq!(
+            rtp_ticks_for_duration(Duration::from_nanos(16_666_667)),
+            1_500
+        );
+        assert_eq!(sample_timestamp_deltas(&samples(None)), [3_600, 1_800]);
+        assert_eq!(
+            sample_timestamp_deltas(&samples(Some(vec![0, 0, 1, 0x65, 0x88]))),
+            [1_500, 1_800]
+        );
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
