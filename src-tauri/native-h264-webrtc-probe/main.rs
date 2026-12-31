@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fs;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +39,7 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const CLOCK_RATE: u32 = 90_000;
 const PAYLOAD_TYPE: u8 = 102;
 const DEADLINE: Duration = Duration::from_secs(12);
+const MAX_ANNEX_B_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
 fn require(condition: bool, failure: &'static str) -> ProbeResult<()> {
     if condition {
@@ -351,13 +353,16 @@ async fn exchange(
 }
 
 fn read_annex_b(path: &str) -> ProbeResult<Vec<u8>> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() == 0 || metadata.len() > 16 * 1024 * 1024 {
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.len() == 0 || metadata.len() > MAX_ANNEX_B_INPUT_BYTES as u64 {
         return Err("MFT input must be non-empty and no larger than 16 MiB".into());
     }
-    let bytes = fs::read(path)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_ANNEX_B_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
     let has_annex_b_prefix = bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]);
-    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 || !has_annex_b_prefix {
+    if bytes.is_empty() || bytes.len() > MAX_ANNEX_B_INPUT_BYTES || !has_annex_b_prefix {
         return Err("MFT input must be an Annex-B access unit no larger than 16 MiB".into());
     }
     Ok(bytes)
