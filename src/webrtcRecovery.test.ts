@@ -3299,11 +3299,11 @@ test("host adapts only the matching secondary sender to fresh presentation feedb
        started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:35,
          presentationVisible:true,sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:1,sequence:2,fps:0,visible:false}]})} as MessageEvent);
        await settle();
-       assert.equal(sentRates.at(-1),5,"manual pause reduces only this secondary stream to a low frame-rate ceiling");
+       assert.equal(sentRates.at(-1),1,"manual pause reduces only this secondary stream to a one-fps recovery probe");
        assert.ok(sentBitrates.at(-1)!<=150_000,"manual pause applies the bounded secondary bitrate ceiling");
        started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:36,presentationVisible:true})} as MessageEvent);
        await settle();
-       assert.equal(sentRates.at(-1),5,"a page foreground heartbeat cannot undo a per-display manual pause");
+       assert.equal(sentRates.at(-1),1,"a page foreground heartbeat cannot undo a per-display manual pause");
        const pausedWrites=sentRates.length;
        started.input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:started.token,ts:Date.now(),probeId:37,
          presentationVisible:true,sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:1,sequence:1,fps:60,visible:true}]})} as MessageEvent);
