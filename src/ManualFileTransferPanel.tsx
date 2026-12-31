@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import type { ManualFileOffer as CoreOffer, ManualFileProgress as CoreProgress, ManualFileRole, ManualReceivedFile } from "./manualFileTransfer";
-import { appendManualQueueEntries, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
+import { appendManualQueueEntries, shouldDiscardManualFileSelectionOnSessionChange, shouldReturnManualFileToRetryQueue } from "./manualFileQueue";
 import { clearManualFileRecovery, createManualFileRecoverySnapshot, MANUAL_FILE_RECOVERY_CLEARED_EVENT, MANUAL_FILE_RECOVERY_STORAGE_KEY, readManualFileRecovery, serializeManualFileRecovery, type ManualFileRecoverySnapshot } from "./manualFileRecovery";
 import type { RecoveryCenterFileSummary } from "./recoveryCenterModel";
 import { recoveryOperationLiveRegion } from "./recoveryOperationStatus";
@@ -163,14 +163,10 @@ export function ManualFileTransfer({
   }, [progress, transferNotice]);
 
   useEffect(() => {
-    if (previousSessionKey.current === sessionKey) return;
+    if (!shouldDiscardManualFileSelectionOnSessionChange(previousSessionKey.current, sessionKey)) return;
     previousSessionKey.current = sessionKey;
-    if (activeOutgoingRequestId !== undefined) {
-      setSelectedFiles(previous => previous.map(item => item.requestId === activeOutgoingRequestId
-        ? { ...item, requestId: undefined, retryNotice: "会话已更换；可手动重试或移出队列。" }
-        : item));
-      setActiveOutgoingRequestId(undefined);
-    }
+    setSelectedFiles([]);
+    setActiveOutgoingRequestId(undefined);
     setOfferNotice(null);
     setTransferNotice(null);
     if (resendTimerRef.current !== undefined) clearTimeout(resendTimerRef.current);
@@ -180,9 +176,9 @@ export function ManualFileTransfer({
     lastResendRequestKey.current = undefined;
     clearManualRecoverySnapshot();
     setReceivedNotice(null);
-    setSendNotice("");
+    setSendNotice(sessionKey ? "会话已更换，旧文件选择已清除；请重新选择文件后手动发送。" : "会话已结束，旧文件选择已清除。");
     setFileDragActive(false);
-  }, [activeOutgoingRequestId, sessionKey]);
+  }, [sessionKey]);
 
   useEffect(() => {
     const persist = () => {

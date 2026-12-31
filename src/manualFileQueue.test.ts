@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { appendManualQueueEntries, cancelActiveManualFileProgress, manualFileTransferConnectionState, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
+import { appendManualQueueEntries, cancelActiveManualFileProgress, manualFileTransferConnectionState, shouldDiscardManualFileSelectionOnSessionChange, shouldReturnManualFileToRetryQueue } from "./manualFileQueue.ts";
 import type { ManualFileProgress } from "./manualFileTransfer.ts";
+
+const transferPanelSource=readFileSync(new URL("./ManualFileTransferPanel.tsx",import.meta.url),"utf8");
 
 test("appends selected files to an existing queue in selection order", () => {
   const result = appendManualQueueEntries(["first", "second"], ["third", "fourth"], 8);
@@ -34,6 +37,24 @@ test("a transfer stays attached to its request during recovery but becomes manua
   assert.equal(shouldReturnManualFileToRetryQueue(true, false, 7), false, "an available transfer remains active");
   assert.equal(shouldReturnManualFileToRetryQueue(false, false, 7), true, "a terminal loss moves the retained file back to manual retry");
   assert.equal(shouldReturnManualFileToRetryQueue(false, true, undefined), false);
+});
+
+test("selected file objects are discarded when the peer session identity changes",()=>{
+  assert.equal(shouldDiscardManualFileSelectionOnSessionChange("session-a","session-a"),false);
+  assert.equal(shouldDiscardManualFileSelectionOnSessionChange("session-a","session-b"),true);
+  assert.equal(shouldDiscardManualFileSelectionOnSessionChange("session-a",undefined),true);
+  assert.equal(shouldDiscardManualFileSelectionOnSessionChange(undefined,"session-b"),true);
+});
+
+test("the transfer panel clears selected files and request state on session change",()=>{
+  const effectStart=transferPanelSource.indexOf("if (!shouldDiscardManualFileSelectionOnSessionChange(previousSessionKey.current, sessionKey)) return;");
+  const effectEnd=transferPanelSource.indexOf("}, [sessionKey]);",effectStart);
+  assert.ok(effectStart>=0&&effectEnd>effectStart,"session identity changes use a dedicated cleanup effect");
+  const effect=transferPanelSource.slice(effectStart,effectEnd);
+  assert.ok(effect.includes("setSelectedFiles([])"));
+  assert.ok(effect.includes("setActiveOutgoingRequestId(undefined)"));
+  assert.ok(effect.includes("clearManualRecoverySnapshot()"));
+  assert.ok(effect.includes("旧文件选择已清除"));
 });
 
 test("file capability survives recoverable status transitions without sticking after resume", () => {

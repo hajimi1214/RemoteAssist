@@ -28,6 +28,13 @@ export function shouldReturnManualFileToRetryQueue(
   return !supported && !recovering && activeRequestId !== undefined;
 }
 
+export function shouldDiscardManualFileSelectionOnSessionChange(
+  previousSessionKey: string | undefined,
+  currentSessionKey: string | undefined,
+): boolean {
+  return previousSessionKey !== currentSessionKey;
+}
+
 export function manualFileTransferConnectionState(
   supported: boolean,
   status: string,
