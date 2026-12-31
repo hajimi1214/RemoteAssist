@@ -276,7 +276,12 @@ test("page lifecycle handlers retain recovery state and never auto-resume the re
   assert.match(component, /onRecoveryStateChange\?\.\(false\)/, "track cleanup clears the parent recovery summary");
   assert.match(component, /const isCurrentPlayback = playbackRef\.current === playback/);
   assert.match(component, /if \(isCurrentPlayback\) \{[\s\S]*?onRecoveryStateChange\?\.\(false\)/, "stale cleanup cannot clear a newer track's status");
-  assert.match(component, /\}, \[track, onRecoveryStateChange\]\)/, "track replacement rebinds recovery state to the current track");
+  assert.match(component, /\}, \[track, onRecoveryStateChange, sessionKey\]\)/, "track/session replacement rebinds recovery state to the current identity");
+  assert.match(component, /onRecoveryStateChange\?\.\(pending, sessionKey\)/);
+  assert.ok(appUi.includes("const updateRemoteAudioRecoveryPending = useCallback((pending: boolean, sourceSessionKey?: string) => {"));
+  assert.ok(appUi.includes("if (sourceSessionKey !== undefined && sessionRef.current?.id !== sourceSessionKey) return;"));
+  assert.ok(appUi.includes("if (sourceSessionKey === undefined && sessionRef.current) return;"));
+  assert.match(appUi, /RemoteVoicePlayback track=\{remoteAudioTrack\} source=\{remoteAudioSource\} sessionKey=\{session\.id\}/);
   assert.match(playbackUi, /因页面隐藏或音轨中断已安全暂停/);
   assert.match(playbackUi, /MANUAL_RECOVERY_SAFETY_COPY/);
   assert.ok(playbackUi.includes('recoveryOperationLiveRegion(state === "error" ? "retryable" : state === "starting" ? "pending" : trackRecoveryPending ? "cancelled" : "complete")'));
@@ -455,6 +460,7 @@ test("manual playback start clears old recovery copy and returns focus only to t
 
 test("session setup and teardown clear the shared audio recovery status", () => {
   assert.equal((appUi.match(/setRemoteAudioTrack\(null\);\s*setRemoteAudioRecoveryPending\(false\);/g) ?? []).length, 2);
-  assert.match(appUi, /onRecoveryStateChange={setRemoteAudioRecoveryPending}/);
+  assert.ok(appUi.includes("onRecoveryStateChange={updateRemoteAudioRecoveryPending}"));
+  assert.ok(appUi.includes("sessionKey={session.id}"));
   assert.match(appUi, /audioRecoveryPending={remoteAudioRecoveryPending}/);
 });

@@ -553,7 +553,7 @@ export function HostVoiceShare() {
   </section>;
 }
 
-export function RemoteVoicePlayback({ track, source, mutedByRemote = false, onRecoveryStateChange }: { track: MediaStreamTrack; source?: VoiceSource | null; mutedByRemote?: boolean; onRecoveryStateChange?: (pending: boolean) => void }) {
+export function RemoteVoicePlayback({ track, source, sessionKey, mutedByRemote = false, onRecoveryStateChange }: { track: MediaStreamTrack; source?: VoiceSource | null; sessionKey?: string; mutedByRemote?: boolean; onRecoveryStateChange?: (pending: boolean, sessionKey?: string) => void }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackActionRef = useRef<HTMLButtonElement | null>(null);
   const playbackRef = useRef<RemoteAudioPlayback | null>(null);
@@ -571,7 +571,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false, onRe
 
   function updateTrackRecoveryPending(pending: boolean) {
     setTrackRecoveryPending(pending);
-    onRecoveryStateChange?.(pending);
+    onRecoveryStateChange?.(pending, sessionKey);
   }
 
   useEffect(() => {
@@ -648,7 +648,7 @@ export function RemoteVoicePlayback({ track, source, mutedByRemote = false, onRe
         onRecoveryStateChange?.(false);
       }
     };
-  }, [track, onRecoveryStateChange]);
+  }, [track, onRecoveryStateChange, sessionKey]);
 
   useEffect(() => {
     playbackRef.current?.setMutedByRemote(mutedByRemote);
