@@ -12,12 +12,11 @@ const playbackEffect = playbackEffectStart >= 0 && playbackEffectEnd > playbackE
   ? componentSource.slice(playbackEffectStart, playbackEffectEnd)
   : "";
 
-test("accepts slot, stream, label, and optional state as wall input", () => {
+test("accepts slot, stream, and optional state as wall input", () => {
   for (const contract of [
     "export type RemoteDisplayWallItem = {",
     "slotId: string;",
     "stream: MediaStream | null;",
-    "label: string;",
     "state?: string;",
     "hostMaxFramerate?: number;",
     "displays: readonly RemoteDisplayWallItem[];",
@@ -46,9 +45,14 @@ test("drops ended or invalid streams and clears playback attachment", () => {
   ]) assert.ok(componentSource.includes(contract), `missing stream lifecycle behavior: ${contract}`);
 });
 
-test("renders identifiers as text in a non-interactive video element", () => {
+test("renders stable labels without exposing internal slot IDs", () => {
   assert.ok(componentSource.includes("aria-label={`${display.label}，只读副屏`}"));
-  assert.ok(componentSource.includes("{display.label}（{display.slotId}）"));
+  assert.ok(componentSource.includes("<figcaption>{display.label}"));
+  assert.ok(componentSource.includes("labelRegistry.labelFor(display.slotId)"));
+  assert.equal(componentSource.includes("{display.label}（{display.slotId}）"), false);
+  assert.ok(componentSource.includes("new RemoteDisplayLabelRegistry(), [displayEnded]"));
+  assert.match(appSource, /remoteDisplayStreams\.map\(display=>\(\{slotId:display\.slotId,stream:display\.stream,/);
+  assert.doesNotMatch(appSource, /label:`副屏 \${index\+1}`/);
   assert.ok(componentSource.includes("controls={false} tabIndex={-1}"));
   const videoStart=componentSource.indexOf("<video");
   const videoEnd=componentSource.indexOf(" />",videoStart);

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { MAX_CAPTURE_FPS } from "./framePacing.ts";
 import { localPlaybackFrameRate, localPlaybackSummary } from "./localPlaybackMetrics.ts";
 import { isCurrentLiveDisplayTrack, safeVideoFrameCount } from "./secondaryDisplayRecovery.ts";
+import { RemoteDisplayLabelRegistry } from "./remoteDisplayLabels.ts";
 import "./remoteDisplayWall.css";
 
 function hostFrameRateStatus(value:unknown):string {
@@ -18,7 +19,6 @@ function hostBitrateStatus(value:unknown):string {
 export type RemoteDisplayWallItem = {
   slotId: string;
   stream: MediaStream | null;
-  label: string;
   state?: string;
   hostMaxFramerate?: number;
   hostMaxBitrateKbps?: number;
@@ -36,11 +36,15 @@ type LiveRemoteDisplayWallItem = RemoteDisplayWallItem & {
   stream: MediaStream;
 };
 
+type LabeledRemoteDisplayWallItem = LiveRemoteDisplayWallItem & {
+  label: string;
+};
+
 const MAX_VISIBLE_DISPLAYS = MAX_SHARED_DISPLAY_STREAMS;
 const OMITTED_DISPLAY_STATUS = "最多同时显示两块副屏；其余副屏已省略。";
 
 function isLiveDisplay(display: RemoteDisplayWallItem): display is LiveRemoteDisplayWallItem {
-  if (typeof display.slotId !== "string" || typeof display.label !== "string") return false;
+  if (typeof display.slotId !== "string") return false;
   if (typeof display.state === "string" && display.state.trim().toLowerCase() === "ended") return false;
 
   const stream = display.stream;
@@ -54,7 +58,7 @@ function isLiveDisplay(display: RemoteDisplayWallItem): display is LiveRemoteDis
 }
 
 type RemoteDisplayTileProps = {
-  display: LiveRemoteDisplayWallItem;
+  display: LabeledRemoteDisplayWallItem;
   onStreamEnded: (stream: MediaStream) => void;
   onRequestKeyFrame?: (slotId: string) => boolean;
   onReportPresentationRate?: (slotId: string, streamId: string, fps: number, visible?: boolean) => void;
@@ -377,12 +381,13 @@ function RemoteDisplayTile({ display, onStreamEnded, onRequestKeyFrame, onReport
     {keyFrameRequestNotice&&<p role="status" aria-live="polite">{keyFrameRequestNotice}</p>}
     <p className="remote-display-host-limit" aria-live="off">{hostFrameRateStatus(display.hostMaxFramerate)} · {hostBitrateStatus(display.hostMaxBitrateKbps)}</p>
     <p className="remote-display-local-metrics" aria-live="off">{localMetrics}（仅本机 WebView 统计，不代表网络丢包）</p>
-    <figcaption>{display.label}（{display.slotId}）{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
+    <figcaption>{display.label}{display.state && <span> · {display.state}</span>} <button type="button" className="link-button" disabled={Boolean(document.fullscreenElement) && !localFullscreenActive} onClick={enterLocalFullscreen}>{localFullscreenActive ? "正在本地全屏观看（按 Esc 退出）" : "本地全屏观看"}</button></figcaption>
     {fullscreenFailed && <p role="status" aria-live="polite">WebView 未允许副屏进入本地全屏；当前共享和主屏控制未改变。</p>}
   </figure>;
 }
 
 export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKeyFrame, onReportPresentationRate, onResetPresentationRate }: RemoteDisplayWallProps) {
+  const labelRegistry = useMemo(() => new RemoteDisplayLabelRegistry(), [displayEnded]);
   const endedStreams = useRef(new WeakSet<MediaStream>());
   const [streamEnded, setStreamEnded] = useState(false);
   const markStreamEnded = useCallback((stream: MediaStream) => {
@@ -398,7 +403,10 @@ export function RemoteDisplayWall({ displays, displayEnded = false, onRequestKey
   }, [displays]);
 
   const liveDisplays = displays.filter(isLiveDisplay).filter(display => !endedStreams.current.has(display.stream));
-  const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS);
+  const visibleDisplays = liveDisplays.slice(0, MAX_VISIBLE_DISPLAYS).map(display => ({
+    ...display,
+    label: labelRegistry.labelFor(display.slotId),
+  }));
   const hasOmittedDisplays = liveDisplays.length > MAX_VISIBLE_DISPLAYS;
 
   return <section className="remote-display-wall" aria-label="远程副屏">
