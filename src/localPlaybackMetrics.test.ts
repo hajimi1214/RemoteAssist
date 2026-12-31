@@ -23,6 +23,32 @@ test("calculates local presented FPS and preserves a zero-frame stall sample", (
   assert.equal(localPlaybackSummary(120, 0, 30), "本地呈现 120 帧；丢帧 0（0%）；本地呈现 30.0 FPS");
 });
 
+test("rounds local presentation frame rate to one decimal place", () => {
+  assert.equal(localPlaybackFrameRate(39, 10, 2_000), 14.5);
+});
+
+test("appends local frame rate when total frame statistics are empty", () => {
+  assert.equal(localPlaybackSummary(0, 0, 0), "本地尚无可用呈现帧统计；本地呈现 0.0 FPS");
+});
+
+test("rejects invalid local frame rate summaries", () => {
+  assert.equal(localPlaybackSummary(120, 0, Number.NaN), undefined);
+});
+
+test("rejects malformed frame counters and elapsed values", () => {
+  for (const [current, previous, elapsed] of [
+    [-1, 0, 1_000], [1, -1, 1_000], [1.5, 0, 1_000], ["2", 1, 1_000],
+    [1, 0, -1], [1, 0, "1_000"], [1, 0, Number.NaN],
+  ]) {
+    assert.equal(localPlaybackFrameRate(current, previous, elapsed), undefined);
+  }
+});
+
+test("rejects rates that overflow during one-decimal rounding", () => {
+  assert.equal(Number.isFinite(1_000 / 5e-305), true);
+  assert.equal(localPlaybackFrameRate(1, 0, 5e-305), undefined);
+});
+
 test("rejects invalid playback rate windows", () => {
   assert.equal(localPlaybackFrameRate(2, 3, 2_000), undefined);
   assert.equal(localPlaybackFrameRate(2, 1, 0), undefined);
