@@ -100,7 +100,7 @@ function parseSharedDisplayPresentation(value:unknown):SharedDisplayPresentation
   return samples;
 }
 
-type SharedDisplayFrameRateStatus={slotId:string;displayEpoch:number;maxFramerate:number};
+type SharedDisplayFrameRateStatus={slotId:string;displayEpoch:number;maxFramerate:number;maxBitrateKbps?:number};
 function parseSharedDisplayFrameRateStatuses(value:unknown):SharedDisplayFrameRateStatus[]|undefined {
   if(value===undefined)return [];
   if(!Array.isArray(value)||value.length>MAX_SHARED_DISPLAY_STREAMS)return;
@@ -111,9 +111,11 @@ function parseSharedDisplayFrameRateStatuses(value:unknown):SharedDisplayFrameRa
     const status=item as Record<string,unknown>;
     if(!validDisplaySlotId(status.slotId)||seen.has(status.slotId)||!Number.isSafeInteger(status.displayEpoch)||
       (status.displayEpoch as number)<1||(status.displayEpoch as number)>0xffff_ffff||
-      typeof status.maxFramerate!=="number"||!Number.isFinite(status.maxFramerate)||status.maxFramerate<1||status.maxFramerate>MAX_CAPTURE_FPS)continue;
+      typeof status.maxFramerate!=="number"||!Number.isFinite(status.maxFramerate)||status.maxFramerate<1||status.maxFramerate>MAX_CAPTURE_FPS||
+      status.maxBitrateKbps!==undefined&&(typeof status.maxBitrateKbps!=="number"||!Number.isFinite(status.maxBitrateKbps)||status.maxBitrateKbps<1||status.maxBitrateKbps>2_000))continue;
     seen.add(status.slotId);
-    statuses.push({slotId:status.slotId,displayEpoch:status.displayEpoch as number,maxFramerate:status.maxFramerate});
+    statuses.push({slotId:status.slotId,displayEpoch:status.displayEpoch as number,maxFramerate:status.maxFramerate,
+      ...(status.maxBitrateKbps!==undefined?{maxBitrateKbps:status.maxBitrateKbps}:{})});
   }
   return statuses;
 }
@@ -133,6 +135,7 @@ export interface RemoteDisplayStream {
   displayEpoch: number;
   stream: MediaStream;
   hostMaxFramerate?: number;
+  hostMaxBitrateKbps?: number;
 }
 export interface PeerCallbacks {
   onRemoteStream?: (stream: MediaStream) => void;
@@ -752,7 +755,7 @@ export class HostPeer extends SessionPeer {
   private videoTrack?: MediaStreamTrack;
   private primaryStreamId?: string;
   private videoTransceiver?: RTCRtpTransceiver;
-  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; appliedEncoding?: string; appliedMaxFramerate?: number; lastKeyFrameRequestAt?: number }>();
+  private readonly sharedDisplaySenders = new Map<string, { displayEpoch: number; streamId: string; stream: MediaStream; track: MediaStreamTrack; sender: RTCRtpSender; presentationRate:RemotePresentationRatePolicy; lastPresentationSequence:number; appliedEncoding?: string; appliedMaxFramerate?: number; appliedMaxBitrate?: number; lastKeyFrameRequestAt?: number }>();
   private pendingSharedDisplayAnswer?: { resolve: () => void; reject: (error: Error) => void; timeout: number };
   private sharedDisplayAdditions = 0;
   private sharedDisplayPreparing = false;
@@ -1238,7 +1241,9 @@ export class HostPeer extends SessionPeer {
             const sharedDisplayFrameRates=[...this.sharedDisplaySenders.entries()].flatMap(([slotId,shared])=>{
               const maxFramerate=shared.appliedMaxFramerate;
               if(shared.track.readyState!=="live"||typeof maxFramerate!=="number"||!Number.isFinite(maxFramerate)||maxFramerate<1||maxFramerate>MAX_CAPTURE_FPS)return [];
-              return [{slotId,displayEpoch:shared.displayEpoch,maxFramerate}];
+              const maxBitrate=shared.appliedMaxBitrate;
+              if(typeof maxBitrate!=="number"||!Number.isFinite(maxBitrate)||maxBitrate<1_000||maxBitrate>2_000_000)return [];
+              return [{slotId,displayEpoch:shared.displayEpoch,maxFramerate,maxBitrateKbps:Math.round(maxBitrate/1000)}];
             });
             this.sendControl({type:"pong",sessionToken:msg.sessionToken,ts:msg.ts,probeId:msg.probeId,textInputVersion:1,clipboardTextVersion:this.callbacks.onClipboardText?2:undefined,fileTransferVersion:this.callbacks.onFileReceived?1:undefined,fileTransferBulkVersion:this.callbacks.onFileReceived?1:undefined,gameInputVersion:this.options.gameInput?1:undefined,qualityControlVersion:1,qualityMode:this.qualityMode,qualityModeAutomatic:this.qualityModeAutomatic,qualityProfileApplied:!!this.appliedProfile,voiceSource:this.voiceSource??"none",voiceMuted:this.voiceMuted,captureTiming,
               ...(sharedDisplayFrameRates.length?{sharedDisplayFrameRates}:{}),
@@ -1687,6 +1692,7 @@ export class HostPeer extends SessionPeer {
         if(this.sharedDisplaySenders.get(slotId)===shared&&shared.track.readyState==="live"){
           shared.appliedEncoding=key;
           shared.appliedMaxFramerate=encoding.maxFramerate;
+          shared.appliedMaxBitrate=encoding.maxBitrate;
         }else applied=false;
       }catch{applied=false;}
     }));
@@ -1849,7 +1855,7 @@ export class ControllerPeer extends SessionPeer {
   private remoteVideoStream?: MediaStream;
   private remoteVideoTrack?: MediaStreamTrack;
   private remoteStreamlessTrack?: MediaStreamTrack;
-  private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream; hostMaxFramerate?: number }>();
+  private readonly remoteDisplaySlots = new Map<string, { displayEpoch: number; streamId: string; stream?: MediaStream; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }>();
   private readonly remoteDisplaySlotsByStream = new Map<string, { slotId: string; displayEpoch: number }>();
   private readonly lastSharedDisplayKeyFrameRequestAt=new Map<string,number>();
   private readonly sharedDisplayPresentation=new Map<string,{streamId:string;sequence:number;fps:number;observedAt:number}>();
@@ -2207,9 +2213,10 @@ export class ControllerPeer extends SessionPeer {
   }
   private publishRemoteDisplayStreams(): void {
     this.callbacks.onRemoteDisplayStreams?.([...this.remoteDisplaySlots.entries()]
-      .filter((entry): entry is [string, { displayEpoch: number; streamId: string; stream: MediaStream; hostMaxFramerate?: number }] => entry[1].stream !== undefined)
+      .filter((entry): entry is [string, { displayEpoch: number; streamId: string; stream: MediaStream; hostMaxFramerate?: number; hostMaxBitrateKbps?: number }] => entry[1].stream !== undefined)
       .map(([slotId, value]) => ({ slotId, displayEpoch: value.displayEpoch, stream: value.stream,
-        ...(value.hostMaxFramerate!==undefined?{hostMaxFramerate:value.hostMaxFramerate}:{}) })));
+        ...(value.hostMaxFramerate!==undefined?{hostMaxFramerate:value.hostMaxFramerate}:{}),
+        ...(value.hostMaxBitrateKbps!==undefined?{hostMaxBitrateKbps:value.hostMaxBitrateKbps}:{}) })));
   }
   private acceptSharedDisplayFrameRates(value:unknown):void {
     if(this.closed||!this.transportReady)return;
@@ -2220,10 +2227,14 @@ export class ControllerPeer extends SessionPeer {
     for(const [slotId,slot] of this.remoteDisplaySlots){
       if(!slot.stream)continue;
       const status=statusBySlot.get(slotId);
-      const maxFramerate=status?.displayEpoch===slot.displayEpoch?status.maxFramerate:undefined;
-      if(slot.hostMaxFramerate===maxFramerate)continue;
+      const valid=status?.displayEpoch===slot.displayEpoch;
+      const maxFramerate=valid?status.maxFramerate:undefined;
+      const maxBitrateKbps=valid?status.maxBitrateKbps:undefined;
+      if(slot.hostMaxFramerate===maxFramerate&&slot.hostMaxBitrateKbps===maxBitrateKbps)continue;
       if(maxFramerate===undefined)delete slot.hostMaxFramerate;
       else slot.hostMaxFramerate=maxFramerate;
+      if(maxBitrateKbps===undefined)delete slot.hostMaxBitrateKbps;
+      else slot.hostMaxBitrateKbps=maxBitrateKbps;
       changed=true;
     }
     if(changed)this.publishRemoteDisplayStreams();

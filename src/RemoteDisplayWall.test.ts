@@ -198,3 +198,10 @@ test("shows a fixed host-applied cap separately from local presentation FPS",()=
   assert.ok(componentSource.includes("仅本机 WebView 统计，不代表网络丢包"));
   assert.ok(appSource.includes("hostMaxFramerate:display.hostMaxFramerate"));
 });
+
+test("shows the host-applied secondary bitrate budget separately from local presentation FPS",()=>{
+  assert.ok(componentSource.includes("主机已应用码率预算："));
+  assert.ok(componentSource.includes("hostMaxBitrateKbps?: number;"));
+  assert.ok(componentSource.includes("hostBitrateStatus(display.hostMaxBitrateKbps)"));
+  assert.ok(appSource.includes("hostMaxBitrateKbps:display.hostMaxBitrateKbps"));
+});

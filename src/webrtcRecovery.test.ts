@@ -2560,7 +2560,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.equal(pc.appliedVideoFramerates.at(-1),30,"secondary frame pacing stays capped while the primary retains the session profile");
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=2_000_000,"secondary bitrate stays bounded below the primary profile ceiling");
       assert.deepEqual(captureFrameRates.at(-1),{slotId:"secondary-1",fps:30},"the slot-scoped native capture follows its sender cap");
-      assert.deepEqual(await queryAppliedFrameRates(1),[{slotId:"secondary-1",displayEpoch:7,maxFramerate:30}],"the authenticated pong reports the successfully applied sender cap for its exact slot epoch");
+       assert.deepEqual(await queryAppliedFrameRates(1),[{slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:2000}],"the authenticated pong reports the successfully applied sender cap for its exact slot epoch");
       await assert.rejects(host.addSharedDisplay("secondary-duplicate",9,stream),/display_stream_conflict/);
       const secondAddStart=pc.negotiationSteps.length;
       const addedSecond=host.addSharedDisplay("secondary-2",8,secondStream);
@@ -2579,8 +2579,8 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.ok((pc.appliedVideoBitrates.at(-1)??0)<=1_400_000,"the 35 percent primary bitrate budget is divided across both secondary senders");
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:30},{slotId:"secondary-2",fps:30}]);
       assert.deepEqual(await queryAppliedFrameRates(2),[
-        {slotId:"secondary-1",displayEpoch:7,maxFramerate:30},
-        {slotId:"secondary-2",displayEpoch:8,maxFramerate:30},
+         {slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:1400},
+         {slotId:"secondary-2",displayEpoch:8,maxFramerate:30,maxBitrateKbps:1400},
       ],"the pong keeps independent slot and epoch identities");
       const secondaryRateCallbacks=captureFrameRates.length;
       host.setPreference("auto");
@@ -2590,8 +2590,8 @@ test("host adds and explicitly removes two secondary senders without replacing t
       await settle();
       assert.deepEqual(captureFrameRates.slice(-2),[{slotId:"secondary-1",fps:15},{slotId:"secondary-2",fps:15}],"both secondary captures follow the lower primary frame-rate profile");
       assert.deepEqual(await queryAppliedFrameRates(3),[
-        {slotId:"secondary-1",displayEpoch:7,maxFramerate:15},
-        {slotId:"secondary-2",displayEpoch:8,maxFramerate:15},
+         {slotId:"secondary-1",displayEpoch:7,maxFramerate:15,maxBitrateKbps:1400},
+         {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1400},
       ],"the status follows the applied sender maxFramerate change");
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);
