@@ -2634,6 +2634,17 @@ test("host adds and explicitly removes two secondary senders without replacing t
          {slotId:"secondary-1",displayEpoch:7,maxFramerate:30,maxBitrateKbps:861},
          {slotId:"secondary-2",displayEpoch:8,maxFramerate:30,maxBitrateKbps:1939},
       ],"the pong reports resolution-weighted bitrate within independent slot identities");
+      input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:8,presentationVisible:true,
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:1,fps:15,visible:true}]})} as MessageEvent);
+      await settle();
+      const unequalFrameRateStatuses=(await queryAppliedFrameRates(9) as Array<{slotId:string;maxFramerate:number;maxBitrateKbps:number}>|undefined)??[];
+      const lowerRateDisplay=unequalFrameRateStatuses.find(rate=>rate.slotId==="secondary-1");
+      const higherRateDisplay=unequalFrameRateStatuses.find(rate=>rate.slotId==="secondary-2");
+      assert.ok(lowerRateDisplay&&higherRateDisplay&&lowerRateDisplay.maxFramerate<higherRateDisplay.maxFramerate&&
+        lowerRateDisplay.maxBitrateKbps<higherRateDisplay.maxBitrateKbps,
+        "the lower-rate display yields bitrate to the higher-rate display");
+      assert.ok(unequalFrameRateStatuses.reduce((total,rate)=>total+rate.maxBitrateKbps,0)<=
+        Math.floor((host as unknown as {appliedMaxBitrate:number}).appliedMaxBitrate*0.35/1000)+2);
       const secondaryRateCallbacks=captureFrameRates.length;
       host.setPreference("auto");
       await settle();
@@ -2646,7 +2657,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
          {slotId:"secondary-2",displayEpoch:8,maxFramerate:15,maxBitrateKbps:1939},
       ],"the status follows the applied sender maxFramerate change");
       input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:4,presentationVisible:true,
-        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:1,fps:0,visible:false}]})} as MessageEvent);
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:2,fps:0,visible:false}]})} as MessageEvent);
       await settle();
       const pausedDisplayRates=(await queryAppliedFrameRates(5) as Array<{slotId:string;maxFramerate:number;maxBitrateKbps:number}>|undefined)??[];
       const pausedDisplay=pausedDisplayRates.find(rate=>rate.slotId==="secondary-1");
@@ -2658,7 +2669,7 @@ test("host adds and explicitly removes two secondary senders without replacing t
       assert.ok(pausedDisplayRates.reduce((total,rate)=>total+rate.maxBitrateKbps,0)<=primaryBudgetKbps+2,
         "reallocation remains within the total 35 percent budget");
       input.onmessage?.({data:JSON.stringify({type:"ping",sessionToken:token,ts:Date.now(),probeId:6,presentationVisible:true,
-        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:2,fps:15,visible:true}]})} as MessageEvent);
+        sharedDisplayPresentation:[{slotId:"secondary-1",displayEpoch:7,sequence:3,fps:15,visible:true}]})} as MessageEvent);
       await settle();
       assert.equal(await host.removeSharedDisplay("secondary-1",6),false,"stale epoch cannot remove the active secondary");
       assert.equal(await host.removeSharedDisplay("secondary-1",7),true);

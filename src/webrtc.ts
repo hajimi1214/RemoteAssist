@@ -35,7 +35,7 @@ import { normalizeSharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import type { SharedDisplaySummary } from "./sharedDisplaySummary.ts";
 import { normalizeSharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
 import type { SharedDisplayDimensions } from "./sharedDisplayDimensions.ts";
-import { sharedDisplayEncoding, sharedDisplayPixelWeight } from "./sharedDisplayEncoding.ts";
+import { sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
 import { MAX_SHARED_DISPLAY_STREAMS } from "./sharedDisplayLimits.ts";
 import { readStatsWithTimeout } from "./statsReadGate.ts";
 
@@ -1680,34 +1680,42 @@ export class HostPeer extends SessionPeer {
   }
   private async applySharedDisplayProfiles(primaryBitrate: number, primaryFramerate: number, streamCount=this.sharedDisplayBudgetOverride??this.sharedDisplaySenders.size): Promise<boolean> {
     const quality=this.effectiveVideoQuality();
-    const liveSharedDisplays=[...this.sharedDisplaySenders.values()].filter(shared=>shared.track.readyState==="live");
-    const pausedStreamCount=liveSharedDisplays
-      .filter(shared=>shared.track.readyState==="live"&&shared.manuallyPaused===true).length;
-    const activeStreamCount=Math.max(0,streamCount-pausedStreamCount);
-    const displayWeight=(shared:typeof liveSharedDisplays[number])=>{
-      try{
-        const settings=shared.track.getSettings();
-        const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
-        return sharedDisplayPixelWeight(settings,base.scaleResolutionDownBy);
-      }catch{return 1;}
-    };
-    const activeSharedDisplays=liveSharedDisplays.filter(shared=>shared.manuallyPaused!==true);
-    const activePixelWeight=activeSharedDisplays.reduce((total,shared)=>total+displayWeight(shared),0);
-    const existingPixelWeight=liveSharedDisplays.reduce((total,shared)=>total+displayWeight(shared),0);
-    const fallbackPixelWeight=activeSharedDisplays.length>0
-      ? activePixelWeight/activeSharedDisplays.length
-      : liveSharedDisplays.length>0?existingPixelWeight/liveSharedDisplays.length:1;
-    const projectedActiveStreamCount=Math.max(0,activeStreamCount-activeSharedDisplays.length);
-    const activeTotalPixelWeight=activePixelWeight+projectedActiveStreamCount*fallbackPixelWeight;
-    let applied=true;
-    await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
-      if(this.closed||shared.track.readyState!=="live")return;
+    const liveSharedDisplayEntries=[...this.sharedDisplaySenders.entries()].filter(([,shared])=>shared.track.readyState==="live");
+    const profileInputs=new Map<string,{settings:MediaTrackSettings;base:ReturnType<typeof sessionEncoding>}>();
+    for(const [slotId,shared] of this.sharedDisplaySenders){
+      if(this.closed||shared.track.readyState!=="live")continue;
       try{
         const settings=shared.track.getSettings();
         const base=sessionEncoding(this.qualityMode,quality,settings,this.preference);
         base.maxFramerate=Math.min(base.maxFramerate,primaryFramerate);
         base.maxFramerate=shared.presentationRate.limit(base.maxFramerate,performance.now());
-        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,activeStreamCount,activeTotalPixelWeight);
+        profileInputs.set(slotId,{settings,base});
+      }catch{}
+    }
+    if(liveSharedDisplayEntries.some(([slotId])=>!profileInputs.has(slotId)))return false;
+    const pausedStreamCount=liveSharedDisplayEntries
+      .filter(([,shared])=>shared.manuallyPaused===true).length;
+    const activeStreamCount=Math.max(0,streamCount-pausedStreamCount);
+    const displayWeight=([slotId]:typeof liveSharedDisplayEntries[number])=>{
+      const input=profileInputs.get(slotId);
+      return input?sharedDisplayEncodingWeight(input.settings,input.base.scaleResolutionDownBy,input.base.maxFramerate):1;
+    };
+    const activeSharedDisplayEntries=liveSharedDisplayEntries.filter(([,shared])=>shared.manuallyPaused!==true);
+    const activeEncodingWeight=activeSharedDisplayEntries.reduce((total,entry)=>total+displayWeight(entry),0);
+    const existingEncodingWeight=liveSharedDisplayEntries.reduce((total,entry)=>total+displayWeight(entry),0);
+    const fallbackEncodingWeight=activeSharedDisplayEntries.length>0
+      ? activeEncodingWeight/activeSharedDisplayEntries.length
+      : liveSharedDisplayEntries.length>0?existingEncodingWeight/liveSharedDisplayEntries.length:1;
+    const projectedActiveStreamCount=Math.max(0,activeStreamCount-activeSharedDisplayEntries.length);
+    const activeTotalEncodingWeight=activeEncodingWeight+projectedActiveStreamCount*fallbackEncodingWeight;
+    let applied=true;
+    await Promise.all([...this.sharedDisplaySenders.entries()].map(async ([slotId,shared])=>{
+      if(this.closed||shared.track.readyState!=="live")return;
+      try{
+        const input=profileInputs.get(slotId);
+        if(!input){applied=false;return;}
+        const {settings,base}=input;
+        const encoding=sharedDisplayEncoding(base,primaryBitrate,settings,streamCount,shared.manuallyPaused===true,activeStreamCount,activeTotalEncodingWeight);
         const key=[encoding.maxBitrate,encoding.maxFramerate,encoding.scaleResolutionDownBy].join(":");
         if(shared.appliedEncoding===key)return;
         this.callbacks.onSharedDisplayCaptureFrameRate?.(slotId,encoding.maxFramerate);

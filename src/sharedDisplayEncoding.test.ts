@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sharedDisplayEncoding, sharedDisplayPixelWeight } from "./sharedDisplayEncoding.ts";
+import { sharedDisplayEncoding, sharedDisplayEncodingWeight } from "./sharedDisplayEncoding.ts";
 
 test("caps secondary display bitrate and frame rate below the interactive primary", () => {
   assert.deepEqual(sharedDisplayEncoding({ maxBitrate: 8_000_000, maxFramerate: 60, scaleResolutionDownBy: 1 }, 8_000_000), {
@@ -30,13 +30,23 @@ test("divides one 35 percent primary bitrate budget across two shared displays",
 test("weights active display bitrate by effective output pixels", () => {
   const lowResolution = { width: 1280, height: 720 };
   const highResolution = { width: 1920, height: 1080 };
-  const totalPixelWeight = sharedDisplayPixelWeight(lowResolution, 1.5) + sharedDisplayPixelWeight(highResolution, 1.5);
-  const low = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 8_000_000, lowResolution, 2, false, 2, totalPixelWeight);
-  const high = sharedDisplayEncoding({ maxBitrate: 2_000_000 }, 8_000_000, highResolution, 2, false, 2, totalPixelWeight);
+  const totalEncodingWeight = sharedDisplayEncodingWeight(lowResolution, 1.5, 30) + sharedDisplayEncodingWeight(highResolution, 1.5, 30);
+  const low = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 30 }, 8_000_000, lowResolution, 2, false, 2, totalEncodingWeight);
+  const high = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 30 }, 8_000_000, highResolution, 2, false, 2, totalEncodingWeight);
 
   assert.ok(high.maxBitrate > low.maxBitrate);
   assert.ok(low.maxBitrate + high.maxBitrate <= Math.floor(8_000_000 * 0.35));
   assert.ok(low.maxBitrate + high.maxBitrate >= Math.floor(8_000_000 * 0.35) - 1);
+});
+
+test("weights active display bitrate by its target frame rate", () => {
+  const source = { width: 1920, height: 1080 };
+  const totalEncodingWeight = sharedDisplayEncodingWeight(source, 1.5, 15) + sharedDisplayEncodingWeight(source, 1.5, 30);
+  const lowRate = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 15 }, 8_000_000, source, 2, false, 2, totalEncodingWeight);
+  const highRate = sharedDisplayEncoding({ maxBitrate: 2_000_000, maxFramerate: 30 }, 8_000_000, source, 2, false, 2, totalEncodingWeight);
+
+  assert.ok(highRate.maxBitrate > lowRate.maxBitrate);
+  assert.ok(lowRate.maxBitrate + highRate.maxBitrate <= Math.floor(8_000_000 * 0.35));
 });
 
 test("keeps the total secondary budget proportional at low primary bitrates", () => {

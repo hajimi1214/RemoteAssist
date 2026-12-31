@@ -30,6 +30,17 @@ export function sharedDisplayPixelWeight(
   return Math.max(1, Math.floor(safeWidth / scale) * Math.floor(safeHeight / scale));
 }
 
+export function sharedDisplayEncodingWeight(
+  source: { width?: number; height?: number },
+  requestedScale = 1,
+  requestedFramerate = MAX_SHARED_DISPLAY_FRAMERATE,
+): number {
+  const framerate = Number.isFinite(requestedFramerate) && requestedFramerate > 0
+    ? Math.min(MAX_SHARED_DISPLAY_FRAMERATE, requestedFramerate)
+    : MAX_SHARED_DISPLAY_FRAMERATE;
+  return sharedDisplayPixelWeight(source, requestedScale) * framerate;
+}
+
 export function sharedDisplayEncoding(
   base: SharedDisplayEncodingInput,
   primaryBitrate: number,
@@ -37,7 +48,7 @@ export function sharedDisplayEncoding(
   streamCount = 1,
   manuallyPaused = false,
   activeStreamCount = streamCount,
-  activeTotalPixelWeight = activeStreamCount,
+  activeTotalEncodingWeight = sharedDisplayEncodingWeight(source, base.scaleResolutionDownBy, base.maxFramerate) * Math.max(1, activeStreamCount),
 ): Required<SharedDisplayEncodingInput> {
   const safePrimaryBitrate = Number.isFinite(primaryBitrate) && primaryBitrate > 0 ? primaryBitrate : FALLBACK_PRIMARY_BITRATE;
   const safeStreamCount = Number.isSafeInteger(streamCount) && streamCount > 0
@@ -53,18 +64,18 @@ export function sharedDisplayEncoding(
   const pausedStreamCount = safeStreamCount - safeActiveStreamCount;
   const pausedBitrate = Math.min(MANUALLY_PAUSED_SHARED_DISPLAY_BITRATE, Math.floor(sharedBudget / safeStreamCount));
   const activeBitrateBudget = Math.max(0, sharedBudget - pausedStreamCount * pausedBitrate);
-  const pixelWeight = sharedDisplayPixelWeight(source, base.scaleResolutionDownBy);
-  const safeActiveTotalPixelWeight = Number.isFinite(activeTotalPixelWeight) && activeTotalPixelWeight > 0
-    ? activeTotalPixelWeight
-    : Math.max(1, safeActiveStreamCount);
-  const activeStreamWeight = Math.min(pixelWeight, safeActiveTotalPixelWeight);
-  const perStreamBitrateBudget = manuallyPaused
-    ? pausedBitrate
-    : Math.floor(activeBitrateBudget * activeStreamWeight / safeActiveTotalPixelWeight);
-  const maxBitrate = Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, perStreamBitrateBudget);
   const requestedFramerate = Number.isFinite(base.maxFramerate) && (base.maxFramerate ?? 0) > 0
     ? base.maxFramerate!
     : MAX_SHARED_DISPLAY_FRAMERATE;
+  const encodingWeight = sharedDisplayEncodingWeight(source, base.scaleResolutionDownBy, requestedFramerate);
+  const safeActiveTotalEncodingWeight = Number.isFinite(activeTotalEncodingWeight) && activeTotalEncodingWeight > 0
+    ? activeTotalEncodingWeight
+    : Math.max(1, safeActiveStreamCount);
+  const activeStreamWeight = Math.min(encodingWeight, safeActiveTotalEncodingWeight);
+  const perStreamBitrateBudget = manuallyPaused
+    ? pausedBitrate
+    : Math.floor(activeBitrateBudget * activeStreamWeight / safeActiveTotalEncodingWeight);
+  const maxBitrate = Math.min(MAX_SHARED_DISPLAY_BITRATE, requestedBitrate, perStreamBitrateBudget);
   const sourceScale = [source.width, source.height].map((size, index) => {
     if (!Number.isFinite(size) || (size ?? 0) <= MAX_SHARED_DISPLAY_EDGE) return 1;
     return (size ?? 1) / (index === 0 ? MAX_SHARED_DISPLAY_EDGE : MAX_SHARED_DISPLAY_HEIGHT);
